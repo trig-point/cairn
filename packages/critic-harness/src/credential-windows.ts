@@ -1,10 +1,11 @@
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, type BigIntStats } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { accountStateFolder } from "@cairn/contract/config";
 import { windowsDirectory } from "./windows-directory.ts";
 
 export function windowsCredentialRoot(create = false, verifyPath: (path: string) => void = () => {}): string {
-  const root = join(userInfo().homedir, ".local", "state", "cairn", "review-credentials");
+  const root = join(accountStateFolder(userInfo().homedir), "review-credentials");
   verifyPath(root);
   if (create) {
     let ancestor = root;

@@ -916,10 +916,10 @@ for (const [version, label] of [[PROTOCOL_VERSION_MAX, "negotiated"], [AGENT_REP
   void test(`browser agent.state handles observations at ${label}`, () => {
     const staged = { ...legacyAgentState, unknownReason: "record-gap", modelObservation: { value: "model", source: "live" },
       effortObservation: { value: "high", source: "at-start" } };
-    assert.deepEqual(parseServerMessageFrame(JSON.stringify(staged), version), expectsReports ? staged : legacyAgentState);
-    const malformed = JSON.stringify({ ...staged, modelObservation: { value: "model" } });
-    if (expectsReports) assert.throws(() => parseServerMessageFrame(malformed, version), { name: "ZodError" });
-    else assert.deepEqual(parseServerMessageFrame(malformed, version), legacyAgentState);
+    // The observations are published to every version; only the record reason still waits for one.
+    assert.deepEqual(parseServerMessageFrame(JSON.stringify(staged), version),
+      expectsReports ? staged : { ...staged, unknownReason: "not-observed" });
+    assert.throws(() => parseServerMessageFrame(JSON.stringify({ ...staged, modelObservation: { value: "model" } }), version), { name: "ZodError" });
     assert.throws(() => parseServerMessageFrame(JSON.stringify({ ...staged, unknownReason: "record-other" }), version), { name: "ZodError" });
   });
 }

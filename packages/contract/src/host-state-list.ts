@@ -1,5 +1,7 @@
 import { readdirSync } from "node:fs";
+import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY } from "./github-app.ts";
+import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
 
@@ -116,7 +118,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {
-    state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", ".cairn-corpus-*"], publisher: ["id_ed25519*", "bin"],
+    state: ["corpus*", "authoring", "deploy-keys.json", "keys", "backup", ".corpus-auth-*", `${CORPUS_STAGING_FOLDER_PREFIX}*`], publisher: ["id_ed25519*", "bin"],
   }),
   ...leftAlone("Setup's own progress.", { state: ["setup-lock.db*", "setup-parts.json", "setup-known-hosts.json"], config: ["final-check", "macos-screen-recording"] }),
   ...leftAlone("Only setup writes it: the tunnel's key, and the WSL holder with its task.", { state: ["setup-cloudflare"], launcher: ["setup"] }),
@@ -136,8 +138,8 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   }),
   ...leftAlone("Programs and releases beside the link.", { launcher: ["tools/*-*", "tools/gh", "tools/pnpm", "tools/cloudflared", "tools/bootstrap.lock", "tools/releases"], commands: ["herdr.pre-sign"], account: ["herdr-signing"] }),
   ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
-  ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", ".codex/.cairn-profile"] }),
-  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", ".cache/cairn", ".cairn/setup-check", ".gemini/*"] }),
+  ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", `.codex/${CODEX_PROFILE_FOLDER_NAME}`] }),
+  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"] }),
   ...leftAlone("A lock.", {
     state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],

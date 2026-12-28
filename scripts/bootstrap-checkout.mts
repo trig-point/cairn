@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { RELEASE_DOWNLOADS, archiveName, buildPlace, checksumLine, publicKeys } from "./archive-names.mts";
 import { systemPowerShell } from "../packages/host-service/src/windows-powershell.ts";
-import { launcherDigests, launcherHashes, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
+import { launcherDigests, launcherHashes, launcherManifestPath, launcherSource, withLauncherLock } from "../packages/cli/src/launcher-source.ts";
 import { installRecordPath, pruneAfterUpgrade, readOldLauncher, refuseReleaseReplacement, releaseProcessQuery, type OldLauncher } from "../packages/cli/src/release-link.ts";
 import { TOOL_ENVIRONMENT_BROADCAST_SOURCE } from "../packages/cli/src/setup-tool-registry.ts";
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, HERDR_MANUAL_RESUME_EXIT_CODE, RELEASE_IO_CONCURRENCY, SOURCE_REVISION_INPUT_FILE_NAME } from "../packages/contract/src/config-values.ts";
@@ -447,7 +447,7 @@ async function installLauncher(runtime: CheckoutRuntime, record: BuildRecord, cl
 }
 
 function planLaunchers(runtime: CheckoutRuntime, record: BuildRecord, bin: string, cliOnly: boolean) {
-  const ownershipPath = join(runtime.tools, "launcher.json");
+  const ownershipPath = launcherManifestPath(runtime.tools);
   if (pathExists(ownershipPath) && lstatSync(ownershipPath).isSymbolicLink()) throw new Error("Conflicting launcher ownership file.");
   const commands = launcherCommands(runtime, record, cliOnly);
   const expected = commands.flatMap(([name, binary, sha256]) => launcherFiles(runtime, record, bin, name, binary, sha256));

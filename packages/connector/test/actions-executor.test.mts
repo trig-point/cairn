@@ -347,7 +347,7 @@ function actionWorld(
     platform?: NodeJS.Platform;
     attachments?: Pick<ActionExecutorOptions, "promptAttachments">;
     geminiHome?: ActionExecutorOptions["geminiHome"];
-    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals">;
+    terminals?: Pick<ActionExecutorOptions, "environment" | "checkedTerminals" | "onEffortKey">;
     reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
     reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
     reading?: Pick<ActionExecutorOptions, "transcripts" | "controlBufferedBytes">;
@@ -7983,4 +7983,20 @@ void test("after the last look a lane copy call is never answered as refused", a
     await flushActionWork();
     assert.equal(replies(world.link)[0]?.outcome, late === "fence" ? "ok" : "unknown", late);
   }
+});
+
+void test("only an effort key that reached its pane is reported", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  client.enqueue("pane.send_keys", { error: new HerdrDaemonResponseError("pane_not_found", "pane not found") });
+  const sent: string[] = [];
+  const world = actionWorld(client, { terminals: { onEffortKey: (paneId) => sent.push(paneId) } });
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["enter"] }, "enter"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-b", keys: ["shift+down"] }, "effort"), world.link);
+  await flushActionWork();
+  world.executor.receive(actionRequest("pane.keys", { paneId: "pane-c", keys: ["shift+up"] }, "gone"), world.link);
+  await flushActionWork();
+  assert.deepEqual(sent, ["pane-b"]);
 });
