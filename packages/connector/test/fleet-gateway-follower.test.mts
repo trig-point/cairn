@@ -761,7 +761,7 @@ void test("the role report names the recorded containers that run, and says noth
   const lines: string[] = [];
   let answers = true;
   const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: (line) => { lines.push(line); },
-    docker: (dockerHost) => async (args) => {
+    serves: () => false, docker: (dockerHost) => async (args) => {
       if (args[0] !== "container") return { exitCode: answers ? 0 : 1, stdout: "" };
       asked.push(`${dockerHost ?? "local"} ${args.at(-1)!}`);
       const state = states[args.at(-1)!];
@@ -779,8 +779,38 @@ void test("the role report names the recorded containers that run, and says noth
   assert.deepEqual(lines, ["model gateway: Docker doesn't answer, old gateway containers not checked"]);
 
   answers = true;
+  for (const emptied of [() => writeFile(recordPath, JSON.stringify({ version: 1 })), () => rm(recordPath)]) {
+    await emptied();
+    await look.look();
+    assert.deepEqual(follower.roles(false), [{ role: "gateways", machine: "member", runs: { containers: [] } }], "looked, and nothing runs");
+  }
   await writeFile(recordPath, "{");
   await look.look();
   assert.deepEqual(follower.roles(false), [], "a record that can't be read is not looked at");
   assert.equal(lines.length, 2);
+  look.stop();
+}));
+
+void test("a machine that doesn't serve looks again until nothing runs, and a serving one never does", () => scratch(async (directory) => {
+  const environment = { HOME: directory };
+  const { recordPath } = resolveHostInstallPaths(environment, "member");
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeFile(recordPath, JSON.stringify({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude" }] } }));
+  for (const serves of [false, true]) {
+    let due: (() => void) | undefined;
+    let looks = 0;
+    let status = "running";
+    const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => serves,
+      clock: { now: () => 0, setTimeout: (callback) => { due = callback; return {}; }, clearTimeout: () => { due = undefined; } },
+      docker: () => async () => { looks += 1; return { exitCode: 0, stdout: `${status} /teamclaude\n` }; } });
+    const step = async () => { const fire = due; due = undefined; fire?.(); await look.settled(); };
+    await look.look();
+    status = "exited";
+    await step();
+    assert.equal(looks, serves ? 1 : 2);
+    assert.deepEqual(look.runs()?.containers, serves ? ["teamclaude"] : []);
+    assert.equal(due === undefined, !serves, "a finished look plans no further one");
+    look.stop();
+    assert.equal(due, undefined);
+  }
 }));

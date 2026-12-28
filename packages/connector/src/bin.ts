@@ -464,7 +464,8 @@ export async function buildConnector(
   const windowsPrivacy = process.platform === "win32" ? powershellPrivacy() : undefined;
   const gatewayPlaces = { route: connectorConfig.modelGateway, recordPath: fleetModeRecordPath(connectorConfig.paths.stateRoot), answersPath: resolveSetupAnswersPath(environment), windowsPrivacy, onDiagnostic: writeDiagnostic };
   await finishFleetGatewayChange(gatewayPlaces);
-  const leftovers = new GatewayLeftoverLook({ environment, nodeId: credential.nodeId, route: connectorConfig.modelGateway, onDiagnostic: writeDiagnostic });
+  const leftovers = new GatewayLeftoverLook({ environment, nodeId: credential.nodeId, route: connectorConfig.modelGateway, onDiagnostic: writeDiagnostic,
+    serves: () => connectorConfig.modelGateway?.mode === "gateway" && modelGateway?.held() === undefined });
   leftovers.watchRecord();
   const fleetGateway = new FleetGatewayFollower({ nodeId: credential.nodeId, ...gatewayPlaces, runs: () => leftovers.runs(),
     recordedMove: () => readGatewaysMovingSync(environment, (error) => onDiagnostic("The host record can't be read.", error)) });
@@ -689,6 +690,7 @@ export async function buildConnector(
     shutdown,
     slashCommands,
     stopReviewGateway,
+    onStop: () => { leftovers.stop(); },
     nodeLock,
     readMemberVersion: readServiceVersion,
     agentProfileStateRoot: connectorConfig.paths.stateRoot,

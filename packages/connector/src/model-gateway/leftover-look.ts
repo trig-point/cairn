@@ -1,4 +1,4 @@
-import { watch } from "node:fs";
+import { watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
@@ -6,9 +6,11 @@ import { gatewayDockerEndpointSchema, type CairnConfig, type ConfigEnvironment }
 import type { RoleReport } from "@cairn/contract/fleet";
 import { resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { systemClock, type RelayClock } from "@cairn/model-relay";
 import { systemDockerRunner, type DockerRunner } from "./docker-exec.ts";
 
 const DOCKER_MILLISECONDS = 30_000;
+const REPEAT_MILLISECONDS = 5 * 60_000;
 const RUNNING_STATES = new Set(["running", "restarting", "paused"]);
 /** A container's ID or name, as Docker takes it. */
 const REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
@@ -41,7 +43,10 @@ type Options = Readonly<{
   nodeId: string;
   route: NonNullable<CairnConfig["connector"]>["modelGateway"];
   onDiagnostic: (message: string) => void;
+  /** Whether this machine carries the gateways now. */
+  serves: () => boolean;
   docker?: (dockerHost: string | undefined) => DockerRunner;
+  clock?: RelayClock;
 }>;
 
 /** Looks which recorded gateway containers run on this machine's Docker hosts. It stops and repairs nothing. */
@@ -50,6 +55,11 @@ export class GatewayLeftoverLook {
   private containers: NonNullable<RoleReport["runs"]>["containers"];
   private turn: Promise<void> = Promise.resolve();
   private said: string | undefined;
+  /** The last look that could tell found one running. */
+  private found = false;
+  private timer: unknown;
+  private watcher: FSWatcher | undefined;
+  private stopped = false;
 
   public constructor(options: Options) {
     this.options = options;
@@ -63,11 +73,40 @@ export class GatewayLeftoverLook {
   }
 
   public look(): Promise<void> {
-    this.turn = this.turn.then(() => this.read()).catch((error: unknown) => {
+    this.turn = this.turn.then(() => this.stopped ? undefined : this.read()).catch((error: unknown) => {
       this.containers = undefined;
       this.say(`model gateway: old gateway containers not checked (${error instanceof Error ? error.message : String(error)})`);
-    });
+    }).then(() => { this.repeat(); });
     return this.turn;
+  }
+
+  /** Resolves once every look asked for so far has ended. */
+  public settled(): Promise<void> {
+    return this.turn;
+  }
+
+  public stop(): void {
+    this.stopped = true;
+    this.watcher?.close();
+    this.clear();
+  }
+
+  private clear(): void {
+    if (this.timer !== undefined) (this.options.clock ?? systemClock).clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  /** The operator may stop a found container long before anything else causes a look. */
+  private repeat(): void {
+    this.clear();
+    if (this.stopped || !this.found) return;
+    this.timer = (this.options.clock ?? systemClock).setTimeout(() => {
+      this.timer = undefined;
+      // A gateway that serves isn't asked again: on Windows each look opens connections into WSL.
+      if (this.options.serves()) this.repeat();
+      else void this.look();
+    }, REPEAT_MILLISECONDS);
+    (this.timer as { unref?: () => void }).unref?.();
   }
 
   /** A change of the operator's record is when a gateway here may have become an old one. */
@@ -78,9 +117,10 @@ export class GatewayLeftoverLook {
     };
     try {
       // The file is replaced whole, so its folder is what stays watched.
-      watch(dirname(recordPath), { persistent: false }, (_event, name) => {
+      this.watcher = watch(dirname(recordPath), { persistent: false }, (_event, name) => {
         if (name === null || name === basename(recordPath)) void this.look();
-      }).on("error", unwatched);
+      });
+      this.watcher.on("error", unwatched);
     } catch (error: unknown) {
       unwatched(error);
     }
@@ -94,10 +134,6 @@ export class GatewayLeftoverLook {
       throw error;
     });
     const recorded = text === undefined ? [] : recordedContainers(text, route?.mode === "gateway" ? route.dockerHost : undefined);
-    if (recorded.length === 0) {
-      this.containers = undefined;
-      return;
-    }
     const running = new Set<string>();
     let silent = false;
     for (const { reference, dockerHost } of recorded) {
@@ -111,6 +147,7 @@ export class GatewayLeftoverLook {
     }
     // Silence says nothing: it must not read as "nothing runs".
     this.containers = silent && running.size === 0 ? undefined : [...running];
+    this.found = this.containers === undefined ? this.found : this.containers.length > 0;
     if (silent) this.say("model gateway: Docker doesn't answer, old gateway containers not checked");
     else this.said = undefined;
   }

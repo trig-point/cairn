@@ -328,6 +328,8 @@ export type FleetConnectorOptions = Readonly<{
    */
   nodeLock?: NodeLock & Readonly<{ ownerId?: string }>;
   stopReviewGateway?: (() => void | Promise<void>) | undefined;
+  /** Ends what was started beside the connector and waits for nothing. */
+  onStop?: () => void;
   agentProfileStateRoot?: string;
   reconcileCodexHook?: ReconcileCodexHook;
   startAttemptStateRoot?: string;
@@ -1010,6 +1012,7 @@ export class FleetConnector {
     let fail!: (error: unknown) => void;
     this.stopPromise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     this.stopped = true;
+    this.options.onStop?.();
     const judgeDrainMs = Math.max(0, Math.min(this.localReviewJudge.stopDrainMs, budget.start() - 1_000 - budget.clock.now()));
     const judgeDrain = this.localReviewJudge.stop(judgeDrainMs);
     const judgeCancellation = this.reviewHistory.judgeCancellation;
