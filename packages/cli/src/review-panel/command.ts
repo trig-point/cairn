@@ -39,6 +39,8 @@ interface PreparedStart {
   fingerprint: () => string | Promise<string>;
   verifyReplay?: ((result: ReviewRequestResult) => unknown) | undefined;
   store?: ((result: ReviewRequestResult) => Promise<string | undefined>) | undefined;
+  /** For a result that counts only once it is stored: stores it and returns what to print. */
+  storeFirst?: ((result: ReviewRequestResult) => Promise<ReviewRequestResult>) | undefined;
   patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
   run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number) => Promise<PanelRun>;
 }
@@ -533,6 +535,7 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
     const config = readReviewConfig();
     admission.panelSlots = reviewPanelSlots(config);
     const start = await prepareStart(options, prompt, billing, providerRoutes(), execution, config);
+    const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
@@ -547,7 +550,7 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
-        return await emitAndStore(recorded, output, start.store);
+        return await settle(recorded);
       }
     }
     held = true;
@@ -560,7 +563,7 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
     const { result, unwritten } = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
       result => activeAdmission.finish(runId, drained, execution.calibration === undefined ? result : undefined));
     if (run.stored) saveStoredRun(run.stored, result, unwritten);
-    return await emitAndStore(result, output, start.store);
+    return await settle(result);
   } finally {
     try { if (held) await admission?.finish(runId, drained); }
     finally {

@@ -257,26 +257,28 @@ const repairQuestion = {
 export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });
 export type RepairStart = z.output<typeof repairStartInput>;
 export const repairRecordInput = z.strictObject({
-  ...repairQuestion, reviewed: commitId, findingsDigest: text, askedModel: text, observedModel: text.optional(),
+  ...repairQuestion, reviewed: commitId, reviewDigest: text, askedModel: text, observedModel: text.optional(),
   text: z.string().min(1).max(256 * 1024),
 });
 export type RepairRecord = z.output<typeof repairRecordInput>;
 export type RepairFinding = Readonly<{ id: string; severity: string; places: readonly string[]; summary: string; state: "open" | "optional" | "closed" }>;
 /** What the host gives a command that may start the check. */
 export type RepairReady = Readonly<{ result: "ready"; reviewed: string; mergeBase: string; targetBranch: string;
-  findings: readonly RepairFinding[]; findingsDigest: string; models: readonly string[] }>;
+  findings: readonly RepairFinding[]; reviewDigest: string; models: readonly string[] }>;
 export type RepairReceipt = RepairRecord & Readonly<{ targetBranch: string; result: "pass" | "fail"; machine: string; receivedAt: string }>;
 export type RepairAnswer = Readonly<{ result: "pass" | "fail"; receipt: RepairReceipt }> | Readonly<{ result: "not-needed" }>
   | Readonly<{ result: "not-checked"; cause: string; receipt?: RepairReceipt }> | Readonly<{ result: "not-read"; cause: string }>;
 
-/** The last line of a repair check, the only part that decides; undefined for any other line. */
+/** The one closing line of a repair check, which must be its last; an answer with two of them decides nothing. */
 export function repairClosing(answer: string) {
-  const last = answer.trim().split(/\r?\n/u).at(-1)?.trim() ?? "";
+  const lines = answer.trim().split(/\r?\n/u).map((line) => line.trim());
+  const last = lines.at(-1)!;
+  if (lines.filter((line) => line.startsWith("REPAIR:")).length !== 1) return undefined;
   if (last === "REPAIR: PASS") return { result: "pass" as const, line: last };
   const [, reason, subject = ""] = /^REPAIR: FAIL (not-fixed|new-fault|unrelated) (\S.*)$/u.exec(last) ?? [];
   if (reason === "not-fixed") return { result: "fail" as const, line: last, finding: subject };
   const file = reason === "new-fault" ? /^(.+):\d+$/u.exec(subject)?.[1] : reason && subject;
-  return file ? { result: "fail" as const, line: last, file } : undefined;
+  return file ? { result: "fail" as const, line: last, reason, file } : undefined;
 }
 
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;

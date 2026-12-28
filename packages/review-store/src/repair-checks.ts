@@ -7,7 +7,7 @@ import { repairClosing, storedRepairFindings, type PanelRunRead, type RepairAnsw
 import { exactTableExists } from "./judge-owner.ts";
 import { countHead, roundPayloads, runRepositories } from "./panel-runs.ts";
 import { queryLastRounds } from "./report-rounds.ts";
-import { modelName } from "./review-count.ts";
+import { modelName, type ReviewCount } from "./review-count.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
 const table = "review_repair_receipt";
@@ -20,7 +20,7 @@ const definition = `CREATE TABLE ${table} (
 ) STRICT, WITHOUT ROWID`;
 const tableExists = (database: DatabaseSync) => exactTableExists(database, table, definition, "Repair receipt table is incompatible");
 
-export type RepairWriteResult = { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly result: "pass" | "fail" }
+export type RepairWriteResult = { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly result: "pass" | "fail"; readonly receipt: RepairReceipt }
   | { readonly ok: false; readonly code: "REPAIR_REFUSED"; readonly problems: string[] };
 
 const COMPANY_NAMES: readonly (readonly [RegExp, ReviewCompany])[] = [
@@ -45,23 +45,32 @@ function readAuthors(authors: readonly string[]) {
   return { wrote, sharesCompany: (model: string) => own.has(companyOf(plainName(model))) };
 }
 
+const wordOf = ({ result, missing }: Pick<ReviewCount, "result" | "missing">) => `${result}${missing.length > 0 ? `: ${missing.join("; ")}` : ""}`;
+
+/** What a head's own stored runs say. Only a head without any goes on to the review before it. */
+function ownReview(database: DatabaseSync, { repository, commit, targetBranch }: { repository: string; commit: string; targetBranch?: string | undefined },
+  required: readonly ReviewCompany[]): Extract<RepairAnswer, { result: "not-needed" | "not-checked" }> | undefined {
+  const { count, stored } = countHead(database, { repository, head: commit, targetBranch }, required);
+  if (count.result === "passed") return { result: "not-needed" };
+  return stored ? { result: "not-checked", cause: `this commit's own review is ${wordOf(count)}` } : undefined;
+}
+
 type Basis = Omit<RepairReady, "result" | "models"> & { readonly repository: string };
 
 /** The newest recorded review of the pull request and its findings, or why no repair of it can be checked. */
 function readBasis(database: DatabaseSync, repository: string, pr: number, required: readonly ReviewCompany[]): Basis | { readonly cause: string } {
   const round = queryLastRounds(database, [{ repository, number: pr }])[0]?.round;
   if (!round) return { cause: "no recorded review of this pull request" };
-  const { result, missing, mergeBase, targetBranch } = countHead(database, { repository, head: round.commit }, required).count;
-  if (result !== "passed" || mergeBase === undefined || targetBranch === undefined) {
-    return { cause: `the review of ${round.commit} is ${result}${missing.length > 0 ? `: ${missing.join("; ")}` : ""}` };
-  }
+  const { count } = countHead(database, { repository, head: round.commit }, required);
+  const { mergeBase, targetBranch } = count;
+  if (count.result !== "passed" || mergeBase === undefined || targetBranch === undefined) return { cause: `the review of ${round.commit} is ${wordOf(count)}` };
   const findings = roundPayloads(database, round.commit).flatMap((payload) => storedRepairFindings.parse(payload.findings))
     .map(({ id, summary, severity, locations, assessment, critical, touches = [] }): RepairFinding => ({ id: id.trim(), severity, places: locations, summary,
       state: assessment === "false_positive" || assessment === "hallucination" ? "closed"
         : severity === "low" && critical !== true && touches.length === 0 ? "optional" : "open" }));
   if (new Set(findings.map(({ id }) => id)).size !== findings.length) return { cause: `two findings of the review of ${round.commit} have the same ID` };
-  return { repository: runRepositories(database, repository)[0]!, reviewed: round.commit, mergeBase, targetBranch, findings,
-    findingsDigest: createHash("sha256").update(JSON.stringify(findings)).digest("hex") };
+  const review = { reviewed: round.commit, mergeBase, targetBranch, findings };
+  return { repository: runRepositories(database, repository)[0]!, ...review, reviewDigest: createHash("sha256").update(JSON.stringify(review)).digest("hex") };
 }
 
 function receiptsOf(database: DatabaseSync, repository: string, head: string): RepairReceipt[] {
@@ -71,24 +80,25 @@ function receiptsOf(database: DatabaseSync, repository: string, head: string): R
   return rows.map(({ body_json }) => JSON.parse(body_json) as RepairReceipt);
 }
 
-/** What stands for one head: a passed review of its own, or a receipt whose review and findings are still the same. */
+/** What stands for one head: a review of its own, or a receipt whose review is still the same; undefined when there is neither. */
 function answerFor(database: DatabaseSync, asked: { repository: string; commit: string; targetBranch?: string | undefined },
-  required: readonly ReviewCompany[], pr?: number): RepairAnswer {
-  if (countHead(database, { ...asked, head: asked.commit }, required).count.result === "passed") return { result: "not-needed" };
+  required: readonly ReviewCompany[], pr?: number): RepairAnswer | undefined {
+  const own = ownReview(database, asked, required);
+  if (own !== undefined) return own;
   const receipts = receiptsOf(database, asked.repository, asked.commit).filter((receipt) => (pr === undefined || receipt.pr === pr)
     && (asked.targetBranch === undefined || receipt.targetBranch === asked.targetBranch));
   // Two pull requests can share a head; a fail of either stands.
   const receipt = receipts.find(({ result }) => result === "fail") ?? receipts[0];
-  if (receipt === undefined) return { result: "not-checked", cause: "no check of this commit is stored" };
+  if (receipt === undefined) return undefined;
   const basis = readBasis(database, asked.repository, receipt.pr, required);
   if ("cause" in basis) return { result: "not-checked", cause: basis.cause, receipt };
-  return basis.reviewed === receipt.reviewed && basis.findingsDigest === receipt.findingsDigest ? { result: receipt.result, receipt }
+  return basis.reviewDigest === receipt.reviewDigest ? { result: receipt.result, receipt }
     : { result: "not-checked", cause: "the review or its findings changed after the check; push a new commit or review this one", receipt };
 }
 
 /** The answer of one commit's read. A store that cannot be read is never an answer about the repair. */
 export function readRepair(database: DatabaseSync, asked: Extract<PanelRunRead, { commit: string }>, required: readonly ReviewCompany[] = []): RepairAnswer {
-  try { return answerFor(database, asked, required); }
+  try { return answerFor(database, asked, required) ?? { result: "not-checked", cause: "no check of this commit is stored" }; }
   catch (error) { return { result: "not-read", cause: error instanceof Error ? error.message : String(error) }; }
 }
 
@@ -97,7 +107,7 @@ export function startRepair(database: DatabaseSync, asked: RepairStart, required
   const authors = readAuthors(asked.authors);
   if ("cause" in authors) return { result: "not-checked", cause: authors.cause };
   const standing = answerFor(database, { repository: asked.repository, commit: asked.head }, required, asked.pr);
-  if (standing.result !== "not-checked" || standing.receipt !== undefined) return standing;
+  if (standing !== undefined) return standing;
   const basis = readBasis(database, asked.repository, asked.pr, required);
   if ("cause" in basis) return { result: "not-checked", cause: basis.cause };
   const unknown = asked.moved.find(({ finding }) => !basis.findings.some(({ id }) => id === finding));
@@ -105,8 +115,8 @@ export function startRepair(database: DatabaseSync, asked: RepairStart, required
   const models = repairModels.map(({ model }) => model).filter((model) => asked.startable.includes(model) && !authors.wrote(model))
     .sort((left, right) => Number(authors.sharesCompany(left)) - Number(authors.sharesCompany(right)));
   if (models.length === 0) return { result: "not-checked", cause: "this computer can start no model that isn't an author" };
-  const { reviewed, mergeBase, targetBranch, findings, findingsDigest } = basis;
-  return { result: "ready", reviewed, mergeBase, targetBranch, findings, findingsDigest, models };
+  const { reviewed, mergeBase, targetBranch, findings, reviewDigest } = basis;
+  return { result: "ready", reviewed, mergeBase, targetBranch, findings, reviewDigest, models };
 }
 
 /** Stores the one receipt of a head. The answer is judged here again, and of two checks that end together the fail stays. */
@@ -119,15 +129,17 @@ export function recordRepairWithin(database: DatabaseSync, machine: string, chec
   if ([check.askedModel, check.observedModel ?? check.askedModel].some(authors.wrote)) return refused("the model that answered is an author");
   const closing = repairClosing(check.text);
   if (closing === undefined) return refused("the answer has no closing line");
-  const stored = receiptsOf(database, check.repository, check.head).find(({ pr }) => pr === check.pr);
-  if (stored !== undefined && (stored.result === "fail" || closing.result === "pass")) return { ok: true, status: "already_recorded", result: stored.result };
+  const own = ownReview(database, { repository: check.repository, commit: check.head }, required);
+  if (own?.result === "not-checked") return refused(own.cause);
   const basis = readBasis(database, check.repository, check.pr, required);
   if ("cause" in basis) return refused(basis.cause);
-  if (basis.reviewed !== check.reviewed || basis.findingsDigest !== check.findingsDigest) return refused("the review or its findings changed during the check");
+  const stored = receiptsOf(database, check.repository, check.head).find(({ pr }) => pr === check.pr);
+  if ([check, stored ?? check].some(({ reviewDigest }) => reviewDigest !== basis.reviewDigest)) return refused("the review or its findings changed after the check");
+  if (stored !== undefined && (stored.result === "fail" || closing.result === "pass")) return { ok: true, status: "already_recorded", result: stored.result, receipt: stored };
   if ("finding" in closing && (check.moved.some(({ finding }) => finding === closing.finding)
     || !basis.findings.some(({ id, state }) => id === closing.finding && state === "open"))) return refused(`${closing.finding} is no open finding that must be fixed`);
-  const receipt: RepairReceipt = { ...check, repository: stored?.repository ?? basis.repository, targetBranch: basis.targetBranch, result: closing.result, machine, receivedAt };
+  const receipt: RepairReceipt = { ...check, reviewed: basis.reviewed, repository: stored?.repository ?? basis.repository, targetBranch: basis.targetBranch, result: closing.result, machine, receivedAt };
   if (!tableExists(database)) database.exec(definition);
   changeOneReviewRow(database.prepare(`INSERT OR REPLACE INTO main.${table} VALUES (?, ?, ?, ?)`), receipt.repository, receipt.pr, receipt.head, JSON.stringify(receipt));
-  return { ok: true, status: "recorded", result: closing.result };
+  return { ok: true, status: "recorded", result: closing.result, receipt };
 }

@@ -6,13 +6,17 @@ import { singleMergeBase } from "./stored-run.ts";
 
 const runFile = promisify(execFile);
 const FETCH_LIMIT_MILLISECONDS = 120_000;
+const FILE_LIST_BYTES = 64 * 1024 * 1024;
 type Git = ((...args: string[]) => Promise<string>) & { command?: string };
 
 export interface RepairDifference {
   readonly text: string;
   /** Every changed file, including files named without their content. */
   readonly files: readonly string[];
-  readonly produced: readonly string[];
+  /** Every file of the head commit. */
+  readonly present: ReadonlySet<string>;
+  /** Changed files the text leaves out: generated ones, and those git calls binary. */
+  readonly unseen: readonly string[];
   readonly conflicted: readonly string[];
 }
 
@@ -49,8 +53,9 @@ export async function readRepairDifference(openGit: () => Git, repo: string, pr:
   { reviewed, mergeBase, targetBranch }: RepairReady): Promise<RepairDifference> {
   const target = `refs/remotes/origin/${targetBranch}`;
   const pull = `refs/cairn/repair/${pr}`;
-  const fetch = (...refs: string[]) => runFile(openGit().command ?? "git", ["-C", repo, "fetch", "--quiet", "--no-tags", "origin", ...refs],
-    { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: FETCH_LIMIT_MILLISECONDS, windowsHide: true });
+  const run = (...args: string[]) => runFile(openGit().command ?? "git", ["-C", repo, ...args],
+    { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: FETCH_LIMIT_MILLISECONDS, maxBuffer: FILE_LIST_BYTES, windowsHide: true });
+  const fetch = (...refs: string[]) => run("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ...refs);
   await fetch(`+refs/heads/${targetBranch}:${target}`, `+refs/pull/${pr}/head:${pull}`);
   await openGit()("cat-file", "-e", reviewed).catch(async (error: unknown) => {
     // 1 says the commit isn't here; any other failure is git's own.
@@ -68,12 +73,16 @@ export async function readRepairDifference(openGit: () => Git, repo: string, pr:
     throw error;
   }
   const { tree, conflicted } = await reviewedOnto(git, reviewed, base);
-  const files = (await git("diff", "--name-only", "-z", "--no-renames", tree, head, "--")).split("\0").filter(Boolean);
-  const produced = files.filter(file => PRODUCED.test(file));
+  // "added<TAB>removed<TAB>path", with "-" for both counts of a binary file.
+  const changed = (await git("diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", tree, head, "--")).split("\0").filter(Boolean)
+    .map(entry => ({ binary: entry.startsWith("-\t-\t"), file: entry.replace(/^[^\t]*\t[^\t]*\t/u, "") }));
+  const files = changed.map(({ file }) => file);
+  const unseen = changed.filter(({ binary, file }) => binary || PRODUCED.test(file)).map(({ file }) => file);
+  const present = new Set((await run("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)).stdout.split("\0"));
   try {
     const text = await git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", tree, head, "--",
-      ...produced.map(file => `:(exclude,literal)${file}`));
-    return { text, files, produced, conflicted };
+      ...unseen.map(file => `:(exclude,literal)${file}`));
+    return { text, files, present, unseen, conflicted };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOBUFS") throw new Error("too large: the difference is over 1 MiB", { cause: error });
     throw error;

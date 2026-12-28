@@ -3175,13 +3175,15 @@ void test("a repair's difference holds the author's work only, and what git cann
   const base = commit({ "app.ts": appLines("start"), "main.ts": "old\n", "logo.png": "\0old", "pnpm-lock.yaml": "old\n" });
   const reviewed = commit({ "app.ts": appLines("reviewed") });
   const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, 7, head,
-    { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], findingsDigest: "", models: [], ...from });
+    { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: [], ...from });
 
   const main = commit({ "main.ts": "main moved\n" }, base);
   const head = commit({ "app.ts": appLines("reviewed", "repaired"), "main.ts": "main moved\n", "pnpm-lock.yaml": "locked\n" }, reviewed, main);
   push(main, head);
   const merged = await read(head);
-  assert.deepEqual([merged.files, merged.produced, merged.conflicted], [["app.ts", "pnpm-lock.yaml"], ["pnpm-lock.yaml"], []]);
+  assert.deepEqual([merged.files, merged.unseen, merged.conflicted], [["app.ts", "pnpm-lock.yaml"], ["pnpm-lock.yaml"], []]);
+  assert.deepEqual(["main.ts", "gone.ts"].map(file => merged.present.has(file)), [true, false]);
+  assert.equal(existsSync(join(repo, ".git", "FETCH_HEAD")), false, "the person's own FETCH_HEAD stays as it is");
   assert.match(merged.text, /^\+repaired$/mu);
   assert.doesNotMatch(merged.text, /main moved|locked/u);
   await assert.rejects(read(reviewed), /the pull request's head is/u);
@@ -3191,6 +3193,12 @@ void test("a repair's difference holds the author's work only, and what git cann
   const untouched = commit({ "main.ts": "main moved\n" }, reviewed, main);
   push(main, untouched);
   assert.deepEqual((await read(untouched)).text, "", "only main came in");
+
+  const drawn = commit({ "logo.png": "\0new", "app.ts": appLines("reviewed", "repaired") }, reviewed);
+  push(base, drawn);
+  const binary = await read(drawn);
+  assert.deepEqual([binary.files, binary.unseen], [["app.ts", "logo.png"], ["logo.png"]]);
+  assert.doesNotMatch(binary.text, /logo\.png/u);
 
   const crossing = commit({ "app.ts": appLines("main's own") }, base);
   const solved = commit({ "app.ts": appLines("both") }, reviewed, crossing);
@@ -3214,45 +3222,58 @@ void test("a repair's difference holds the author's work only, and what git cann
 
 void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {
   const { scratch, stderr, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
-  let reply: string | undefined = "Read.";
+  let reply: string | undefined = "Read.", stepped = false;
   const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
     if (reply === undefined) return void response.writeHead(400).end();
+    if (stepped) context.mock.timers.tick(2_000);
     response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, reply));
   });
   const { repo, commit, push } = repairCheckout(scratch, "repair");
-  const base = commit({ "app.ts": appLines("start") });
+  const base = commit({ "app.ts": appLines("start"), "caller.ts": "call\n" });
   const reviewed = commit({ "app.ts": appLines("reviewed") });
-  const head = commit({ "app.ts": appLines("reviewed", "repaired") });
+  const head = commit({ "app.ts": appLines("reviewed", "repaired"), "pnpm-lock.yaml": "locked\n" });
   push(base, head);
   const databasePath = join(scratch, "reviews", "reviews.db");
   createReviewHistory(databasePath);
   const writer = openReviewRoundWriter({ databasePath, environment: {} });
   context.after(() => writer.close());
-  let lost = false;
-  const ask: RepairAsk = operation => {
-    if (lost && operation.name === "review_repair_record") return Promise.reject(new Error("the host is away"));
+  let lost = false, rival: string | undefined, meanwhile: (() => Promise<unknown>) | undefined;
+  const ask: RepairAsk = async operation => {
+    if (operation.name === "review_repair_record") {
+      const change = meanwhile;
+      meanwhile = undefined;
+      await change?.();
+    }
+    if (rival !== undefined && operation.name === "review_repair_record") {
+      const text = rival;
+      rival = undefined;
+      await ask({ ...operation, arguments: { ...operation.arguments, text } });
+    }
+    if (lost && operation.name === "review_repair_record") throw new Error("the host is away");
     const reader = openReviewHistory({ databasePath, environment: {} });
     try {
       const answer = dispatchReviewHistoryTool(operation, { ...reader, write: request =>
         writer.writeWithReceipt({ callerNodeId: "one", operationId: "operationId" in operation ? operation.operationId! : "" }, request) });
       const told = answer.outcome === "tool-result" ? answer.result.content[0]!.text as string : assert.fail(answer.outcome);
-      return Promise.resolve(JSON.parse(told) as unknown);
+      if (answer.outcome === "tool-result" && answer.result.isError === true) throw new Error(`the host refused: ${told}`);
+      return JSON.parse(told) as unknown;
     } finally { reader.close(); }
   };
   const seat = (seatId: string) => ({ seatId, askedModel: seatId, cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP", startedAt: "2026-12-28T00:00:00.000Z", durationMs: 1 });
-  const store = (name: string, sent: object) => ask({ name, operationId: name, arguments: sent } as ReviewHistoryOperation);
+  const store = (name: string, sent: object) => ask({ name, operationId: `${name}-${"correlationId" in sent ? String(sent.correlationId) : ""}`, arguments: sent } as ReviewHistoryOperation);
   await store("review_run_record", { version: 1, runId: "panel-run-1", repository: "owner/repo", commit: reviewed, tree: base, targetBranch: "main", targetCommit: base, mergeBase: base,
     changedFiles: ["app.ts"], filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null, brief: { text: "Review", bytes: 6, sha256: "d".repeat(64) },
     seats: [seat("codex-gpt-6.2-sol"), seat("sonnet")], setUp: [{ seatId: "sonnet", state: "set-up" }] });
-  await store("review_record", { correlationId: "round-one", repo: "owner/repo", pr: 7, targetRef: reviewed, changedFiles: ["app.ts"], runs: [{ machine: "one", runId: "panel-run-1" }],
+  const review = (correlationId: string, ...ids: string[]) => store("review_record", { correlationId, repo: "owner/repo", pr: 7, targetRef: reviewed, changedFiles: ["app.ts"], runs: [{ machine: "one", runId: "panel-run-1" }],
     census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
-    findings: ["F-1", "F-2", "F-3"].map((id, index) => ({ id, summary: `${id} breaks`, severity: "high", locations: ["app.ts:1"], foundBy: "sonnet", corroboratedBy: [], critical: false,
+    findings: ids.map((id, index) => ({ id, summary: `${id} breaks`, severity: "high", locations: ["app.ts:1"], foundBy: "sonnet", corroboratedBy: [], critical: false,
       assessment: index === 2 ? "false_positive" : "accepted" })) });
+  await review("round-one", "F-1", "F-2", "F-3");
   const run = async (id: string, ...more: string[]) => {
     const printed: string[] = [];
     const exit = await runReviewRepairCommand(["--pr", "7", "--pr-repo", "Owner/Repo", "--head", head, "--repo", repo, "--request-id", id,
       "--author", "claude-opus-5-6", "--author", "claude-sonnet-5-6", "--moved", "F-2=ABC-1", ...more], text => printed.push(text), { openAdmission, ask });
-    const answer = JSON.parse(printed[0]!) as { result: string; cause?: string; model?: string };
+    const answer = JSON.parse(printed[0]!) as { result: string; cause?: string; receipt?: { text: string } };
     const asked = gemini.requests.splice(0);
     return { exit, ...answer, asked: asked.map(({ body }) => body.model), prompt: JSON.stringify(asked[0]?.body.messages) };
   };
@@ -3261,24 +3282,62 @@ void test("a repair check stores one answer of a model that isn't the author, an
 
   const vague = await run("repair-vague");
   assert.deepEqual([vague.exit, vague.result, new Set(vague.asked)], [2, "not-checked", new Set(["gemini-4-neon"])], JSON.stringify(vague) + stderr.join(""));
-  assert.match(vague.cause!, /without a valid closing line: Read\./u);
-  reply = "REPAIR: FAIL unrelated other.ts";
+  assert.match(vague.cause!, /without exactly one valid closing line: Read\./u);
+  reply = "REPAIR: FAIL unrelated caller.ts";
   assert.match((await run("repair-elsewhere")).cause!, /valid closing line/u, "a file outside the difference");
+  reply = "REPAIR: PASS\nOr rather:\nREPAIR: FAIL not-fixed F-1";
+  assert.match((await run("repair-both")).cause!, /exactly one valid closing line/u);
   reply = undefined;
   const silent = await run("repair-silent");
   assert.equal(silent.result, "not-checked");
   assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-4-hydrogen"], "the next one tries only when one gave no answer");
 
-  lost = true;
-  reply = "F-1 is still open.\nREPAIR: FAIL not-fixed F-1";
-  const first = await run("repair-kept");
-  assert.deepEqual([first.exit, first.result, first.model, first.asked], [3, "fail", "gemini-4-neon", ["gemini-4-neon"]], JSON.stringify(first));
-  for (const status of ["F-1 [high; open]", "F-2 [high; closed, moved to ABC-1]", "F-3 [high; closed, declared wrong]", "+repaired"]) assert.ok(first.prompt.includes(status), status);
   const kept = async () => (await ask({ name: "review_run_read", arguments: { repository: "owner/repo", commit: head } }) as { repair: { result: string } }).repair.result;
-  assert.equal(await kept(), "not-checked");
+  lost = true;
+  reply = "REPAIR: PASS";
+  const outdated = await run("repair-outdated");
+  assert.deepEqual([outdated.exit, outdated.result, outdated.asked], [2, "not-checked", ["gemini-4-neon"]], "an answer the host doesn't have never reads as pass");
+  assert.match(outdated.cause!, /"REPAIR: PASS" was not stored: the host is away\. Repeat the same request to store it; no model runs again\./u);
+  assert.equal((await run("repair-outdated")).result, "not-checked", "the host is still away");
   lost = false;
-  assert.deepEqual((await run("repair-kept")).asked, []);
+  await review("round-two", "F-4");
+  const replayed = await run("repair-outdated");
+  assert.deepEqual([replayed.exit, replayed.result, replayed.asked], [2, "not-checked", []], "the findings changed, so the old answer isn't used");
+  assert.match(replayed.cause!, /Request ID was used for a different review/u);
+  assert.equal(await kept(), "not-checked");
+
+  lost = true;
+  stderr.splice(0);
+  reply = "F-1 is still open.\nREPAIR: FAIL new-fault caller.ts:1";
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  stepped = true;
+  const first = await run("repair-kept");
+  assert.deepEqual([first.exit, first.result, first.asked], [2, "not-checked", ["gemini-4-neon"]], JSON.stringify(first));
+  stepped = false;
+  context.mock.timers.reset();
+  const steps = stderr.join("").split("\n").filter(line => line.startsWith("Repair check: ")).map(line => line.replace(/\d+s/u, "0s"));
+  const reads = "Repair check: gemini-4-neon reads the repair, 0s elapsed";
+  assert.deepEqual(steps, ["Repair check: reading the pull request from GitHub, 0s elapsed", "Repair check: preparing the files, 0s elapsed", reads, reads], "the step is shown again after 2 seconds");
+  for (const status of ["F-1 [high; open]", "F-2 [high; closed, moved to ABC-1]", "F-3 [high; closed, declared wrong]", "+repaired"]) assert.ok(first.prompt.includes(status), status);
+  assert.match(first.prompt, /<<<FILES [\w-]+\\n\[\\"pnpm-lock\.yaml\\"\]\\nFILES [\w-]+>>>/u, "file names are material too");
+  lost = false;
+  const second = await run("repair-kept");
+  assert.deepEqual([second.exit, second.result, second.asked], [3, "fail", []], "the same request stores the answer and prints it");
   assert.equal(await kept(), "fail");
   const again = await run("repair-again");
   assert.deepEqual([again.exit, again.result, again.asked], [3, "fail", []], "a head with an answer is not checked again");
+
+  const next = commit({ "app.ts": appLines("reviewed", "repaired again") });
+  push(base, next);
+  reply = "REPAIR: PASS";
+  rival = "REPAIR: FAIL not-fixed F-1";
+  const beaten = await run("repair-beaten", "--head", next);
+  assert.deepEqual([beaten.exit, beaten.result, beaten.receipt?.text, beaten.asked], [3, "fail", "REPAIR: FAIL not-fixed F-1", ["gemini-4-neon"]], "the host already keeps a fail");
+
+  const last = commit({ "app.ts": appLines("reviewed", "repaired at last") });
+  push(base, last);
+  meanwhile = () => review("round-three", "F-5");
+  const refused = await run("repair-refused", "--head", last);
+  assert.deepEqual([refused.exit, refused.result], [2, "not-checked"]);
+  assert.match(refused.cause!, /"REPAIR: PASS" was not stored: the host refused: .*findings changed after the check/su);
 });

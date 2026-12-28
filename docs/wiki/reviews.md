@@ -100,6 +100,8 @@ The command prints one line of JSON. `result` is one of:
 - `fail`: a finding is still open, the changes bring a new fault, or they hold something unrelated.
   `text` has the reasons. Push a new commit and check that one.
 - `not-needed`: this commit has a passed review of its own.
-- `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID.
+- `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID. If it says the
+  answer was not stored, repeat the same request.
+- `not-read`: the stored reviews could not be read. `cause` says why.
 
 A commit is checked once. If a finding is added or changed later, the answer stops counting.
