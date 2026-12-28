@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract";
 import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH } from "@cairn/contract/workflow-change-view";
 
 import { launchBrowser } from "./support/launched-browser.mts";
@@ -76,7 +77,7 @@ void test("a load and a reload send nothing, Send posts the shown digest once, a
 });
 
 void test("with no change left, the list page still clears the access it shows, by its press", async (context) => {
-  const unproven = { pressId: "press-1", settingsUrl: "https://github.com/settings/apps/authorizations", problem: "GitHub gave no access." };
+  const unproven = { pressId: "press-1", settingsUrl: `${GITHUB_WEB_ORIGIN}/settings/apps/authorizations`, problem: "GitHub gave no access." };
   const change = await openWorkflowChanges({ ...answers, list: { changes: [], unproven } });
   context.after(change.close);
   const { page, posts } = change;

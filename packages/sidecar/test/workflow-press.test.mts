@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { before, type TestContext } from "node:test";
-import { GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, PROTOCOL_VERSION_MAX, type AskOperation, type StoredWorkflowChange } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, PROTOCOL_VERSION_MAX, type AskOperation, type StoredWorkflowChange } from "@cairn/contract";
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH,
   WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
@@ -24,7 +24,7 @@ const OPERATOR = "operator@cairn.invalid";
 const HEAD = "a".repeat(40);
 const MADE = "b".repeat(40);
 const PATH = ".github/workflows/ci.yml";
-const SECRETS = ["planted-code", "planted-client-secret", "ghu_planted-right", "github_pat_planted-token"];
+const SECRETS = ["planted-code", "planted-client-secret", "planted-right", "planted-token"];
 const [CODE, CLIENT_SECRET, RIGHT, TOKEN] = SECRETS as [string, string, string, string];
 const APP = { clientId: "Iv1.client", clientSecret: CLIENT_SECRET };
 const REFUSE_DELETION = ["DELETE /applications/Iv1.client/grant", () => new Response(null, { status: 422 })] as const;
@@ -82,9 +82,9 @@ function github() {
 
 async function host(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "workflow-press-"));
-  const changes = workflowChangeDisposition({ path: join(directory, "changes.sqlite"), hosted: true,
+  const changes = workflowChangeDisposition({ path: join(directory, "changes-store"), hosted: true,
     feed: { getRoster: () => [] }, identities: undefined as never, onError: error => { throw error; } });
-  const asks = operatorAskDisposition(join(directory, "asks.sqlite"), ALLOWED_ORIGIN);
+  const asks = operatorAskDisposition(join(directory, "asks-store"), ALLOWED_ORIGIN);
   context.after(async () => { changes.close(); asks.close(); await rm(directory, { recursive: true, force: true }); });
   const hand = (next: StoredWorkflowChange) => changes.database()!.prepare(
     "INSERT INTO changes (id, owner, record) VALUES (?, 'owner', ?) ON CONFLICT(id) DO UPDATE SET record = excluded.record").run(next.id, JSON.stringify(next));
@@ -156,7 +156,7 @@ void test("a press sends the shown change once, after the browser is gone, and n
   await at.presses().settled();
   assert.equal(url.searchParams.get("code_challenge"), createHash("sha256").update(at.played.verifier).digest("base64url"));
   assert.deepEqual([url.origin + url.pathname, url.searchParams.get("client_id"), url.searchParams.get("login"), url.searchParams.get("redirect_uri")],
-    ["https://github.com/login/oauth/authorize", "Iv1.client", "operator", `${ALLOWED_ORIGIN}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`]);
+    [`${GITHUB_WEB_ORIGIN}/login/oauth/authorize`, "Iv1.client", "operator", `${ALLOWED_ORIGIN}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`]);
   assert.deepEqual(at.records().map(({ state, result, by, accountId }) => ({ state, result, by, accountId })),
     [{ state: "done", result: { outcome: "sent", reason: null, commit: MADE, handedBack: true }, by: OPERATOR, accountId: 4242 }]);
   assert.deepEqual(at.posted().map(({ title, body }) => [title, body]), [["Workflow change sent to GitHub",
@@ -178,7 +178,7 @@ void test("only the signed-in operator who began can finish a press, and only on
   }
   const { url } = await at.press();
   await at.comeBack(url!, local);
-  await at.comeBack(url!, await signIn("other@cairn.invalid"));
+  await at.comeBack(url!, await signIn(`other-${OPERATOR}`));
   assert.equal(at.exchanges(), 0);
   await at.comeBack(url!);
   await at.presses().settled();
@@ -348,7 +348,7 @@ void test("a hand-back that failed proves nothing and says why", async (context)
       await at.presses().settled();
       assert.equal(at.records().at(-1)!.result?.handedBack, false);
       assert.deepEqual(await listedAccess(at), {
-        pressId: left.id, settingsUrl: "https://github.com/settings/apps/authorizations",
+        pressId: left.id, settingsUrl: `${GITHUB_WEB_ORIGIN}/settings/apps/authorizations`,
         problem: broken ? "GitHub could not be read." : "GitHub gave no access.",
       });
     });

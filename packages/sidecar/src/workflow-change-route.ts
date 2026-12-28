@@ -115,7 +115,7 @@ export function createWorkflowChangeRoute({ origin, changes, presses, lookUp, di
   async function handle(path: string, request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): Promise<void> {
     const operator = await readOperator(request, verifier);
     if (path === GITHUB_WORKFLOW_PUSH_CALLBACK_PATH) {
-      return comeBack(response, operator, new URL(request.url!, "http://host.invalid").searchParams);
+      return comeBack(response, operator, new URLSearchParams(request.url!.slice(GITHUB_WORKFLOW_PUSH_CALLBACK_PATH.length)));
     }
     if (!operator.live()) return signIn(response);
     if (path === WORKFLOW_CHANGES_API_PATH && request.method === "GET") {
