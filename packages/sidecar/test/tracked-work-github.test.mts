@@ -5,6 +5,7 @@ import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_GRAPHQL_ENDPOINT } from "@cair
 import { sourceSnapshotSchemas, type ExternalRef } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "../src/github-access.ts";
 import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
+import { WORKFLOW_RUNS_KEPT_MS } from "../src/github-workflow-runs.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { refKey } from "../src/tracked-work-state.ts";
 import { blob, KEEL_EXPRESSION, KEEL_ROWS, KEEL_SNAPSHOT, KEEL_SOURCE, keelReply, tasksFile } from "./support/tracked-work-keel-sample.mts";
@@ -16,7 +17,7 @@ type ApiError = { type: string; path: string[]; message: string };
 type Reply = { data: Record<string, unknown>; errors?: ApiError[] };
 const repo = (body: Reply, alias = "pr0"): Entry => body.data[alias] as Entry;
 const pull = (body: Reply, alias = "pr0"): Pull => repo(body, alias).pullRequest as Pull;
-type Call = Readonly<{ url: string; authorization: string | null; query: string; variables: Fields }>;
+type Call = Readonly<{ url: string; authorization: string | null; query: string; variables: Fields; signal?: AbortSignal | null | undefined }>;
 
 /** Recorded from GitHub's GraphQL endpoint for trig-point/cairn: PR 2708 merged, 2710 open, 2660 closed, 99999999 missing, and a missing repository. */
 const captured = JSON.parse(readFileSync(new URL("./fixtures/tracked-work/github-captured.json", import.meta.url), "utf8")) as Reply & { errors: ApiError[] };
@@ -60,7 +61,7 @@ function setup(options: { access?: (owner: string) => OwnerAccess; respond?: (ca
     caps: options.caps,
     fetchRequest: async (input, init) => {
       const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Fields };
-      const call = { url: input instanceof URL ? input.href : typeof input === "string" ? input : input.url, authorization: new Headers(init?.headers).get("authorization"), ...body };
+      const call = { url: input instanceof URL ? input.href : typeof input === "string" ? input : input.url, authorization: new Headers(init?.headers).get("authorization"), signal: init?.signal, ...body };
       calls.push(call);
       concurrent = Math.max(concurrent, ++inFlight);
       try { return await (options.respond?.(call, calls.length) ?? Response.json(answer(call))); } finally { inFlight--; }
@@ -333,10 +334,12 @@ void test("the board calls a pull request passed when its red check was repaired
   assert.equal(result.outcome === "read" ? result.snapshot.checks : result.outcome, "passed");
 });
 
-void test("a refusal of single checks leaves the board that pull request's combined state and the others their own", async () => {
+// Test contract corrected because: CAI-7633 decides a refused failure from the workflow runs, not the combined state.
+void test("a refusal of single checks has the board read that pull request's workflow runs and the others their own checks", async () => {
   const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
   const replaced = JSON.parse(readFileSync(new URL("./fixtures/github-checks-replaced-captured.json", import.meta.url), "utf8")) as Fields;
-  const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+  const runs = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
+  const { reader } = setup({ respond: (call) => call.query === undefined ? new Response(runs) : Response.json(answer(call, (body) => {
     Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: {
       oid: head, statusCheckRollup: { state: "FAILURE", contexts: { totalCount: 1, nodes: [null] } },
     } }] } });
@@ -350,7 +353,163 @@ void test("a refusal of single checks leaves the board that pull request's combi
   assert.deepEqual(targets.map((target) => {
     const { result } = reads.get(refKey(target))!;
     return result.outcome === "read" ? result.snapshot.checks : result.outcome;
-  }), ["failed", "passed"]);
+  }), ["passed", "passed"]);
+});
+
+void test("a commit's workflow runs are read once until its counts change, and a refused read is named on the status", async () => {
+  const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
+  const runs = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
+  let passed = 25;
+  let status = 200;
+  const { reader, calls } = setup({ respond: (call) => call.query === undefined ? new Response(runs, { status }) : Response.json(answer(call, (body) => {
+    Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
+      state: "FAILURE", contexts: { totalCount: passed + 3, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: passed }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+    } } }] } });
+    body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+      path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
+    return body;
+  })) });
+  const target = cairn(2710);
+  const read = async () => {
+    const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
+    const snapshot = result.outcome === "read" ? result.snapshot : assert.fail(result.outcome);
+    return [snapshot.checks, snapshot.checksUnread, calls.filter((call) => call.query === undefined).length];
+  };
+  const first = await read();
+  const kept = await read();
+  passed = 26;
+  status = 403;
+  const refused = await read();
+  assert.deepEqual([first, kept, refused], [["passed", undefined, 1], ["passed", undefined, 1], ["failed", "workflow runs http-403", 2]]);
+});
+
+void test("an answer with a run still going is read again while the counts show nothing running", async () => {
+  const head = "71a94eba48f82eff2d42b6eedfc32a96da139b9b";
+  const runs = JSON.parse(readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8")) as { workflow_runs: Fields[] };
+  const going = structuredClone(runs);
+  Object.assign(going.workflow_runs[0]!, { status: "in_progress", conclusion: null });
+  let sent = 0;
+  const { reader } = setup({ respond: (call) => call.query === undefined ? Response.json(sent++ === 0 ? going : runs) : Response.json(answer(call, (body) => {
+    Object.assign(pull(body), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
+      state: "FAILURE", contexts: { totalCount: 28, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+    } } }] } });
+    body.errors = [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+      path: ["pr0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }];
+    return body;
+  })) });
+  const target = cairn(2710);
+  const read = async () => {
+    const { result } = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!;
+    return [result.outcome === "read" ? result.snapshot.checks : result.outcome, sent];
+  };
+  assert.deepEqual([await read(), await read(), await read()], [["pending", 1], ["passed", 2], ["passed", 2]]);
+});
+
+const fixtureRuns = readFileSync(new URL("./fixtures/github-workflow-runs-replaced-captured.json", import.meta.url), "utf8");
+/** A reader whose every pull request is refused its checks and counts a failure; `runs` answers each run read. */
+function refusedSetup(runs: (sent: number, call: Call) => Response | Promise<Response>) {
+  const sent = { runs: 0 };
+  const built = setup({ respond: (call) => call.query === undefined ? runs(++sent.runs, call) : Response.json(answer(call, (body) => {
+    body.errors = [];
+    for (const [index, alias] of Object.keys(body.data).filter((key) => key.startsWith("pr")).entries()) {
+      body.data[alias] = structuredClone(CAPTURED_ENTRIES[2710]!.entry);
+      pull(body, alias).number = call.variables[`number${index}`] as number;
+      const head = String(call.variables[`number${index}`]).padStart(40, "0");
+      Object.assign(pull(body, alias), { isDraft: false, headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: {
+        state: "FAILURE", contexts: { totalCount: 28, nodes: [null], checkRunCountsByState: [{ state: "SUCCESS", count: 25 }, { state: "FAILURE", count: 3 }], statusContextCountsByState: [] },
+      } } }] } });
+      body.errors.push({ type: "FORBIDDEN", message: "Resource not accessible by personal access token",
+        path: [alias, "pullRequest", "commits", "nodes", 0 as unknown as string, "commit", "statusCheckRollup", "contexts", "nodes", 0 as unknown as string] });
+    }
+    return body;
+  })) });
+  const read = async (...numbers: number[]) => {
+    const targets = numbers.map(cairn);
+    const { reads } = await built.reader.readPrStatuses(targets, new AbortController().signal);
+    return targets.map((target) => {
+      const { result } = reads.get(refKey(target))!;
+      return result.outcome === "read" ? [result.snapshot.checks, result.snapshot.checksUnread] : [result.outcome];
+    });
+  };
+  return { ...built, sent, read };
+}
+
+void test("the run reads of one status read share one time limit, and what misses it is not read", async () => {
+  const slow = refusedSetup(() => {
+    slow.clock.now += REQUEST_TIMEOUT_MS / 2;
+    return new Response(fixtureRuns);
+  });
+  const got = await slow.read(1, 2, 3, 4, 5);
+  const [read, missed] = [["passed", undefined], ["failed", "workflow runs time-limit"]];
+  assert.deepEqual([slow.sent.runs, got], [2, [read, read, missed, missed, missed]]);
+});
+
+void test("a refused run read is not sent again on the next poll, and is after the kept time", async () => {
+  const refused = refusedSetup(() => new Response("{}", { status: 404 }));
+  const unread = [["failed", "workflow runs http-404"]];
+  assert.deepEqual([await refused.read(2710), await refused.read(2710), refused.sent.runs], [unread, unread, 1]);
+  refused.clock.now += WORKFLOW_RUNS_KEPT_MS;
+  await refused.read(2710);
+  assert.equal(refused.sent.runs, 2);
+});
+
+void test("kept runs are read again after their time although the counts are the same", async () => {
+  const kept = refusedSetup(() => new Response(fixtureRuns));
+  await kept.read(2710);
+  kept.clock.now += WORKFLOW_RUNS_KEPT_MS - 1;
+  await kept.read(2710);
+  assert.equal(kept.sent.runs, 1);
+  kept.clock.now += 1;
+  await kept.read(2710);
+  assert.equal(kept.sent.runs, 2);
+});
+
+void test("a 403 without retry-after pauses the owner's run reads for the secondary limit minimum", async () => {
+  const limited = refusedSetup((sent) => sent === 1 ? new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "4000" } }) : new Response(fixtureRuns));
+  await limited.read(2710);
+  limited.clock.now += SECONDARY_LIMIT_MINIMUM_MS - 1;
+  // Test contract corrected because: the reads a bare 403 holds back name it, so that a missing right is not shown as a rate limit.
+  assert.deepEqual([await limited.read(2708), limited.sent.runs], [[["failed", "workflow runs http-403"]], 1]);
+  limited.clock.now += 1;
+  assert.deepEqual([await limited.read(2708), limited.sent.runs], [[["passed", undefined]], 2]);
+});
+
+/** A request that only the reader's own limit ends. */
+function hangingRun({ signal }: Call, sent: () => void): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    signal!.addEventListener("abort", () => reject(signal!.reason as Error), { once: true });
+    sent();
+  });
+}
+
+void test("a run read that hangs is cut off by the limit as not read, and is not kept", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const asked = Promise.withResolvers<void>();
+  const hung = refusedSetup((sent, call) => sent === 1 ? hangingRun(call, asked.resolve) : new Response(fixtureRuns));
+  const first = hung.read(2710);
+  await asked.promise;
+  context.mock.timers.tick(REQUEST_TIMEOUT_MS);
+  assert.deepEqual([await first, await hung.read(2710), hung.sent.runs], [[["failed", "workflow runs time-limit"]], [["passed", undefined]], 2]);
+});
+
+void test("the run read cut off in one status read is asked first in the next", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const asked = Promise.withResolvers<void>();
+  const heads: number[] = [];
+  const cut = refusedSetup((sent, call) => {
+    heads.push(Number(new URL(call.url).searchParams.get("head_sha")));
+    if (sent === 2) return hangingRun(call, asked.resolve);
+    cut.clock.now += REQUEST_TIMEOUT_MS / 2;
+    return new Response(fixtureRuns);
+  });
+  const first = cut.read(1, 2, 3);
+  await asked.promise;
+  context.mock.timers.tick(REQUEST_TIMEOUT_MS / 2);
+  await first;
+  // By now the first commit's answer has run out, so only the order puts the second one ahead of it.
+  cut.clock.now += WORKFLOW_RUNS_KEPT_MS;
+  await cut.read(1, 2, 3);
+  assert.deepEqual(heads.slice(0, 4), [1, 2, 2, 1]);
 });
 
 void test("status reads stop at their sub-cap while merge reads can still use the owner share", async () => {
