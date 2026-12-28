@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -150,6 +150,20 @@ void test("an unreadable Muse file gives no conversation in a single answer, and
   assert.equal(single(), undefined);
   assert.deepEqual(state.diagnostics, ["A Muse conversation file could not be read."]);
   assert.equal(listed().agent_session?.value, FIRST);
+});
+
+void test("a sessions folder that cannot be looked at stops no list, and is said once for each Herdr", posix, async context => {
+  const home = await mkdtemp(join(tmpdir(), "muse-loop-"));
+  context.after(async () => { await rm(home, { recursive: true, force: true }); });
+  // A link to itself cannot be followed, by root either.
+  await symlink("muse", join(home, "muse"));
+  const muse = new MuseSessions(() => true, home);
+  const said: string[] = [];
+  muse.diagnose = (message) => { said.push(message); };
+  muse.herdr("first");
+  assert.deepEqual([muse.folderStamp(), muse.folderStamp(), said.length], ["0", "0", 1]);
+  muse.herdr("second");
+  assert.deepEqual([muse.folderStamp(), said.length], ["0", 2]);
 });
 
 void test("a failed or unclear reading changes no list row", posix, async context => {

@@ -40,7 +40,13 @@ export class MuseSessions {
   }
 
   public folderStamp(): string {
-    return String(statSync(this.folder, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+    try {
+      return String(statSync(this.folder, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+    } catch (error: unknown) {
+      // The sync asks this outside its own catch, where a throw would drop the feed's list.
+      this.reportUnread(error);
+      return "0";
+    }
   }
 
   /** The Muse in front of the pane. Any other pair for that terminal is over. True when one ended. */
@@ -99,6 +105,7 @@ export class MuseSessions {
     if (this.socket !== undefined && this.socket !== socket) {
       this.entries.clear();
       this.fronts.clear();
+      this.unreadSaid = false;
     }
     this.socket = socket;
   }
