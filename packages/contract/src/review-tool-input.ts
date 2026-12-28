@@ -16,7 +16,7 @@ const repo = (schema: typeof text) => schema.refine((value) => value !== "__lega
   message: 'repo "__legacy__" is reserved for legacy disposition migration',
 });
 
-const usage = z.strictObject({
+const usageFields = z.strictObject({
   inputTokens: count.nullable(),
   outputTokens: count.nullable(),
   cachedInputTokens: count.nullable(),
@@ -26,7 +26,8 @@ const usage = z.strictObject({
   costUsd: price.nullable().default(null),
   rateCardId: text.nullable().default(null),
   costUnavailable: text.nullable().default(null),
-}).refine((value) => value.pool !== "dollars" ||
+});
+const usage = usageFields.refine((value) => value.pool !== "dollars" ||
   (value.inputTokens !== null && value.outputTokens !== null && value.cachedInputTokens !== null),
 { message: "dollars usage requires inputTokens, outputTokens and cachedInputTokens" })
   .refine((value) => (value.costUsd === null) === (value.rateCardId === null),
@@ -222,6 +223,9 @@ export type PanelStopCode = (typeof panelStopCodes)[number];
 const storedSeat = z.object({
   seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
   status: text, text: z.string(), startedAt: dateTime, durationMs: count,
+  /** Runs stored by an older Cairn have none of these. The billing rules of a round's usage are left out: they must not cost the run. */
+  reason: text.optional(), durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
+  usage: usageFields.optional(),
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
 const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
@@ -252,6 +256,26 @@ export type CompaniesNow = z.output<typeof companiesNowSchema>;
 /** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
 export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
 export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
+
+const decidedFinding = {
+  summary: trimmedText, severity: z.enum(["high", "medium", "low"]), locations: z.array(text).default([]),
+  foundBy: text.describe("The reviewer's name or seat ID, or me for your own finding."), corroboratedBy: z.array(text).default([]),
+};
+const touches = z.array(z.enum(REVIEW_TOUCHES));
+/** What an agent decided about one stored run: the whole list, so what it leaves out is gone. */
+export const runDecisionsInput = z.strictObject({
+  findings: z.array(z.discriminatedUnion("assessment", [
+    z.strictObject({ assessment: z.literal("accepted"), ...decidedFinding, critical: z.boolean(), touches }),
+    z.strictObject({ assessment: z.enum(["false_positive", "hallucination"]), ...decidedFinding, reason: trimmedText,
+      critical: z.boolean().exactOptional(), touches: touches.exactOptional() }),
+  ])).max(500),
+  declinedHolds: z.array(z.strictObject({ reviewer: text, reason: trimmedText })).max(40).default([]),
+  pr: z.number().int().positive().exactOptional().describe("The pull request; left out, the recorded one stays."),
+});
+export const findingsRecordInput = runDecisionsInput.extend({
+  runId: storedRunId, machine: text.exactOptional().describe("The computer that ran it; this one by default."),
+});
+export type FindingsRecord = z.output<typeof findingsRecordInput>;
 
 export const panelRunReadInput = z.union([
   // Stored names and commits are lower case, so a caller's capitals are folded on the way in.

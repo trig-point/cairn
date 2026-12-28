@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { claudeSignInCode, type ProviderAccount } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
+import { formatEasternUntil } from "../../../shared/easternTime.ts";
 import { accountStateText } from "../../usage/index.tsx";
 import { AccountActions, labels, reasonText, type Shown } from "./CodexAccounts.tsx";
 import { GeminiKeys } from "./GeminiKeys.tsx";
@@ -23,10 +24,13 @@ function GoogleRow({ row, account, name, only }: Readonly<{
 }>): React.JSX.Element {
   const { open, pending } = row;
   const state = account.accountState === "refused" ? "Google blocked it" : accountStateText[account.accountState];
+  const paused = account.pause === undefined ? null
+    : account.pause.until === null ? "Paused by its quota" : `Paused by its quota until ${formatEasternUntil(account.pause.until)}`;
+  const caution = state ?? paused;
   return (
     <li className="grid justify-items-start gap-2 rounded border border-border p-4">
       <h4 className="m-0 break-words text-step-0 font-semibold">{name}</h4>
-      <p className={state === null ? "m-0 text-step--1 text-ink-2" : "m-0 text-step--1 text-caution"}>{state ?? "Running"}</p>
+      <p className={caution === null ? "m-0 text-step--1 text-ink-2" : "m-0 text-step--1 text-caution"}>{caution ?? "Running"}</p>
       {only && open?.handle === account.handle && open.op === "remove" ? <p className="m-0 break-words">Without a key, Gemini through the gateway stops on every machine</p> : null}
       <AccountActions balancer="gemini" account={account} name={name} open={open} pending={pending} starting={false}
         onOpen={row.setOpen} onWrite={(request) => void row.change(request)}

@@ -669,9 +669,13 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. The sidecar sends actions down these connections (such as send keys) and matches each reply to the request, with time limits. Connectors send back pane states, spawn requests and action replies. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
+      "details": "Only an open move's two machines get its record question. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
       "parent": "sidecar",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/move-record-route.ts",
+          "symbol": "export function createMoveRecordRoute("
+        },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
@@ -1653,7 +1657,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, replies, feed",
+      "label": "Uplink: actions, replies, feed, disk space",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
@@ -1662,6 +1666,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "const webSocketServer = new WebSocketServer("
+        },
+        {
+          "path": "packages/connector/src/machine-disks.ts",
+          "symbol": "export function machineDiskReader("
         }
       ]
     },
@@ -2215,7 +2223,7 @@
       "from": "mcp-server",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads the daily review report and stored review runs",
+      "label": "Reads review reports and runs, and records decisions",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2232,7 +2240,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores panel runs and setup's report, reads who reviews",
+      "label": "Stores runs, decisions and setup's report, reads reviewers",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",
