@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS } from "../src/fleet.ts";
+import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -2697,6 +2697,13 @@ void test("the refusals of a start without a repository are exactly these five",
     relayUnavailable: "GitHub Git relay unavailable.",
     cliMissing: "GitHub CLI not found on this machine",
     gitMissing: "Git not found on this machine",
+  });
+});
+
+void test("the unchecked Muse refusals are one sentence for Forget and one for Resume", () => {
+  assert.deepEqual(MUSE_UNCHECKED_REFUSALS, {
+    forget: "Could not check whether Muse is still running",
+    resume: "Could not check whether that Muse conversation is running",
   });
 });
 
