@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouteContext } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 
 import { useCanonicalInbox, type CanonicalInbox } from "./canonical-inbox.ts";
@@ -50,6 +50,7 @@ function hostlessMachineLabel(hostCorpus: HostCorpusConfiguration): string {
 }
 
 export function InboxPage(): React.JSX.Element {
+  const { publishApproval } = useRouteContext({ from: "/_authenticated/corpus/inbox" });
   const canonical = useCanonicalInbox();
   const { nodeId } = canonical;
   const notice = multipleAdvertisersNotice(canonical);
@@ -77,7 +78,7 @@ export function InboxPage(): React.JSX.Element {
         )}
       </div>
       <main className="min-h-0 flex-1 overflow-hidden p-4">
-        {hostCorpus === "known" ? <InboxView nodeId={nodeId} /> : (
+        {hostCorpus === "known" ? <InboxView nodeId={nodeId} publishApproval={publishApproval} /> : (
           <div className="flex h-full flex-col">
             {hostCorpus === "no-corpus"
               ? <NoCorpusConfigured />
