@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PullRequestAgentResultMessage } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { parseLaneStartArguments } from "../src/lane-start.ts";
 import { unknownWorkerLine, whoWorks, type WhoWorksAsk } from "../src/review-panel/who-works.ts";
 
 type Answer = PullRequestAgentResultMessage["result"];
-const git = () => Promise.resolve("https://github.com/owner/repo.git\n");
+const git = () => Promise.resolve(`${GITHUB_WEB_ORIGIN}/owner/repo.git\n`);
 const target = { git, baseRemote: "origin", targetBranch: "main", head: "a".repeat(40) };
 const answer = (state: Extract<Answer, { kind: "answer" }>["state"], more: object = {}): Answer =>
   ({ kind: "answer", repository: "owner/repo", number: 5, state, agents: [], ...more });
