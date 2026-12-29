@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
-import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
 import { RISK_RULES, SCORE_VERSION, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
@@ -86,14 +86,14 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     },
   });
   context.after(() => route.close!());
-  const send = async (operation: ReviewHistoryOperation) => {
+  const send = async (operation: ReviewHistoryServeOperation) => {
     const leg = (node: string) => ({ nodeId: node, role: "control" as const, current: true, protocolVersion: REVIEW_HISTORY_PROTOCOL_VERSION });
     const relayed = prepareReviewHistoryRelay({ ...hostReviewRequest("request", nodeId, { name: "review_report", arguments: { date: "" } }), operation },
       "forwarded", nodeId, leg("caller"), leg(nodeId));
     assert.equal(relayed.outcome, "forward");
     return route.serve!((relayed).frame, () => true);
   };
-  const serve = async (operation: ReviewHistoryOperation) => {
+  const serve = async (operation: ReviewHistoryServeOperation) => {
     const reply = await send(operation);
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true, JSON.stringify(reply));
     return JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as Record<string, unknown>;
@@ -386,7 +386,7 @@ void test("a refused record loads nothing, and a service that failed to start is
     repo: "Owner/Repo", correlationId: "refused", targetRef: commit("b"), changedFiles: [], findings: [], supersedesRoundKey: "no-such-round",
     census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }] } });
   assert.equal(host.github.loads, 0);
-  const question: ReviewHistoryOperation = { name: "review_risk_read", arguments: { repo: "Owner/Repo", commit: commit("a") } };
+  const question: ReviewHistoryServeOperation = { name: "review_risk_read", arguments: { repo: "Owner/Repo", commit: commit("a") } };
   assert.match(JSON.stringify(await host.send(question)), /STORE_ERROR/u);
   assert.equal((await host.ask({ commit: commit("a") })).state, "calculating");
   assert.equal(host.github.loads, 2);
@@ -528,10 +528,10 @@ void test("no panel is stored only with the switch on, and only for the text cha
   await text.ask({ commit: commit("b"), pr: 1 });
   await text.until(() => text.rows().length === 3);
   assert.match(await store(text, { commit: commit("b") }), /^PANEL_NEEDED: the answer was read at another commit/u);
-  const readings = async () => Promise.all([
+  const readings = async () => Promise.all(([
     { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 1, head: commit("a") }], tickets: [] } },
     { name: "review_run_read", arguments: { repository: "owner/repo", commit: commit("a") } }, { name: "review_query", arguments: { pr: 1 } },
-  ].map((operation) => text.send(operation as unknown as ReviewHistoryOperation)));
+  ] satisfies ReviewHistoryServeOperation[]).map(text.send));
   const before = await readings();
   assert.match(JSON.stringify(before), /not-recorded/u);
   assert.deepEqual([await store(text, {}, "same"), await store(text, {}, "same")], ["recorded", "recorded"]);
