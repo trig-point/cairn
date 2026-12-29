@@ -89,6 +89,7 @@ export {
   corpusNoHostMessage,
   corpusOwnLinkLostMessage,
   corpusWrongHostMessage,
+  corpusHostConnectorNeedsRestartMessage,
   corpusHostSilentMessage,
   corpusHostUnreachableMessage,
   corpusLinkNotReadyMessage,

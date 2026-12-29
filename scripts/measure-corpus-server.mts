@@ -2,21 +2,22 @@
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { CORPUS_READER_MCP_CLIENT_NAME } from "../packages/contract/src/corpus-mcp-tools.ts";
 import { isMainModule } from "./main-module.mts";
 
 const runExecFile = promisify(execFile);
 
-export const CORPUS_READER_CLIENT_NAME = "cairn-corpus-reader";
 export const MEASURE_CLIENT_NAME = "cairn-memory-measure";
 export const MAX_SERVER_MEMORY_BYTES = 200 * 1024 * 1024;
 const DEFAULT_QUERY = "architecture";
 const DEFAULT_TIMEOUT_MS = 60_000;
 const CHILD_CLOSE_GRACE_MS = 2_000;
+const PROGRESS_INTERVAL_MS = 2_000;
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 
-export type ToolMeasurement = Readonly<{ isError: boolean; text: string; elapsedMs: number }>;
+type ToolMeasurement = Readonly<{ isError: boolean; text: string; elapsedMs: number }>;
 
-export type ServerMemoryMeasurement = Readonly<{
+type ServerMemoryMeasurement = Readonly<{
   bundlePath: string;
   clientName: string;
   indexStatus: ToolMeasurement;
@@ -28,12 +29,14 @@ export type ServerMemoryMeasurement = Readonly<{
   failureReason?: string;
 }>;
 
-export type MeasureOptions = Readonly<{
+type MeasureOptions = Readonly<{
   query?: string;
   environment?: NodeJS.ProcessEnv;
   clientName?: string;
   timeoutMs?: number;
   readMemory?: (pid: number) => Promise<number>;
+  onProgress?: (line: string) => void;
+  progressIntervalMs?: number;
 }>;
 
 export function parsePsRssBytes(output: string): number {
@@ -104,15 +107,35 @@ function extractToolReply(result: unknown): Readonly<{ isError: boolean; text: s
   return { isError: record.isError === true, text };
 }
 
+async function withStepProgress<Value>(
+  step: string,
+  onProgress: ((line: string) => void) | undefined,
+  intervalMs: number,
+  run: () => Promise<Value>,
+): Promise<Value> {
+  if (onProgress === undefined) return await run();
+  const started = performance.now();
+  const timer = setInterval(() => {
+    const seconds = Math.floor((performance.now() - started) / 1000);
+    onProgress(`cairn: ${step} (${String(seconds)}s)`);
+  }, intervalMs).unref();
+  try {
+    return await run();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 export async function measureCorpusServer(bundlePath: string, options: MeasureOptions = {}): Promise<ServerMemoryMeasurement> {
   const clientName = options.clientName ?? MEASURE_CLIENT_NAME;
   // The reading process's own client name reads locally and would hide forwarding regressions.
-  if (clientName === CORPUS_READER_CLIENT_NAME) {
-    throw new Error(`Measure script must not use the reading process client name (${CORPUS_READER_CLIENT_NAME})`);
+  if (clientName === CORPUS_READER_MCP_CLIENT_NAME) {
+    throw new Error(`Measure script must not use the reading process client name (${CORPUS_READER_MCP_CLIENT_NAME})`);
   }
   const query = options.query ?? DEFAULT_QUERY;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const readMemory = options.readMemory ?? ((pid: number) => readChildMemoryBytes(pid));
+  const progressIntervalMs = options.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
   const child = spawn(process.execPath, [bundlePath], {
     env: options.environment ?? process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -168,18 +191,21 @@ export async function measureCorpusServer(bundlePath: string, options: MeasureOp
   };
 
   try {
-    await request("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: clientName, version: "1" } });
+    await withStepProgress("Initializing corpus server", options.onProgress, progressIntervalMs, () =>
+      request("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: clientName, version: "1" } }));
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const pid = child.pid;
     if (pid === undefined) throw new Error("Server child has no PID");
 
     const statusStart = performance.now();
-    const statusReply = extractToolReply(await request("tools/call", { name: "index_status", arguments: {} }));
+    const statusReply = extractToolReply(await withStepProgress("Calling index_status", options.onProgress, progressIntervalMs, () =>
+      request("tools/call", { name: "index_status", arguments: {} })));
     const indexStatus: ToolMeasurement = { ...statusReply, elapsedMs: Math.round(performance.now() - statusStart) };
     const memoryAfterStatusBytes = await readMemory(pid);
 
     const searchStart = performance.now();
-    const searchReply = extractToolReply(await request("tools/call", { name: "aidb_search", arguments: { query } }));
+    const searchReply = extractToolReply(await withStepProgress("Calling aidb_search", options.onProgress, progressIntervalMs, () =>
+      request("tools/call", { name: "aidb_search", arguments: { query } })));
     const aidbSearch: ToolMeasurement = { ...searchReply, elapsedMs: Math.round(performance.now() - searchStart) };
     const memoryAfterSearchBytes = await readMemory(pid);
 
@@ -204,7 +230,10 @@ async function runCli(argumentsList: readonly string[]): Promise<number> {
     process.stderr.write("Usage: node scripts/measure-corpus-server.mts <installed server bundle> [query]\n");
     return 1;
   }
-  const measurement = await measureCorpusServer(bundlePath, { query: argumentsList[1] ?? DEFAULT_QUERY });
+  const measurement = await measureCorpusServer(bundlePath, {
+    query: argumentsList[1] ?? DEFAULT_QUERY,
+    onProgress: (line) => { process.stderr.write(`${line}\n`); },
+  });
   process.stdout.write(`index_status: ${measurement.indexStatus.isError ? "error" : "ok"} (${String(measurement.indexStatus.elapsedMs)} ms), memory: ${formatMegabytes(measurement.memoryAfterStatusBytes)} (${String(measurement.memoryAfterStatusBytes)} bytes)\n`);
   process.stdout.write(`aidb_search: ${measurement.aidbSearch.isError ? "error" : "ok"} (${String(measurement.aidbSearch.elapsedMs)} ms), memory: ${formatMegabytes(measurement.memoryAfterSearchBytes)} (${String(measurement.memoryAfterSearchBytes)} bytes)\n`);
   if (!measurement.passed) {

@@ -1019,6 +1019,9 @@ export const MAX_CORPUS_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
 /** How long the connector waits for its link to be ready before refusing a relayed write as unsent. */
 export const CORPUS_RELAY_READINESS_WAIT_MS = 10_000;
 
+/** How long the canonical connector waits for its corpus reader to start before refusing a read. */
+export const CORPUS_READER_WAIT_MS = 20_000;
+
 /** How long a member waits for one corpus read before the sidecar answers for the host.
  * Well over the slowest measured read (a 3.3 s cold search on Windows). */
 export const CORPUS_MEMBER_READ_DEADLINE_MS = 30_000;

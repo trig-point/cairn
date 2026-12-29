@@ -9,7 +9,15 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
-import type {CorpusReadLocalRequest, CorpusReadLocalReply} from "@cairn/contract/fleet";
+import {
+	CORPUS_MEMBER_READ_DEADLINE_MS,
+	CORPUS_READER_WAIT_MS,
+	CORPUS_RELAY_READINESS_WAIT_MS,
+	CORPUS_RELAY_REPLY_MARGIN_MS,
+	type CorpusReadLocalReply,
+	type CorpusReadLocalRequest,
+} from "@cairn/contract/fleet";
+import {READ_RELAY_MIN_TIMEOUT_MILLISECONDS} from "../src/read-root.ts";
 import {cairnConfig, configHome, fakeRelay} from "./support.mts";
 
 // The built host, so the read runs through the same bundle a codex lane starts.
@@ -71,16 +79,21 @@ async function callTool(
 		stderr: "pipe",
 	});
 	let stderr = "";
+	const stderrClosed = transport.stderr
+		? new Promise<void>((resolveClosed) => { transport.stderr!.once("close", () => resolveClosed()); })
+		: Promise.resolve();
 	transport.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
 	const client = new Client({name: clientName, version: "0"});
 	await client.connect(transport);
+	let result: Awaited<ReturnType<Client["callTool"]>>;
 	try {
-		const result = await client.callTool({name, arguments: toolArguments});
-		const content = result.content as {type: string; text?: string}[];
-		return {isError: result.isError === true, text: content.map((part) => part.text ?? "").join("\n"), stderr};
+		result = await client.callTool({name, arguments: toolArguments});
 	} finally {
 		await client.close();
+		await stderrClosed;
 	}
+	const content = result.content as {type: string; text?: string}[];
+	return {isError: result.isError === true, text: content.map((part) => part.text ?? "").join("\n"), stderr};
 }
 
 const callAidbGet = (environment: Record<string, string>, clientName?: string) =>
@@ -134,8 +147,12 @@ void test("the member reads preserve host answers and errors without reading a s
 		for (const name of hostReads) {
 			for (fail of [false, true]) {
 				const answer = await callTool(name, {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME}, READ_ARGUMENTS.get(name) ?? {});
-				assert.deepEqual({isError: answer.isError, text: answer.text},
-					{isError: fail, text: `host:${name}\nread root: canonical-authoring`});
+				assert.equal(answer.isError, fail, answer.text);
+				if (name === "index_status") {
+					assert.match(answer.text, /^build: \S+ @ \S+\nhost:index_status\nread root: canonical-authoring$/u);
+				} else {
+					assert.equal(answer.text, `host:${name}\nread root: canonical-authoring`);
+				}
 			}
 		}
 		fail = true;
@@ -172,7 +189,11 @@ void test("ordinary host clients forward reads through the connector relay while
 		for (const name of hostReads) {
 			const answer = await callTool(name, baseEnvironment, READ_ARGUMENTS.get(name) ?? {});
 			assert.equal(answer.isError, false, answer.text);
-			assert.equal(answer.text, `relayed:${name}\nread root: canonical-authoring`);
+			if (name === "index_status") {
+				assert.match(answer.text, /^build: \S+ @ \S+\nrelayed:index_status\nread root: canonical-authoring$/u);
+			} else {
+				assert.equal(answer.text, `relayed:${name}\nread root: canonical-authoring`);
+			}
 			assert.doesNotMatch(answer.stderr, /\[cairn-mcp search\]|\[cairn-mcp\] search:/u);
 		}
 		const conventions = await callTool("aidb_conventions", baseEnvironment, {});
@@ -388,4 +409,76 @@ void test("AIDB_ROOT into the snapshot store, at a missing path, or at a regular
 		assertRefusal(result, "AUTHORING_ROOT_INVALID");
 		assert.doesNotMatch(result.text, /snapshot-marker-should-not-appear/u);
 	}
+});
+
+void test("changing the config file between two reads in one server takes effect on the second read", async () => {
+	const home = await emptyHome();
+	const corpusHome = await snapshotCorpusHome("config-change-snapshot");
+	const relayA = await fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>((request) => ({
+		relay: 1,
+		type: "connector.corpus.read.reply",
+		requestId: request.requestId,
+		result: {outcome: "answered", isError: false, text: "from-relay-a"},
+	}));
+	const relayB = await fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>((request) => ({
+		relay: 1,
+		type: "connector.corpus.read.reply",
+		requestId: request.requestId,
+		result: {outcome: "answered", isError: false, text: "from-relay-b"},
+	}));
+	const config = await configHome(cairnConfig({
+		nodeId: "canonical-node",
+		canonicalNodeId: "canonical-node",
+		sidecarPort: 8420,
+		corpusRoot: corpusHome,
+		connectorStateRoot: relayA.stateRoot,
+		corpusPublisher: {nodePath: process.execPath, serverPath: SERVER_PATH},
+	}));
+	const transport = new StdioClientTransport({
+		command: process.execPath,
+		args: [SERVER_PATH],
+		env: {PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME, CAIRN_DISABLE_DENSE: "1"},
+		stderr: "ignore",
+	});
+	const client = new Client({name: "config-change-test", version: "0"});
+	await client.connect(transport);
+	const readText = async () => {
+		const reply = await client.callTool({name: "aidb_get", arguments: {relative_path: DOC_PATH}});
+		const parts = reply.content as {type: string; text?: string}[];
+		return {isError: reply.isError === true, text: parts.map((part) => part.text ?? "").join("\n")};
+	};
+	try {
+		assert.deepEqual(await readText(), {isError: false, text: "from-relay-a"});
+		await writeFile(config.configPath, JSON.stringify(cairnConfig({
+			nodeId: "canonical-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			connectorStateRoot: relayB.stateRoot,
+			corpusPublisher: {nodePath: process.execPath, serverPath: SERVER_PATH},
+		})), "utf8");
+		assert.deepEqual(await readText(), {isError: false, text: "from-relay-b"});
+		await writeFile(config.configPath, JSON.stringify(cairnConfig({
+			nodeId: "canonical-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			connectorStateRoot: relayB.stateRoot,
+		})), "utf8");
+		const refused = await readText();
+		assert.equal(refused.isError, true, refused.text);
+		assert.match(refused.text, /^\[config-invalid\] .*no corpus reader configured/u);
+	} finally {
+		await client.close();
+		await relayA.close();
+		await relayB.close();
+	}
+});
+
+void test("the read relay timeout floor covers the longer readiness or reader-startup wait plus the read deadline", () => {
+	assert.equal(
+		READ_RELAY_MIN_TIMEOUT_MILLISECONDS,
+		Math.max(CORPUS_READER_WAIT_MS, CORPUS_RELAY_READINESS_WAIT_MS) + CORPUS_MEMBER_READ_DEADLINE_MS + CORPUS_RELAY_REPLY_MARGIN_MS,
+	);
+	assert.ok(READ_RELAY_MIN_TIMEOUT_MILLISECONDS > CORPUS_READER_WAIT_MS + CORPUS_MEMBER_READ_DEADLINE_MS);
 });

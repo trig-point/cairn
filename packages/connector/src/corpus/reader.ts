@@ -1,5 +1,5 @@
 import { CORPUS_READ_TOOL_NAMES, typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusHelperReading, type CorpusReadToolName, corpusReaderRestartingMessage, corpusReaderSilentMessage, notCorpusHostMessage } from "@cairn/contract";
-import type { CorpusReadResult } from "@cairn/contract/fleet";
+import { CORPUS_READER_WAIT_MS, type CorpusReadResult } from "@cairn/contract/fleet";
 import type { UplinkTimer } from "../uplink/socket.ts";
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { createCorpusReaderSession, type CorpusReaderSession } from "./reader-transport.ts";
@@ -12,7 +12,7 @@ export const CORPUS_READER_EXIT_WINDOW_MS = 5 * 60_000;
 const CORPUS_READER_FAILING_EXITS = 3;
 // Under the 30 s the host gives a member's read, so a refusal says restarting before the host gives up.
 // A read that waits and then runs long can still pass those 30 s.
-export const CORPUS_READER_WAIT_MS = 20_000;
+export { CORPUS_READER_WAIT_MS };
 /** How long ending a helper may take before the reader counts as failing. */
 export const CORPUS_READER_CLOSE_MS = 10_000;
 export const CORPUS_READER_MEMORY_LIMIT_BYTES = 2.5 * 1024 ** 3;

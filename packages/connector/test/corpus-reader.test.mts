@@ -462,7 +462,7 @@ void test("a host read passes through the connector local relay socket to its ow
       relay: CORPUS_RELAY_LOCAL_VERSION,
       type: "connector.corpus.read.reply",
       requestId: "host-no-reader",
-      result: { outcome: "refused", refusal: "not-canonical-host", message: "gateway is not the canonical corpus host" },
+      result: { outcome: "refused", refusal: "not-canonical-host", message: "Restart the connector on gateway: it started before the corpus was set up." },
     });
     await noReaderConnector.stop();
   } finally {

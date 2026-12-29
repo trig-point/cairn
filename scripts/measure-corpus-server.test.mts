@@ -3,8 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { CORPUS_READER_MCP_CLIENT_NAME } from "../packages/contract/src/corpus-mcp-tools.ts";
 import {
-  CORPUS_READER_CLIENT_NAME,
   MAX_SERVER_MEMORY_BYTES,
   MEASURE_CLIENT_NAME,
   evaluateMeasurement,
@@ -37,9 +37,9 @@ void test("evaluateMeasurement fails above 200 MB or when search or status fails
 });
 
 void test("measureCorpusServer uses an ordinary client name, calls index_status and aidb_search, and refuses the reader name", async () => {
-  assert.notEqual(MEASURE_CLIENT_NAME, CORPUS_READER_CLIENT_NAME);
+  assert.notEqual(MEASURE_CLIENT_NAME, CORPUS_READER_MCP_CLIENT_NAME);
   await assert.rejects(
-    measureCorpusServer("/unused/bundle.mjs", { clientName: CORPUS_READER_CLIENT_NAME }),
+    measureCorpusServer("/unused/bundle.mjs", { clientName: CORPUS_READER_MCP_CLIENT_NAME }),
     /reading process client name/u,
   );
   const scratch = await mkdtemp(join(tmpdir(), "cairn-measure-script-"));
@@ -86,6 +86,30 @@ void test("measureCorpusServer uses an ordinary client name, calls index_status 
     });
     assert.equal(overLimit.passed, false);
     assert.match(overLimit.failureReason ?? "", /exceeded 200\.0 MB/u);
+
+    const progressLines: string[] = [];
+    const slowPath = join(scratch, "slow-server.mjs");
+    await writeFile(slowPath, [
+      'import { createInterface } from "node:readline";',
+      'createInterface({ input: process.stdin }).on("line", (line) => {',
+      "  const message = JSON.parse(line);",
+      "  if (message.id === undefined) return;",
+      '  if (message.method === "initialize") {',
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stub", version: "1" } } }) + "\\n");',
+      "    return;",
+      "  }",
+      '  if (message.method === "tools/call") {',
+      '    setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { isError: false, content: [{ type: "text", text: "ok" }] } }) + "\\n"), 40);',
+      "  }",
+      "});",
+    ].join("\n"), "utf8");
+    const reported = await measureCorpusServer(slowPath, {
+      query: "test",
+      progressIntervalMs: 10,
+      onProgress: (line) => { progressLines.push(line); },
+    });
+    assert.equal(reported.passed, true);
+    assert.ok(progressLines.some((line) => /cairn: Calling (?:index_status|aidb_search) \(\d+s\)/u.test(line)), JSON.stringify(progressLines));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

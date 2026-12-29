@@ -1,6 +1,6 @@
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
-import { notCorpusHostMessage } from "@cairn/contract";
+import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusReadToolName, CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
@@ -1689,7 +1689,7 @@ export class FleetConnector {
   public async relayCorpusRead(request: CorpusReadLocalRequest, signal?: AbortSignal): Promise<CorpusReadLocalReply> {
     // On the canonical host, local reads go straight to this connector's reader so a stopped sidecar never blocks them.
     if (request.canonicalNodeId === this.options.credential.nodeId) {
-      const result = await this.readFromLocalReader(request.requestId, request.tool, request.arguments, signal);
+      const result = await this.readFromLocalReader(request.requestId, request.tool, request.arguments, true, signal);
       return {
         relay: CORPUS_RELAY_LOCAL_VERSION,
         type: "connector.corpus.read.reply",
@@ -3105,11 +3105,15 @@ export class FleetConnector {
     requestId: string,
     tool: CorpusReadToolName,
     arguments_: Readonly<Record<string, unknown>>,
+    forSelf: boolean,
     signal?: AbortSignal,
   ): Promise<CorpusReadResult> {
     const reader = this.options.corpusReader;
     if (reader === undefined) {
-      return { outcome: "refused", refusal: "not-canonical-host", message: notCorpusHostMessage(this.options.credential.nodeId) };
+      const message = forSelf
+        ? corpusHostConnectorNeedsRestartMessage(this.options.credential.nodeId)
+        : notCorpusHostMessage(this.options.credential.nodeId);
+      return { outcome: "refused", refusal: "not-canonical-host", message };
     }
     try {
       return await reader.call(tool, arguments_, signal);
@@ -3126,7 +3130,7 @@ export class FleetConnector {
       this.onDiagnostic(`ignoring corpus read ${frame.requestId} from a retired control link`);
       return;
     }
-    void this.readFromLocalReader(frame.requestId, frame.tool, frame.arguments).then((result) => {
+    void this.readFromLocalReader(frame.requestId, frame.tool, frame.arguments, false).then((result) => {
       if (!link.sendChecked(serializeFrame({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result }))) {
         this.onDiagnostic(`corpus read ${frame.requestId}: its link closed before the reply`);
       }

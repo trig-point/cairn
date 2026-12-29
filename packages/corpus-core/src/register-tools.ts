@@ -319,6 +319,15 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
 			const answer = await deps.forwardRead(readTool, args);
 			if (answer.outcome === "forward") {
+				if (readTool === "index_status") {
+					return {
+						...answer.result,
+						content: answer.result.content.map((part) => ({
+							...part,
+							text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text.replace(/^build: /mu, "reader build: ")}`,
+						})),
+					};
+				}
 				return readTool === "aidb_get" && typeof args.relative_path === "string"
 					? withDocumentUrl(answer.result, args.relative_path) : answer.result;
 			}

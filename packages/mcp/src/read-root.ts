@@ -12,6 +12,7 @@ import {
 } from "@cairn/contract/config";
 import {
 	CORPUS_MEMBER_READ_DEADLINE_MS,
+	CORPUS_READER_WAIT_MS,
 	CORPUS_RELAY_READINESS_WAIT_MS,
 	CORPUS_RELAY_REPLY_MARGIN_MS,
 } from "@cairn/contract/fleet";
@@ -30,9 +31,9 @@ const CONFIG_FAILURE_REFUSALS: Readonly<Record<ConfigFailure, CorpusReadRefusalC
 };
 
 
-// Outwaits the host reader's startup wait plus its call deadline, so the reader's refusal wins over this timer.
-const READ_RELAY_MIN_TIMEOUT_MILLISECONDS =
-	CORPUS_MEMBER_READ_DEADLINE_MS + CORPUS_RELAY_READINESS_WAIT_MS + CORPUS_RELAY_REPLY_MARGIN_MS + 10_000;
+// Outwaits the longer readiness or reader-startup wait plus the read deadline and reply margin.
+export const READ_RELAY_MIN_TIMEOUT_MILLISECONDS =
+	Math.max(CORPUS_READER_WAIT_MS, CORPUS_RELAY_READINESS_WAIT_MS) + CORPUS_MEMBER_READ_DEADLINE_MS + CORPUS_RELAY_REPLY_MARGIN_MS;
 
 /** Selects the canonical host folder for the host reader and publisher; agent reads use the connector relay. */
 export async function resolveReadRoot(
