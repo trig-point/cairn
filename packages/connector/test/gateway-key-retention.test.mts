@@ -1176,8 +1176,8 @@ void test("an orphaned gateway volume prevents a sweep from completing", options
   const fixture = await setup(context, scratchReplace);
   fixture.seed();
   const before = readFileSync(fixture.path);
-  const docker: DockerRunner = async args => args[0] === "volume"
-    ? { exitCode: 0, stdout: "teamclaude-data\ncodex-lb-data\ncliproxyapi-data\n" } : noContainers;
+  const docker: DockerRunner = args => Promise.resolve(args[0] === "volume"
+    ? { exitCode: 0, stdout: "teamclaude-data\ncodex-lb-data\ncliproxyapi-data\n" } : noContainers);
   const result = await takeOver(fixture, { ports: {}, docker });
   assert.equal(result.complete, false);
   for (const gateway of Object.values(result.gateways)) {
@@ -1189,9 +1189,9 @@ void test("an orphaned gateway volume prevents a sweep from completing", options
 void test("a sweep confirms absence when both container and volume inventories are empty", options, async context => {
   const fixture = await setup(context, scratchReplace);
   const inventories: string[] = [];
-  const result = await takeOver(fixture, { ports: {}, docker: async args => {
+  const result = await takeOver(fixture, { ports: {}, docker: args => {
     inventories.push(args[0]!);
-    return noContainers;
+    return Promise.resolve(noContainers);
   } });
   assert.deepEqual(inventories, ["container", "volume"]);
   assert.equal(result.complete, true);
@@ -1200,8 +1200,8 @@ void test("a sweep confirms absence when both container and volume inventories a
 
 void test("a failed volume inventory cannot prove gateway absence", options, async context => {
   const fixture = await setup(context, scratchReplace);
-  const result = await takeOver(fixture, { ports: {}, docker: async args =>
-    args[0] === "volume" ? { exitCode: 1, stdout: "" } : noContainers });
+  const result = await takeOver(fixture, { ports: {}, docker: args =>
+    Promise.resolve(args[0] === "volume" ? { exitCode: 1, stdout: "" } : noContainers) });
   assert.equal(result.complete, false);
   for (const gateway of Object.values(result.gateways)) {
     assert.deepEqual(gateway, { state: "unreadable", reason: "gateway-volumes-unreadable", keys: [] });
@@ -1211,19 +1211,19 @@ void test("a failed volume inventory cannot prove gateway absence", options, asy
 void test("a late final read preserves a gateway's existing failure reason", options, async context => {
   const fixture = await setup(context, scratchReplace);
   const limitMilliseconds = 60_000;
-  const result = await takeOver(fixture, { ports: {}, limitMilliseconds, docker: async args => {
+  const result = await takeOver(fixture, { ports: {}, limitMilliseconds, docker: args => {
     if (args[0] === "container") {
       fixture.configuration.clock.advance(limitMilliseconds);
-      return { exitCode: 0, stdout: MODEL_GATEWAY_CONTAINER_NAMES.gemini };
+      return Promise.resolve({ exitCode: 0, stdout: MODEL_GATEWAY_CONTAINER_NAMES.gemini });
     }
-    return noContainers;
+    return Promise.resolve(noContainers);
   } });
   assert.equal(result.complete, false);
   assert.deepEqual(result.gateways.gemini, { state: "unreadable", reason: "gateway-install-not-found", keys: [] });
 });
 
 void test("a failed Gemini ownership write leaves the generated key in the gateway", options, async context => {
-  const fixture = await geminiFixture(context, async () => { throw new Error("fixture record write failed"); });
+  const fixture = await geminiFixture(context, () => Promise.reject(new Error("fixture record write failed")));
   const key = "cairn-gw-" + "d".repeat(48);
   fixture.active.add(key);
   const result = await removeAllMachineKeys({ ...fixture.settings, ports: {}, limitMilliseconds: 600_000 });
@@ -1254,12 +1254,13 @@ void test("a sweep with no ports or install record preserves the key record", op
 });
 
 void test("Codex request evidence wins over an alias without a raw copy in either order", options, async context => {
-  const runSweep = BalancerKeyAdmin.prototype.removeAllMachineKeys;
+  const original = Object.getOwnPropertyDescriptor(BalancerKeyAdmin.prototype, "removeAllMachineKeys") as
+    { value: BalancerKeyAdmin["removeAllMachineKeys"] };
   let reverse = false;
   context.mock.method(BalancerKeyAdmin.prototype, "removeAllMachineKeys", async function (
-    this: BalancerKeyAdmin, ...args: Parameters<typeof runSweep>
-  ) {
-    const sweep = await runSweep.apply(this, args);
+    this: BalancerKeyAdmin, ...args: Parameters<BalancerKeyAdmin["removeAllMachineKeys"]>
+  ): ReturnType<BalancerKeyAdmin["removeAllMachineKeys"]> {
+    const sweep = await original.value.apply(this, args);
     const passes = sweep.passes.slice(0, 1);
     if (!reverse) return { ...sweep, passes };
     return { ...sweep, passes: passes.map(pass => {

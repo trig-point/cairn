@@ -391,7 +391,8 @@ void test("TeamClaude script reports a take-over list as keyless only without us
     const rig = await teamClaudeRig(proxy);
     try {
       const reply = await rig.run({ op: "list", others: true, placeholderPrefix: GATEWAY_KEY_PLACEHOLDER_PREFIX });
-      assert.equal(JSON.parse(reply.stdout).keyless === true, keyless);
+      const listing = JSON.parse(reply.stdout) as { keyless?: boolean };
+      assert.equal(listing.keyless === true, keyless);
     } finally {
       await rig.close();
     }
