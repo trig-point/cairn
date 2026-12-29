@@ -1,3 +1,4 @@
+import type { Lift } from "@cairn/contract/lifted-stops";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -284,4 +285,30 @@ void test("starts that can't be read are not read, never an empty answer", async
   const store = open();
   assert.deepEqual([store.liftsStarted(), store.waitingTickets(0).state], [undefined, "not-read"]);
   store.close();
+});
+
+void test("a start can leave use of a lift unknown until its judgment names the lift", async context => {
+  const { open } = await world(context);
+  const store = open();
+  const lift: Lift = { id: "lift-new", ticket: "CAI-1", by: "operator", why: "Verified blocker",
+    at: new Date(1_001).toISOString(), subject: { kind: "start", connectionId: "work", issueId: "issue-1" }, reasons: [] };
+  const start = { ...FACTS, ticket: lift.ticket };
+  const pending = store.accepted(start);
+  assert.equal(store.liftsStarted([lift])?.get(lift.id), null);
+  pending.ended("started");
+  const judged = { startId: "start", attemptId: start.attemptId };
+  store.judged(judged, { answer: "not-read", wouldRefuse: null, factsAt: 1_001, reasons: [], unread: [{ kind: "plan" }] });
+  assert.equal(store.liftsStarted([lift])?.get(lift.id), null);
+  store.judged(judged, { answer: "clear", wouldRefuse: false, factsAt: 1_001, unread: [],
+    reasons: [{ kind: "blocker", ticket: "CAI-9", liftId: lift.id, liftedBy: lift.by }] });
+  assert.equal(store.liftsStarted([lift])?.get(lift.id), true);
+});
+
+void test("a waiting ticket retains the unread sources of its judgment", async context => {
+  const { open } = await world(context);
+  const store = open();
+  store.accepted({ ...FACTS, ticket: "CAI-1" }).ended("started");
+  store.judged({ startId: "start", attemptId: FACTS.attemptId }, { answer: "waits", wouldRefuse: true, factsAt: 1_001,
+    reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [{ kind: "plan" }] });
+  assert.deepEqual(store.waitingTickets(0).rows.map(({ unread }) => unread), [true]);
 });

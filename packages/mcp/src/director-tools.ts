@@ -264,7 +264,10 @@ const readStartupAsks = (options: SessionToolOptions) => askAsSession(
 	paneId => ({type: "director.startup-asks.request", requestId: randomUUID(), paneId}), startupAsksAnswer, "no-answer", {undoable: true}, options);
 
 function liftedStopsAnswer(reply: ServerMessage) {
-	if (reply.type === "error") return failure(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "host-too-old" : "refused");
+	if (reply.type === "error") {
+		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("host-too-old");
+		return failure(reply.code === "internal" ? "no-answer" : "refused");
+	}
 	if (reply.type !== "tracked-work.lifted-stops.result") return failure("invalid-reply");
 	const {result} = reply;
 	if (result.kind === "list") return line(result.json);

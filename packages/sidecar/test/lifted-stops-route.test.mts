@@ -8,6 +8,7 @@ import test, { before, type TestContext } from "node:test";
 import { LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, TAKE_BACK_LIFT_API_PATH, liftedStopsSchema, ticketStopsSchema, type StartReason } from "@cairn/contract/lifted-stops";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
+import { stopText } from "../src/tracked-work-judge-start.ts";
 import { createLiftedStopsRoute, mayReadLiftedStops } from "../src/lifted-stops-route.ts";
 import type { StartReasons } from "../src/tracked-work-judge-start.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
@@ -28,7 +29,7 @@ before(async () => {
   };
 });
 
-type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; whileReading?: () => Promise<void> | void };
+type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; whileReading?: () => Promise<void> | void };
 
 async function host(context: TestContext, world: World) {
   const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
@@ -40,7 +41,7 @@ async function host(context: TestContext, world: World) {
   };
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
   const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read,
-      starts: { waitingTickets: () => ({ state: "read", rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started", holding: world.holding, reasons: [] }] }), liftsStarted: () => new Map() }, onDiagnostic: () => undefined });
+      starts: { waitingTickets: () => ({ state: "read", rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started", holding: world.holding, unread: world.judgmentUnread === true, reasons: [] }] }), liftsStarted: () => new Map() }, onDiagnostic: () => undefined });
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
@@ -60,8 +61,9 @@ async function host(context: TestContext, world: World) {
     return send(LIFT_STOP_API_PATH, { ticket, subject, digest, why }, headers);
   };
   const list = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).lifts;
-  const waiting = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting.map(({ liftedSince }) => liftedSince);
-  return { store, send, look, lift, list, waiting };
+  const waitingLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting;
+  const waiting = async () => (await waitingLines()).map(({ liftedSince }) => liftedSince);
+  return { store, send, look, lift, list, waiting, waitingLines };
 }
 
 void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
@@ -190,5 +192,12 @@ void test("A lifted, a start waits for B, B lifted, A taken back: the line doesn
   world.holding = [A, B];
   await machine.lift("CAI-1");
   await machine.send(TAKE_BACK_LIFT_API_PATH, { id: (await machine.list())[1]!.id });
+  assert.deepEqual((await machine.waitingLines()).map(({ liftedSince, reasons }) => ({ liftedSince, reasons })),
+    [{ liftedSince: false, reasons: [stopText(A)] }]);
+});
+
+void test("a waiting start with an unread source is never shown as lifted", async (context) => {
+  const machine = await host(context, { reasons: { "CAI-1": [A] }, holding: [A], judgmentUnread: true });
+  assert.equal((await machine.lift("CAI-1")).status, 200);
   assert.deepEqual(await machine.waiting(), [false]);
 });

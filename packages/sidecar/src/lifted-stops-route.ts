@@ -45,14 +45,15 @@ function agentStarted(started: ReturnType<Options["starts"]["liftsStarted"]>, li
 
 function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now: number): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
-  const started = starts.liftsStarted();
   const lifts = store.list().reverse();
-  // A waiting start had a reason without a lift, so lifts that now cover all of its reasons came after it.
-  const liftedSince = (ticket: string, holding: readonly StartReason[]) => holding.length > 0
-    && reasonsLeft(holding, lifts.filter((lift) => lift.ticket === ticket)).left.length === 0;
+  const started = starts.liftsStarted(lifts);
   return {
     starts: waiting.state,
-    waiting: waiting.rows.map(({ holding, ...line }) => ({ ...line, liftedSince: liftedSince(line.ticket, holding) })),
+    waiting: waiting.rows.map(({ ticket, outcome, holding, unread }) => {
+      const { left } = reasonsLeft(holding, lifts.filter((lift) => lift.ticket === ticket));
+      return { ticket, outcome, reasons: (left.length === 0 ? holding : left).map(stopText),
+        liftedSince: !unread && holding.length > 0 && left.length === 0 };
+    }),
     lifts: lifts.map((lift) => ({ ...lift, agentStarted: agentStarted(started, lift.id) })),
   };
 }

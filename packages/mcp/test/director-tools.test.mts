@@ -211,6 +211,13 @@ void test("a lost reply says that a change may have been made only after a chang
 	assert.equal(sidecar.connections.length, 0);
 });
 
+void test("an internal host error reading lifted stops says the host did not answer", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({name: "lifted_stops", arguments: {}}),
+		{text: "[no-answer] The host did not answer the request.", isError: true});
+});
+
 void test("a machines or paid-key read that fails says nothing about a change", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const lost = await host(context, () => ({}), {closeOnRequest: 1011});

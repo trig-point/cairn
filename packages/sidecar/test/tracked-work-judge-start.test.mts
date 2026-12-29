@@ -206,3 +206,22 @@ void test("a lifted reason no longer holds a judged start, and the start names t
   assert.deepEqual([answer, wouldRefuse], ["clear", false]);
   assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9", liftId: "lift-1", liftedBy: "operator@cairn.invalid" }]);
 });
+
+void test("a judged start still waits when reading its lifts throws", async () => {
+  const saved = Promise.withResolvers<Judgment>();
+  const error = new Error("lift store unreadable");
+  const diagnostics: unknown[] = [];
+  createStartJudge({
+    reasons: () => reasonsOf({ blockers: [["CAI-9", "started"]] }),
+    lifts: () => { throw error; },
+    earlier: {} as EarlierWork,
+    save: (_start, judgment) => saved.resolve(judgment),
+    schedule: () => () => undefined,
+    now: () => 5_000,
+    diagnostics: (detail) => diagnostics.push(detail),
+  })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 5_000 });
+  const { answer, wouldRefuse, reasons } = await saved.promise;
+  assert.deepEqual([answer, wouldRefuse], ["waits", true]);
+  assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9" }]);
+  assert.deepEqual(diagnostics, [error]);
+});

@@ -46,6 +46,7 @@ type World = {
   /** The other project once had this plan address, read later than the one it has now, naming no ticket. */
   formerOther?: string;
   lifts?: readonly Lift[] | "broken";
+  blockersRateLimited?: boolean;
 };
 type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
 const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
@@ -132,18 +133,26 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     if (name === "IssueBlockers") return { data: { issue: { inverseRelations: holdFields({ blockers: world.holds?.[String(variables.id).replace("uuid-", "")]?.later ?? [] }).inverseRelations } } };
     if (name === "ProjectLinks") return projectLinks(world, variables);
     if (name !== "IssueTickets") return undefined;
+    if (world.blockersRateLimited) return new Response(null, { status: 429 });
     const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);
     const gone = asked.find(([, , ticket]) => ticket === undefined);
     if (gone !== undefined) return { errors: [notFound(gone[0])], data: null };
     return { data: Object.fromEntries(asked.map(([alias, key, ticket]) => [alias, { id: `uuid-${key}`, identifier: key, url: `https://localhost/${key}`, trashed: null, state: { name: ticket!.type, type: ticket!.type }, ...holdFields(world.holds?.[key]) }])) };
   } });
   const plansAsked: string[][] = [];
-  const github = { wait: undefined as Promise<void> | undefined };
+  const github: { wait?: Promise<void> | undefined; waitForAbort?: () => void } = {};
   const reported: unknown[] = [];
   const fetchPlans = (async (_url: string, init: RequestInit) => {
     const { variables } = JSON.parse(init.body as string) as { variables: Record<string, string> };
     const changes = Object.entries(variables).filter(([name]) => name.startsWith("expression")).map(([, expression]) => /^main:openspec\/changes\/([^/]+)\/tasks\.md$/u.exec(expression)![1]!);
     plansAsked.push(changes);
+    if (github.waitForAbort !== undefined) {
+      const waiting = github.waitForAbort;
+      await new Promise<never>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        waiting();
+      });
+    }
     await github.wait;
     const plans = changes.map((change, index) => {
       const plan = world.plans[change];
@@ -407,10 +416,51 @@ void test("a slow read of the lifted ticket's reasons leaves time to name the bl
   run.github.wait = never.promise;
   const asked = run.ask("CAI-2");
   while (run.plansAsked.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(run.delays, [10_000, 5_000]);
   run.fireShortest();
   // Turns of the event loop, so the read of the lifted reasons returns before the whole answer's time ends.
   for (let turn = 0; turn < 100; turn++) await new Promise((resolve) => setImmediate(resolve));
   run.fireTimers();
   assert.deepEqual(await asked, { kind: "waits-for-blocker", blockers: ["CAI-5"] });
   never.resolve();
+});
+
+const planWait = { kind: "wait", where: "plan", repository: "acme/app", change: "board-plan", task: "1.1", words: "a key" } as const;
+
+void test("a triage ticket with a lifted plan wait still names a new blocker", async (context) => {
+  const world: World = { tickets: { "CAI-2": "triage" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] },
+    holds: { "CAI-2": blocked } };
+  assert.equal((await setup(context, world).ask("CAI-2") as MayStartAnswer).kind, "waits-for-event");
+  assert.deepEqual(await setup(context, { ...world, lifts: [liftOf("CAI-2", planWait)] }).ask("CAI-2"), notRead("Blocked by CAI-8"));
+});
+
+void test("a lift does not hide a wait in the ticket's own project off the board", async (context) => {
+  const world: World = { tickets: { "CAI-2": { type: "triage", project: "elsewhere" } },
+    plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }], "elsewhere-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] },
+    holds: { "CAI-2": waiting } };
+  const lift = liftOf("CAI-2", { kind: "wait", where: "description", words: "the signed form" });
+  assert.deepEqual(await setup(context, world).ask("CAI-2"), { kind: "ready" });
+  assert.deepEqual(await setup(context, { ...world, lifts: [lift] }).ask("CAI-2"), notRead("Waits for: a key"));
+});
+
+void test("may-start cannot verify a lift when the full blocker read is rate limited", async (context) => {
+  const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [] },
+    holds: { "CAI-2": blocked }, lifts: [ownBlocker], blockersRateLimited: true });
+  assert.deepEqual(await run.ask("CAI-2"), notRead("What was lifted could not be checked"));
+});
+
+void test("may-start cannot verify a plan lift when its fresh plan read runs out of time", async (context) => {
+  const world: World = { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] } };
+  const run = setup(context, world);
+  assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-event", event: "a key", heldBy: "plan" });
+  world.lifts = [liftOf("CAI-2", planWait)];
+  const reading = Promise.withResolvers<void>();
+  run.github.waitForAbort = () => {
+    delete run.github.waitForAbort;
+    reading.resolve();
+  };
+  const asked = run.ask("CAI-2");
+  await reading.promise;
+  run.fireShortest();
+  assert.deepEqual(await asked, notRead("What was lifted could not be checked"));
 });

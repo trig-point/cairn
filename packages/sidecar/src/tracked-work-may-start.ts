@@ -10,7 +10,7 @@ import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
-import { createStartReasons } from "./tracked-work-judge-start.ts";
+import { createStartReasons, stopText } from "./tracked-work-judge-start.ts";
 import { descriptionWaitOf, judgeReadiness, type ReadinessFacts, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { newestConfirmed } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -56,15 +56,23 @@ type Lifted = Readonly<{ reasons: readonly StartReason[]; left: readonly StartRe
  * Reads the ticket's reasons only when a lift names this key. A ticket asked under a new key after a team move keeps
  * waiting here; the judged start finds its lift by the issue.
  */
-async function liftedOf(options: MayStartOptions, key: string, signal: AbortSignal): Promise<Lifted | undefined> {
+async function liftedOf(options: MayStartOptions, key: string, signal: AbortSignal): Promise<Lifted | "not-read" | undefined> {
   try {
     const lifts = options.lifts?.list().filter(({ takenBack }) => takenBack === undefined) ?? [];
     if (!lifts.some(({ ticket }) => ticket === key)) return undefined;
     // Half the time at most, so the ticket's own hold can still be named. The read answers with what it has by then.
     const half = new AbortController();
     const cancel = options.schedule(MAY_START_LIMIT_MS / 2, () => half.abort());
-    const { issue, reasons } = await createStartReasons(options)(key, AbortSignal.any([signal, half.signal])).finally(cancel);
-    const mine = lifts.filter(({ subject }) => subject.connectionId === issue?.connectionId && subject.issueId === issue.issueId);
+    const { issue, reasons, unread } = await createStartReasons(options)(key, AbortSignal.any([signal, half.signal])).finally(cancel);
+    if (issue === undefined) return "not-read";
+    const mine = lifts.filter(({ subject }) => subject.connectionId === issue.connectionId && subject.issueId === issue.issueId);
+    const coversPlan = mine.some(({ reasons }) => reasons.some(({ reason }) =>
+      reason.kind === "plan-task" || reason.kind === "wait" && reason.where === "plan"));
+    if (coversPlan && unread.some(({ kind, source }) => {
+      const missing = kind === "no-time" ? source : kind;
+      return missing === "plan" || missing === "plan-link" || missing === "earlier-tickets" || missing === "earlier-task"
+        || missing === "ticket" || missing === "ticket-not-found";
+    })) return "not-read";
     const { left, lifted } = reasonsLeft(reasons.filter(({ holds }) => holds), mine);
     const by = lifted.at(-1)?.lift;
     return by === undefined ? undefined : { reasons: lifted.map(({ reason }) => reason), left, by };
@@ -140,9 +148,12 @@ async function answer(options: MayStartOptions, key: string, { scope, reader }: 
   // A ticket in triage is judged by its plan alone, though the page also weighs its own holds on a plan row.
   const own = category === "triage" ? undefined : { descriptionWait: descriptionWaitOf(read.start?.descriptionWait), blockers: read.start?.blockers };
   const lifted = await liftedOf(options, key, signal);
+  if (lifted === "not-read") return mayStartNotRead("What was lifted could not be checked");
   const facts = own === undefined || lifted === undefined ? own : unliftedFacts(own, lifted);
   const found = await answerFromPlans(options, key, { scope, reader }, read, facts, meter, signal, known, lifted);
-  return found.kind === "ready" && lifted !== undefined ? { ...found, lifted: { id: lifted.by.id, by: lifted.by.by } } : found;
+  if (found.kind !== "ready" || lifted === undefined) return found;
+  const [left] = lifted.left;
+  return left === undefined ? { ...found, lifted: { id: lifted.by.id, by: lifted.by.by } } : mayStartNotRead(stopText(left));
 }
 
 /** What the ticket itself says it waits for; undefined for a ticket that is not judged. */
