@@ -13,7 +13,6 @@ import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtemp
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { decodeUnixSocketPath } from "../packages/herdr-client/src/endpoint.ts";
 import { ASCII_EMIT, encodedInvocation, readScriptResult } from "../packages/host-service/src/windows-powershell.ts";
@@ -21,7 +20,7 @@ import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archi
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
-import { agentProblems, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, RESUME_TASK_NAME, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
+import { agentProblems, combineRunnerHashes, runnerBundleHash, RUN_JOURNAL_FILENAME, EXIT_CODES, herdrFromLauncher, parseAgents, parseGo, Refused, RESUME_TASK_NAME, STAGE, TASK_NAME, type Agent, type Go, type Track } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -71,7 +70,7 @@ export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 
 export type GateFacts = {
   target: string; track: Track; checkConclusions: string[]; compareStatus: string; processes: string[]; agents: Agent[];
-  skewMs: number; runnerSha256: string; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
+  skewMs: number; runnerSha256: string | null; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
   runnerState: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
 };
@@ -452,7 +451,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -873,14 +872,14 @@ async function main(): Promise<number> {
   const script = factsScript(track, targetStage, target, live);
   const { facts, skewMs, windows, spawnEvidence, readings } = readDeployFacts({ target, asset, mode, track, folder },
     () => hostJson(alias, "host-deploy-facts", script));
-  const runnerSource = readFileSync(fileURLToPath(new URL("./host-deploy-runner.mts", import.meta.url)));
+  const repoRunnerSha256 = runnerBundleHash();
   const agents = track === "herdr" ? parseAgents(String(facts.agents)) : [];
   const gateFacts: GateFacts = {
     target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState), resumeState: String(facts.resumeState),
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
-    runnerSha256: String(facts.runnerSha256), repoRunnerSha256: sha256(runnerSource), runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
+    runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256), repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
     windows, spawnEvidence, archiveSha256: asset.digest,
   };
   const problems = [...gateProblems(gateFacts), ...watchdogProblems(machinePath, statePath, Date.now())];
@@ -888,7 +887,7 @@ async function main(): Promise<number> {
   const rollbackArchiveSha256 = facts.rollback;
   const toStage = stagePlan({ name: archiveName(target), sha256: asset.digest, host: facts.staged }, mode);
   problems.push(...toStage.problems);
-  const makeGo = (now: number): Go => buildGo({ mode, track, nodeId, now, target, targetStage, digest: asset.digest, watchdog, rollbackArchiveSha256, agents, tasks: facts.tasks as Record<string, string>, runnerSha256: sha256(runnerSource) });
+  const makeGo = (now: number): Go => buildGo({ mode, track, nodeId, now, target, targetStage, digest: asset.digest, watchdog, rollbackArchiveSha256, agents, tasks: facts.tasks as Record<string, string>, runnerSha256: repoRunnerSha256 });
   const checkedAt = Date.now();
   const checked = preflight(mode, problems, makeGo(checkedAt), checkedAt);
   writeGates({ ...readings, problems: checked.problems, served: facts.served, staged: facts.staged });
