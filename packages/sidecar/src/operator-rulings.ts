@@ -199,6 +199,8 @@ function entryWrite(
     ...(notes.length === 0 ? {} : { notes }) };
 }
 
+const unchangedSourceNote = "Nothing changed. This source was not checked, the stored result stays";
+
 type Add = Extract<Mutation, { action: "add" }>;
 
 function add(db: DatabaseSync, { entry, rawSource, confirmedSource }: Add, actor: Actor, now: number, check: CheckWords): EntryWrite | Refusal {
@@ -211,7 +213,8 @@ function add(db: DatabaseSync, { entry, rawSource, confirmedSource }: Add, actor
   if (active) {
     const existing = storedEntry(active);
     return existing.confirmed?.card === entry.confirmed.card
-      ? entryWrite(existing, storedOrigin(active), false, storedReceipts(active))
+      ? entryWrite(existing, storedOrigin(active), false, storedReceipts(active),
+        rawSource !== undefined || confirmedSource !== undefined ? [unchangedSourceNote] : [])
       : refusal("conflict", "An active ruling already uses this id");
   }
   if (Math.abs(Date.parse(entry.setAt) - now) > maxClockSkewMs) return refusal("clock-skew", "Ruling setAt differs from host time by more than five minutes");
@@ -324,7 +327,8 @@ function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number, chec
   const row = editRow(db, operation, now);
   if (!row) return refusal("not-found", "No matching ruling");
   const entry = storedEntry(row);
-  const unchanged = () => entryWrite(entry, storedOrigin(row), false, storedReceipts(row));
+  const unchanged = () => entryWrite(entry, storedOrigin(row), false, storedReceipts(row),
+    operation.source === undefined ? [] : [unchangedSourceNote]);
   let updated: OverrideEntry;
   switch (operation.action) {
     case "clear":

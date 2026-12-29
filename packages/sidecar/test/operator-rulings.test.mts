@@ -534,13 +534,36 @@ void test("a clear whose words hold a key says once that they are not stored", a
 
 void test("a repeated request changes neither the entry nor its receipts", async context => {
   const { store, says } = await sourced(context);
-  const request = { action: "add", entry: ruling("again"), ...both } as const;
-  const first = resultKind(store.mutate(request, creator), "entry");
+  const add = { action: "add", entry: ruling("again") } as const;
+  const first = resultKind(store.mutate({ ...add, ...both }, creator), "entry");
+  const note = ["Nothing changed. This source was not checked, the stored result stays"];
+  const repeat = (request: Parameters<typeof store.mutate>[0], saved: typeof first, notes?: string[]) => {
+    const result = resultKind(store.mutate(request, closer), "entry");
+    assert.deepEqual(result, { ...saved, changed: false, ...(notes === undefined ? {} : { notes }) });
+  };
   says("something else");
-  const second = resultKind(store.mutate(request, closer), "entry");
-  assert.equal(second.changed, false);
-  assert.equal(second.revision, first.revision);
-  assert.deepEqual(second.receipts, first.receipts);
+  repeat(add, first);
+  repeat({ ...add, rawSource: source }, first, note);
+  repeat({ ...add, confirmedSource: source }, first, note);
+  repeat({ ...add, ...both }, first, note);
+  says("yes, keep it");
+
+  const temporary = ruling("temporary", { kind: "temporary", until });
+  store.mutate({ action: "add", entry: temporary }, creator);
+  const confirmed = ruling("again", { scope: ["crew"] }).confirmed;
+  const edits = [
+    { action: "scope", id: "again", scope: ["crew"], confirmed },
+    { action: "retire", id: "again", retired: retired("keep it") },
+    { action: "clear", id: temporary.id, setAt: now, clearedAt: later, clearedReason: "done", words: "keep it" },
+  ] satisfies Array<Parameters<typeof store.mutate>[0]>;
+  for (const operation of edits) {
+    const saved = resultKind(store.mutate({ ...operation, source }, closer), "entry");
+    assert.equal(saved.changed, true);
+    says("something else");
+    repeat(operation, saved);
+    repeat({ ...operation, source }, saved, note);
+    says("yes, keep it");
+  }
 });
 
 void test("a row from an earlier version reads not checked, and a scope change keeps each receipt in its place", async context => {

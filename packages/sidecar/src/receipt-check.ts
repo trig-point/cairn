@@ -66,7 +66,7 @@ function answerResult(words: string, answer: string, option: string | null | und
 }
 
 function askCheck(db: DatabaseSync, id: string, words: string): ReceiptAnswer | ReceiptRefusal {
-  const row = db.prepare("SELECT record FROM asks WHERE id = ?").get(id);
+  const row = db.prepare("SELECT record FROM asks WHERE id = ?").get(id.toLowerCase());
   if (row === undefined) return { refused: "The host knows no question with that ID" };
   const { title, body, status, answer, answeredOption } = JSON.parse(String(row.record)) as StoredAnswer;
   if (status !== "answered" || answer === undefined) return { refused: "That question has no answer" };
@@ -145,7 +145,7 @@ const refuse = (code: Extract<Result, { kind: "error" }>["code"], detail: string
 function asked(options: ReceiptCheckOptions, { words, message, ask }: ReceiptCheckRequestMessage): Result {
   if ((message === undefined) === (ask === undefined)) return refuse("invalid", "Name a message ID or a question's ID");
   // The check reads the source's kind and ID alone, so no machine is needed here.
-  const receipt: DesignDecisionReceipt = message === undefined ? { kind: "ask", id: ask!.toLowerCase() } : { kind: "message", id: message, machine: "" };
+  const receipt: DesignDecisionReceipt = message === undefined ? { kind: "ask", id: ask! } : { kind: "message", id: message, machine: "" };
   const answer = checkReceipt(options, receipt, words);
   return "refused" in answer ? refuse("refused", answer.refused) : { kind: "checked", check: answer };
 }

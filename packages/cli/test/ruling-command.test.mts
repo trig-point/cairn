@@ -300,3 +300,17 @@ void test("plain ruling list says when clearing words were not stored", { timeou
   assert.equal(exitCode, 0);
   assert.match(printed.join(""), /^ {2}Ended with: not stored$/mu);
 });
+
+void test("plain ruling list distinguishes clearing words left out from words not stored", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const cleared = { entry: { ...entry, clearedAt: words.at }, origin,
+    receipts: { raw: { result: "not-checked" }, ended: { result: "not-checked" }, earlier: [] } } satisfies Extract<Result, { kind: "list" }>["entries"][number];
+  const { environment } = await rulingHost(context, () => ({
+    kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
+    entries: [{ ...cleared, textsLeftOut: true }, { ...cleared, entry: { ...cleared.entry, id: "second" } }],
+  }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(printed.join("").match(/^ {2}Ended with: .*$/gmu), ["  Ended with: left out", "  Ended with: not stored"]);
+});

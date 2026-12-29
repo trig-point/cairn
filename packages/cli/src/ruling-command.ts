@@ -210,7 +210,8 @@ function entryLines({ entry, receipts, textsLeftOut }: Listed): string[] {
     ...textLines("Words", entry.raw.words ?? entry.raw.option, receipts?.raw, entry.rule),
     ...(entry.confirmed === undefined ? [] : textLines("Yes to the card", entry.confirmed.words, receipts?.confirmed)),
     ...(entry.earlierScopes ?? []).flatMap((earlier, index) => textLines("Earlier yes", earlier.confirmed.words, receipts?.earlier[index])),
-    ...(ended ? textLines("Ended with", entry.retired?.words ?? receipts?.ended?.words, receipts?.ended, undefined, "not stored") : []),
+    ...(ended ? textLines("Ended with", entry.retired?.words ?? receipts?.ended?.words, receipts?.ended, undefined,
+      entry.clearedAt !== undefined && textsLeftOut === true ? "left out" : "not stored") : []),
   ];
 }
 
