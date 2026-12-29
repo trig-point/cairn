@@ -6,7 +6,7 @@ import { requestLocalReviewHistory } from "@cairn/connector";
 import { loadConfig } from "@cairn/contract/config";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { joinAloneSeats, runReviewPanelCommand } from "./command.ts";
-import { parseReviewPanelOptions, reviewHeadOption } from "./options.ts";
+import { parseReviewPanelOptions, requiredPromptFile, reviewHeadOption } from "./options.ts";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 import { adaptReviewEnvelope } from "./review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "./run-state.ts";
@@ -64,16 +64,22 @@ function readEvidence(raw: string, options: PanelOptions, expectedHead: string, 
 async function runReview(args: string[], execution: PanelExecution, answer: (settle: () => object & { ok: boolean }) => void) {
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Use ship --help for adapter options");
+  requiredPromptFile(parsed);
   // The panel adds a lone company's second model, so the evidence is checked against the same choice.
   const options = joinAloneSeats(parsed, readReviewConfig());
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
   let answered = false;
+  let refusal: string | undefined;
   const settle = (exit: number) => {
     answered = true;
-    answer(() => readResult(exit, outputs, options, expectedHead, execution.artifactRoot));
+    answer(() => {
+      if (refusal !== undefined) throw new Error(refusal);
+      return readResult(exit, outputs, options, expectedHead, execution.artifactRoot);
+    });
   };
-  const exit = await runReviewPanelCommand(args, text => outputs.push(text), { ...execution, beforeDelivery: settle });
+  const exit = await runReviewPanelCommand(args, text => outputs.push(text),
+    { ...execution, beforeDelivery: settle, onRefusal: line => { refusal = line; } });
   if (!answered) settle(exit);
 }
 

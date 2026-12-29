@@ -1,4 +1,5 @@
-import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
+import { type GitHubTokenRequestFrame, type GitHubTokenResult, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
 import type { RegistrySnapshot } from "@cairn/contract/fleet-revocation";
@@ -147,7 +148,8 @@ import {
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import type { Deadline } from "@cairn/herdr-client";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
+import type { JoinMovePipe, MovePipe } from "../move-pipe.ts";
 import type { MoveRecordRoute, MoveRecordTurn } from "../move-record-route.ts";
 import { MachineAuthorityRegistry, type AuthorityCaller } from "./machine-authority.ts";
 import { launchStatusChanged } from "./launch-status.ts";
@@ -214,6 +216,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   onRoleFault?: ((nodeId: string, report: RoleFaultReport) => RoleFaultReply | undefined) | undefined;
   /** Serves a machine of an open move at MOVE_RECORD_PATH. Absent refuses that path. */
   moveRecord?: MoveRecordRoute | undefined;
+  /** Joins the two machines of an open move at MOVE_PIPE_PATH. Absent refuses that path. */
+  movePipe?: MovePipe | undefined;
   helloTimeoutMs: number;
   reviewCapacityClock?: ReviewCapacityClock;
   providerUsage?: ProviderUsageReadings;
@@ -493,6 +497,9 @@ type UplinkTransportOptions = Readonly<{
   hostNumber?: number | undefined;
   onRoleFault?: ConnectorUplinkServerOptions["onRoleFault"];
   moveRecord?: MoveRecordRoute | undefined;
+  movePipe?: MovePipe | undefined;
+  /** Called with a socket that the pipe takes. */
+  admitMovePipe: (nodeId: string, credentialGeneration: number, socket: WebSocket, join: (socket: WebSocket, revoked: AbortSignal) => void) => void;
   onDiagnostic: UplinkDiagnostic;
   revokeReceipt: (secret: string, request: string | string[]) => RevokeReceiptLookup;
   qualifyMember?: (nodeId: string, credentialGeneration: number, launch: MemberLaunchExpectation | null) => MemberQualification | undefined;
@@ -912,6 +919,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.githubAccess = read;
     this.githubCredentialGeneration = generation;
   }
+  private mergedPullRequests: ((repository: string, branches: readonly string[]) => Promise<MergedPullRequestsResult>) | undefined;
+  public useMergedPullRequests(read: (repository: string, branches: readonly string[]) => Promise<MergedPullRequestsResult>): void {
+    this.mergedPullRequests = read;
+  }
   private corpusRelay: CorpusRelayPort | undefined;
   private corpusReads: CorpusReadRouter | undefined;
   private readonly agentProfiles: FleetAgentProfiles | undefined;
@@ -1058,7 +1069,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   /** Lane sockets live in their own set, so a lane dial never replaces the machine's connector leg. */
   private admitLane(nodeId: string, credentialGeneration: number, socket: WebSocket): void {
-    if (this.closing || this.onLane === undefined) {
+    if (this.onLane === undefined) socket.close(CLOSE_NORMAL, "uplink server closing");
+    else this.serveSocket(nodeId, credentialGeneration, socket, this.onLane);
+  }
+
+  /** A pipe socket ends as a lane does: on revocation, on a new credential and when the server closes. */
+  private admitMovePipe(nodeId: string, credentialGeneration: number, socket: WebSocket, join: (socket: WebSocket, revoked: AbortSignal) => void): void {
+    this.serveSocket(nodeId, credentialGeneration, socket, ({ revoked }) => { join(socket, revoked); });
+  }
+
+  private serveSocket(nodeId: string, credentialGeneration: number, socket: WebSocket, serve: (lane: UplinkLane) => void): void {
+    if (this.closing) {
       socket.close(CLOSE_NORMAL, "uplink server closing");
       return;
     }
@@ -1067,7 +1088,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.lanes.set(lane, revocation);
     socket.once("close", () => this.lanes.delete(lane));
     try {
-      this.onLane(lane);
+      serve(lane);
     } catch (error: unknown) {
       this.onDiagnostic(`lane socket from ${nodeId} threw while being served`, error);
       socket.terminate();
@@ -1261,12 +1282,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.lastHarness.get(nodeId);
   }
 
-  public controlHarnessVersion(nodeId: string, kind: "claude" | "codex" | "muse"): string | undefined {
+  public controlHarnessVersion(nodeId: string, kind: SupportedAgentKind): string | undefined {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.agentCliPresence?.[kind] === "missing") return undefined;
     const report = leg.harness;
-    const runtime = kind === "claude" ? report?.claudeCode : report?.[kind];
-    return runtime?.status === "read" ? runtime.value.version : undefined;
+    const runtime = report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind];
+    if (runtime?.status === "read") return runtime.value.version;
+    if (kind === "gemini" && leg.agentCliPresence?.gemini === "present" && runtime?.source === "pane") {
+      const service = runtime.alternates?.find(copy => copy.origin !== "pane" && copy.version.status === "read");
+      if (service?.version.status === "read") return service.version.value.version;
+    }
+    return undefined;
   }
 
   /**
@@ -1364,6 +1390,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       hostNumber: options.hostNumber,
       onRoleFault: options.onRoleFault,
       moveRecord: options.moveRecord,
+      movePipe: options.movePipe,
+      admitMovePipe: (nodeId, credentialGeneration, socket, join) => {
+        if (starting.server === undefined) socket.terminate();
+        else starting.server.admitMovePipe(nodeId, credentialGeneration, socket, join);
+      },
       onDiagnostic,
       revokeReceipt: (secret, request) => starting.server?.revokeReceipt(secret, request) ?? { check: "unavailable" },
       ...(options.incarnation === undefined || options.localNodeId === undefined ? {} : {
@@ -1673,7 +1704,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"],
       [frame.agentSettingsRead, "agent.settings.read"],
       [frame.agentSessionsTokens, "agent.sessions.tokens"],
-      [frame.agentCommandProof, "agent.command.proof"]] as const;
+      [frame.agentCommandProof, "agent.command.proof"], [frame.agentCommandProof, "agent.compact.proof"]] as const;
     leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {
@@ -2030,6 +2061,18 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
   }
 
+  private async replyWithMergedPullRequests(leg: AdmittedLeg, frame: MergedPullRequestsRequestFrame): Promise<void> {
+    const current = () => !leg.closed && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg
+      && this.githubCredentialGeneration?.(leg.nodeId) === leg.credentialGeneration;
+    const unread = { kind: "unread" } as const;
+    const result = !current() || this.mergedPullRequests === undefined ? unread
+      : await this.mergedPullRequests(frame.repository, frame.branches).catch((error: unknown): MergedPullRequestsResult => {
+        this.onDiagnostic(`Merged pull requests could not be read for ${frame.repository}: ${error instanceof Error ? error.message : String(error)}`);
+        return unread;
+      });
+    this.sendOn(leg, { type: "connector.merged-pulls.reply", requestId: frame.requestId, result: current() ? result : unread });
+  }
+
   private handleSelfRevoke(leg: AdmittedLeg, frame: ConnectorRevokeSelfRequestFrame): void {
     const { requestId } = frame;
     const started = performance.now();
@@ -2098,6 +2141,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       case PROVIDER_USAGE_FRAME: this.takeProviderUsage(leg, frame.envelope); return true;
       case "connector.heartbeat": this.takeHeartbeat(leg.nodeId, leg, frame); return true;
       case "connector.github-token.request": void this.replyWithGitHubToken(leg, frame); return true;
+      case "connector.merged-pulls.request": void this.replyWithMergedPullRequests(leg, frame); return true;
       case "connector.lane-attempts.read": this.replyWithLaneAttempts(leg, frame); return true;
       default: return false;
     }
@@ -2278,11 +2322,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     };
     const router = this.corpusReads;
     if (router === undefined) {
-      answer({ outcome: "refused", refusal: "not-canonical-host", message: "This host has no corpus configured" });
+      answer({ outcome: "refused", refusal: "not-canonical-host", message: corpusNoHostMessage(frame.canonicalNodeId) });
       return;
     }
     if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) {
-      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: "This machine's link to the host is not ready" });
+      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: corpusLinkNotReadyMessage(frame.canonicalNodeId) });
       return;
     }
     void router.relay(leg.nodeId, frame, (canonicalNodeId) => this.corpusServeHost(canonicalNodeId), leg.knowledgeTopicList).then(answer);
@@ -2522,10 +2566,15 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ? versions : undefined;
   }
 
-  private takeGeminiLaunchModels(leg: AdmittedLeg, report: LaunchModels | undefined, currentControl: boolean): boolean {
-    if (!currentControl || leg.geminiKind !== true || report?.gemini === undefined) return false;
-    if (isDeepStrictEqual(leg.launchModels?.gemini, report.gemini)) return false;
-    leg.launchModels = { ...leg.launchModels, gemini: report.gemini };
+  private takeLateLaunchModels(leg: AdmittedLeg, report: LaunchModels | undefined, currentControl: boolean): boolean {
+    if (!currentControl || report === undefined) return false;
+    const late: LaunchModels = {
+      ...(leg.geminiKind !== true || report.gemini === undefined ? {} : { gemini: report.gemini }),
+      ...(report.muse === undefined ? {} : { muse: report.muse }),
+    };
+    const merged = { ...leg.launchModels, ...late };
+    if (Object.keys(late).length === 0 || isDeepStrictEqual(leg.launchModels, merged)) return false;
+    leg.launchModels = merged;
     return true;
   }
 
@@ -2541,7 +2590,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       launchEnvironment: leg.launchEnvironment,
     };
     const presenceBefore = leg.agentCliPresence;
-    const modelsChanged = this.takeGeminiLaunchModels(leg, frame.launchModels, currentControl);
+    const modelsChanged = this.takeLateLaunchModels(leg, frame.launchModels, currentControl);
     const helperChanged = this.takeCorpusHelper(nodeId, leg, frame.corpusHelper);
     if (currentControl) {
       this.takeGatewayHealth(leg, frame.gatewayHealth);
@@ -3141,6 +3190,42 @@ async function answerMoveRecord(
   });
 }
 
+/** Asks for the credential twice: it can be revoked while the move's files are read. */
+async function upgradeMovePipe(
+  request: IncomingMessage, socket: Duplex, head: Buffer, server: WebSocketServer, authorize: () => MachineAdmission,
+  { movePipe, admitMovePipe, onDiagnostic }: Pick<UplinkTransportOptions, "movePipe" | "admitMovePipe" | "onDiagnostic">,
+): Promise<void> {
+  const reset = () => socket.destroy();
+  socket.on("error", reset);
+  const refuse = (admission: Exclude<MachineAdmission, { kind: "admitted" }>) => {
+    onDiagnostic(`move pipe: refused a machine: its credential is ${admission.kind}`);
+    refuseUpgrade(socket, admissionRefusal(admission, REVOKED_UPGRADE_RESPONSE));
+  };
+  const first = authorize();
+  if (first.kind !== "admitted") { refuse(first); return; }
+  let join: JoinMovePipe | undefined;
+  try { join = await movePipe?.(first.nodeId, request.headers[MOVE_PIPE_KEY_HEADER]); }
+  catch (error: unknown) {
+    onDiagnostic("Move pipe unavailable", error);
+    refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
+    return;
+  }
+  const admitted = authorize();
+  if (admitted.kind !== "admitted") { refuse(admitted); return; }
+  const isStillAdmitted = () => {
+    const now = authorize();
+    return now.kind === "admitted" && now.credentialGeneration === admitted.credentialGeneration;
+  };
+  // One answer for a third machine, a closed move and a wrong key; the pipe's log line says which it was.
+  if (join === undefined) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return; }
+  const taken = join;
+  server.handleUpgrade(request, socket, head, (webSocket) => {
+    socket.off("error", reset);
+    webSocket.on("error", () => undefined);
+    admitMovePipe(admitted.nodeId, admitted.credentialGeneration, webSocket, (joined, revoked) => { taken(joined, revoked, isStillAdmitted); });
+  });
+}
+
 function upgradeLane(
   request: IncomingMessage, socket: Duplex, head: Buffer, servers: Readonly<{ plain: WebSocketServer; profile: WebSocketServer }>,
   admitted: Readonly<{ nodeId: string; credentialGeneration: number }>, admitLane: NonNullable<UplinkTransportOptions["admitLane"]>,
@@ -3181,15 +3266,36 @@ async function startHttpUplinkTransport(
     maxPayload: MAX_PROFILE_FRAME_BYTES,
     handleProtocols: (protocols) => protocols.has(LANE_PROFILE_SUBPROTOCOL) ? LANE_PROFILE_SUBPROTOCOL : false,
   });
+  const pipeWebSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: MOVE_PIPE_MESSAGE_BYTES,
+    handleProtocols: (protocols) => protocols.has(SIDECAR_AUTH_SUBPROTOCOL) ? SIDECAR_AUTH_SUBPROTOCOL : false,
+  });
   let admitting = true;
+  let pipeWebSocketServerClosed: Promise<void> | undefined;
   let webSocketServerClosed: Promise<void> | undefined;
   let laneWebSocketServerClosed: Promise<void> | undefined;
   let profileWebSocketServerClosed: Promise<void> | undefined;
   let httpServerClosed: Promise<void> | undefined;
+  const authorizeOnce = (request: IncomingMessage): MachineAdmission => {
+    if (!admitting) return { kind: "unavailable" };
+    try { return authorizeLane(request, options.verifier); }
+    catch (error: unknown) {
+      options.onDiagnostic("a move pipe was refused after its authorization threw", error);
+      return { kind: "unavailable" };
+    }
+  };
+  /** Takes the paths that decide on admission themselves. */
+  const upgradeSelfAdmitting = (path: string | undefined, request: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
+    if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return true; }
+    if (path !== MOVE_PIPE_PATH || options.movePipe === undefined) return false;
+    void upgradeMovePipe(request, socket, head, pipeWebSocketServer, () => authorizeOnce(request), options);
+    return true;
+  };
   httpServer.on("upgrade", (request, socket, head) => {
     const target = request.url;
     const path = target === undefined ? undefined : pathOf(target);
-    if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return; }
+    if (upgradeSelfAdmitting(path, request, socket, head)) return;
     const qualifyMember = path === MEMBER_QUALIFICATION_PATH ? options.qualifyMember : undefined;
     const onRoleFault = path === ROLE_FAULT_PATH ? options.onRoleFault : undefined;
     const moveRecord = path === MOVE_RECORD_PATH ? options.moveRecord : undefined;
@@ -3275,6 +3381,9 @@ async function startHttpUplinkTransport(
       profileWebSocketServerClosed ??= new Promise<void>((resolve) => {
         profileWebSocketServer.close(() => resolve());
       });
+      pipeWebSocketServerClosed ??= new Promise<void>((resolve) => {
+        pipeWebSocketServer.close(() => resolve());
+      });
       httpServerClosed ??= new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
       });
@@ -3286,12 +3395,13 @@ async function startHttpUplinkTransport(
         webSocketServerClosed ?? Promise.resolve(),
         laneWebSocketServerClosed ?? Promise.resolve(),
         profileWebSocketServerClosed ?? Promise.resolve(),
+        pipeWebSocketServerClosed ?? Promise.resolve(),
         httpServerClosed ?? Promise.resolve(),
       ]);
     },
     terminate: () => {
       join.terminate();
-      for (const client of [...webSocketServer.clients, ...laneWebSocketServer.clients, ...profileWebSocketServer.clients]) {
+      for (const client of [...webSocketServer.clients, ...laneWebSocketServer.clients, ...profileWebSocketServer.clients, ...pipeWebSocketServer.clients]) {
         client.terminate();
       }
       httpServer.closeAllConnections();

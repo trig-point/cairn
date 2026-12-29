@@ -59,6 +59,7 @@ function rig(options: Readonly<{ ready?: boolean; refusedVersion?: number; upgra
   const state = { ready: options.ready ?? true, refusedVersion: options.refusedVersion };
   let minted = 0;
   const requester = new CorpusRelayRequester({
+    nodeId: "member",
     readyLink: () => (state.ready ? link : undefined),
     refusedPlaneVersion: () => state.refusedVersion,
     knowledgeRecordUpgrade: () => options.upgrade,

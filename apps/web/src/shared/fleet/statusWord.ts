@@ -82,8 +82,7 @@ function waitingWord(row: StatusWordRow): StatusWord {
   const busy = notAtRestWord(row);
   if (busy !== undefined) return busy;
   if (isInReview(row)) {
-    const word = `In review #${row.reviewPullRequest}`;
-    return { word, tone: "ink-2", title: word };
+    return { word: "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
   }
   return { word: "idle", tone: "ink-2", title: "idle" };
 }

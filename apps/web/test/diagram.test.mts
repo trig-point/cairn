@@ -59,6 +59,11 @@ void test("the columns preset asks ELK for a partition per column", () => {
   assert.deepEqual(request.graph.edges?.map((edge) => [edge.sources, edge.targets]), [[["a"], ["b"]], [["a"], ["c"]]]);
 });
 
+void test("CAI-7813: a node with its own height reaches ELK with it, and one without takes the preset's", () => {
+  const request = graph.toElkGraph([{ ...node("a", 0), height: 150 }, node("b", 1)], [], model.columnsPreset);
+  assert.deepEqual(request.ok ? request.graph.children?.map((child) => child.height) : request.reason, [150, 64]);
+});
+
 void test("every declared edge reaches ELK, same-column ones included, with partitioning on and off", () => {
   const unpartitioned = { ...model.columnsPreset, needsColumns: false, elkOptions: { ...model.columnsPreset.elkOptions, "elk.partitioning.activate": "false" } };
   for (const preset of [model.columnsPreset, unpartitioned]) {
@@ -254,6 +259,7 @@ void test("the notice page carries each bundled license, its source and its noti
   const read = async (path: string) => JSON.parse(await readFile(new URL(path, import.meta.url), "utf8")) as { version: string; dependencies: Record<string, string>; repository: { url: string } };
   const [web, elk] = [await read("../package.json"), await read("../node_modules/elkjs/package.json")];
   assert.equal(elk.version, web.dependencies.elkjs);
+  assert.ok(notice.includes("<p>The web app's diagrams include the software below.</p>"), "the static page names no product");
   const shipped = await readFile(new URL("../node_modules/elkjs/lib/elk-api.js", import.meta.url), "utf8");
   const headers = [...shipped.matchAll(/\/\*{20,}\n(?<body>[\s\S]*?)\*{20,}\//gu)].map((match) => (match.groups?.body ?? "").split("\n").map((line) => line.replace(/^ \*[ ]?/u, "").trimEnd()));
   assert.ok(headers.length > 0, "elk-api.js carries no license header");

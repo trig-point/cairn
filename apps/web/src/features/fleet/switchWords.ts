@@ -37,6 +37,7 @@ function reasonWords(reason: AgentSwitchReason | undefined, detail: string | und
     case "start-refused": return DETAIL_WORDS.get(detail ?? "") ?? "start refused";
     case "other-process": return "open elsewhere";
     case "other-mode": return "running in another mode";
+    case "other-model": return "running another model";
     case "mode-unread": return "mode unread";
     case "cancelled":
     case undefined: return undefined;
@@ -47,22 +48,23 @@ function reasonWords(reason: AgentSwitchReason | undefined, detail: string | und
  * The line about a saved switch and whether Start goes with it, so that the two cannot differ.
  * Nothing once it is done or cancelled. `running` is true where an agent is on the row.
  */
-export function switchReading({ state, permissionMode, reason, detail }: RowSwitch,
+export function switchReading({ state, permissionMode, reason, detail, forRole }: RowSwitch,
   { running = false, paneGone = false }: Readonly<{ running?: boolean; paneGone?: boolean }> = {}):
   Readonly<{ line: string; start: boolean }> | undefined {
   const still = (line: string) => ({ line, start: false });
+  const [going, done] = forRole === true ? ["Restarting", "restarted"] : [`Switching to ${permissionMode}`, "switched"];
   if (state === "switched") return undefined;
   if (state === "waiting" && detail === SWITCH_ASKS_ABOUT_BACKGROUND_WORK) return still("Claude is asking in the terminal");
   if ((state === "waiting" || state === "starting") && detail === AGENT_SWITCH_REFUSALS.geminiElsewhere) return still(AGENT_SWITCH_REFUSALS.geminiElsewhere);
-  if (state === "waiting" || state === "starting") return still(`Switching to ${permissionMode}`);
+  if (state === "waiting" || state === "starting") return still(going);
   const why = reasonWords(paneGone && state === "stopped" ? "no-home-pane" : reason, detail);
   if (state === "closed") {
     if (why === undefined) return undefined;
-    return still(reason === "conversation-changed" ? "Conversation changed" : `Not switched: ${why}`);
+    return still(reason === "conversation-changed" ? "Conversation changed" : `Not ${done}: ${why}`);
   }
   // The machine gives mode-unread only after it found a process on the conversation.
   if (reason === "mode-unread") return still("Running, mode unread");
-  if (running) return still("Running, not switched");
+  if (running) return still(`Running, not ${done}`);
   const gone = paneGone || reason === "no-home-pane";
   // An unconfirmed start may have worked, so the words claim neither way.
   if (reason === "start-unconfirmed" && !gone) return { line: "Start not confirmed", start: true };

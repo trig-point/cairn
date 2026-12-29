@@ -281,3 +281,11 @@ for (const [name, content, logged] of [["missing", undefined, 0], ["malformed", 
     assert.deepEqual([view.asked[0], view.asked.at(-1), view.logged.length], ["2026-12-17", "2026-12-23", logged]);
   });
 }
+
+void test("the line counts the rounds that started without knowing by reason, and those with no answer apart", async (context) => {
+  const { view, start } = world(context);
+  view.answer = (date) => report(date, 0, { unknownWorker: { reasons: [{ reason: "the host is away", runs: 7 }, ...["b", "c", "d", "e", "f", "g"].map((reason, index) => ({ reason, runs: 6 - index }))], noAnswer: 1 } });
+  await start().check();
+  assert.deepEqual(view.sent, [`${HEAD} Dec 23: Started without knowing who works on the pull request: the host is away: 7; b: 6; c: 5; d: 4; e: 3; 2 more. ` +
+    "Rounds with no answer on who works: 1. No panel rounds recorded."]);
+});

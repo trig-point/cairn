@@ -503,8 +503,8 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     assert.equal(catalog.status, 200);
     assert.equal(await catalog.text(), body);
     await until(() => harness.relay.counts().idlePool === 2);
-    // Test contract corrected because: a start gets the gateway only when it asks, so neither report offers the gateway.
-    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Own login");
+    // Test contract corrected because: CAI-7316 places a managed Gemini start on the gateway its machine serves.
+    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Gemini gateway");
     for (const attempt of [
       { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/gemini-4-neon"}]}', detail: /HTTP 200|balancer-unreachable/u },
       { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
@@ -530,11 +530,12 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
       { keylessStatus: 401, status: 200, body: '{"data":[{"id":"gemini-4-neon"}]}', detail: /Muse has no upstream credential/u },
       { keylessStatus: 401, status: 200, body: canary, detail: /invalid Muse model catalog/u },
       { keylessStatus: 401, status: 200, body: '{"data":[{"name":"muse-spark-1.1"}]}', detail: /invalid Muse model catalog/u },
-      { keylessStatus: 401, status: 200, body: '{"data":[{"id":"muse-spark-1.1"}]}', detail: undefined },
+      { keylessStatus: 401, status: 200, body: '{"data":[{"id":"muse-spark-1.1"},{"id":"gemini-4-neon"}]}', detail: undefined },
     ]) {
       ({ keylessStatus, status, body } = attempt);
       for (const instance of [gateway, member]) {
         const reading = await instance.probe("muse", WAIT_MS);
+        if (reading.reachable) assert.deepEqual(reading.models, ["muse-spark-1.1"]);
         assert.equal(JSON.stringify(reading).includes(canary), false);
         assert.equal(reading.reachable, attempt.detail === undefined);
         if (!reading.reachable && attempt.detail !== undefined) assert.match(reading.detail, attempt.detail);

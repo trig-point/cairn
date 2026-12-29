@@ -5,7 +5,7 @@ import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
+import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
 import { isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
@@ -13,13 +13,7 @@ import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
-
-export type ClosedLaneCandidate = Readonly<{
-  name: string; machine: string; kind: string; phase: string; order: number;
-  workingDirectory?: string | undefined; endedAt?: string | undefined;
-  startedAt?: string | undefined; occurrenceId?: string | undefined;
-  sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
-}>;
+import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
 
 export type ReservationPolicy = Readonly<{
   ceilings: Readonly<Record<string, number>>;
@@ -31,6 +25,7 @@ export type ReservationPolicy = Readonly<{
 
 const UNKNOWN_LANES: FreeLanes = { kind: "unknown" };
 type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
+const MACHINE_AT_CAPACITY = "Machine at lane capacity";
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
@@ -344,8 +339,13 @@ export class LaneReservations {
     return undefined;
   }
 
-  public readSavedAttempts(after: number) {
-    return readLaneAttemptPage(this.database, after);
+  /** The roster's record shares this store's file, so one file answers what has ended. */
+  public openSeenAgents(onError: (error: Error) => void, now?: () => number): SeenAgents {
+    return new SeenAgents(this.database, onError, now);
+  }
+
+  public readSavedAttempts(after: number, onSeenError?: (error: Error) => void) {
+    return readLaneAttemptPage(this.database, after, onSeenError);
   }
 
   public invalidatePolicy(): void {
@@ -389,6 +389,10 @@ export class LaneReservations {
 
   public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
     this.withLaunchStore(false, launches => launches.describe(nodeId, paneId, record));
+  }
+
+  public forgetLaunchModel(nodeId: string, paneId: string): void {
+    this.withLaunchStore(false, launches => launches.forgetModel(nodeId, paneId));
   }
 
   public requireLaunchSlot(target: LaunchTarget): void {
@@ -437,8 +441,8 @@ export class LaneReservations {
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
-      // A Gemini start is confirmed and read back through its reservation; one needs a caller identity.
-      if (requester.ticket === undefined && requester.oneShot !== true && (kind !== "gemini" || requester.admissionOwner === undefined)) return undefined;
+      // A direct start gets its name and is read back through its reservation; one needs a caller identity.
+      if (requester.ticket === undefined && requester.oneShot !== true && (!isDirectStartKind(kind) || requester.admissionOwner === undefined)) return undefined;
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
@@ -787,13 +791,22 @@ export class LaneReservations {
       this.requireStorage();
       return;
     }
-    if (this.headroom(nodeId) < extra) throw new ReservationRefused("Machine at lane capacity");
+    if (this.headroom(nodeId) < extra) throw new ReservationRefused(MACHINE_AT_CAPACITY);
+  }
+
+  public capacityRefusal(nodeId: string): string {
+    const room = this.roomIn(this.occupancy().nodes, nodeId);
+    return room.kind === "spare" ? MACHINE_AT_CAPACITY : this.roomRefusal(room);
+  }
+
+  private roomRefusal(room: Exclude<Room, { kind: "spare" }>): string {
+    return room.kind === "load" ? "Machine load too high" : room.refusal;
   }
 
   private headroom(nodeId: string): number {
     const room = this.roomIn(this.occupancy().nodes, nodeId);
     if (room.kind === "spare") return room.lanes;
-    throw new ReservationRefused(room.kind === "load" ? "Machine load too high" : room.refusal);
+    throw new ReservationRefused(this.roomRefusal(room));
   }
 
   /** Signed headroom, so admission keeps refusing a machine already over its limit. Takes the caller's occupancy read and writes nothing. */
@@ -1833,5 +1846,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
 
 /** Opens the store once, which brings its tables to this build's shape. */
 export function upgradeLaneAttempts(path: string): void {
-  LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); }).close();
+  const reservations = LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); });
+  try { reservations.openSeenAgents((error) => { throw error; }); }
+  finally { reservations.close(); }
 }

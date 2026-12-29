@@ -62,6 +62,7 @@
 }
 
 .fleet-overview__columns,
+.fleet-overview__group,
 .fleet-overview__head-line,
 .fleet-overview__card,
 .fleet-overview__lanes,
@@ -87,6 +88,30 @@
   letter-spacing: 0.1em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+/* Rules above and below only: a side border or padding would push the group's cards off the shared columns. */
+.fleet-overview__group {
+  row-gap: 6px;
+  margin-block: var(--spacing-2);
+  border-block: 1px solid var(--color-border-strong);
+  padding-block: var(--spacing-2);
+}
+
+.fleet-overview__group-name {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--color-ink);
+  font-size: var(--step-1);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.fleet-overview__groups-status {
+  margin: 0;
+  padding: var(--spacing-2) var(--spacing-5) 0;
+  color: var(--color-caution);
+  font-size: var(--step--1);
 }
 
 .fleet-overview__card {
@@ -317,8 +342,24 @@ button.fleet-overview__row--head:hover .fleet-overview__name {
   font-size: var(--step--1);
 }
 
-.fleet-overview__state {
+.fleet-overview__state,
+.fleet-overview__lanes-working {
   letter-spacing: 0.04em;
+}
+
+.fleet-overview__lanes-working {
+  color: var(--color-ok);
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+}
+
+/* The board is a grid, so the line spans every column. */
+.fleet-overview__group-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--spacing-1) var(--spacing-4);
+  color: var(--color-ink-3);
+  font-size: var(--step--1);
 }
 
 .fleet-overview__state--ok {

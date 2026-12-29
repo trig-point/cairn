@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { GlossaryDefineMessage, GlossaryDefinitionMessage } from "@cairn/contract";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, type GlossaryDefineMessage, type GlossaryDefinitionMessage } from "@cairn/contract";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_ITSELF } from "@cairn/contract/command-help";
 import {
   createGlossary,
   GLOSSARY_DEADLINE_MS,
@@ -15,6 +17,7 @@ import {
   type GlossaryModelRequest,
 } from "../src/glossary/index.ts";
 
+const GUIDE = `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/`;
 const SEARCH_EBUSY = "https://www.google.com/search?q=EBUSY";
 
 function request(term = "EBUSY", context = "rename failed with EBUSY on Windows"): GlossaryDefineMessage {
@@ -206,5 +209,61 @@ void test("the reply does not wait for a cache write that never finishes", async
     void glossary.define(request()).then((reply) => { settled = reply; });
     await started;
     assert.equal(settled?.definition, "A resource is busy.");
+  });
+});
+
+void test("a Cairn command with a subcommand and flags shows its own help and asks no model", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const model = answering({ definition: "A guess." });
+    const reply = await make({ model, cachePath, diagnostics: () => undefined })
+      .define(request("cairn lane start reviewer --machine build", "run it"));
+    assert.deepEqual([reply.definition, reply.learnMoreUrl, reply.learnMoreLabel],
+      [CAIRN_COMMANDS.get("lane start")?.[0], `${GUIDE}${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Cairn guide"]);
+    assert.equal(model.requests.length, 0);
+  });
+});
+
+void test("a command Cairn lacks reads as not a Cairn command, and a group or a value does not", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const glossary = make({ model: answering({ definition: "A guess." }), cachePath, diagnostics: () => undefined });
+    const definitionOf = async (term: string) => (await glossary.define(request(term, ""))).definition;
+    assert.equal(await definitionOf("cairn lane fly"), "Not a Cairn command.");
+    assert.equal(await definitionOf("cairn teleport"), "Not a Cairn command.");
+    assert.equal(await definitionOf("cairn lane"), CAIRN_COMMAND_GROUPS.get("lane")?.[0]);
+    assert.equal(await definitionOf("cairn guide ask"), CAIRN_COMMANDS.get("guide")?.[0]);
+    assert.equal(await definitionOf("cairn"), CAIRN_ITSELF[0]);
+    for (const term of ["cairn <command>", "cairn --help"]) assert.equal(await definitionOf(term), CAIRN_ITSELF[0], term);
+    for (const term of ["cairn setup chekc", "cairn lane not-back dismis"]) assert.equal(await definitionOf(term), "Not a Cairn command.", term);
+    assert.equal(await definitionOf("cairn lane ACTION"), CAIRN_COMMAND_GROUPS.get("lane")?.[0]);
+    assert.equal(await definitionOf("cairn profile --host restore"), CAIRN_COMMANDS.get("profile --host restore")?.[0]);
+    for (const term of ["cairn lane ...", "cairn lane start|stop", "cairn lane *"]) assert.equal(await definitionOf(term), CAIRN_COMMAND_GROUPS.get("lane")?.[0], term);
+  });
+});
+
+void test("a program whose name only begins with cairn still goes to the model", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const model = answering({ definition: "Moves a session." });
+    const reply = await make({ model, cachePath, diagnostics: () => undefined }).define(request("cairn-move", ""));
+    assert.equal(reply.definition, "Moves a session.");
+    assert.equal(model.requests.length, 1);
+  });
+});
+
+void test("a saved guess about a Cairn command is not shown again", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const key = createHash("sha256").update(JSON.stringify(["cairn usage", ""])).digest("hex");
+    await writeFile(cachePath, JSON.stringify({ [key]: { definition: "Probably shows help.", learnMoreUrl: SEARCH_EBUSY, learnMoreLabel: "Search the web" } }));
+    const reply = await make({ model: answering({ definition: "never asked" }), cachePath, diagnostics: () => undefined })
+      .define(request("cairn usage", ""));
+    assert.equal(reply.definition, CAIRN_COMMANDS.get("usage")?.[0]);
+  });
+});
+
+void test("a word only Cairn uses shows the guide's sentence and asks no model", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const model = answering({ definition: "A guess." });
+    const reply = await make({ model, cachePath, diagnostics: () => undefined }).define(request("waits-for-task", ""));
+    assert.deepEqual([reply.definition, reply.learnMoreUrl, model.requests.length],
+      ["An earlier task in the plan is still open.", `${GUIDE}tracked-work-states.md#whether-a-lane-may-start`, 0]);
   });
 });

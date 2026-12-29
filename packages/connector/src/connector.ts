@@ -1,3 +1,4 @@
+import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
@@ -26,7 +27,7 @@ import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
-import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { githubOwnerSchema, type GitHubTokenResult, type MergedPullRequestsReplyFrame, type MergedPullRequestsResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
@@ -89,7 +90,7 @@ import {
   type ResizeSocketFactory,
 } from "./daemon/resize.ts";
 import type { CorpusPublisherPort } from "./corpus/publisher.ts";
-import type { CorpusReaderPort } from "./corpus/reader.ts";
+import { corpusReaderRestarting, type CorpusReaderPort } from "./corpus/reader.ts";
 import type { RoutedWriteResults } from "./corpus/operation-records.ts";
 import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
 import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
@@ -436,6 +437,8 @@ export type FleetConnectorOptions = Readonly<{
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   switchGatewayReady?: ActionExecutorOptions["switchGatewayReady"];
+  geminiModels?: ActionExecutorOptions["geminiModels"];
+  geminiAnswer?: ActionExecutorOptions["geminiAnswer"];
   newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
@@ -548,7 +551,9 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 }
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
-  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId), failedTurns: reader };
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
+    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader,
+    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -666,6 +671,7 @@ export class FleetConnector {
   private receiptAdmittedLink: OwnedSocket | undefined;
   private readonly spawnRelay: SpawnRelayRequester;
   private readonly startAttempts: StartAttempts | undefined;
+  private readonly mergedPullRequestsRequests = new Map<string, { link: OwnedSocket; resolve(result: MergedPullRequestsResult): void }>();
   private readonly githubTokenRequests = new Map<string, { link: OwnedSocket; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
   private readonly laneAttemptsRequests = new Map<string, { link: OwnedSocket; resolve(result: LaneAttemptsResult): void }>();
   private readonly corpusRelay: CorpusRelayRequester | undefined;
@@ -736,6 +742,7 @@ export class FleetConnector {
       return !this.stopped && link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
     });
     this.corpusRelay = options.corpusRelay === undefined ? undefined : new CorpusRelayRequester({
+      nodeId: options.credential.nodeId,
       readyLink: () => {
         const link = this.controlLink;
         return link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
@@ -864,6 +871,8 @@ export class FleetConnector {
           switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
           switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
           switchGatewayReady: options.switchGatewayReady,
+          geminiModels: options.geminiModels,
+          geminiAnswer: options.geminiAnswer,
           switchGeminiRoute: () => options.managedRoutes?.().gemini,
           agyProcesses: async () => await this.agyProcesses(),
           switchGeminiConversation: async (pid: number) => {
@@ -1075,6 +1084,7 @@ export class FleetConnector {
     budget.attempt(() => { if (control !== undefined) this.spawnRelay.linkGone(control); });
     for (const request of this.githubTokenRequests.values()) request.resolve({ kind: "unavailable" }, "stopped");
     for (const request of this.laneAttemptsRequests.values()) request.resolve({ kind: "sidecar-unreachable" });
+    for (const request of this.mergedPullRequestsRequests.values()) request.resolve({ kind: "unread" });
     const release = (judgeDrained: boolean) => {
       budget.attempt(() => control?.release("connector stopping"));
       budget.attempt(() => this.closeEveryLeg("connector stopping"));
@@ -1179,8 +1189,16 @@ export class FleetConnector {
       },
       readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
         (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+      listedAgent: async (paneId: string) => {
+        const agent = (await daemonClient.request(nodeId, "agent.get", { target: paneId }, "agent_info")).agent as
+          Readonly<{ name?: unknown; agent_session?: Readonly<{ value?: unknown }> }> | undefined;
+        const name = agent?.name, sessionId = agent?.agent_session?.value;
+        return { ...(typeof name === "string" && name !== "" ? { name } : {}), ...(typeof sessionId === "string" ? { sessionId } : {}) };
+      },
+      rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
+      readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
@@ -1403,6 +1421,36 @@ export class FleetConnector {
       try {
         if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId }))) finish(unavailable, "not-sent");
       } catch { finish(unavailable, "not-sent"); }
+    }
+    return promise;
+  }
+
+  private receiveMergedPullRequestsReply(frame: MergedPullRequestsReplyFrame, link: OwnedSocket): void {
+    const request = this.mergedPullRequestsRequests.get(frame.requestId);
+    if (request?.link === link && link === this.receiptAdmittedLink) request.resolve(frame.result);
+  }
+
+  public requestMergedPullRequests(repository: string, branches: readonly string[], signal: AbortSignal): Promise<MergedPullRequestsResult> {
+    const requestId = randomUUID();
+    const { promise, resolve } = Promise.withResolvers<MergedPullRequestsResult>();
+    const finish = (result: MergedPullRequestsResult): void => {
+      signal.removeEventListener("abort", abort);
+      this.mergedPullRequestsRequests.delete(requestId);
+      resolve(result);
+    };
+    const unread = { kind: "unread" } as const;
+    const abort = () => finish(unread);
+    const link = this.controlLink;
+    if (signal.aborted || link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link) finish(unread);
+    else {
+      signal.addEventListener("abort", abort, { once: true });
+      this.mergedPullRequestsRequests.set(requestId, { link, resolve: finish });
+      try {
+        if (!link.sendChecked(serializeFrame({ type: "connector.merged-pulls.request", requestId, repository, branches: [...branches] }))) finish(unread);
+      } catch (error) {
+        this.onDiagnostic("Merged pull requests could not be asked for.", error);
+        finish(unread);
+      }
     }
     return promise;
   }
@@ -1722,7 +1770,7 @@ export class FleetConnector {
           ...this.launchStatusFields(currentControl && this.peerKnowsGemini(),
             currentControl && this.museRelayLink !== undefined && this.museRelayLink === this.controlLink,
             currentControl && this.geminiRelayLink !== undefined && this.geminiRelayLink === this.controlLink),
-          ...this.geminiLaunchModels(currentControl),
+          ...this.lateLaunchModels(currentControl),
           ...(gatewayHealth === undefined ? {} : { gatewayHealth }),
           ...this.laneCredentialField(currentControl),
           ...this.reviewCredentialField(currentControl),
@@ -1871,6 +1919,9 @@ export class FleetConnector {
       this.selfRevoke.linkGone(link); this.spawnRelay.linkGone(link);
       for (const request of this.githubTokenRequests.values()) {
         if (request.link === link) request.resolve({ kind: "unavailable" }, "link-closed");
+      }
+      for (const request of this.mergedPullRequestsRequests.values()) {
+        if (request.link === link) request.resolve({ kind: "unread" });
       }
       for (const request of this.laneAttemptsRequests.values()) {
         if (request.link === link) request.resolve({ kind: "sidecar-unreachable" });
@@ -2174,10 +2225,15 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
-  private geminiLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
-    if (!currentControl || !this.peerKnowsGemini()) return {};
-    const gemini = this.options.readLaunchModels?.().gemini;
-    return gemini === undefined ? {} : { launchModels: { gemini } };
+  /** The lists read after the hello, which only a heartbeat can carry. */
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
+    if (!currentControl) return {};
+    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+    const late = {
+      ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
+      ...(muse === undefined ? {} : { muse }),
+    };
+    return Object.keys(late).length === 0 ? {} : { launchModels: late };
   }
 
   private sentSlashRevision: string | undefined;
@@ -2894,6 +2950,9 @@ export class FleetConnector {
         if (request?.link === originatingLink && originatingLink === this.receiptAdmittedLink) request.resolve(frame.result, frame.result.kind);
         return;
       }
+      case "connector.merged-pulls.reply":
+        this.receiveMergedPullRequestsReply(frame, originatingLink);
+        return;
       case "connector.agent-profile.reply":
         this.receiveAgentProfileReply(frame, originatingLink);
         return;
@@ -2933,12 +2992,12 @@ export class FleetConnector {
     };
     const reader = this.options.corpusReader;
     if (reader === undefined) {
-      reply({ outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+      reply({ outcome: "refused", refusal: "not-canonical-host", message: notCorpusHostMessage(this.options.credential.nodeId) });
       return;
     }
     void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
       this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
-      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" };
+      return corpusReaderRestarting(this.options.credential.nodeId);
     }).then(reply);
   }
 

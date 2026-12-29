@@ -54,6 +54,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_findings_record", ["findings", "runId"]],
+	["review_repair", ["repo", "repository", "pr", "head", "authors", "requestId"]],
 	["review_report_read", ["date"]],
 	["review_risk_read", ["repo", "commit"]],
 	["review_risk_wrong", ["number"]],
@@ -87,6 +88,7 @@ const HIDDEN_FROM_LANES = [
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",
+	"review_repair",
 	"review_report_read",
 	"review_risk_read",
 	"review_risk_wrong",
@@ -138,8 +140,8 @@ try {
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
 				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
-				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" ? "integer"
-				: name === "review_findings_record" && field === "findings" ? "array" : "string";
+				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
+				: name === "review_repair" && field === "authors" || name === "review_findings_record" && field === "findings" ? "array" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");

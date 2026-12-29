@@ -66,7 +66,7 @@ import {
 } from "./file-reader.ts";
 import { ClaudeQueueTracker, unwrapPastes } from "./waiting.ts";
 import type { WaitingQueue } from "../waiting.ts";
-import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
+import { commandOutput, isCommandRecord } from "../../claude-command-records.ts";
 import { PERSISTED_OUTPUT_PATTERN, type StoredOutputFileSystem } from "../stored-output.ts";
 import { ClaudeToolResults } from "./tool-results.ts";
 
@@ -97,7 +97,7 @@ const HARNESS_TAGS: ReadonlySet<string> = new Set([
 const MCP_SAVED_OUTPUT_PATTERN = /^Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+?)\.?\n/u;
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"] as const;
 // Bookkeeping kinds seen in real sessions; any other kind is counted as unknown, so a new one shows.
-const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
+export const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
   "summary",
   "custom-title",
   "ai-title",

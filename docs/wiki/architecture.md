@@ -43,7 +43,7 @@ Packages under `apps/` and `packages/` (`pnpm-workspace.yaml`).
 | `packages/connector` | The per-machine process. Runs the sidecar's actions against local herdr (`src/bin.ts`). |
 | `packages/herdr-client` | The client for herdr's Unix socket. |
 | `packages/host-service` | Runs each Cairn process under launchd, Task Scheduler or systemd (`src/service.ts`). |
-| `packages/cli` | The `cairn` command: setup, install, admit, revoke, lane (`start`, `starts`, `resume`, `recent`, `reopen`, `templates`, `parent`, `set-parent`, `set-ticket`), ask, answer, director, ruling, usage, profile, tracked-work, keel, corpus, backup, settings, mcp, machine, sign-herdr, model-gateway, review-request, review-panel, bot-round-sweep, `agent report`, uninstall (`src/cli-main.ts`, with `agent report` in `src/bin.ts`). `cairn --help` prints the full list. |
+| `packages/cli` | The `cairn` command: setup, install, admit, revoke, lane (`start`, `starts`, `resume`, `recent`, `reopen`, `templates`, `parent`, `set-parent`, `set-ticket`), ask, answer, director, ruling, usage, profile, tracked-work, keel, corpus, backup, settings, mcp, machine, sign-herdr, model-gateway, review-request, review-panel, review-repair, bot-round-sweep, `agent report`, uninstall (`src/cli-main.ts`, with `agent report` in `src/bin.ts`). `cairn --help` prints the full list. |
 | `packages/model-relay` | Optional host process that pairs connectors with the model gateway machine. |
 | `packages/notify` | Optional host worker that turns webhooks into ntfy notifications. |
 | `packages/movement` | `cairn-move`: moves a Claude Code session between machines. Run by hand. |
@@ -214,9 +214,9 @@ sequenceDiagram
   MC-->>M: result
 ```
 
-The member MCP forwards the thirteen read tools listed in `CORPUS_READ_TOOL_NAMES`
+The member MCP forwards the read tools listed in `CORPUS_READ_TOOL_NAMES`
 (`packages/contract/src/corpus-mcp-tools.ts`) through `createForwardRead`
-(`packages/mcp/src/forward/forward-read.ts`). The sidecar's `CorpusReadRouter` routes them to the
+(`packages/mcp/src/forward/forward-read.ts`), except `aidb_conventions`, which it answers itself. The sidecar's `CorpusReadRouter` routes them to the
 host connector (`packages/sidecar/src/corpus-read/index.ts`). The connector keeps one MCP read
 helper running and reuses it across calls (`CorpusReader` in `packages/connector/src/corpus/reader.ts`).
 A missing host connection returns `host-unreachable`; a reader restarting returns

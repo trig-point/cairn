@@ -126,8 +126,8 @@ stay still doesn't fit, the line continues in a second row. Only a name ever end
 time that has no room is left out whole. A director's line counts every lane below it, and on a closed
 director a count ahead of `lanes:` is about orchestrators below that ask, are blocked or stale, or
 need you to read an unknown state. A card without
-lanes shows its own word and age there. The hover of an agent link elsewhere in the app says
-`N lanes working` instead.
+lanes shows its own word and age there. The Fleet page and the hover of an agent link elsewhere in
+the app give an orchestrator the same word, and put `N lanes working` beside it while it is at rest.
 
 `Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
 conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
@@ -149,6 +149,10 @@ To fill a group, right-click a top-level row and choose **Move to <group>**. **R
 out again. **Move to group** is greyed out until a group exists. The host stores the groups, so
 every browser sees the same ones. When the host can't save groups, **New group** is greyed out and
 its tooltip says why.
+
+The Fleet page shows the same groups, in the rail's order of groups and members, with the agents in
+no group after them. On the wide Fleet page, a group with no agents says `No agents`. The Fleet page
+shows a group's agents even when the group is closed in the rail. Make, rename and move groups in the rail.
 
 An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 

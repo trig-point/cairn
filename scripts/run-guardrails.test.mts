@@ -21,13 +21,13 @@ void test("CI layout accepts the configured workflow and rejects missing result 
   const workflow = parse(source) as { jobs: Record<string, { needs: string[]; "timeout-minutes": number; steps: { run?: string; name?: string; uses?: string; with?: Record<string, unknown> }[] }> };
   assert.ok(!workflow.jobs.checks!.steps.some((step) => step.run === "node scripts/run-guardrails.mts"));
   assert.equal(workflow.jobs.checks!["timeout-minutes"], 35);
-  assert.equal(workflow.jobs.route!.steps.find((step) => step.uses === "actions/checkout@v4")?.with?.["fetch-depth"], "${{ github.event_name == 'pull_request' && 2 || 1 }}");
+  assert.equal(workflow.jobs.route!.steps.find((step) => step.uses === "actions/checkout@v4")?.with?.["fetch-depth"], 0);
   for (const job of ["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"]) assert.ok(workflow.jobs[job]!.steps.some((step) => step.name === "Selection mode: ${{ needs.route.outputs.mode }}"));
   workflow.jobs["ci-result"]!.needs.push("windows");
   assert.throws(() => checkCiLayout(stringify(workflow)), /must need exactly its result jobs/u);
 });
 void test("CI layout accepts always() and !cancelled() for the result jobs and refuses a second condition on ci-result", () => {
-  const source = readFileSync(".github/workflows/ci.yml", "utf8");
+  const source = stringify(ciInForm("workflow_dispatch"));
   const withCondition = (job: string, condition: string) => { const workflow = parse(source) as { jobs: Record<string, { if?: string }> }; workflow.jobs[job]!.if = condition; return stringify(workflow); };
   const ready = "(github.event_name != 'pull_request' || github.event.pull_request.draft == false)";
   for (const [job, condition] of [["ci-result", "${{ always() }}"], ["ci-result", "${{ !cancelled() }}"], ["platform-result", `\${{ always() && ${ready} }}`], ["platform-result", `\${{ !cancelled() && ${ready} }}`]] as const) {
@@ -38,7 +38,7 @@ void test("CI layout accepts always() and !cancelled() for the result jobs and r
   }
 });
 void test("CI layout accepts a shard in the Windows group only when the Windows job has a shard matrix", () => {
-  const source = readFileSync(".github/workflows/ci.yml", "utf8");
+  const source = stringify(ciInForm("workflow_dispatch"));
   const variant = (group: string, shards?: unknown) => {
     const workflow = parse(source) as { jobs: Record<string, { concurrency: { group: string }; strategy?: unknown }> };
     workflow.jobs.windows!.concurrency.group = group;
@@ -54,7 +54,7 @@ void test("CI layout accepts a shard in the Windows group only when the Windows 
   }
 });
 void test("CI layout accepts a Windows shard matrix only when it lists every shard from 1 to N and nothing else", () => {
-  const source = readFileSync(".github/workflows/ci.yml", "utf8");
+  const source = stringify(ciInForm("workflow_dispatch"));
   const variant = (matrix: Record<string, unknown>) => {
     const workflow = parse(source) as { jobs: Record<string, { concurrency: { group: string }; strategy?: unknown }> };
     workflow.jobs.windows!.concurrency.group = `ci-windows-${"${{ github.event.pull_request.number || github.sha }}"}-${"${{ matrix.shard }}"}`;
@@ -127,7 +127,7 @@ void test("CI layout rejects a Windows PR target raise with a setup change", () 
 });
 
 function coverageLayout(job: typeof coverage | undefined, consumer?: string): void {
-  const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as { jobs: Record<string, { needs: string | string[] }> };
+  const workflow = ciInForm("workflow_dispatch");
   const targets = JSON.parse(readFileSync("ci/targets.json", "utf8")) as { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
   const timing = { prMinutes: { ...targets.prMinutes, coverage: job && 5 }, setupMinutes: { ...targets.setupMinutes, coverage: job && 1 } };
   if (consumer) workflow.jobs[consumer]!.needs = ["route", "coverage"];
@@ -172,16 +172,39 @@ void test("CI layout judges the nightly leg limits on a PR only when the PR chan
   assert.equal(nightlyLegCheckApplies(undefined, []), true);
 });
 
-type CiSource = { on: Record<string, unknown>; jobs: Record<string, { name?: string; if?: string; steps?: { if?: string }[] }> };
+type CiSource = {
+  on: Record<string, unknown>;
+  jobs: Record<string, { name?: string; if?: string; needs?: string | string[]; concurrency?: unknown; steps?: { if?: string }[] }>;
+  concurrency: unknown;
+};
 // Written out here so a wrong string in the guard cannot agree with itself.
 const CI_FORMS = {
   push: { triggers: { push: { branches: ["main"] } }, condition: "github.event_name == 'push'" },
   workflow_dispatch: { triggers: { workflow_dispatch: null }, condition: "github.event_name != 'pull_request'" },
 };
+function removeQueueLayout(workflow: CiSource): void {
+  for (const job of ["queue-result", "quick-tests"]) delete workflow.jobs[job];
+  workflow.concurrency = {
+    group: "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}",
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+  };
+  workflow.jobs.windows!.concurrency = { group: "ci-windows-${{ github.event.pull_request.number || github.sha }}-${{ matrix.shard }}", "cancel-in-progress": false };
+  workflow.jobs["ci-result"]!.needs = (workflow.jobs["ci-result"]!.needs as string[]).filter(name => !name.startsWith("quick-tests"));
+  for (const job of Object.values(workflow.jobs)) {
+    for (const step of job.steps ?? []) {
+      if (step.if === "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}") step.if = "${{ github.event_name == 'pull_request' }}";
+    }
+    if (job.if) job.if = job.if.replace(" && needs.route.outputs.form != 'quick'", "")
+      .replace("(github.event_name == 'pull_request' || needs.route.outputs.form == 'queue')", "github.event_name == 'pull_request'");
+  }
+
+}
+
 /** The real ci.yml rewritten into one form, whichever form it is in now. */
 function ciInForm(event: keyof typeof CI_FORMS): CiSource {
   const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as CiSource;
   workflow.on = { pull_request: workflow.on.pull_request, ...CI_FORMS[event].triggers };
+  if (workflow.jobs["queue-result"]) removeQueueLayout(workflow);
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const form of Object.values(CI_FORMS)) if (job.if !== undefined) job.if = job.if.replaceAll(form.condition, CI_FORMS[event].condition);
     if (name === "ci-result" || name === "platform-result") {
@@ -221,4 +244,218 @@ void test("a dispatch off main reports no required check name", () => {
   assert.equal(reported("workflow_dispatch", "refs/heads/main"), "ci-result");
   assert.equal(reported("pull_request", "refs/pull/1/merge"), "ci-result");
   assert.equal(reported("workflow_dispatch", "refs/heads/agent/example"), "ci-result-off-main");
+});
+void test("CI layout keeps the quick checks in route and every other job behind it", () => {
+  type Layout = { jobs: Record<string, { if: string; steps: { run?: string; "continue-on-error"?: boolean }[] }> };
+  const refused = (change: (jobs: Layout["jobs"]) => void, expected: RegExp) => {
+    const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as Layout;
+    change(workflow.jobs);
+    assert.throws(() => checkCiLayout(stringify(workflow)), expected);
+  };
+  const knip = (jobs: Layout["jobs"]) => jobs.route!.steps.findIndex((step) => step.run === "pnpm knip:baseline");
+  refused((jobs) => { jobs.checks!.steps.push(...jobs.route!.steps.splice(knip(jobs), 1)); }, /pnpm knip:baseline must run once, in route, and fail it/u);
+  refused((jobs) => { jobs.checks!.steps.push(jobs.route!.steps[knip(jobs)]!); }, /pnpm knip:baseline must run once/u);
+  refused((jobs) => { jobs.route!.steps[knip(jobs)]!["continue-on-error"] = true; }, /pnpm knip:baseline must run once/u);
+  refused((jobs) => { jobs["web-tests"]!.if = jobs["web-tests"]!.if.replace(" && needs.route.result == 'success'", ""); }, /web-tests must stay off when route is red/u);
+});
+
+const mergeQueueGlob = "mergify/merge-queue/**";
+const queuePush = "github.event_name == 'push' && startsWith(github.ref, 'refs/heads/mergify/merge-queue/')";
+const onlyReady = "(github.event_name != 'pull_request' || github.event.pull_request.draft == false)";
+const queueTargets = { "quick-tests": 15, "queue-result": 5 };
+const queueSetup = { "quick-tests": 5, "queue-result": 0 };
+const deferredReasons = ["cli_reason", "sidecar_reason", "build_reason", "web_reason", "windows_reason", "macos_reason", "storybook_reason", "coverage_reason"];
+const eligibilityOutputs = ["cli_test", "sidecar_test", "build_test", "web_tests", "windows", "macos", "docs_only"];
+const quickChecksOutput = '{"Config guard":"${{ steps.config_guard.outcome }}","Dependency-cruiser shrink-only baseline":"${{ steps.dependency_baseline.outcome }}","Knip shrink-only baseline":"${{ steps.unused_code.outcome }}","Cross-package source-import fence":"${{ steps.import_fence.outcome }}"}';
+
+function queueLayoutFixture() {
+  const workflow = {
+    permissions: { contents: "read" },
+    on: { pull_request: { types: ["ready_for_review"] }, workflow_dispatch: null, push: { branches: [mergeQueueGlob] } },
+    concurrency: {
+      group: `ci-\${{ ${queuePush} && 'merge-queue' || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.sha) }}`,
+      "cancel-in-progress": `\${{ github.event_name == 'pull_request' || (${queuePush}) }}`,
+    },
+    jobs: {
+      route: { "timeout-minutes": 5,
+        outputs: {
+          ...Object.fromEntries(["form", "base", "nightly_touched", "quick_selection", "quick_files", ...deferredReasons, ...eligibilityOutputs]
+            .map(key => [key, `\${{ steps.selection.outputs.${key} }}`])),
+          quick_checks: quickChecksOutput,
+        },
+        steps: [
+          { name: "Install the import scanner", if: "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}", run: 'npm install --no-save --no-package-lock --ignore-scripts --prefix "$RUNNER_TEMP/selector" typescript@5.8.3' },
+          { id: "selection", run: "node scripts/ci-package-selection.mts --merge-queue", env: { MERGE_QUEUE: "${{ vars.MERGE_QUEUE }}", CAIRN_SELECTOR_TYPESCRIPT: "${{ format('{0}/selector/node_modules/typescript/lib/typescript.js', runner.temp) }}" } },
+          ...["config:guard", "depcruise:baseline", "knip:baseline", "depcruise:cross-package"].map(command => ({ run: "pnpm " + command })),
+        ] },
+      ...Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "coverage"].map(job => [
+        job, {
+          if: ["windows", "macos"].includes(job)
+            ? `\${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && ${onlyReady} && (github.event_name == 'pull_request' || needs.route.outputs.form == 'queue') && needs.route.outputs.${job} == 'true' }}`
+            : "${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && true }}",
+          "timeout-minutes": ["windows", "macos"].includes(job) ? 150 : 35, steps: [],
+        },
+      ])),
+    } as Record<string, unknown>,
+  };
+  const jobs = workflow.jobs;
+  jobs.windows = { ...jobs.windows as object, concurrency: {
+    group: `ci-windows-\${{ ${queuePush} && 'merge-queue' || github.event.pull_request.number || github.sha }}-${"${{ matrix.shard }}"}`,
+    "cancel-in-progress": `\${{ ${queuePush} }}`,
+  }, steps: [{ id: "touched_nightly", run: "node scripts/package-task-report.mts --touched-nightly-only --budget-minutes 44", "timeout-minutes": 45 }], strategy: { matrix: { shard: [1] } } };
+  jobs.macos = { ...jobs.macos as object, strategy: { matrix: { shard: [1, 2, 3, 4, 5, 6] } } };
+  jobs.coverage = { ...coverage, if: coverage.if.replace(" }}", " && needs.route.outputs.form != 'quick' }}") };
+  jobs["quick-tests"] = {
+    needs: "route", "runs-on": "ubuntu-latest",
+    if: `\${{ !cancelled() && needs.route.result == 'success' && ${onlyReady} && needs.route.outputs.form == 'quick' }}`,
+    steps: [{ run: "node scripts/quick-tests.mts", "timeout-minutes": 10, env: {
+      CI_QUICK_FILES: "${{ needs.route.outputs.quick_files }}", CI_QUICK_NIGHTLY: "${{ needs.route.outputs.nightly_touched }}",
+      CI_SELECTION: "${{ needs.route.outputs.quick_selection }}",
+    } }],
+  };
+  const ci = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks", "quick-tests"];
+  const platforms = ["route", "windows", "macos"];
+  const verdict = (args: string) => [{ run: "node scripts/ci-result.mts " + args, env: { CI_NEEDS: "${{ toJSON(needs) }}" } }];
+  const token = "${{ (needs.route.outputs.form == 'quick' || needs.route.outputs.form == 'queue' || (github.event_name == 'pull_request' && (vars.CI_PILOT == 'on' || needs.route.outputs.nightly_touched != '[]'))) && github.token || '' }}";
+  jobs["ci-result"] = { if: "${{ !cancelled() }}",
+    name: "${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-result-off-main' || needs.route.result == 'cancelled' && 'ci-result-cancelled' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.route.result == 'success' && needs.route.outputs.form == 'quick') && 'ci-result-quick' || 'ci-result' }}",
+    needs: ci, "timeout-minutes": "${{ needs.route.outputs.nightly_touched != '[]' && 160 || vars.CI_PILOT == 'on' && 45 || 5 }}",
+    steps: verdict("--routed").map(step => ({ ...step, env: { ...step.env, CI_ACTIONS_TOKEN: token } })) };
+  jobs["platform-result"] = { if: `\${{ !cancelled() && ${onlyReady} }}`, name: dispatchJobName("platform-result"), needs: platforms, steps: verdict("--platforms --routed") };
+  jobs["queue-result"] = { if: "${{ !cancelled() && github.event_name == 'push' }}", name: `\${{ ${queuePush} && 'queue-result' || 'queue-result-off-queue' }}`,
+    needs: [...ci, "windows", "macos", "ci-result"], "timeout-minutes": 5, permissions: { contents: "read", checks: "write" },
+    steps: [
+      { uses: "actions/checkout@v4", with: { path: "bundle", "fetch-depth": 0, "persist-credentials": false } },
+      { uses: "actions/checkout@v4", with: { ref: "refs/heads/main", path: ".queue-main", "persist-credentials": false } },
+      { uses: "actions/setup-node@v4", with: { "node-version": "22.23.4" } },
+      { run: "node ../.queue-main/scripts/ci-result.mts --queue", "working-directory": "bundle", env: { CI_NEEDS: "${{ toJSON(needs) }}" } },
+      { run: "node ../.queue-main/scripts/queue-result.mts", "working-directory": "bundle", env: { CI_ACTIONS_TOKEN: "${{ github.token }}", CI_QUEUE_BASE: "${{ needs.route.outputs.base }}" } },
+    ],
+  };
+  const previous = JSON.parse(readFileSync("ci/targets.json", "utf8")) as { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
+  const targets = { ...previous, prMinutes: { ...previous.prMinutes, ...queueTargets }, setupMinutes: { ...previous.setupMinutes, ...queueSetup } };
+  const guardrails = readFileSync(".github/workflows/guardrails.yml", "utf8").replace(/branches: \[main(?:, [^\]]+)?\]/u, `branches: [main, '${mergeQueueGlob}']`);
+  return { workflow, guardrails, targets };
+}
+
+void test("the queue CI guard requires both triggers and permits one cancellable bundle at a time", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const check = (guard = guardrails, config?: string) => checkCiLayout(stringify(workflow), guard, JSON.stringify(targets), config);
+  assert.doesNotThrow(() => check());
+  const verdict = workflow.jobs["queue-result"] as { name: string; if: string; needs: string[] };
+  const context = { github: { event_name: "pull_request", ref: "refs/pull/7/merge", sha: "head", event: { pull_request: { number: 7 } } } };
+  const queueContext = { github: { ...context.github, event_name: "push", ref: "refs/heads/mergify/merge-queue/example" } };
+  assert.equal(evaluateExpression(verdict.name, context), "queue-result-off-queue");
+  assert.equal(evaluateExpression(verdict.if, context), false);
+  assert.equal(evaluateExpression(verdict.name, queueContext), "queue-result");
+  assert.equal(evaluateExpression(verdict.if, queueContext), true);
+  assert.equal(evaluateExpression(verdict.if, queueContext, { cancelled: true }), false);
+  const group = (when: typeof context) => workflow.concurrency.group.replace(/\$\{\{.*?\}\}/gu, match => String(evaluateExpression(match, when)));
+  assert.equal(group(context), "ci-pull_request-7");
+  assert.equal(group(queueContext), "ci-merge-queue");
+  assert.equal(group({ github: { ...queueContext.github, ref: "refs/heads/mergify/merge-queue/rebuilt", sha: "new-head" } }), "ci-merge-queue");
+  assert.throws(() => check(guardrails.replace(`, '${mergeQueueGlob}'`, "")), /Guardrails must start/u);
+  const mergify = readFileSync(".mergify.yml", "utf8").replace("max_parallel_checks: 1", "max_parallel_checks: 2");
+  assert.throws(() => check(guardrails, mergify), /one bundle at a time/u);
+  const publisher = workflow.jobs["queue-result"] as { steps: { if?: string; run?: string }[]; permissions: { checks: string } };
+  const last = publisher.steps.at(-1)!;
+  last.if = "always()";
+  assert.throws(() => check(), /only after its verdict/u);
+  delete last.if;
+  publisher.permissions.checks = "read";
+  assert.throws(() => check(), /Only queue-result can write/u);
+  publisher.permissions.checks = "write";
+  const setup = publisher.steps[2]!;
+  publisher.steps[2] = { ...setup, run: "echo unexpected" };
+  assert.throws(() => check(), /use the publisher from main/u);
+  publisher.steps[2] = setup;
+  const original = workflow.concurrency.group;
+  workflow.concurrency.group = "ci-all-runs";
+  assert.throws(() => check(), /keep the existing groups/u);
+  workflow.concurrency.group = original;
+  const windows = workflow.jobs.windows as { concurrency: { "cancel-in-progress": string | boolean } };
+  const windowsCancel = windows.concurrency["cancel-in-progress"];
+  windows.concurrency["cancel-in-progress"] = true;
+  assert.throws(() => check(), /Windows concurrency/u);
+  windows.concurrency["cancel-in-progress"] = windowsCancel;
+  const result = workflow.jobs["queue-result"] as { if: string; needs: string[] };
+  result.needs = result.needs.filter(name => name !== "windows");
+  assert.throws(() => check(), /need all of its result jobs/u);
+  result.needs.push("windows");
+  workflow.on.push.branches = ["main"];
+  assert.throws(() => check(), /Mergify queue branch/u);
+});
+
+void test("CI layout allows only the bounded new result and quick test timing entries", () => {
+  const { targets } = queueLayoutFixture();
+  const previous = structuredClone(targets);
+  for (const name of Object.keys(queueTargets)) {
+    delete previous.prMinutes[name as keyof typeof queueTargets];
+    delete previous.setupMinutes[name as keyof typeof queueSetup];
+  }
+  assert.doesNotThrow(() => checkTargetEdits(JSON.stringify(previous), JSON.stringify(targets)));
+  const tooLong = { ...targets, prMinutes: { ...targets.prMinutes, "quick-tests": 16 } };
+  assert.throws(() => checkTargetEdits(JSON.stringify(previous), JSON.stringify(tooLong)), /may only add bounded/u);
+});
+
+
+void test("Mergify waits longer than the longest suite plus routing and result jobs", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const config = readFileSync(".mergify.yml", "utf8");
+  const source = stringify(workflow);
+  const timings = JSON.stringify(targets);
+  const withQueueBudget = (minutes: number) => config.replace(/checks_timeout: \d+ minutes/u, `checks_timeout: ${minutes} minutes`);
+  assert.doesNotThrow(() => checkCiLayout(source, guardrails, timings, withQueueBudget(321)));
+  for (const minutes of [120, 320]) assert.throws(() => checkCiLayout(source, guardrails, timings, withQueueBudget(minutes)), /must exceed 320 minutes/u);
+});
+
+
+void test("the layout guard protects the scanner, result token, platforms and quick selections on bundles", () => {
+  for (const [job, replace, message] of [
+    ["route", "github.event_name == 'pull_request' || github.event_name == 'push'", /install and use the import scanner/u],
+    ["ci-result", "CI_ACTIONS_TOKEN:", /read touched nightly steps/u],
+    ["windows", " || needs.route.outputs.form == 'queue'", /windows must run when selected/u],
+    ["macos", " || needs.route.outputs.form == 'queue'", /macos must run when selected/u],
+    ["route", "steps.selection.outputs.quick_files", /publish its quick_files selection/u],
+    ["route", "steps.selection.outputs.quick_selection", /publish its quick_selection selection/u],
+  ] as const) {
+    const { workflow, guardrails, targets } = queueLayoutFixture();
+    const rendered = stringify(workflow.jobs[job]);
+    assert.ok(rendered.includes(replace), job);
+    const altered = replace.endsWith(":") ? "MODIFIED:" : "modified";
+    workflow.jobs[job] = parse(rendered.replace(replace, altered)) as object;
+    assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), message, job);
+  }
+});
+
+void test("the layout guard requires every deferred job's route reason to come from selection", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const route = workflow.jobs.route as { outputs: Record<string, string> };
+  const check = () => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets));
+  assert.doesNotThrow(check);
+  for (const reason of deferredReasons) {
+    const original = route.outputs[reason]!;
+    const message = { message: `Route must publish its ${reason} selection` };
+    delete route.outputs[reason];
+    assert.throws(check, message, `missing ${reason}`);
+    route.outputs[reason] = "${{ steps.selection.outputs.form }}";
+    assert.throws(check, message, `miswired ${reason}`);
+    route.outputs[reason] = original;
+  }
+});
+
+void test("the layout guard requires every quick result eligibility and step outcome", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const { outputs } = workflow.jobs.route as { outputs: Record<string, string> };
+  const check = () => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets));
+  assert.doesNotThrow(check);
+  for (const key of [...eligibilityOutputs, "quick_checks"]) {
+    const original = outputs[key]!;
+    const expected = { message: key === "quick_checks" ? "Route must publish its quick_checks outcomes" : `Route must publish its ${key} selection` };
+    delete outputs[key];
+    assert.throws(check, expected, `missing ${key}`);
+    outputs[key] = key === "quick_checks" ? quickChecksOutput.replace("steps.unused_code.outcome", "steps.config_guard.outcome") : "${{ steps.selection.outputs.form }}";
+    assert.throws(check, expected, `miswired ${key}`);
+    outputs[key] = original;
+  }
 });

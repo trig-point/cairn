@@ -44,9 +44,9 @@ export type SavedAgentMessage = Omit<NewAgentMessage, "text"> & Readonly<{
   createdAt: number;
 }>;
 
-export type AgentMessageAnswer = Readonly<{ kind: "saved"; state: AgentMessageState; reason: string | undefined }> | Readonly<{ kind: "differs" }>;
+export type AgentMessageAnswer = Readonly<{ kind: "saved"; state: AgentMessageState; reason: string | undefined }> | Readonly<{ kind: "differs"; sameSender: boolean }>;
 export type AgentMessageHeard = Readonly<{ kind: "saved"; state: Exclude<AgentMessageState, "held" | "trying"> | "pending"; reason: string | undefined }>
-  | Readonly<{ kind: "differs" }>;
+  | Readonly<{ kind: "differs"; sameSender: boolean }>;
 export type AgentMessageAccepted = Readonly<{ kind: "held" }> | Readonly<{ kind: "full"; reason: string }> | AgentMessageAnswer;
 
 const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -104,7 +104,7 @@ export class AgentMessageStore {
     const found = this.#db.prepare("SELECT sender_key, written, question, hash, state, reason FROM messages WHERE id = ?").get(id);
     if (found === undefined) return undefined;
     if (found.sender_key !== senderKey || found.written !== written || (found.question === 1) !== question || found.hash !== digest(text)) {
-      return { kind: "differs" };
+      return { kind: "differs", sameSender: found.sender_key === senderKey };
     }
     return { kind: "saved", state: found.state as AgentMessageState, reason: typeof found.reason === "string" ? found.reason : undefined };
   }
@@ -120,6 +120,19 @@ export class AgentMessageStore {
       }
       this.told(request.id);
       return { kind: "saved", state: answer.state, reason: answer.reason };
+    });
+  }
+
+  public targetOf(id: string): Readonly<Record<string, unknown>> {
+    return JSON.parse(String(this.#db.prepare("SELECT target FROM messages WHERE id = ?").get(id)?.target ?? "{}")) as Record<string, unknown>;
+  }
+
+  /** A message that is stored elsewhere, kept so a repeat answers "delivered". It is never typed, so no limit holds it. */
+  public posted(message: NewAgentMessage): void {
+    inTransaction(this.#db, () => {
+      if (this.answered(message) !== undefined) return;
+      this.#insert(message, false);
+      this.#db.prepare("UPDATE messages SET state = ?, text = NULL, told = 1 WHERE id = ?").run(AGENT_MESSAGE_MOVES.posted.to, message.id);
     });
   }
 

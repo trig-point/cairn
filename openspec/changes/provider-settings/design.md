@@ -84,7 +84,7 @@ For gateway starts and continuations, set `GOOGLE_GEMINI_BASE_URL` to the local 
 
 The Antigravity launch checks use the registered executable and `agy --version`. Record the build that completed the run and requalify when an update changes it. Bind the observed full conversation ID to the canonical workspace before invoking `agy --conversation <id>`. Reuse the sidecar's occurrence and lease checks in `spawn-relay.ts` to send the first prompt once the current pane is ready. Qualify under the real service identity and report unresolved color, terms or workspace trust prompts. CAI-5242 adds Gemini lane ingress and CAI-5233 applies the route on start and resume. CAI-5234 qualifies requests from an installed Antigravity lane after Migration M. Prove the Neon main turn, the title call, `countTokens`, client key revocation and an outage with zero direct provider requests. CAI-5234 also proves first-prompt delivery and exact resume on the gateway route. Tasks 6.4 and 6.5 prove them on Own login.
 
-Deliver Antigravity before starting managed Muse. CAI-4765 and CAI-2675 shipped Muse placement and pane readiness, and CAI-5177 shipped unmanaged CLI start. Managed starts still return `muse-unqualified` until CAI-2684 provides session binding and the managed route qualifies.
+Deliver Antigravity before starting managed Muse. CAI-4765 and CAI-2675 shipped Muse placement and pane readiness, and CAI-5177 shipped unmanaged CLI start. A managed Muse start is placed like a Gemini one, on a machine whose gateway serves Muse and that has Muse installed.
 
 ### 4. Readiness comes from managed runs
 

@@ -3,6 +3,7 @@ export { AgentStuck } from "./components/AgentStuck.tsx";
 export { InputLineNotice } from "./components/InputLineNotice.tsx";
 export {
   AgentSurface,
+  OwnCardContext,
 } from "./components/AgentSurface.tsx";
 export type {
   AgentSurfaceKillProps,

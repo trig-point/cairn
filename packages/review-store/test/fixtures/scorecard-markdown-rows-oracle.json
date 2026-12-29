@@ -793,11 +793,11 @@
             "after": "| Gemini 4 Carbon | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
           },
           {
-            "row": "GLM-5.3 (gateway)",
+            "row": "GLM-5.4 (gateway)",
             "change": "added",
             "changedColumns": [],
             "before": null,
-            "after": "| GLM-5.3 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
+            "after": "| GLM-5.4 (gateway) | 1 | 2 | 0 | 0 | 0 | 0 | $1.25 | ledger |  |"
           },
           {
             "row": "Sonnet",
@@ -894,7 +894,7 @@
             "hallucinations": 0,
             "unreachable": 0
           },
-          "GLM-5.3 (gateway)": {
+          "GLM-5.4 (gateway)": {
             "reviews": 1,
             "hits": 2,
             "misses": 0,
@@ -994,7 +994,7 @@
         "rowLabels": [
           "Codex exec review (gpt-6.2-sol)",
           "Gemini 4 Carbon",
-          "GLM-5.3 (gateway)",
+          "GLM-5.4 (gateway)",
           "Sonnet",
           "Muse Wonder 1.0",
           "Kimi K3 (gateway)",
@@ -1025,8 +1025,8 @@
           {
             "code": "NEW_ROW",
             "severity": "warning",
-            "row": "GLM-5.3 (gateway)",
-            "message": "'GLM-5.3 (gateway)' has ledger rounds but no row in the previous table"
+            "row": "GLM-5.4 (gateway)",
+            "message": "'GLM-5.4 (gateway)' has ledger rounds but no row in the previous table"
           },
           {
             "code": "NEW_ROW",
