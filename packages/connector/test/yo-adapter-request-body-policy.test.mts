@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import { glmReviewModelId } from "@cairn/contract/review-panel";
 import { normalizeModelListing, REVIEW_MODEL_IDS, validateCompletionBody } from "../src/yo-adapter/request-body-policy.ts";
 
 interface CapturedFile {
@@ -123,7 +124,7 @@ void test("a body outside the policy is refused", () => {
 });
 
 void test("a model listing yields the required review models only when each appears exactly once under a real id", () => {
-  assert.deepEqual(REVIEW_MODEL_IDS, ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(REVIEW_MODEL_IDS, ["ember-1", "qwen3.8-2.4t-a95b"]);
   const listed = REVIEW_MODEL_IDS.map((id) => ({ id, object: "model", owned_by: "upstream" }));
   const normalized = normalizeModelListing({ object: "list", data: [{ id: "other-model" }, ...listed] });
   assert.deepEqual(normalized, { object: "list", data: REVIEW_MODEL_IDS.map((id) => ({ id, object: "model" })) });
@@ -142,6 +143,15 @@ void test("a model listing yields the required review models only when each appe
   for (const [name, listing] of Object.entries(unusable)) {
     assert.equal(normalizeModelListing(listing), undefined, name);
   }
+});
+
+void test("a listing without the old or the new GLM still lists the other review models", () => {
+  const others = ["ember-1", "qwen3.8-2.4t-a95b", "kimi-k3.1-pro"];
+  for (const present of [[glmReviewModelId, "glm-5.3"], [glmReviewModelId], ["glm-5.3"], []]) {
+    const listed = normalizeModelListing({ data: [...present, ...others].map((id) => ({ id })) })?.data.map(({ id }) => id);
+    assert.deepEqual(listed?.toSorted(), [...present, ...others].toSorted(), present.join());
+  }
+  assert.ok(validateCompletionBody({ ...BASE_BODY, model: glmReviewModelId }));
 });
 
 void test("the new full-panel requests pass and retired Kimi is refused", () => {

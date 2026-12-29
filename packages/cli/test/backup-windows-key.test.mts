@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { runBackupInit, type InitDependencies } from "../src/backup/init.ts";
-import { readWindowsKeyDescriptor } from "../src/backup/key-acl.ts";
+import { readWindowsFileDescriptor, withIsolatedPowerShell } from "@cairn/host-service";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { makeSandbox, NODE_ID, REPOSITORY, type Sandbox } from "./support/backup-sandbox.mts";
 
@@ -182,7 +182,7 @@ void test("a High no-read-up label over this user's full control is refused as n
   const key = makeKey(join(sandbox.root, "keys"), "high-label");
   icacls(key, "/inheritance:r", "/grant:r", `*${user}:F`);
   setAccessList(key, "S:(ML;;NR;;;HI)", 0x10);
-  const built = await readWindowsKeyDescriptor(key);
+  const built = await readWindowsFileDescriptor(key);
   assert.ok(built.kind === "read", JSON.stringify(built));
   assert.deepEqual(built.descriptor.label, [{ type: 0x11, flags: 0, sid: "S-1-16-12288", mask: 0x2 }]);
   assert.equal(built.descriptor.readable, true, "a High token reads a High no-read-up key");
@@ -191,7 +191,7 @@ void test("a High no-read-up label over this user's full control is refused as n
   assert.equal(refusal, `ssh-key-acl-unproven mandatory label on "${key}" (ACE type 0x11, flags 0x0, S-1-16-12288, policy 0x2) is not one label at or below medium integrity, so the key is not proven readable for the job's task; repair: in an elevated shell, icacls "${key}" /setintegritylevel M`);
   assert.deepEqual(runPrintedRepair(refusal), [`icacls "${key}" /setintegritylevel M`]);
 
-  const relabelled = await readWindowsKeyDescriptor(key);
+  const relabelled = await readWindowsFileDescriptor(key);
   assert.deepEqual(relabelled.kind === "read" ? relabelled.descriptor.label : relabelled, [{ type: 0x11, flags: 0, sid: "S-1-16-8192", mask: 0x1 }]);
   assert.equal(await init(sandbox, key), undefined);
 });
@@ -216,6 +216,6 @@ void test("the key descriptor is read through the System32 Windows PowerShell ev
   const sandbox = await makeSandbox();
   const key = makeKey(join(sandbox.root, "keys"), "empty-path");
   await withEmptyPath(context);
-  const reading = await readWindowsKeyDescriptor(key);
+  const reading = await withIsolatedPowerShell(() => readWindowsFileDescriptor(key));
   assert.equal(reading.kind, "read", JSON.stringify(reading));
 });

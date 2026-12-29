@@ -32,6 +32,8 @@ with it, the architecture map wins.
   desktop, operator asks and answers, the model gateway, the keel wave map, managed lanes, spawning
   and reopening lanes, the corpus and its inbox, settings, releases and versions, Usage and Fleet
   Health.
+- [Messages between agents](agent-messages.md): `cairn agent send`, its five answers and who can
+  write to whom.
 - [Agent states](agent-states.md): how a pane on some machine becomes a `working` or `blocked`
   word in the rail, from herdr through the sidecar to the browser, the feed and transport
   labels, and what happens when an agent leaves.

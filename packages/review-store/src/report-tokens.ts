@@ -2,6 +2,8 @@ type Billing = "paid" | "gateway budget" | "subscription" | "not recorded";
 
 /** One seat's or judge's part of a round; `tokens` is null when the store does not know them. */
 export type TokenRun = Readonly<{
+  seatId: string;
+  /** The seat's name in the report, which may add its model to the ID. */
   seat: string;
   model: string;
   billing: Billing;
@@ -22,12 +24,12 @@ export function seatRun(seat: string, outcome: Record<string, unknown> | undefin
   const billing = pools.get(pool) ?? "not recorded";
   // An API seat whose provider reported nothing is stored as zeros.
   if (!count(input) || !count(cached) || !count(output) || input + output === 0) {
-    return { seat, model, billing, tokens: null, partial: true };
+    return { seatId: seat, seat, model, billing, tokens: null, partial: true };
   }
   // Claude cache writes are not stored, and a run cut short may have lost the usage of its last call.
   const partial = pool === "claude-cap" || outcome?.status === "no_output" || outcome?.status === "truncated";
   // Claude counts cache reads apart from input; every other pool counts them inside it.
-  return { seat, model, billing, tokens: { input: pool === "claude-cap" ? input + cached : input, cached, output }, partial };
+  return { seatId: seat, seat, model, billing, tokens: { input: pool === "claude-cap" ? input + cached : input, cached, output }, partial };
 }
 
 /**
@@ -55,7 +57,7 @@ export function judgeRun(run: JudgeSpend): TokenRun | null {
   const ended = run.status === "completed" || run.status === "failed";
   if (ended && known && run.cost_usd === 0 && run.cost_unavailable === null) return null;
   const billing = known && run.cost_usd > 0 ? "paid" : unpricedJudges.get(run.cost_unavailable) ?? "not recorded";
-  return { seat: "judge", model: run.model, billing, tokens: null, partial: true };
+  return { seatId: "judge", seat: "judge", model: run.model, billing, tokens: null, partial: true };
 }
 
 export type TokenRound = Readonly<{ key: string; repo: string; pr: number | null; commit: string; at: number; runs: readonly TokenRun[] }>;
@@ -94,8 +96,8 @@ export function tokenReport(rounds: readonly TokenRound[]) {
   const seats = [...Map.groupBy(runs, (run) => JSON.stringify([run.seat, run.model]))]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([, own]) => {
-      const { seat, model } = own[0] as TokenRun;
-      const unnamed = model === "not recorded" ? [] : runs.filter((run) => run.seat === seat && run.model === "not recorded");
+      const { seatId, seat, model } = own[0] as TokenRun;
+      const unnamed = model === "not recorded" ? [] : runs.filter((run) => run.seatId === seatId && run.model === "not recorded");
       return { seat, model, sums: sums(own, unnamed) };
     });
   const unknownSeats = [...Map.groupBy(runs, (run) => run.seat)]
