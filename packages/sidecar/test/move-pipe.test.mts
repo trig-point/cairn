@@ -81,8 +81,12 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
   await record([ENTRY]);
   const lines: string[] = [];
   const { clock, pass } = steppedClock();
+  const damagedHome = join(root, "damaged-home");
+  const damagedJournal = resolveProgramRunPath("role-move", { HOME: damagedHome });
+  await mkdir(dirname(damagedJournal), { recursive: true, mode: 0o700 });
+  await writeFile(damagedJournal, "{", { mode: 0o600 });
   let failing = false;
-  const seenByHost = { get HOME() { const home = failing ? recordPath : root; failing = false; return home; } };
+  const seenByHost = { get HOME() { const home = failing ? damagedHome : root; failing = false; return home; } };
   const registry = new StaticMachineRegistry(["old", "new", "third"].map((nodeId) => ({ nodeId, secret: secretOf(nodeId) })));
   let sealed = false;
   const verifier: MachineCredentialVerifier = { availability: () => sealed ? "unavailable" : registry.availability(), resolve: (secret) => registry.resolve(secret), resolveHash: (hash) => registry.resolveHash(hash) };
