@@ -22,6 +22,7 @@ import {
   probeSidecarReachability,
   type ClientHelloFailure,
   type OpaquePreHelloGate,
+  type SidecarReachability,
   type ProtocolVersionRange as SharedProtocolVersionRange,
   type SignInExpiryGuard,
 } from "../hello.ts";
@@ -67,6 +68,8 @@ export interface UseSidecarSocketOptions
   /** Called with the attempt number each time the socket schedules another try after a failure. */
   readonly onReconnectAttempt?: (attempt: number) => void;
   readonly signInExpiry?: SignInExpiryGuard | undefined;
+  readonly localSignIn?: string | undefined;
+  readonly checkSignIn?: (() => Promise<SidecarReachability>) | undefined;
 }
 
 export interface UseSidecarSocketResult {
@@ -141,6 +144,8 @@ export function useSidecarSocket(
     onMessage,
     onReconnectAttempt,
     signInExpiry,
+    localSignIn,
+    checkSignIn,
     ...agentSocketOptions
   } = options;
   const helloExchangeRef = useRef<ReturnType<typeof createClientHelloExchange> | null>(null);
@@ -149,6 +154,8 @@ export function useSidecarSocket(
   const opaquePreHelloGateRef = useRef<OpaquePreHelloGate | null>(null);
   const socketUrlRef = useRef(agentSocketOptions.url);
   socketUrlRef.current = agentSocketOptions.url;
+  const checkSignInRef = useRef(checkSignIn);
+  checkSignInRef.current = checkSignIn;
   const socketSendRef = useRef<(payload: string) => boolean>(() => false);
   const closeForReconnectRef = useRef<() => void>(() => undefined);
   const negotiatedVersionRef = useRef<number | undefined>(undefined);
@@ -169,7 +176,7 @@ export function useSidecarSocket(
   }, []);
 
   opaquePreHelloGateRef.current ??= createOpaquePreHelloGate({
-    probe: async () => (await probeSidecarReachability(socketUrlRef.current, undefined, undefined, signInExpiry !== undefined)).reading,
+    probe: async () => checkSignInRef.current?.() ?? (await probeSidecarReachability(socketUrlRef.current, undefined, undefined, signInExpiry !== undefined)).reading,
     signInExpiry,
     onRefused: (failureCount) => {
       reportFailure({
@@ -315,8 +322,8 @@ export function useSidecarSocket(
   }, [reportFailure]);
 
   const socketProtocols = useMemo(
-    () => createSidecarSocketProtocols(agentSocketOptions.token),
-    [agentSocketOptions.token],
+    () => createSidecarSocketProtocols(agentSocketOptions.token, localSignIn),
+    [agentSocketOptions.token, localSignIn],
   );
 
   const callbacks: AgentSocketCallbacks = {

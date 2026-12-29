@@ -1,20 +1,34 @@
+/** One line for each setting that a pause or a restore reads back. */
+export const WINDOWS_MAINTENANCE_ROWS = 7;
+
 // The run disk retains the original settings so release can undo a partially applied pause.
 export const windowsMaintenance = String.raw`
 param([string]$mode, [string]$run)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 $backup = 'HKLM:\SOFTWARE\CairnInstallHarness'
-$store = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'
+# Automatic maintenance starts disk optimization and Defender's upkeep once nobody has used the machine for a while.
+$settings = @(
+  @{ key = 'store'; label = 'Store AutoDownload'; path = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'; name = 'AutoDownload'; paused = 2 }
+  @{ key = 'maintenance'; label = 'Automatic maintenance disabled'; path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; name = 'MaintenanceDisabled'; paused = 1 }
+)
 $services = 'UsoSvc', 'wuauserv'
-$scanTask = @{ TaskPath = '\Microsoft\Windows\Windows Defender\'; TaskName = 'Windows Defender Scheduled Scan' }
+$defenderTasksPath = '\Microsoft\Windows\Windows Defender\'
 $rows = [Collections.Generic.List[string]]::new()
 function Check($name, $expected, $actual) {
   if ($null -eq $actual -or $actual -cne $expected) { $rows.Add("FAIL: $name expected [$expected], read [$actual]"); return }
   $rows.Add("OK: $name expected [$expected], read [$actual]")
 }
-function StoreValue {
-  if (!(Test-Path -LiteralPath $store)) { return $null }
-  return (Get-Item -LiteralPath $store).GetValue('AutoDownload')
+function DefenderTasks {
+  try { @(Get-ScheduledTask -TaskPath $defenderTasksPath | Sort-Object -Property TaskName) }
+  catch {
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*' -or $_.Exception.Message -like '*No MSFT_ScheduledTask objects found*') { return @() }
+    throw
+  }
+}
+function SettingValue($setting) {
+  if (!(Test-Path -LiteralPath $setting.path)) { return $null }
+  return (Get-Item -LiteralPath $setting.path).GetValue($setting.name)
 }
 function ServiceMode($name) {
   $modeName = (Get-Service -Name $name).StartType.ToString()
@@ -23,8 +37,10 @@ function ServiceMode($name) {
 }
 function SavedSettings {
   $prefs = Get-MpPreference
-  $state = @{ store = (StoreValue); scheduled = (Get-ScheduledTask @scanTask).Settings.Enabled;
+  $enabledTasks = @(DefenderTasks | Where-Object { $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
+  $state = @{ defenderTasks = $enabledTasks;
     quick = $prefs.DisableCatchupQuickScan; full = $prefs.DisableCatchupFullScan }
+  foreach ($setting in $settings) { $state[$setting.key] = SettingValue $setting }
   foreach ($name in $services) {
     $state[$name] = @{ mode = (ServiceMode $name); status = (Get-Service -Name $name).Status.ToString() }
     if ($state[$name].status -notin 'Stopped','Running') { throw "$name is changing state" }
@@ -68,24 +84,60 @@ foreach ($name in $services) {
     Check $name "$startup/$status" "$(ServiceMode $name)/$((Get-Service -Name $name).Status)"
   } catch { $rows.Add("FAIL: $($name): $($_.Exception.Message)") }
 }
+foreach ($setting in $settings) {
+  try {
+    if (!$prior.PSObject.Properties[$setting.key]) {
+      $rows.Add("FAIL: $($setting.label): the saved settings have no $($setting.key)")
+      continue
+    }
+    $value = if ($pause) { $setting.paused } else { $prior.($setting.key) }
+    if ($value -is [PSCustomObject] -and @($value.PSObject.Properties).Count -eq 0) { $value = $null }
+    if ($null -eq $value) {
+      if ($null -ne (SettingValue $setting)) { Remove-ItemProperty -LiteralPath $setting.path -Name $setting.name }
+    } else {
+      if (!(Test-Path -LiteralPath $setting.path)) { New-Item -Path $setting.path -Force | Out-Null }
+      New-ItemProperty -LiteralPath $setting.path -Name $setting.name -PropertyType DWord -Value $value -Force | Out-Null
+    }
+    Check $setting.label "[$value]" "[$(SettingValue $setting)]"
+  } catch { $rows.Add("FAIL: $($setting.label): $($_.Exception.Message)") }
+}
 try {
-  $value = if ($pause) { 2 } else { $prior.store }
-  if ($value -is [PSCustomObject] -and @($value.PSObject.Properties).Count -eq 0) { $value = $null }
-  if ($null -eq $value) {
-    if ($null -ne (StoreValue)) { Remove-ItemProperty -LiteralPath $store -Name AutoDownload }
+  if (!$prior.PSObject.Properties['defenderTasks'] -or $null -eq $prior.defenderTasks) {
+    $rows.Add('FAIL: Defender scheduled tasks: the saved settings have no defenderTasks')
   } else {
-    if (!(Test-Path -LiteralPath $store)) { New-Item -Path $store -Force | Out-Null }
-    New-ItemProperty -LiteralPath $store -Name AutoDownload -PropertyType DWord -Value $value -Force | Out-Null
+    $taskErrors = [Collections.Generic.List[string]]::new()
+    $savedTasks = @($prior.defenderTasks | Sort-Object)
+    foreach ($task in (DefenderTasks)) {
+      if ($pause) {
+        if ($task.Settings.Enabled) {
+          try { Disable-ScheduledTask -InputObject $task | Out-Null }
+          catch { $taskErrors.Add("$($task.TaskName): $($_.Exception.Message)") }
+        }
+      } elseif (($savedTasks -contains $task.TaskName) -and !$task.Settings.Enabled) {
+        try { Enable-ScheduledTask -InputObject $task | Out-Null }
+        catch { $taskErrors.Add("$($task.TaskName): $($_.Exception.Message)") }
+      }
+    }
+    $after = @(DefenderTasks)
+    $present = @($after | ForEach-Object { $_.TaskName })
+    $notes = [Collections.Generic.List[string]]::new()
+    if ($pause) {
+      $expected = @()
+      $actual = @($after | Where-Object { $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
+    } else {
+      $missing = @($savedTasks | Where-Object { $present -notcontains $_ })
+      if ($missing.Count -gt 0) { $notes.Add("missing: $($missing -join ', ')") }
+      $expected = $savedTasks
+      $actual = @($after | Where-Object { ($savedTasks -contains $_.TaskName) -and $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
+    }
+    if ($taskErrors.Count -gt 0) { $notes.Add($taskErrors -join '; ') }
+    $expectedText = $expected -join ', '
+    $actualText = $actual -join ', '
+    $suffix = if ($notes.Count -gt 0) { " ($($notes -join '; '))" } else { '' }
+    $status = if ($actualText -cne $expectedText) { 'FAIL' } else { 'OK' }
+    $rows.Add("$($status): Defender scheduled tasks enabled ($($after.Count) found) expected [$expectedText], read [$actualText]$suffix")
   }
-  Check 'Store AutoDownload' "[$value]" "[$(StoreValue)]"
-} catch { $rows.Add("FAIL: Store AutoDownload: $($_.Exception.Message)") }
-try {
-  $enabled = !$pause -and $prior.scheduled
-  if ((Get-ScheduledTask @scanTask).Settings.Enabled -ne $enabled) {
-    if ($enabled) { Enable-ScheduledTask @scanTask | Out-Null } else { Disable-ScheduledTask @scanTask | Out-Null }
-  }
-  Check 'Defender scheduled scan enabled' $enabled (Get-ScheduledTask @scanTask).Settings.Enabled
-} catch { $rows.Add("FAIL: Defender scheduled scan: $($_.Exception.Message)") }
+} catch { $rows.Add("FAIL: Defender scheduled tasks: $($_.Exception.Message)") }
 try {
   $quick = $pause -or $prior.quick
   $full = $pause -or $prior.full

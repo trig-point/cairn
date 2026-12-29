@@ -20,11 +20,11 @@ export function canSignOut(auth: AuthContext | null): boolean {
 }
 
 function resolveSignOutDestination(
-  auth: Pick<AuthContext, "accessSession">,
+  auth: Pick<AuthContext, "accessSession" | "signInMode">,
   servedLocation: ServedLocation | undefined = browserServedLocation(),
   configuredTunnelOrigin?: string,
 ): SignOutDestination {
-  const tunnelReading = servedLocation === undefined
+  const tunnelReading = servedLocation === undefined || (auth.signInMode !== undefined && auth.signInMode !== "access")
     ? "not-tunnel"
     : readTunnelServedOrigin(servedLocation, configuredTunnelOrigin);
   return auth.accessSession === true || tunnelReading !== "not-tunnel"
@@ -38,11 +38,12 @@ export function signOut(
   navigate: (destination: SignOutDestination) => void = navigateToDestination,
   agentsViewStorage?: AgentsViewStorage,
 ): void {
+  forgetRememberedAgent(agentsViewStorage);
+  if (auth.endLocalSession?.() === true && auth.accessSession !== true) return;
   const destination = resolveSignOutDestination(auth, servedLocation);
   if (destination === LOCAL_SIGN_OUT_PATH) {
     clearStoredAuthToken();
   }
-  forgetRememberedAgent(agentsViewStorage);
   auth.forgetToken?.();
   navigate(destination);
 }

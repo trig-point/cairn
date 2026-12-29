@@ -158,6 +158,8 @@ export interface LiveFleetAuth {
   token?: string;
   /** An Access session proves itself on the upgrade, so it dials with no token of its own. */
   accessSession?: boolean;
+  localSignIn?: string | undefined;
+  checkSignIn?: AuthContext["checkSignIn"];
   signInExpiry?: AuthContext["signInExpiry"];
 }
 
@@ -1976,8 +1978,8 @@ export function useLiveFleetSource(
   auth: LiveFleetAuth,
   railGroups?: RailGroupsSocketClient,
 ): UseLiveFleetSourceResult {
-  const tokenRef = useRef(auth.token);
-  tokenRef.current = auth.token;
+  const tokenRef = useRef<string | undefined>(undefined);
+  tokenRef.current = auth.localSignIn ?? auth.token;
   const [nodeId, setNodeId] = useState<string | undefined>();
   const suppressConnectionLossRef = useRef(false);
   const source = useMemo(() => new LiveFleetSource({
@@ -2046,9 +2048,9 @@ export function useLiveFleetSource(
   const closeForReconnectRef = useRef<() => void>(() => undefined);
   const closeRef = useRef<() => void>(() => undefined);
   const socketUrl = resolveSidecarWebSocketUrl();
-  const { signInExpiry } = auth;
+  const { signInExpiry, checkSignIn } = auth;
   const probeReachabilityRef = useRef<() => Promise<SidecarReachability>>(async () => (await probeSidecarReachability(socketUrl)).reading);
-  probeReachabilityRef.current = async () => (await probeSidecarReachability(socketUrl, undefined, undefined, signInExpiry !== undefined)).reading;
+  probeReachabilityRef.current = checkSignIn ?? (async () => (await probeSidecarReachability(socketUrl, undefined, undefined, signInExpiry !== undefined)).reading);
   const bridge = useMemo(() => createLiveFleetSocketBridge(source, {
     ...(railGroups === undefined ? {} : { railGroups }),
     sendRef,
@@ -2062,8 +2064,8 @@ export function useLiveFleetSource(
   const stuckStartsAvailable = useSyncExternalStore(bridge.stuckStarts.subscribe, bridge.stuckStarts.available);
   const agentRestartsAvailable = useSyncExternalStore(bridge.agentRestarts.subscribe, bridge.agentRestarts.available);
   const socketProtocols = useMemo(
-    () => createSidecarSocketProtocols(auth.token),
-    [auth.token],
+    () => createSidecarSocketProtocols(auth.token, auth.localSignIn),
+    [auth.localSignIn, auth.token],
   );
   const {
     status: socketStatus,
@@ -2074,7 +2076,7 @@ export function useLiveFleetSource(
   } = useAgentSocket({
     url: socketUrl,
     token: auth.token,
-    credentialless: auth.accessSession === true,
+    credentialless: auth.accessSession === true || auth.localSignIn !== undefined,
     protocols: socketProtocols,
     callbacks: bridge.callbacks,
     reportTransport: "fleet",

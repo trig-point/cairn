@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
@@ -230,7 +230,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (asks && request.headers[LOCAL_SIGN_IN_HEADER] === undefined) return reading(false);
     if (find(header(request)) === undefined) {
       // Only 401 means that this sign-in ended: with an unreadable file nobody knows.
-      return unreadable === undefined ? replySettings(response, 401, { error: "Signed out" }) : replySettings(response, 503, { error: unreadable });
+      return unreadable === undefined ? replySettings(response, 401, { error: LOCAL_SIGN_IN_ENDED_ERROR }) : replySettings(response, 503, { error: unreadable });
     }
     if (asks) return reading(true);
     if (path !== LOCAL_SIGN_IN_USE_PATH || request.method !== "POST") return replySettings(response, 405, { error: "Method not allowed" });

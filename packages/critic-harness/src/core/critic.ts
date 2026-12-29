@@ -20,6 +20,8 @@ import { UsageRecorder } from "./usage.ts";
 interface CriticDiff {
   changed: string;
   diff: string;
+  /** The change's commit messages, labelled as material. */
+  messages?: readonly string[];
 }
 
 export class DiffUnavailableError extends Error {
