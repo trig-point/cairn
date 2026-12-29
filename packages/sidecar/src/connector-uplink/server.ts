@@ -35,6 +35,7 @@ import {
   type AgentCliPresence,
   type LaunchEnvironment,
   type LaunchModels,
+  type CodexModelEfforts,
   type LaunchRoutes,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -429,6 +430,7 @@ type AdmittedLeg = {
   promptAttachments: boolean;
   guardedStop: boolean;
   clearLine: boolean;
+  museRead: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
   claudeSessionStatus: boolean;
@@ -440,6 +442,7 @@ type AdmittedLeg = {
   /** True when the hello offered resume; a connector without it would start a new conversation. */
   resume: boolean;
   launchModels: LaunchModels | undefined;
+  codexModelEfforts?: CodexModelEfforts | undefined;
   agentCliPresence: AgentCliPresence | undefined;
   /** From the hello, then refreshed by every heartbeat that carries a readable value. */
   launchRoutes: LaunchRoutes | undefined;
@@ -1200,6 +1203,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg.bypass;
   }
 
+  /** False while no connector is attached or its hello did not say it reads Muse conversations. */
+  public museReadFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.museRead === true;
+  }
+
   /** False while no connector is attached or its hello did not offer resume. */
   public resumeFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.resume === true;
@@ -1245,6 +1253,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   /** Undefined while no connector is attached or its hello named none. */
   public launchModelsFor(nodeId: string): LaunchModels | undefined {
     return this.connections.get(nodeId)?.leg?.launchModels;
+  }
+
+  public codexModelEffortsFor(nodeId: string): CodexModelEfforts | undefined {
+    return this.connections.get(nodeId)?.leg?.codexModelEfforts;
   }
 
   public agentCliPresenceFor(nodeId: string): AgentCliPresence | undefined {
@@ -1622,6 +1634,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       promptAttachments: false,
       guardedStop: false,
       clearLine: false,
+      museRead: false,
       sessionCommands: false,
       claudeSessionStatus: false,
       capturesProcessesOnClose: false,
@@ -1714,6 +1727,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.promptAttachments = frame.promptAttachments === true;
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
+    leg.museRead = frame.museRead === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
@@ -1722,6 +1736,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.bypass = frame.bypass;
     leg.resume = frame.resume === true;
     leg.launchModels = agentKindReportForPeer(frame.launchModels, leg.geminiKind === true);
+    leg.codexModelEfforts = frame.codexModelEfforts;
     leg.agentCliPresence = agentKindReportForPeer(frame.agentCliPresence, leg.geminiKind === true);
     leg.launchRoutes = agentKindReportForPeer(frame.launchRoutes, leg.geminiKind === true);
     leg.managedRoutes = frame.managedRoutes;
@@ -2727,6 +2742,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         || replaced.leg.promptAttachments !== leg.promptAttachments
         || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.clearLine !== leg.clearLine
+        || replaced.leg.museRead !== leg.museRead
         || replaced.leg.sessionCommands !== leg.sessionCommands
         || replaced.leg.bypass !== leg.bypass
         || replaced.leg.slashCommands?.revision !== leg.slashCommands?.revision

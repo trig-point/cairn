@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 
-import { checkAgentMessageText, type AgentMessageResultMessage, type ClientMessage } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, type AgentMessageResultMessage, type ClientMessage } from "@cairn/contract";
 
 import { AGENT_SEND_USAGE, runAgentSendCommand } from "../src/agent-send.ts";
 import { fakePlane, HERE } from "./fake-lane-plane.mts";
@@ -152,9 +152,9 @@ void test("agent send shows elapsed progress before it reads stdin", async conte
 void test("agent send explains how to proceed after a same-sender ID conflict", async context => {
   const result = await send(context, BY_NAME, {
     outcome: "not-confirmed",
-    reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
+    reason: AGENT_MESSAGE_ID_CONFLICT,
+    unsearched: ["um870"],
   }, { platform: "linux" });
-  assert.equal(result.last, "not confirmed for lane: this ID belongs to another message, which may have arrived; "
-    + "this text was not sent, send it without --id");
+  assert.equal(result.last, `not confirmed for lane: ${AGENT_MESSAGE_ID_CONFLICT}`);
   assert.equal(result.code, 4);
 });

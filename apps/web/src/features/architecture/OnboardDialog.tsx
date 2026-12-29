@@ -47,11 +47,11 @@ export function OnboardDialog({ repository, accessToken, opener, focusList, onSe
   const feed = machine?.feed;
   const kinds = ONBOARDING_KINDS.filter((kind) => availableAgentKinds(feed).includes(kind));
   const kind = kinds.find((offered) => offered === draft.kind) ?? kinds[0];
-  const effort = effortOptionsForKind(kind ?? "").find((level) => level === draft.effort);
   const availability = bypassAvailability(feed);
   const bypass = draft.bypass === true && availability.available;
   const folder = draft.workingDirectory.trim();
   const model = draft.model.trim();
+  const effort = effortOptionsForKind(kind ?? "", model, feed).find((level) => level === draft.effort);
   const request: RepositoryOnboardingStart | null = machine?.disabled !== false || kind === undefined || folder === "" || start.isPending ? null : {
     repository, machine: draft.machine, folder, kind,
     ...(model === "" ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...(bypass ? { permissionMode: "bypass" } : {}),
@@ -134,7 +134,7 @@ export function OnboardDialog({ repository, accessToken, opener, focusList, onSe
                 {kinds.map((offered) => <option key={offered} value={offered}>{offered}</option>)}
               </select>
             </label>
-            <ModelAndEffortFields kind={kind ?? ""} draft={{ model: draft.model, effort: effort ?? "" }} machineFeed={feed} disabled={locked} onChange={update} />
+            <ModelAndEffortFields kind={kind ?? ""} draft={{ model: draft.model, effort: draft.effort }} machineFeed={feed} disabled={locked} onChange={update} />
             <BypassField checked={bypass} availability={availability} isPending={locked} refusal={null} onChange={(checked) => { setDraft((current) => ({ ...current, bypass: checked })); }} />
           </fieldset>
           {start.data?.kind === "refused" ? <p className="m-0 text-caution" role="alert">{start.data.line}</p> : null}
