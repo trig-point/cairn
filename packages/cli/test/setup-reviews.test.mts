@@ -96,9 +96,11 @@ void test("Ctrl+C ends setup's question about the reviewers", async context => {
   const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-alone-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const cancel = new AbortController();
+  const logged = context.mock.method(console, "error", () => undefined);
   const asked = oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, cancel.signal,
     () => { cancel.abort(new Error("cancelled")); return new Promise<never>(() => undefined); });
-  await assert.rejects(asked, /cancelled/u);
+  assert.equal(await asked, undefined);
+  assert.equal(logged.mock.callCount(), 0);
 });
 
 void test("setup's end names why the reviewers could not be checked and says nothing else", async context => {
