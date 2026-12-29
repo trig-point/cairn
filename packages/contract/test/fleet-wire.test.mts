@@ -2242,7 +2242,7 @@ void test("the heartbeat pair round-trips its nonce and its monotonic stamp", ()
 
 void test("a heartbeat carries the tool report, and an unknown one is left out without costing the heartbeat", () => {
   const heartbeat = { type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1 } as const;
-  const corpusTools = { claude: "registered", codex: "missing" } as const;
+  const corpusTools = { claude: "registered", codex: "missing", gemini: "disabled" } as const;
   assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ nonce: "tools", sentAtMilliseconds: 1, corpusTools })), { ...heartbeat, corpusTools });
   assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...heartbeat, corpusTools: { claude: "maybe" } })), heartbeat);
 });

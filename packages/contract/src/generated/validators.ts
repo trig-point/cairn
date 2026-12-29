@@ -3372,7 +3372,7 @@ export const agentFeedStatusSchema = zod.object({
   "corpusTools": zod.object({
     "claude": zod.enum(["registered", "missing"]).optional(),
     "codex": zod.enum(["registered", "missing"]).optional(),
-    "gemini": zod.enum(["registered", "missing"]).optional(),
+    "gemini": zod.enum(["registered", "missing", "disabled"]).optional(),
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
   "updateBuild": zod.string().min(1).optional(),
@@ -4038,6 +4038,7 @@ export const transcriptPageSchema = zod.object({
 }),
     "abandoned": zod.boolean(),
     "noFullOutput": zod.boolean().optional(),
+    "failed": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("divider"),
     "itemId": zod.string().min(1),
