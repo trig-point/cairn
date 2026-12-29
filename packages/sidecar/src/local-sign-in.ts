@@ -67,7 +67,6 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   authToken: SecretValue | undefined;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
-  originProblem?: (() => string | undefined) | undefined;
   /** The same address, known as soon as the host listens. */
   address: () => string | undefined;
   /** Tries again to take localhost; resolves to why not. */
@@ -86,15 +85,26 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   let cancelRetry: (() => void) | undefined;
   let closed = false;
 
+  // Reload before replacing a file that may still hold valid sign-ins.
+  const recover = async (): Promise<boolean> => {
+    if (readFailed !== true) return true;
+    const again = await readStored(options.path);
+    if (again.readFailed === true) return false;
+    readFailed = undefined;
+    unreadable = again.unreadable;
+    load(again.signIns.filter(record => now() < record.usedAt + LOCAL_SIGN_IN_IDLE_MS));
+    return true;
+  };
+  const recoverForRequest = (): Promise<boolean> => {
+    if (readFailed !== true) return Promise.resolve(true);
+    const recovered = writing.then(recover);
+    writing = recovered.then(() => undefined, reported);
+    return recovered;
+  };
+
   /** `added` becomes live only once the file holds it. */
   const write = async (added?: Stored): Promise<void> => {
-    // A file that could not be read may hold good sign-ins, so it is read before it is replaced.
-    if (readFailed === true) {
-      const again = await readStored(options.path);
-      if (again.readFailed === true) throw new Error(again.unreadable);
-      readFailed = undefined;
-      load(again.signIns);
-    }
+    if (!await recover()) throw new Error(LOCAL_SIGN_IN_REPAIR);
     const ends = [...unsaved];
     const records = [...live.values()].map(entry => entry.record);
     if (added !== undefined) records.push(added);
@@ -219,7 +229,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     const reason = await options.claim();
     const origin = options.origin();
     if (reason !== undefined || origin === undefined) return replySettings(response, 409, { error: reason ?? LOCAL_SIGN_IN_UNAVAILABLE });
-    if (readFailed === true && (await readStored(options.path)).readFailed === true) {
+    if (!await recoverForRequest()) {
       return replySettings(response, 503, { error: LOCAL_SIGN_IN_REPAIR });
     }
     for (const [hash, expires] of codes) if (now() >= expires) codes.delete(hash);
@@ -254,6 +264,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       return token === undefined ? replySettings(response, 401, { error: `Code used or expired. Run ${LOCAL_SIGN_IN_COMMAND}.` })
         : replySettings(response, 200, { signIn: token });
     }
+    if (path === LOCAL_SIGN_IN_PATH && request.method === "GET") await recoverForRequest();
     if (path === LOCAL_SIGN_IN_END_PATH && request.method === "POST") {
       const tokenHash = digest(header(request));
       // Also for one that is ended here and not saved yet.
@@ -277,7 +288,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     verifier: {
       localSignIn: true,
       ownOrigin: options.origin,
-      ...(options.originProblem === undefined ? {} : { ownOriginProblem: options.originProblem }),
+      claimOwnOrigin: options.claim,
       ownAddress: options.address,
       verify(headers) {
         const value = headers[LOCAL_SIGN_IN_HEADER];

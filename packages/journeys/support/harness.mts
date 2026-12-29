@@ -387,7 +387,7 @@ export class JourneyHarness {
     ]);
     assert.deepEqual(reply, { journeyLeaseNow: now });
   }
-  async restartSidecar(): Promise<void> {
+  async restartSidecar(beforeReconnect?: () => Promise<void>): Promise<void> {
     const sidecar = this.sidecar;
     assert.ok(sidecar !== undefined && this.plane !== undefined, "No owned sidecar to restart");
     this.client?.close();
@@ -395,6 +395,7 @@ export class JourneyHarness {
     sidecar.child = restarted.child;
     sidecar.assertion = restarted.assertion;
     sidecar.serviceAssertion = restarted.serviceAssertion;
+    await beforeReconnect?.();
     this.client = this.newBrowserClient();
     this.client.checkProcesses = () => this.processes.check();
     await this.client.connect();

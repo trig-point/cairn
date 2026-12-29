@@ -156,12 +156,19 @@ void test("only the operator starts, a lane may cancel, and a half-named step is
 });
 
 void test("Start from an automation session is refused, also with a signed-in operator's access", async () => {
-  for (const caller of [{ automationExpiresAt: later() }, { ...operator(), inputOrigin: "automation" }]) {
+  for (const caller of [{ automationExpiresAt: later() }, { ...operator(), inputOrigin: "automation", automationExpiresAt: later() }]) {
     const actions: unknown[] = [];
     const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), caller, WITH_SWITCH);
     assert.equal(sent[0]?.type === "error" ? sent[0].code : sent[0]?.type, "operator-session-required");
     assert.deepEqual(actions, []);
   }
+});
+
+void test("an unsigned caller is refused before checking the restart step", async () => {
+  const actions: unknown[] = [];
+  const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), {}, WITH_SWITCH);
+  assert.deepEqual(sent, [{ type: "error", requestId: "ask-1", code: "unauthorized", message: "Operator sign-in required" }]);
+  assert.deepEqual(actions, []);
 });
 
 void test("an operator-origin caller who is not a live operator is refused Start", async () => {

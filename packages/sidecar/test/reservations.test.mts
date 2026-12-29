@@ -86,6 +86,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
     assert.ifError, { startRelease: pool,
       listStuckStarts: node => pool.listStuckStarts(node), checkStartPane: () => Promise.resolve(pane) });
   context.after(() => { controller.close(); consumer.close(); pool.close(); });
+  const audit = context.mock.method(pool, "releaseStart");
   const pending = beginStart(pool);
   const other = beginStart(pool, "other");
   pending.finish();
@@ -121,6 +122,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
   assert.equal(fresh.type, "agent.spawn.release.result");
   assert.partialDeepStrictEqual(await send({ ...confirmation, confirmationToken: fresh.confirmationToken! }),
     { type: "agent.spawn.release.result", outcome: "operator-release" });
+  assert.equal(audit.mock.calls.at(-1)?.arguments[2], "local operator");
   assert.equal(pool.charge(nodeId), 1);
   const listing = controller.createDispositionTable()["agent.spawn.stuck.list"];
   assert.equal(listing.kind, "handler");
@@ -162,7 +164,11 @@ void test("operator release requires a fresh preview and allows disconnected nod
     occupiedSlots = 0;
     const stale = beginStart(pool, "stale");
     stale.finish();
-    const lane = { ...automation, ownerId: "lane", laneNodeId: nodeId, laneCredentialCurrent: () => true };
+    const lane: RouterHandlerContext = {
+      ownerId: "lane", nodeIdDefault: nodeId, version: operator.version, peerCapabilities: [],
+      inputOrigin: "automation", laneNodeId: nodeId, laneCredentialCurrent: () => true,
+      send: operator.send, sendWithCompletion: operator.sendWithCompletion, terminate: operator.terminate,
+    };
     controller.openConnection(lane);
     assert.partialDeepStrictEqual(await list(nodeId, lane), {
       type: "agent.spawn.stuck.listed", starts: [{ startAttemptId: stale.id, name: request.name }],
@@ -182,6 +188,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
     assert.equal(pool.charge(nodeId), 2);
     pane = "missing";
     assert.partialDeepStrictEqual(await send(confirm, lane), { type: "agent.spawn.release.result", outcome: "operator-release" });
+    assert.equal(audit.mock.calls.at(-1)?.arguments[2], "local:lane");
     assert.equal(pool.charge(nodeId), 1);
   });
 });

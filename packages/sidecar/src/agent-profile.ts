@@ -293,7 +293,7 @@ export class AgentProfileRoutes {
       return { cancelled: true };
     }
     if (action === "review") {
-      const origin = this.#operatorOrigin(verifier, "review");
+      const origin = await this.#claimOperatorOrigin(verifier, "review");
       await this.#store.readProposal(value);
       return { url: `${origin}${PROFILE_PAGE_PATH}/proposal?digest=${encodeURIComponent(value)}` };
     }
@@ -306,17 +306,25 @@ export class AgentProfileRoutes {
       }
     }
     if (action !== "publish" && action !== "rollback" && action !== "restore") throw new Error("Invalid profile action.");
-    const origin = this.#operatorOrigin(verifier, "confirmation");
+    const origin = await this.#claimOperatorOrigin(verifier, "confirmation");
     const acceptedGap = await this.#confirmations.requireSeparation();
     const id = await this.#stage(request, action, value);
     return { id, url: `${origin}${PROFILE_PAGE_PATH}/${id}`, ...(acceptedGap ? { notice: ACCEPTED_GAP_NOTICE } : {}) };
+  }
+
+  async #claimOperatorOrigin(verifier: AccessAssertionVerifier | undefined, action: "review" | "confirmation"): Promise<string> {
+    if (this.#config.sidecar.access === undefined) {
+      const problem = await verifier?.claimOwnOrigin?.();
+      if (problem !== undefined) throw new LocalProfileAddressError(problem);
+    }
+    return this.#operatorOrigin(verifier, action);
   }
 
   #operatorOrigin(verifier: AccessAssertionVerifier | undefined, action: "review" | "confirmation"): string {
     if (verifier === undefined) throw new Error(`Profile ${action} requires operator sign-in.`);
     if (this.#origin === undefined) throw new Error("Profile page address is missing or ambiguous.");
     const access = this.#config.sidecar.access;
-    if (access === undefined && verifier.ownOrigin?.() !== this.#origin) throw new LocalProfileAddressError(verifier.ownOriginProblem?.() ?? LOCAL_SIGN_IN_UNAVAILABLE);
+    if (access === undefined && verifier.ownOrigin?.() !== this.#origin) throw new LocalProfileAddressError(LOCAL_SIGN_IN_UNAVAILABLE);
     if (access !== undefined && access.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
     return this.#origin;
   }

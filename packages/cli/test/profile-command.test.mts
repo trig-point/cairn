@@ -215,7 +215,8 @@ void test("host profile history posts the program passphrase to the numeric side
   const history = { revisions: [] };
   const server = createServer((request, response) => {
     const target = new URL(request.url ?? "/", "http://127.0.0.1");
-    const allowed = request.method === "POST" && request.headers.authorization === `Bearer ${authToken}`
+    const allowed = request.method === "POST" && request.headers.host === `127.0.0.1:${(server.address() as { port: number }).port}`
+      && request.headers.authorization === `Bearer ${authToken}`
       && target.pathname === PROFILE_CONTROL_PATH && target.searchParams.get("action") === "history";
     response.writeHead(allowed ? 200 : 403, { "content-type": "application/json" });
     response.end(JSON.stringify(allowed ? history : { error: "Profile control request refused" }));

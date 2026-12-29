@@ -267,9 +267,9 @@ void test("no code is given while another program listens on [::1] at the port, 
   assert.match(await rawUpgrade(world.handle, { headers: [`Origin: ${ALLOWED_ORIGIN}`, credential] }), /^HTTP\/1\.1 101/u);
   assert.equal(world.diagnostics.filter(message => message.startsWith("Local sign-in is off")).length, 1);
   await new Promise(resolve => other.close(resolve));
-  assert.equal((await world.mint()).status, 200);
   const ready = await profileReview();
   assert.deepEqual([ready.status, await ready.json()], [200, { url: world.local + "/cairn/profile/proposal?digest=x" }]);
+  assert.equal((await world.mint()).status, 200);
 });
 
 void test("a host bound to ::1 signs in too, and one bound elsewhere says why not", async context => {
@@ -386,6 +386,14 @@ void test("local routes and sockets require a direct request at a loopback name"
     assert.deepEqual(page, { status: 307, location: world.local + "/" });
   }
   assert.equal((await world.call(SIDECAR_HEALTHZ_PATH)).status, 200);
+  const signIn = await world.signIn();
+  for (const authority of [`127.0.0.1:${port}`, `[::1]:${port}`]) {
+    const reading = await fetch(`http://${authority}${LOCAL_SIGN_IN_PATH}`, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } });
+    assert.deepEqual([reading.status, await reading.json()], [403, { error: "Use the host's own page" }], authority);
+    assert.match(await rawUpgrade(world.handle, { authority, headers: [
+      `Origin: ${world.local}`, `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${signIn}`,
+    ] }), /^HTTP\/1\.1 403/u, authority);
+  }
   for (const [name, value] of [["x-forwarded-host", "localhost"], ["sec-fetch-site", "cross-site"], ["sec-fetch-site", "same-site"]] as const) {
     assert.equal((await world.call(LOCAL_SIGN_IN_PATH, { headers: { [name]: value } })).status, 403, name);
     assert.equal((await world.call("/", { headers: { [name]: value } })).status, 403, name);
@@ -492,8 +500,12 @@ void test("a file that could not be read at the start is read again before it is
   const freshPage = await world.call(LOCAL_SIGN_IN_PATH);
   assert.deepEqual([freshPage.status, await freshPage.json()], [repair.status, repair.body]);
   await chmod(world.path, 0o600);
+  const file = await stat(world.path, { bigint: true });
+  const unsigned = await world.call(LOCAL_SIGN_IN_PATH);
+  assert.deepEqual([unsigned.status, await unsigned.json()], [200, { mode: "local", person: false }]);
+  assert.deepEqual(await world.check(token), { status: 200, body: { mode: "local", person: true } });
+  assert.equal((await stat(world.path, { bigint: true })).mtimeNs, file.mtimeNs, "recovery wrote the store");
   const added = await world.signIn();
-  assert.equal((await world.check(token)).status, 200, "the old sign-in was replaced");
   assert.equal((await world.check(added)).status, 200);
   assert.equal((await world.check("unknown")).body.error, "Signed out");
 });
@@ -602,7 +614,7 @@ void test("provider accounts stay refused to a local sign-in", async context => 
 
 void test("the profile program can request a local review link", async () => {
   const sidecar = sidecarConfig({ authToken: VALID_TOKEN, port: 4319 });
-  const config = { sidecar, tunnel: {} } as unknown as CairnConfig;
+  const config = { sidecar, tunnel: { browserHostname: new URL(ALLOWED_ORIGIN).hostname } } as unknown as CairnConfig;
   const profile = new AgentProfileRoutes(config, { readProposal: () => Promise.resolve({}) } as never);
   for (const own of [undefined, "http://localhost:4320", "http://localhost:4319"]) {
     const good = own === "http://localhost:4319";

@@ -215,6 +215,11 @@ void test("the router says who is the live operator for a permission switch", as
   controller.openConnection(page);
   await route.handle({ type: "agent.restart", requestId: "unsigned" } as never, page);
   assert.deepEqual(replies, [{ type: "error", requestId: "unsigned", code: "unauthorized", message: "Operator sign-in required" }]);
+  const automation: RouterHandlerContext = { ...page, ownerId: "service", inputOrigin: "automation",
+    automationExpiresAt: Date.now() + TEST_HANG_CEILING_MILLISECONDS };
+  controller.openConnection(automation);
+  await route.handle({ type: "agent.restart", requestId: "automation" } as never, automation);
+  assert.deepEqual(replies.at(-1), { type: "error", requestId: "automation", code: "unauthorized", message: "Operator sign-in required" });
   assert.deepEqual(live, []);
   const signedIn = { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS };
   controller.openConnection(signedIn);

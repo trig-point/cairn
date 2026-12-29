@@ -191,7 +191,7 @@ export async function startSidecar(
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, origin: () => local.host?.origin(), originProblem: () => local.host?.originProblem(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
+    { authToken: configuredToken, origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
@@ -509,7 +509,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "originProblem" | "address" | "claim">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });
@@ -572,7 +572,6 @@ function localhostListeners(host: Readonly<{
 }>): Readonly<{
   claim: () => Promise<string | undefined>;
   origin: () => string | undefined;
-  originProblem: () => string | undefined;
   address: string | undefined;
   pending: () => Promise<unknown> | undefined;
   second: () => Server | undefined;
@@ -603,12 +602,10 @@ function localhostListeners(host: Readonly<{
     return undefined;
   };
   let taking: Promise<string | undefined> | undefined;
-  let originProblem: string | undefined;
   return {
     claim: () => host.closing() ? Promise.resolve("The host is stopping")
-      : taking ??= takeOther().then(problem => { originProblem = problem; return problem; }).finally(() => { taking = undefined; }),
+      : taking ??= takeOther().finally(() => { taking = undefined; }),
     origin: () => origin,
-    originProblem: () => originProblem,
     address,
     pending: () => taking,
     second: () => second,

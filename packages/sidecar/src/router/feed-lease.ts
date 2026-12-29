@@ -2066,7 +2066,7 @@ export class FeedLeaseRouterController {
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
     const access = context.operatorAccess;
-    const operator = access?.email ?? LOCAL_OPERATOR_NAME;
+    const operator = access?.email ?? `local:${context.ownerId}`;
     const previewOwner = access?.assertion === undefined ? ["connection", access?.localOwnerId ?? context.ownerId] : ["access", access.email];
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);

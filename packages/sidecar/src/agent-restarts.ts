@@ -74,13 +74,13 @@ export function agentRestartsDisposition(options: AgentRestartsOptions): RouterD
   return { kind: "handler", handle({ requestId, nodeId, dismiss, switchId, switchStep }, context) {
     // The list carries folders and session IDs, and a dismissal changes what restarts.
     const mayUse = () => isLiveOperator(context) || isLiveAutomation(context);
+    if (!mayUse()) {
+      context.send(operatorRequired(requestId));
+      return;
+    }
     // Starting stays with the person's own session, as the permission switch does; a cancel only stops a start.
     if (switchStep === "start" && !(context.inputOrigin === "operator" && isLiveOperator(context))) {
       context.send({ type: "error", requestId, code: RESTART_OPERATOR_REQUIRED, message: "Only the operator's own session can start it" });
-      return;
-    }
-    if (!mayUse()) {
-      context.send(operatorRequired(requestId));
       return;
     }
     if (dismiss !== undefined && nodeId === undefined) {
