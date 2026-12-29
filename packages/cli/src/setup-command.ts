@@ -24,6 +24,7 @@ import { ConfigResolutionError, loadConfig, readMachineName, readReleaseBuild, r
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, CONFIRM_SAVED_ANSWERS_OPTION, HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
+import { keptGatewaysRefusal } from "./kept-gateways.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
@@ -63,7 +64,7 @@ import { readAbsentAgents } from "./setup-prerequisites.ts";
 import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
 import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
 import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
-import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { bindInstallProgress, installTiming, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
 export const SETUP_USAGE = `  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID> [--expect-kinds <claude,codex,gemini>] [--build <commit>]] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]`;
@@ -111,9 +112,7 @@ interface SetupCommandOptions {
   /** Set for the adopt run: the adopted connector keeps its own config, so a later plain setup sets the scheduled review repository. */
   skipScheduledReviews?: boolean;
 }
-// A redirected stdout is an install log, which gets one timing line per step; a terminal gets none.
-function setupLogged(): boolean { return process.stdout.isTTY !== true; }
-const setupTiming = setupLogged() ? (line: string) => { process.stdout.write(`${line}\n`); } : undefined;
+const setupTiming = installTiming();
 function setupTTY(options: SetupCommandOptions): boolean { return options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true); }
 function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string }> | undefined, options: SetupCommandOptions, retryGateway: boolean): void {
   if (cleanup !== undefined) {
@@ -494,21 +493,11 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       await runHostInstall("finalize-launcher", { ...options, runningNodeVersion: process.versions.node });
       return 0;
     }
-    requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
-    signal.throwIfAborted();
-    const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
-    refuseUnnamedExpectation(values);
-    const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
-    if (confirmSaved) refuseConfirmConflict(values, selected);
-    // `check` and `connect` refuse the flag with their own lines.
-    requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
-    if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
-      requireSetup(selected !== "agents" && selected !== "check" && !values["print-join"] && !values["save-admit-line"],
-        "Use gateway client ports with setup, install or connect.");
-    }
+    const { selected, confirmSaved } = setupSelection(values, positionals, signal);
     const jobs = adoptJobs(values["adopt-connector"], values["adopt-herdr"]);
     if (jobs !== undefined) requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
+    if (jobs !== undefined) await refuseKeptGateways(options);
     const adopted = jobs === undefined ? undefined : await adoptConnector(jobs, selected, values, options, prompt, signal);
     if (typeof adopted === "number") return adopted;
     if (adopted === undefined) await requireNoMemberHandoff(options.environment);
@@ -518,6 +507,8 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     if (values["add-gateway"] === true && gatewayAlreadyChosen(selected, values, previous, options)) return 0;
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
     if (answered !== undefined) return answered;
+    // Before the first question.
+    if (selected !== "check") await refuseKeptGateways(options);
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       let readError: unknown;
@@ -538,6 +529,27 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
+}
+
+function setupSelection(values: SetupValues, positionals: readonly string[], signal: AbortSignal) {
+  requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
+  signal.throwIfAborted();
+  const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
+  refuseUnnamedExpectation(values);
+  const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
+  if (confirmSaved) refuseConfirmConflict(values, selected);
+  // `check` and `connect` refuse the flag with their own lines.
+  requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
+  if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
+    requireSetup(selected !== "agents" && selected !== "check" && !values["print-join"] && !values["save-admit-line"],
+      "Use gateway client ports with setup, install or connect.");
+  }
+  return { selected, confirmSaved };
+}
+
+async function refuseKeptGateways({ environment }: SetupCommandOptions): Promise<void> {
+  const kept = await keptGatewaysRefusal(environment);
+  requireSetup(kept === undefined, kept ?? "");
 }
 
 /** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */

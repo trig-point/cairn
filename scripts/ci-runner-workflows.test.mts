@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import {   selectPlatforms } from "./ci-package-selection.mts";
-import { checkCiResult, checkPlatformResult } from "./ci-result.mts";
+import { checkCiResult, checkPlatformResult, QUICK_CHECKS } from "./ci-result.mts";
 import { markShardedRun, requestedParts, REST_PARTS, REST_TEST_SHARDS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
 import {   shouldRunNightly } from "./ci-nightly-run.mts";
@@ -41,6 +41,11 @@ type Job = Readonly<WorkflowJob & {
   steps: readonly Step[];
 }>;
 type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "cancel-in-progress": boolean; queue?: string }; env: Record<string, string>; jobs: Record<string, Job>; on: { pull_request?: unknown; push?: unknown; schedule: { cron: string }[]; workflow_dispatch: { inputs: Record<string, unknown> }; workflow_call?: { outputs: Record<string, { value: string }> } } }>;
+/** Every required job green, with route's quick checks as ci-result reads them. */
+const allGreen = () => ({
+  ...Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }])),
+  route: { result: "success", outputs: { docs_only: "false", quick_checks: JSON.stringify(Object.fromEntries(QUICK_CHECKS.map(name => [name, "success"]))) } },
+});
 const workflowRoot = process.env.CI_RUNNER_WORKFLOW_DIR ?? join(process.cwd(), ".github", "workflows");
 async function readWorkflow(name: string): Promise<{ source: string; workflow: Workflow }> {
   const source = await readFile(join(workflowRoot, name), "utf8");
@@ -291,7 +296,7 @@ for (const part of REST_PARTS) {
     assert.ok((job.strategy?.matrix?.include as { part: string }[] | undefined)?.some(leg => leg.part === part), `no ${part} leg`);
     assert.equal(job["continue-on-error"], undefined);
     assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
-    const passed = Object.fromEntries(["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }]));
+    const passed = allGreen();
     // GitHub reports a matrix job as failed or cancelled when any of its legs is.
     for (const result of ["failure", "cancelled"]) assert.deepEqual(checkCiResult({ ...passed, "build-test-rest": { result } }), [`build-test-rest: ${result} (no skip reason)`]);
   });
@@ -319,7 +324,7 @@ void test("a failed or cancelled leg of build-test-cli fails ci-result", async (
   const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-cli"]!;
   assert.equal(job["continue-on-error"], undefined);
   assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
-  const passed = Object.fromEntries(["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }]));
+  const passed = allGreen();
   for (const result of ["failure", "cancelled"]) assert.deepEqual(checkCiResult({ ...passed, "build-test-cli": { result } }), [`build-test-cli: ${result} (no skip reason)`]);
   assert.deepEqual(checkCiResult({ ...passed, "build-test-cli": undefined }), ["build-test-cli: missing (no skip reason)"]);
 });
@@ -538,9 +543,11 @@ void test("config and install guide checks run once and remain required on docs-
   assert.deepEqual(workflow.on.pull_request, { types: ["opened", "synchronize", "reopened", "ready_for_review"] });
   const checks = workflow.jobs.checks!;
   assert.ok(!checks.if?.includes("docs_only"));
-  const guard = checks.steps.find((step) => step.name === "Config guard and red proof")!;
-  assert.equal(guard.if, undefined);
-  assert.equal(guard.run, "pnpm config:guard\nnode scripts/check-config-guard.mts --prove-red scripts/__config_guard_fixtures__\nnode scripts/check-retired-key-guard.mts --prove-red\n");
+  const guard = workflow.jobs.route!.steps.find((step) => step.name === "Config guard")!;
+  assert.deepEqual([guard.if, guard.run], [undefined, "pnpm config:guard"]);
+  const redProof = checks.steps.find((step) => step.name === "Config guard red proof")!;
+  assert.equal(redProof.if, undefined);
+  assert.equal(redProof.run, "node scripts/check-config-guard.mts --prove-red scripts/__config_guard_fixtures__\nnode scripts/check-retired-key-guard.mts --prove-red\n");
   assert.equal(Object.values(workflow.jobs).flatMap((job) => job.steps).filter((step) => step.run?.split("\n").includes("pnpm config:guard")).length, 1);
   assert.ok(workflow.jobs["ci-result"]!.needs?.includes("checks"));
   assert.equal(checks.steps.find((step) => step.run === "node --test scripts/install-guide-commands.test.mts")?.if, "needs.route.outputs.docs_only == 'true'");
@@ -557,6 +564,33 @@ void test("config and install guide checks run once and remain required on docs-
   assert.ok(!names.includes("config-guard.yml"));
   assert.ok(!names.includes("install-guide.yml"));
   assert.ok(names.includes("powershell-choke-point.yml"));
+});
+
+void test("route runs the quick checks after the selection, and hands ci-result each one's outcome", async () => {
+  const { workflow: { jobs } } = await readWorkflow("ci.yml");
+  const route = jobs.route!;
+  const outcomes: Record<string, string> = { config_guard: "success", dependency_baseline: "failure", unused_code: "cancelled", import_fence: "skipped" };
+  const steps = Object.fromEntries(Object.entries(outcomes).map(([id, outcome]) => [id, { outcome }]));
+  const filled = route.outputs!.quick_checks!.replace(/\$\{\{.*?\}\}/gu, (expression) => String(evaluateExpression(expression, { steps })));
+  assert.deepEqual(JSON.parse(filled), Object.fromEntries(Object.entries(outcomes).map(([id, outcome]) => [route.steps.find((step) => step.id === id)!.name, outcome])));
+  assert.deepEqual(Object.keys(JSON.parse(filled) as object), [...QUICK_CHECKS]);
+  const order = ["selection", "install", ...Object.keys(outcomes)].map((id) => route.steps.findIndex((step) => step.id === id));
+  assert.deepEqual(order, order.toSorted((left, right) => left - right));
+  for (const id of ["dependency_baseline", "unused_code", "import_fence"]) {
+    const { if: condition } = route.steps.find((step) => step.id === id)!;
+    const runs = (docs_only: string, install = "success", cancelled = false) => evaluateCondition(condition, { steps: { selection: { outputs: { docs_only } }, install: { outcome: install }, config_guard: { outcome: "failure" } } }, { cancelled });
+    assert.deepEqual([runs("false"), runs("true"), runs("false", "failure"), runs("false", "success", true)], [true, false, false, false], id);
+  }
+});
+
+void test("no job but the results starts behind a red route, on a pull request and on main", async () => {
+  const { workflow: { jobs } } = await readWorkflow("ci.yml");
+  const starts = (event_name: string, result: string) => Object.keys(jobs).filter((name) => name !== "route" && evaluateJob(jobs[name], {
+    github: { event_name, ref: "refs/heads/main", event: { pull_request: { draft: false } } }, inputs: {}, vars: {},
+    needs: { route: { result, outputs: Object.fromEntries(["cli_test", "sidecar_test", "build_test", "web_tests", "windows", "macos"].map((name) => [name, "true"])) } },
+  }));
+  for (const event of ["pull_request", "workflow_dispatch"]) assert.deepEqual(starts(event, "failure"), ["ci-result", "platform-result"], event);
+  assert.deepEqual(starts("pull_request", "success"), Object.keys(jobs).filter((name) => name !== "route"));
 });
 
 function assertNightlyRunners(workflow: Workflow): void {
@@ -768,7 +802,9 @@ void test("the proof job runs only on main in its environment, where one step re
   for (const step of [checkout, node]) assert.match(step!.uses!, /^actions\/[a-z-]+@[0-9a-f]{40}$/u);
   assert.equal(prove!.env!.BUILD_COMMIT, "${{ inputs.commit }}");
   assert.deepEqual([Object.keys(workflow.jobs), job.environment, job.permissions], [["prove"], "build-proof", { actions: "read", contents: "write" }]);
-  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency], Array(2).fill({ group: "clean-builds", "cancel-in-progress": false, queue: "max" }));
+  // A clean-up may wait or be replaced; a proof waits only for another proof and is never dropped.
+  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency],
+    [{ group: "build-proof", "cancel-in-progress": false, queue: "max" }, { group: "clean-builds", "cancel-in-progress": false }]);
   const on = (ref: string) => evaluateJob(job, { github: { event_name: "workflow_dispatch", ref } });
   assert.deepEqual([on("refs/heads/main"), on("refs/heads/agent/example")], [true, false]);
   assert.deepEqual(job.steps.filter(step => Object.values(step.env ?? {}).some(value => value.includes("secrets."))).map(step => step.run), ['node scripts/build-proof.mts --commit "$BUILD_COMMIT"']);

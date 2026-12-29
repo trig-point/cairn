@@ -678,6 +678,15 @@ void test("only a live operator can send one text command to the listed launch",
     commandReceipt.resolve();
     await reload.replyTo(later.requestId);
     assert.deepEqual(writes.slice(-2), ["prompt:/compact", "prompt:/cost"]);
+    // A Gemini agent's model is switched by a restart, so no model command is ever typed to it.
+    harness.source.emit(agentList([rawAgent("gemini", { agent_status: "idle", agent: "agy",
+      agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: "gemini-session" } })]));
+    const gemini = harness.consumer.getRoster().find(({ message }) => message.sessionId === "gemini-session")?.message;
+    assert.ok(gemini);
+    assert.partialDeepStrictEqual(await reload.request({ ...command, requestId: "gemini-model", sessionId: "gemini-session",
+      occurrenceId: gemini.occurrenceId, prompt: "/session-model gemini-4-neon" }),
+    { type: "error", code: "validation-failed", message: "Not supported" });
+    assert.deepEqual(writes.slice(-2), ["prompt:/compact", "prompt:/cost"]);
   } finally {
     commandReceipt.resolve();
     await Promise.all(clients.map((client) => closeWebSocket(client.socket)));

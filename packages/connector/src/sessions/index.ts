@@ -1,9 +1,10 @@
 import type { MuseLaunch } from "../muse-launch-env.ts";
+import { resolveMuseHome } from "../muse-session-launch.ts";
 import type { MuseSessionServer } from "../muse-session.ts";
 import type { CodexAppServerClient } from "../transcript/codex/app-server.ts";
 import { findResumableClaudeSession, listClaudeSessions, type ClaudeSessionFileSystem } from "./claude.ts";
 import { findCodexSession, listCodexSessions } from "./codex.ts";
-import { findGeminiSession, findMuseSession, listGeminiSessions } from "./muse.ts";
+import { findGeminiSession, findMuseSession, listGeminiSessions, listMuseSessions } from "./muse.ts";
 import { SessionListRefusal, type SessionFindRequest, type SessionLister, type SessionListRequest, type SessionListResult } from "./types.ts";
 
 export { directoryAliases } from "./aliases.ts";
@@ -19,6 +20,9 @@ export type SessionListerOptions = Readonly<{
   startGeminiServer?: (request: SessionFindRequest) => MuseSessionServer | Promise<MuseSessionServer>;
   /** Builds a dedicated ACP client for each gemini list; absent, a gemini list refuses as unreadable. */
   startGeminiListServer?: (resolvedDirectory: string, signal: AbortSignal) => MuseSessionServer | Promise<MuseSessionServer>;
+  /** Builds a dedicated serve client for each muse list; absent, a muse list refuses as unreadable. */
+  startMuseListServer?: () => MuseSessionServer;
+  museHome?: string;
   platform?: NodeJS.Platform;
   claudeFileSystem?: ClaudeSessionFileSystem;
 }>;
@@ -27,7 +31,7 @@ export function createSessionLister(options: SessionListerOptions): SessionListe
   const platform = options.platform ?? process.platform;
   return {
     list: async (request) => request.kind === "muse"
-      ? Promise.reject(new SessionListRefusal("muse conversations could not be read"))
+      ? await listHeldMuseSessions(options, request, platform)
       : request.kind === "gemini"
       ? await listHeldGeminiSessions(options, request, platform)
       : request.kind === "claude"
@@ -80,6 +84,26 @@ async function listHeldGeminiSessions(
   }
   return await listGeminiSessions({
     startServer: () => start(request.resolvedDirectory, request.signal),
+    aliases: request.aliases,
+    resolvedDirectory: request.resolvedDirectory,
+    platform,
+    signal: request.signal,
+    remainingMs: request.remainingMs,
+  });
+}
+
+async function listHeldMuseSessions(
+  options: SessionListerOptions,
+  request: SessionListRequest,
+  platform: NodeJS.Platform,
+): Promise<SessionListResult> {
+  const start = options.startMuseListServer;
+  if (start === undefined) {
+    throw new SessionListRefusal("muse conversations could not be read");
+  }
+  return await listMuseSessions({
+    startServer: start,
+    museHome: options.museHome ?? resolveMuseHome(),
     aliases: request.aliases,
     resolvedDirectory: request.resolvedDirectory,
     platform,
