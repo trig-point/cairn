@@ -73,7 +73,7 @@ const SWEEP_AGAIN_MS = 3_600_000;
 
 const nameOf = ({ message }: Agent): string => displayNameOf(message);
 /** The rule of `findLane` in the CLI: a director's name wins over a missing stored role. */
-function roleOf(agent: Agent): AgentRole {
+export function roleOf(agent: Agent): AgentRole {
   const name = nameOf(agent);
   return /(?:^|[-_])director$/u.test(name.toLowerCase()) ? "director" : agent.message.role ?? roleForAgentName(name);
 }

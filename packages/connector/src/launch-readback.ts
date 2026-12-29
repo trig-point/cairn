@@ -238,7 +238,7 @@ function geminiFlagEffort(argv: readonly string[]): AgentEffortLevel | undefined
   return effort !== undefined && agentKindAcceptsEffort("gemini", effort) ? effort as AgentEffortLevel : undefined;
 }
 
-function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
+export function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
   const fromModelFlag = parseGeminiModelAndEffort(flagValues(argv, ["--model"]).at(-1));
   const fromInline = geminiSettingsLaunch(inlineSettings(argv));
   const model = fromModelFlag.model ?? fromInline.model;
@@ -488,6 +488,8 @@ export type LaunchReadbackOptions = Readonly<{
   readGeminiSessionLaunch?: (target: GeminiSessionLaunchTarget) => Promise<ObservedLaunchValues>;
   /** A cheap file-version token for a Gemini session file; unchanged values skip re-reads. */
   readGeminiSessionVersion?: (target: GeminiSessionLaunchTarget) => Promise<string | undefined>;
+  /** When the process started, so that an earlier one's answer does not name the running model. */
+  readProcessStartedAt?: (pid: number) => Promise<number | undefined>;
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
   /** The model and effort a Muse session log last recorded. */
@@ -536,6 +538,7 @@ function occupantKey(snapshot: RawAgentSnapshot, agentKind: SupportedAgentKind):
 export class LaunchReadback {
   readonly #options: LaunchReadbackOptions;
   readonly #cache = new Map<string, CacheEntry>();
+  readonly #processStarts = new Map<string, Readonly<{ pid: number; startedAtMs: number }>>();
   /** When Cairn sent an effort key no answer has followed, by terminal, or by pane until a list shows it. */
   readonly #effortKeys = new Map<string, number>();
   /** When a model was picked that no answer has followed, and for which session, kept the same way. */
@@ -605,7 +608,7 @@ export class LaunchReadback {
       return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, marks);
     });
     const liveTerminals = new Set(this.#terminals.values());
-    for (const marks of [this.#effortKeys, this.#modelSwitches]) {
+    for (const marks of [this.#effortKeys, this.#modelSwitches, this.#processStarts]) {
       for (const terminalId of marks.keys()) if (!liveTerminals.has(terminalId)) marks.delete(terminalId);
     }
     for (const key of [...this.#cache.keys()]) {
@@ -620,9 +623,10 @@ export class LaunchReadback {
     // Settles only its own entry: an occupant that left and returned has a newer read in flight.
     const pending: CacheEntry = { kind: "pending", shown, live: previous?.live };
     this.#cache.set(key, pending);
-    this.#readUnlessUnchanged(target, previous).then(
+    const isCurrent = () => this.#cache.get(key) === pending;
+    this.#readUnlessUnchanged(target, previous, isCurrent).then(
       (entry) => {
-        if (this.#cache.get(key) === pending) {
+        if (isCurrent()) {
           this.#cache.set(key, entry);
           // Not sooner: a list made while the read goes on still shows the old values.
           const switched = this.#modelSwitches.get(target.terminalId);
@@ -631,7 +635,7 @@ export class LaunchReadback {
       },
       (error: unknown) => {
         // Uncached, so the next list retries; the diagnostic keeps a daemon that never answers visible.
-        if (this.#cache.get(key) === pending) {
+        if (isCurrent()) {
           this.#cache.delete(key);
         }
         this.#options.onDiagnostic?.(`pane.process_info ${target.paneId} failed; launch stays unknown`, error);
@@ -639,7 +643,7 @@ export class LaunchReadback {
     );
   }
 
-  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined): Promise<CacheEntry> {
+  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean): Promise<CacheEntry> {
     if (previous?.recheck !== undefined) {
       const version = await this.#readVersion(previous.recheck);
       if (version !== undefined && version === previous.recheck.version) {
@@ -655,7 +659,7 @@ export class LaunchReadback {
       const recorded = await this.#readAnswer(target, { sessionId, cwd });
       return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
-    const next = await this.#readLaunch(target);
+    const next = await this.#readLaunch(target, isCurrent);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 
@@ -698,7 +702,7 @@ export class LaunchReadback {
     }
   }
 
-  async #readLaunch(target: ReadTarget): Promise<CacheEntry> {
+  async #readLaunch(target: ReadTarget, isCurrent: () => boolean): Promise<CacheEntry> {
     const processInfo = await this.#options.readProcessInfo(target.paneId);
     const argv = harnessArgv(processInfo);
     const otherFlags = argv === undefined ? undefined
@@ -707,7 +711,9 @@ export class LaunchReadback {
       return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
     if (target.agentKind === "gemini") {
-      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd);
+      const pid = agentProcessId(processInfo);
+      const sinceMs = await this.#geminiProcessStart(target.terminalId, pid, isCurrent);
+      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, sinceMs);
     }
     if (target.agentKind === "muse") {
       return this.#readMuseLaunch(target, argv ?? []);
@@ -719,17 +725,28 @@ export class LaunchReadback {
     return { kind: "read", launch, settled: true };
   }
 
+  async #geminiProcessStart(terminalId: string, pid: number | undefined, isCurrent: () => boolean): Promise<number | undefined> {
+    if (!isCurrent() || pid === undefined) return undefined;
+    const cached = this.#processStarts.get(terminalId);
+    if (cached?.pid === pid) return cached.startedAtMs;
+    this.#processStarts.delete(terminalId);
+    const startedAtMs = await this.#options.readProcessStartedAt?.(pid);
+    if (startedAtMs !== undefined && isCurrent()) this.#processStarts.set(terminalId, { pid, startedAtMs });
+    return startedAtMs;
+  }
+
   async #readGeminiLaunch(
     target: ReadTarget,
     argv: readonly string[],
     cwd: string | undefined,
+    sinceMs: number | undefined,
   ): Promise<CacheEntry> {
     const readSessionLaunch = this.#options.readGeminiSessionLaunch;
     const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
     let recorded: ObservedLaunchValues = {};
     let recheck: SessionRecheck | undefined;
     if (transcriptReadable) {
-      const session = { sessionId: target.sessionId };
+      const session = { sessionId: target.sessionId, ...(sinceMs === undefined ? {} : { sinceMs }) };
       const version = await this.#options.readGeminiSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "gemini", session, version };
       try {
@@ -765,7 +782,7 @@ export class LaunchReadback {
     const switched = this.#modelSwitches.get(terminalId);
     if (switched === undefined) return false;
     // A new conversation, another agent or another kind starts without the mark.
-    const replaced = MODEL_SWITCH_WAYS[agentKind] === undefined || (sessionId !== undefined && sessionId !== switched.sessionId);
+    const replaced = MODEL_SWITCH_WAYS[agentKind] !== "menu" || (sessionId !== undefined && sessionId !== switched.sessionId);
     // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
     const answered = agentKind === "codex" && (this.#options.readCodexAsked?.(sessionId) ?? 0) > switched.at;
     if (replaced || answered) this.#modelSwitches.delete(terminalId);

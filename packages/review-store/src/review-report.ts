@@ -1,4 +1,4 @@
-import { storedRunCommits } from "./panel-runs.ts";
+import { storedRunCommits, unknownWorkerRuns } from "./panel-runs.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
@@ -235,7 +235,7 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
     timeZone: reportTimeZone,
     generatedAt: now,
     limits: reportLimits,
-    day: { ...day, tokens, over: windows.over, recorded: day.rounds + day.botRounds > 0 },
+    day: { ...day, tokens, unknownWorker: unknownWorkerRuns(database, windows.day.from, windows.day.to), over: windows.over, recorded: day.rounds + day.botRounds > 0 },
     week,
     previousWeek,
     risk: riskPart(database, windows.day),

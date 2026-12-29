@@ -5,7 +5,7 @@ Read this to see which checks a pull request starts, what a failing check ran, o
 ## The short version
 
 - A pull request gets no CI until it is marked ready for review. A draft shows a failing `ci-result` that says so.
-- On a ready PR, a `route` job reads the changed paths and decides which of the Linux jobs run. Docs-only changes skip almost everything.
+- On a ready PR, a `route` job reads the changed paths and decides which of the Linux jobs run. Docs-only changes skip almost everything. The same job then runs the quick checks (config guard, dependency rules, unused code); if one fails, no other job starts.
 - Windows and macOS jobs run on a PR only when it touches paths that can behave differently there, or a test that is listed for nightly.
 - The `Guardrails` workflow runs beside CI and checks the PR itself: workflow layout, the `Tests:` lines in the PR body, and sibling test files.
 - Slow and real-process tests run in `.github/workflows/nightly.yml`. Install checks on clean machines run in separate scheduled workflows.
@@ -55,7 +55,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `guardrails.yml` runs `scripts/run-guardrails.mts`, which runs every script in `scripts/guardrails/`. It checks out the default branch's copy of those scripts, so a PR cannot edit the rules it is judged by. Three guardrails run today:
 
-- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that main's CI starts either by push or by `workflow_dispatch` with matching conditions and never a mix, that `ci-result` needs exactly its result jobs, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
+- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that main's CI starts either by push or by `workflow_dispatch` with matching conditions and never a mix, that `ci-result` needs exactly its result jobs, that the quick checks run once, in `route`, and every other job stays off when `route` is red, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 
@@ -82,6 +82,21 @@ Two more limits come from the same file. Node's test runner and Vitest both take
    - any `package.json`.
 5. Otherwise each changed path selects its owning package (`packages/<name>` or `apps/web`), then every package that depends on a selected one, directly or through others (dependencies, dev, optional and peer).
 
+### Quick checks in `route`
+
+After the selection, `route` installs the packages and runs four checks. Together they take about a minute, and each runs even if an earlier one fails, so one run shows every finding.
+
+| Step | Command | On a docs-only PR |
+| --- | --- | --- |
+| Config guard | `pnpm config:guard` | Runs |
+| Dependency-cruiser shrink-only baseline | `pnpm depcruise:baseline` | Skipped |
+| Knip shrink-only baseline | `pnpm knip:baseline` | Skipped |
+| Cross-package source-import fence | `pnpm depcruise:cross-package` | Skipped |
+
+Nothing is built in `route`. `tsconfig.depcruise.json` maps every package name to its source file, so a package that exports a new name adds it there; `scripts/depcruise-report.test.mts` fails when one is missing.
+
+A red quick check is named in `ci-result`, with the note that no test job started. A quick check that did not run also fails `ci-result`, unless the PR is docs-only.
+
 ### Which paths start which jobs
 
 | Job | Starts when | Skipped when |
@@ -92,12 +107,12 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 | `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked by their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/`. It runs in three shards on three runners | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
-| `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the config guard, the install guide command test and the secret scan |
+| `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the red proofs of the config guards, the install guide command test and the secret scan |
 | `coverage` | A ready PR whose `route` passed | The PR is a draft |
 | `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
 | `macos` | The PR changes a macOS path (below). It runs in five shards | No macOS path is touched |
 
-The `checks` job runs ESLint, the dependency baselines, the cross-package import fence, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
+The `checks` job runs the red proofs of the config guards, ESLint, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
 
 ### Paths that start the Windows job
 
@@ -128,7 +143,7 @@ The macOS job runs five shards, and each runs a fifth of a package's test files.
 
 | Change | Result |
 |---|---|
-| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `checks` runs the config guard, the install guide command test and the secret scan. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
+| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `route` runs the config guard; `checks` runs the guards' red proofs, the install guide command test and the secret scan. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
 | Only `scripts/lane-allowlist.json` | Every `build-test-*` job and `web-tests` skip with `not-affected`. `checks` still runs |
 | Markdown under `packages/` or `apps/` | Counts as code: it selects the owning package and its dependents |
 
@@ -140,7 +155,7 @@ The macOS job runs five shards, and each runs a fifth of a package's test files.
 | Windows package tests | Affected packages in seven shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
 | macOS package tests | Changed packages only, when a macOS path is touched, 7 minutes per package in an 8 minute step | Every package, 10 minutes per package; `@cairn/cli` runs in two parts, one after the other, with 10 minutes each, and is red when a test file finished in no part or in both |
 | Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
-| Repository checks | ESLint on changed files, dependency baselines, strict TypeScript, secret scan, root script tests | Full type-aware ESLint, config guard, dependency and unused-code baselines, strict TypeScript, test reference scan, repository guardrails (the `guard-checks` job, which does not fail the run) |
+| Repository checks | Config guard, dependency and unused-code baselines (in `route`), ESLint on changed files, strict TypeScript, secret scan, root script tests | Full type-aware ESLint, config guard, dependency and unused-code baselines, strict TypeScript, test reference scan, repository guardrails (the `guard-checks` job, which does not fail the run) |
 | Architecture model | Not run | `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`, in the `checks` job |
 | Installs | Not run | The hosted install check, and the replica installs in `trig-point/cairn-install-ops` |
 
