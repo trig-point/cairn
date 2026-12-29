@@ -8,7 +8,7 @@ import { FILE_READ_CAP, GREP_OUTPUT_CAP, within } from "./seat-repo-tools.ts";
 import { createSemanticSearch, isNodeScript, semanticSnapshotAvailable, type ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 
 export interface ReviewSeatTools {
-  /** `root` is the canonical host's authoring folder; a member omits it and its server reads through the relay. */
+  /** `root` is checked outside the review checkout on the host; seat corpus servers read through the connector relay. */
   readonly corpus?: { readonly server: string; readonly root?: string; readonly configHome?: string };
   readonly semanticSearch?: ReviewSeatSemanticSearch;
 }
@@ -105,7 +105,7 @@ export function trustedSeatPath(repo: string, path: string | undefined, excluded
   }) ?? [];
 }
 
-/** A member names no root; a host's root must resolve to a readable folder. */
+/** A member omits `root`; on the host, the configured folder still resolves to a readable directory. */
 function corpusRootUsable(configured: string | undefined, resolved: string | undefined): boolean {
   return configured === undefined || (resolved !== undefined && accessible(resolved, true));
 }

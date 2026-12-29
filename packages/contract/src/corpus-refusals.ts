@@ -10,8 +10,8 @@ const AVAILABILITY_CODES: readonly string[] = [
 
 /** The refusal line of a corpus reply when it is about availability, safe to hand on in full. */
 export function corpusAvailabilityLine(text: string): string | undefined {
-  // Only the first line: a later one can be text the error quotes.
-  const line = text.split("\n").find((candidate) => !candidate.startsWith("build: "));
+  // Only the first non-build line: a later one can be text the error quotes.
+  const line = text.split("\n").find((candidate) => !candidate.startsWith("build: ") && !candidate.startsWith("reader build: "));
   return AVAILABILITY_CODES.includes(/^\[([\w-]+)\]/u.exec(line ?? "")?.[1] ?? "") ? line : undefined;
 }
 
@@ -35,4 +35,6 @@ export const corpusLinkNotReadyMessage = (host: string): string => `The link to 
 export const corpusReaderRestartingMessage = (host: string): string => `Corpus reader on ${host} is restarting`;
 export const corpusReaderSilentMessage = (host: string): string => `Corpus reader on ${host} did not answer in time`;
 export const notCorpusHostMessage = (machine: string): string => `${machine} is not the canonical corpus host`;
+export const corpusHostConnectorNeedsRestartMessage = (machine: string): string =>
+  `Restart the connector on ${machine}: it started before the corpus was set up.`;
 export const corpusReadLimitMessage = (machine: string): string => `Too many corpus reads in flight from ${machine}`;

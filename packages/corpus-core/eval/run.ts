@@ -22,7 +22,7 @@ import {
 	type LabelRow,
 	type SplitSelection,
 } from "./inputs.ts";
-import {MCP_SEARCH_LIMIT, measureSearchLatency, parseIndexStatus, parseSearchAnswer, percentile, type ParsedIndexStatus, type SearchClient, type TimedAnswer} from "./mcp.ts";
+import {MCP_SEARCH_LIMIT, measureSearchLatency, parseIndexStatus, parseKeywordOnlyReason, parseSearchAnswer, percentile, type ParsedIndexStatus, type SearchClient, type TimedAnswer} from "./mcp.ts";
 import {parseSavedReport, REPORT_SCHEMA_VERSION, scoreRankings, writeReport, type InProcessLatencyReport, type RunChecks, type RunReport} from "./report.ts";
 
 export interface RunOptions {
@@ -112,7 +112,11 @@ export function mcpAgreement(
 			throw new EvalError("MCP_READ_ROOT_MISMATCH", `aidb_search for ${timed.queryId} read "${parsed.readRoot}"; expected "${readRoot}"`);
 		}
 		if (parsed.searchMode !== serving.searchMode) {
-			throw new EvalError("SEARCH_MODE_MISMATCH", `aidb_search for ${timed.queryId} answered in ${parsed.searchMode} mode; expected ${serving.searchMode}`);
+			const reason = parseKeywordOnlyReason(timed.answer.text);
+			throw new EvalError(
+				"SEARCH_MODE_MISMATCH",
+				`aidb_search for ${timed.queryId} answered in ${parsed.searchMode} mode; expected ${serving.searchMode}${reason === null ? "" : ` (${reason})`}`,
+			);
 		}
 		const expected = (rankings.get(timed.queryId)?.[serving.matches] ?? []).slice(0, MCP_SEARCH_LIMIT);
 		const length = Math.max(expected.length, parsed.paths.length);
@@ -166,6 +170,7 @@ async function measureThroughMcp(
 			now: dependencies.clock,
 			repeats: options.latencyRepeats,
 			warmupTimeoutMs: options.warmupTimeoutMs,
+			expectedSearchMode: serving.searchMode,
 		});
 		const status = await client.indexStatus();
 		if (status.isError) throw new EvalError("MCP_SEARCH_FAILED", `index_status failed: ${status.text}\n${client.stderrTail()}`);
