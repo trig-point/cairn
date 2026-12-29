@@ -7,7 +7,7 @@ import { WSL_HOLDER_START_MILLISECONDS } from "./outside-command-limits.ts";
 import { entryAt } from "./uninstall-files.ts";
 import { quoted } from "./uninstall-state.ts";
 
-export const KEPT_WSL_TASK = "kept-model-gateways-wsl";
+const KEPT_WSL_TASK = "kept-model-gateways-wsl";
 const TASK_PATH = `\\${KEPT_WSL_TASK}`;
 const TARGET = { kind: "windows-task", taskName: KEPT_WSL_TASK } as const;
 const START_POLL_MS = 250;
