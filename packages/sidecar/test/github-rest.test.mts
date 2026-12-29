@@ -40,7 +40,7 @@ void test("Keeps the later REST cooldown when a shorter reply arrives", async ()
 
 void test("Pauses both REST resources when a forbidden response body is unreadable", async () => {
   const rest = new GitHubRest(() => Promise.resolve(new Response("{", { status: 403 })), () => new Date(0));
-  await rest.get("trig-point", "fixture", "branches", "/limited", new AbortController().signal);
+  assert.deepEqual(await rest.get("trig-point", "fixture", "branches", "/limited", new AbortController().signal), { failure: "rate-limited" });
   assert.equal(rest.held("trig-point", "actions"), "rate-limited");
   assert.equal(rest.held("trig-point", "branches"), "rate-limited");
 });

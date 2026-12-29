@@ -1,5 +1,5 @@
 import { MAY_START_LIMIT_MS, type LinearTicket, type ReadinessChecks } from "@cairn/contract";
-import type { ExternalRef, SourceSnapshot } from "@cairn/contract/tracked-work";
+import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
 import { readReviews, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
@@ -27,10 +27,10 @@ type FreshPullReading = NotRead
 
 export type ReadPullNow = (repository: string, number: number) => Promise<FreshPullReading>;
 type Options = Readonly<{
-  github: Pick<GitHubMergeReader, "freshSource"> | undefined;
+  github: Pick<GitHubMergeReader, "freshSource" | "verifyPullHead"> | undefined;
   reviews: HostReviewRead | undefined;
   store: () => TrackedWorkStore | undefined;
-  ticketsToRead: (project: ExternalRef) => readonly ExternalRef[];
+  linkScopesToRead: (project: ExternalRef) => readonly { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[];
   ticketReads: KeptReads<TicketRead>;
   choose: (teamKey: string) => ReturnType<typeof chooseTicketConnection>;
   schedule: LeaseScheduler;
@@ -49,7 +49,7 @@ const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number
   repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName } }
 }`;
 
-async function head(github: GitHub, owner: string, name: string, number: number): Promise<Fact<CommitAddress>> {
+async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<CommitAddress>> {
   const reply = await github.query({ query: HEAD_QUERY, variables: { owner, name, number } });
   if ("failure" in reply) return notRead(reply.failure);
   if (reply.errors.length > 0) return notRead("GitHub could not read the pull request");
@@ -90,7 +90,7 @@ function knownTickets(store: TrackedWorkStore, project: ExternalRef, members: So
   return known.values();
 }
 
-function linkedTickets(store: TrackedWorkStore, address: string, ticketsToRead: Options["ticketsToRead"]) {
+function linkedTickets(store: TrackedWorkStore, address: string, linkScopesToRead: Options["linkScopesToRead"]) {
   const names = storedRepositoryNames(store);
   const filed = filedAddress(address, names).toLowerCase();
   const links = new Map<string, Link>();
@@ -104,9 +104,16 @@ function linkedTickets(store: TrackedWorkStore, address: string, ticketsToRead: 
       if (confirmed?.outcome !== "read" || !("latest" in membership) || membership.latest.outcome !== "read") {
         reason ??= `Membership of ${projectRef.externalId} was not read`;
       } else include(confirmed.readAt);
-      const expected = ticketsToRead(projectRef);
-      const required = new Set(expected.map(refKey));
-      for (const { issueRef, identifier } of knownTickets(store, projectRef, confirmed?.snapshot?.members ?? [], expected)) {
+      const expected = linkScopesToRead(projectRef);
+      const known = [...knownTickets(store, projectRef, confirmed?.snapshot?.members ?? [], expected.map(({ issueRef }) => issueRef))];
+      for (const { issueRef, scope } of expected) {
+        const row = store.readObservation(issueRef, scope);
+        if (!("latest" in row) || row.latest.outcome !== "read" || row.confirmed?.outcome !== "read") {
+          const identifier = known.find((ticket) => refKey(ticket.issueRef) === refKey(issueRef))?.identifier ?? issueRef.externalId;
+          reason ??= `Pull request links of ${identifier} were not read`;
+        } else include(row.confirmed.readAt);
+      }
+      for (const { issueRef, identifier } of known) {
         const key = refKey(issueRef);
         const rows = [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)];
         const newest = newestConfirmed<"open-links" | "links">(rows);
@@ -114,11 +121,7 @@ function linkedTickets(store: TrackedWorkStore, address: string, ticketsToRead: 
           filedAddress(prRef.externalId, names).toLowerCase() === filed)) {
           links.set(key, { key: identifier, readAt: newest.readAt });
         }
-        if (!required.has(key)) continue;
-        const latest = rows.reduce<typeof rows[number] | undefined>((best, row) =>
-          best === undefined || row.latest.sequence > best.latest.sequence ? row : best, undefined);
-        if (newest?.outcome !== "read" || latest?.latest.outcome !== "read") reason ??= `Pull request links of ${identifier} were not read`;
-        else include(newest.readAt);
+
       }
     }
   });
@@ -171,7 +174,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
-        const { links, reason, oldest } = linkedTickets(store, `${present}#${number}`, options.ticketsToRead);
+        const { links, reason, oldest } = linkedTickets(store, `${present}#${number}`, options.linkScopesToRead);
         const [link] = links;
         if (links.length > 1) return notRead("Two tracked tickets link the pull request");
         if (link === undefined) {
@@ -202,7 +205,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       });
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
       cancelSources();
-      const last = await within(() => head(githubReader.freshSource(owner, signal), owner, name, number), signal);
+      const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal) }, owner, name, number), signal);
       if (last.kind === "not-read") return last;
       if (address.head !== last.value.head || address.base !== last.value.base) {
         return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };

@@ -80,7 +80,7 @@ export class SendGate {
     read.refusal ??= reason;
   }
 
-  /** Latches the read and waits until `until`, or for the fallback when the source gave no time or a time already past. */
+  /** Latches the read and keeps the later cooldown, with new resets capped at one hour. */
   coolDown(read: GatedRead, until: number | null): void {
     this.latch(read, "rate-limited");
     const now = this.#now().getTime();

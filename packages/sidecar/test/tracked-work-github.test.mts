@@ -1072,3 +1072,44 @@ void test("Caps a GraphQL cooldown at an hour and falls back for an invalid rese
   now += RATE_LIMIT_FALLBACK_MS;
   assert.equal(gate.admit({ refusal: null }, () => null), null);
 });
+
+void test("Counts two replies with the same reset slightly over an hour away in one window", async () => {
+  const resetAt = new Date(START + GITHUB_HOUR_MS + 30_000).toISOString();
+  const world = setup({ respond: (call) => Response.json(answer(call, undefined, { cost: 3, limit: 100, remaining: 90, resetAt })) });
+  const signal = new AbortController().signal;
+  const send = () => world.reader.sendCall("trig-point", { query: "query { rateLimit { cost } }", variables: {} }, signal);
+  assert.ok("data" in await send());
+  world.clock.now += 1_000;
+  assert.ok("data" in await send());
+  world.clock.now += 1_000;
+  assert.ok("data" in await send());
+  assert.deepEqual(await send(), { failure: "points-budget", record: false });
+  assert.equal(world.calls.length, 3);
+});
+
+void test("Both final verifications can send while the owner's fresh slot is held", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const world = setup({ respond: async (call, index) => {
+    if (index === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return Response.json(answer(call));
+  } });
+  const signal = new AbortController().signal;
+  const query = { query: "query { rateLimit { cost } }", variables: {} };
+  const held = world.reader.freshSource("trig-point", signal).query(query);
+  await entered.promise;
+  try {
+    const answers = await Promise.all([
+      world.reader.verifyPullHead("trig-point", query, signal),
+      world.reader.verifyPullHead("trig-point", query, signal),
+    ]);
+    assert.ok(answers.every((reply) => "data" in reply));
+    assert.equal(world.calls.length, 3);
+  } finally {
+    release.resolve();
+    await held;
+  }
+});

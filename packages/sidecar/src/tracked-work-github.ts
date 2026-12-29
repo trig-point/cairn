@@ -6,7 +6,7 @@ import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { githubLimitEnd, LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -89,8 +89,7 @@ export type SingleReply = Readonly<{ failure: string; record: boolean }> | Reado
 
 /**
  * Reads the merge state of pull requests through GitHub's GraphQL API, one alias per PR and one owner per call.
- * Reads queue behind each other and each key owner has one call in flight at a time; only `sendCall` goes between a
- * queued read's calls. Every failure comes back as a `failed` result for each PR it touched, and a PR is only `absent` when GitHub reports it missing inside a visible repository.
+ * Each owner has a board send slot and a separate slot for fresh reads. Every failure comes back as a `failed` result for each PR it touched, and a PR is only `absent` when GitHub reports it missing inside a visible repository.
  */
 export class GitHubMergeReader {
   readonly #access: GitHubMergeReaderOptions["access"];
@@ -240,9 +239,9 @@ export class GitHubMergeReader {
    * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
    * still reaches the owner's shared gate.
    */
-  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey, fresh = false): Promise<SingleReply> {
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey, fresh: boolean | "verify" = false): Promise<SingleReply> {
     const key = owner.toLowerCase();
-    return this.#inSlot(key, signal, async (): Promise<SingleReply> => {
+    const send = async (): Promise<SingleReply> => {
       // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
       const access = held ?? await this.#resolveAccess(key);
       if (held !== undefined && this.#deniedGeneration.get(key) === held.generation) return { failure: GITHUB_NO_ACCESS, record: true };
@@ -255,7 +254,9 @@ export class GitHubMergeReader {
         return { reply, report: "failure" in reply ? null : reply.report };
       }, share);
       return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
-    }, () => ({ failure: "aborted", record: false }), fresh ? this.#freshSlots : this.#slots);
+    };
+    const aborted = (): SingleReply => ({ failure: "aborted", record: false });
+    return fresh === "verify" ? send() : this.#inSlot(key, signal, send, aborted, fresh ? this.#freshSlots : this.#slots);
   }
 
   /** GitHub's REST answer for one branch, sent in the owner's send slot. */
@@ -263,7 +264,12 @@ export class GitHubMergeReader {
     return this.#readRest(repository.split("/")[0]!, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, false);
   }
 
-  /** Live reads share quota and cooldown with the board while using their own send slot. */
+  /** Final verification shares the budget and skips the queues to preserve its deadline. */
+  verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal): Promise<SingleReply> {
+    return this.sendCall(owner, call, signal, "lookup", undefined, "verify");
+  }
+
+  /** Live source reads share quota and cooldown with the board and use a separate slot. */
   freshSource(owner: string, signal: AbortSignal) {
     return {
       readBranch: (repository: string, branch: string) =>
@@ -441,7 +447,7 @@ export class GitHubMergeReader {
       const { cost, limit, resetsAt } = outcome.report;
       spend.points = cost ?? spend.points;
       spend.resetsAt = resetsAt ?? spend.resetsAt;
-      if (limit !== null && resetsAt !== null && resetsAt >= (this.#hourlyPoints.get(owner)?.resetsAt ?? 0)) {
+      if (limit !== null && resetsAt !== null) {
         this.#hourlyPoints.set(owner, { limit, resetsAt });
       }
     }
@@ -575,7 +581,7 @@ export class GitHubMergeReader {
     if (data === undefined) return { failure: "malformed-response" };
     const readAt = this.#now();
     const report: SendReport = { owner, aliases: request.aliases, cost: count(limit?.cost), remaining: count(limit?.remaining), limit: count(limit?.limit),
-      resetsAt: limit === undefined ? null : githubLimitEnd(readAt.getTime(), resetTime(limit.resetAt)) };
+      resetsAt: resetTime(limit?.resetAt) };
     if (report.remaining !== null && report.limit !== null && report.remaining < report.limit * this.#caps.reservePercent / 100) {
       gate.coolDown(gated, report.resetsAt);
     }

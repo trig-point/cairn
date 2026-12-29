@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
+import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
@@ -43,9 +43,12 @@ function trackedStore(context: TestContext, linkCount: number) {
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
-  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean } = {}) {
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
+  const accessEntered = Promise.withResolvers<void>();
+  const releaseAccess = Promise.withResolvers<void>();
+  let accesses = 0;
   const verified = Promise.withResolvers<void>();
   const rulesEntered = Promise.withResolvers<void>();
   const ticketEntered = Promise.withResolvers<void>();
@@ -94,7 +97,13 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     return Response.json({ data: { repository } });
   };
   const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
-    access: () => Promise.resolve({ kind: "ready", generation: "fixture", token: "fixture" }),
+    access: async () => {
+      if (++accesses === 2 && options.holdAccess) {
+        accessEntered.resolve();
+        await releaseAccess.promise;
+      }
+      return { kind: "ready", generation: "fixture", token: "fixture" };
+    },
     fetchRequest: async (url, init) => {
       const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
@@ -122,7 +131,19 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
     schedule: (delay, callback) => { deadlines.set(callback, delay); return () => { deadlines.delete(callback); }; },
-    ticketsToRead: (project) => membersToRead(store.readObservation(project, { role: "membership" }), new Set()),
+    linkScopesToRead: (project) => {
+      const membership = store.readObservation(project, { role: "membership" });
+      const scopes: { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[] =
+        membersToRead(membership, new Set()).map((issueRef) => ({ issueRef, scope: { role: "open-links" } }));
+      if ("confirmed" in membership) {
+        for (const member of membership.confirmed?.snapshot?.members ?? []) {
+          if (member.presence === "present" && member.completion !== null) {
+            scopes.push({ issueRef: member.issueRef, scope: { role: "links", completion: member.completion } });
+          }
+        }
+      }
+      return scopes;
+    },
     ticketReads: new KeptReads(0),
     choose: () => ({ scope: { holder: "linear", context: "fixture" }, reader: {
       readTicket: async () => {
@@ -133,7 +154,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
   return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
-    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues };
+    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess };
 }
 
 void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
@@ -313,7 +334,7 @@ void test("Reports a started ticket whose latest link read failed", async (conte
 
 void test("Uses the newest link row and dates no stored link from the oldest evidence", async (context) => {
   const world = fixture(context);
-  world.put(world.issues[0]!, { role: "links" }, { links: [] }, new Date(LIVE_TIME).toISOString());
+  world.put(world.issues[0]!, completedScope, { links: [] }, new Date(LIVE_TIME).toISOString());
   const answer = await world.read();
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: STORED_AT });
@@ -328,4 +349,59 @@ void test("Refuses to infer no stored link from a started ticket that has never 
   const answer = await world.read();
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
+});
+
+const completedScope = { role: "links", completion: { sourceChangedAt: STORED_AT, sequence: 1, startedAt: STORED_AT } } as const;
+
+void test("Requires current completion links and includes their read time in an absence", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  const later = new Date(LIVE_TIME).toISOString();
+  world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "Done",
+    category: "completed", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: STORED_AT }] }, later);
+  const membership = world.store.readObservation(PROJECT, { role: "membership" });
+  assert.ok("confirmed" in membership);
+  const member = membership.confirmed?.snapshot?.members[0];
+  assert.ok(member?.presence === "present" && member.completion !== null);
+  const scope = { role: "links", completion: member.completion } as const;
+  const missing = await world.read();
+  assert.equal(missing.kind, "reading");
+  assert.deepEqual(missing.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
+  world.put(ISSUE, scope, { links: [] });
+  const confirmed = await world.read();
+  assert.equal(confirmed.kind, "reading");
+  assert.deepEqual(confirmed.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: STORED_AT });
+  const failed = world.store.beginRefresh(ISSUE, scope, later);
+  assert.equal(failed.kind, "begun");
+  world.store.commitRefresh(failed.ticket, { outcome: "failed", readAt: later, failure: "quota" });
+  const after = await world.read();
+  assert.equal(after.kind, "reading");
+  assert.deepEqual(after.ticket, missing.ticket);
+});
+
+void test("A reopened ticket needs open links even if completed links were read", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null }] });
+  world.put(ISSUE, completedScope, { links: [] });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
+});
+
+void test("Final verification bypasses a late key lookup and another reading for the same owner", async (context) => {
+  const world = fixture(context, { holdAccess: true });
+  const first = world.read();
+  await world.accessEntered.promise;
+  const second = world.read();
+  try {
+    world.advance(8_000);
+    const reading = await first;
+    assert.equal(reading.kind, "reading");
+    assert.deepEqual(reading.required, { kind: "not-read", reason: "Read timed out" });
+    assert.equal((await second).kind, "not-read");
+  } finally {
+    world.releaseAccess.resolve();
+  }
 });

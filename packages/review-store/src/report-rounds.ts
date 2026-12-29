@@ -302,16 +302,16 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
     const group = pullRequests[index]!;
     const last = own?.at(-1);
     const exact = group.head === undefined ? undefined : own?.findLast((round) => commitOf(round.commit) === group.head);
-    return { repository, number, count: own?.length ?? 0, last, exact, group };
+    return { repository, number, count: own?.length ?? 0, last, exact, exactNumber: exact === undefined ? 0 : own!.indexOf(exact) + 1, group };
   });
   const open = readOpenFindings(database, asked.flatMap(({ last, exact }) => [...new Set([last, exact])].flatMap((round) => round ?? [])));
-  return asked.map(({ repository, number, count, last, exact, group }) => {
-    const typed = (round: ReportRound | undefined): ReviewRound | null => round === undefined ? null
-      : { number: count, result: round.result ?? "not-recorded", commit: commitOf(round.commit), at: new Date(round.at).toISOString(),
+  return asked.map(({ repository, number, count, last, exact, exactNumber, group }) => {
+    const typed = (round: ReportRound | undefined, number: number): ReviewRound | null => round === undefined ? null
+      : { number, result: round.result ?? "not-recorded", commit: commitOf(round.commit), at: new Date(round.at).toISOString(),
         ...open.get(round.key) as Pick<ReviewRound, "worst" | "touches"> };
-    const latest = typed(last);
+    const latest = typed(last, count);
     return { repository, number, round: group.head === undefined ? latest
-      : countedRound(database, { ...group, head: group.head }, latest, typed(exact), count, required) };
+      : countedRound(database, { ...group, head: group.head }, latest, typed(exact, exactNumber), count, required) };
   });
 }
 
@@ -332,12 +332,13 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
   }
   const { count, at, unjudged } = counted;
   if (count.result === "not-read") throw new Error(count.missing.join("; "));
-  if (at === undefined) return last;
+  const readAt = at ?? (commit === asked.head ? exact?.at : undefined);
+  if (readAt === undefined) return last;
   const findings = openFindings(counted.rounds.flatMap((round) => round.findings ?? []),
     counted.rounds.length > 0 && counted.rounds.every((round) => round.findings !== null));
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
-  return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit,
-    at, ...findings, ...(lacking && { missing: lacking }) };
+  return { number: Math.max(1, unjudged ? rounds + 1 : (commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds)), result: COUNTED_ROUND_RESULTS[count.result], commit,
+    at: readAt, ...findings, ...(lacking && { missing: lacking }) };
 }

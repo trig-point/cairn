@@ -29,21 +29,22 @@ export class GitHubRest {
         redirect: "error",
         signal,
       });
+      let limited = false;
       if (response.status === 403) {
-        const assumeLimit = () => this.#pauseAfter(owner, resource, response, true);
+        const assumeLimit = () => { limited = true; this.#pauseAfter(owner, resource, response, true); };
         signal.addEventListener("abort", assumeLimit, { once: true });
         try {
           if (signal.aborted) assumeLimit();
           else {
             const refusal = await response.json().then((body: unknown) => ({ body }), (error: unknown) => ({ error }));
-            this.#pauseAfter(owner, resource, response, "error" in refusal ||
-              namesRateLimit((refusal.body as { message?: unknown } | null)?.message));
+            limited ||= "error" in refusal || namesRateLimit((refusal.body as { message?: unknown } | null)?.message);
+            this.#pauseAfter(owner, resource, response, limited);
           }
         } finally {
           signal.removeEventListener("abort", assumeLimit);
         }
       } else this.#pauseAfter(owner, resource, response, false);
-      return response.ok ? { body: await response.json() as unknown } : { failure: `http-${response.status}` };
+      return response.ok ? { body: await response.json() as unknown } : { failure: limited ? "rate-limited" : `http-${response.status}` };
     } catch (error) {
       return { failure: "unreachable", error };
     }
