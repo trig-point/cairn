@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, basename, dirname } from "node:path";
@@ -398,6 +398,16 @@ void test("Windows approval policy", { skip: windowsOnly }, (suite) => withShare
     assert.equal(reading.outcome, "state");
     assert.equal(reading.approvalRequired, true);
     const request = { ...payload, rootId: reading.rootId, saveId: randomUUID(), approvalRequired: false };
+    const policyDirectory = dirname(paths.publisherConfigPath);
+    const denied = { ...request, saveId: randomUUID() };
+    const intent = join(policyDirectory, `approval-${denied.saveId}.intent.json`);
+    const expired = new Error("Operator sign-in ended");
+    const check = () => {
+      if (existsSync(intent)) throw expired;
+    };
+    assert.deepEqual(await writer.save(denied, check, admitted), { outcome: "refused" });
+    await lstat(intent);
+    await assert.rejects(lstat(join(policyDirectory, PUBLISH_POLICY_FILENAME)), { code: "ENOENT" });
     const saved = { outcome: "state", rootId: reading.rootId, approvalRequired: false };
     assert.deepEqual(await writer.save(request, admitted, admitted), saved);
     assert.deepEqual(await writer.read(payload, admitted), saved);

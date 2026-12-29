@@ -29,7 +29,7 @@ export type LocalCorpusApproval = Readonly<{
 }>;
 
 type Reply = CorpusApprovalResultMessage["result"];
-type Refuse = (reason: string, outcome?: "refused" | "unsupported" | "operator-session-required", showReason?: boolean) => Reply;
+type Refuse = (reason: string, outcome?: "refused" | "unsupported" | "operator-session-required" | "audit-failed", showReason?: boolean) => Reply;
 
 export class CorpusApprovalHandler {
   readonly #clock: MonotonicClock;
@@ -74,7 +74,8 @@ export class CorpusApprovalHandler {
           check, () => { accepted = true; });
         if (result.outcome === "refused" || result.outcome === "audit-failed") {
           if (!isLiveOperator(caller)) return requireSession();
-          if (result.outcome === "refused") return refuse(result.reason ?? "policy-refused", "refused", result.reason !== undefined);
+          if (result.outcome === "audit-failed") return refuse("audit-failed", "audit-failed");
+          return refuse(result.reason ?? "policy-refused", "refused", result.reason !== undefined);
         }
         return result;
       } catch (error) {

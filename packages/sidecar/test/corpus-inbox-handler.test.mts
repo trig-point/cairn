@@ -435,6 +435,15 @@ void test("local approval maps a refused or audit-failed save to sign-in require
   }
 });
 
+void test("local approval audits an audit-failed save with a live sign-in", async () => {
+  const { route, save, refusals } = localRoute({
+    ...readyWriter,
+    save: () => Promise.resolve({ outcome: "audit-failed" }),
+  });
+  assert.deepEqual((await route.handle(save(), localCaller())).result, { outcome: "audit-failed" });
+  assert.deepEqual(refusals.map(refusalReason), ["audit-failed"]);
+});
+
 void test("local approval checks the connection again inside a save", async () => {
   const connection = new AbortController();
   const { route, save } = localRoute({
