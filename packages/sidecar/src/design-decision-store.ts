@@ -120,10 +120,8 @@ function endedTypedWords(scope: EntryScope, draft: DesignDecisionDraft): boolean
 function endedOutcome(db: DatabaseSync, id: string): Extract<Standing, { kind: "ended" | "replaced" }> {
   let current = id;
   let last = endingOf(db, current)!;
-  const seen = new Set<string>([current]);
-  while (last.replacedBy !== undefined && !seen.has(last.replacedBy)) {
+  while (last.replacedBy !== undefined) {
     current = last.replacedBy;
-    seen.add(current);
     const next = endingOf(db, current);
     if (next === undefined) return { kind: "replaced", id, by: current };
     last = next;
@@ -191,7 +189,7 @@ export const checkedWords = ({ words, chose }: StoredDesignDecision) => chose !=
 
 /** Entry and result are saved together, unless standingOf already places these words. */
 export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, writer: Writer, different: boolean,
-  check: ReceiptCheck, now: Date, toldAt?: number): Added {
+  check: ReceiptCheck, now: Date, toldAt: number | undefined): Added {
   return askTransaction(db, () => {
     const existing = standingOf(db, draft, different, toldAt);
     if (existing !== undefined) return existing;

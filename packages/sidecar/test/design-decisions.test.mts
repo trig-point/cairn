@@ -702,18 +702,23 @@ void test("a pivot with words that the receipt does not show as the operator's a
 
 type ReceiptRowCase = Readonly<{
   receipt: "entry" | "proposal" | "made" | "kept" | "ended" | "before" | "after" | "none";
-  quote: "whole" | "part";
+  quote: "whole" | "part" | "other";
   different: boolean;
 }>;
 
-const RECEIPT_TABLE: readonly ReceiptRowCase[] = (["entry", "proposal", "made", "kept", "ended", "before", "after", "none"] as const).flatMap((receipt) =>
-  (["whole", "part"] as const).flatMap((quote) =>
-    ([false, true] as const).map((different) => ({ receipt, quote, different }))));
+const RECEIPT_TABLE: readonly ReceiptRowCase[] = [
+  ...(["entry", "proposal", "made", "kept", "ended", "before", "after", "none"] as const).flatMap((receipt) =>
+    (["whole", "part"] as const).flatMap((quote) =>
+      ([false, true] as const).map((different) => ({ receipt, quote, different })))),
+  ...(["entry", "proposal"] as const).flatMap((receipt) =>
+    ([false, true] as const).map((different) => ({ receipt, quote: "other" as const, different }))),
+];
 
 type TableSources = Readonly<{
   old: "ended" | "replaced";
   full: string;
   part: string;
+  otherSentence: string;
   msgEntry: string;
   msgProposal: string;
   madeAskId: string;
@@ -725,7 +730,7 @@ type TableSources = Readonly<{
 }>;
 
 function tableRequest(sources: TableSources, { receipt, quote, different }: ReceiptRowCase): Request {
-  const words = quote === "whole" ? sources.full : sources.part;
+  const words = quote === "whole" ? sources.full : quote === "part" ? sources.part : sources.otherSentence;
   const base: Request = {
     ...NO_RECEIPT, words, saidAt: sources.typedAfterEnd, different,
     covers: different ? "How Muse reviews reach their model" : MUSE.covers,
@@ -760,15 +765,16 @@ async function checkEndedByReceipt(context: TestContext, old: "ended" | "replace
   const { world, add, ask, answer, browser, database, identities } = await fixture(context);
   const full = "Use the gateway, the way Gemini does.";
   const part = "the way Gemini does";
-  const recordMsg = (letter: string, atMs: number) => {
+  const otherSentence = "Also keep the local cache warm.";
+  const recordMsg = (letter: string, atMs: number, operatorText = full) => {
     const deliveryId = letter.repeat(32);
     world.clockMs = atMs;
-    identities.recordDelivery({ deliveryId, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: full });
+    identities.recordDelivery({ deliveryId, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText });
     return deliveryId;
   };
   const nowMs = Date.now();
-  const msgEntry = recordMsg("a", nowMs - 60_000);
-  const msgProposal = recordMsg("b", nowMs - 50_000);
+  const msgEntry = recordMsg("a", nowMs - 60_000, `${full} ${otherSentence}`);
+  const msgProposal = recordMsg("b", nowMs - 50_000, `${full} ${otherSentence}`);
   const first = await add({ words: full, message: msgEntry, machine: "m1" });
   const madePivot = await ask(pivotOfId(first.id, {
     tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
@@ -785,7 +791,7 @@ async function checkEndedByReceipt(context: TestContext, old: "ended" | "replace
   assert.ok(endedRow?.ended !== undefined);
   const endedMs = Date.parse(endedRow.ended.at);
   const sources: TableSources = {
-    old, full, part, msgEntry, msgProposal,
+    old, full, part, otherSentence, msgEntry, msgProposal,
     madeAskId: madePivot.askId, keptAskId: keptPivot.askId, endedAskId: endedPivot.askId,
     msgBefore: recordMsg("c", endedMs - 10_000), msgAfter: recordMsg("d", endedMs + 10_000),
     typedAfterEnd: new Date(endedMs + 86_400_000).toISOString(),
@@ -808,6 +814,40 @@ async function checkEndedByReceipt(context: TestContext, old: "ended" | "replace
 void test("add against an ended or replaced entry decides by receipt and host time, ignoring typed saidAt and different", { timeout }, async (context) => {
   await checkEndedByReceipt(context, "ended");
   await checkEndedByReceipt(context, "replaced");
+});
+
+void test("an ended entry's pivot proposal words block the same passage or part of it from another message before the end, and allow it after", { timeout }, async (context) => {
+  const { world, add, ask, answer, browser, database, identities } = await fixture(context);
+  const proposalWords = "Route Muse through the local gateway.";
+  const proposalPart = "through the local gateway";
+  const recordMsg = (letter: string, atMs: number) => {
+    const deliveryId = letter.repeat(32);
+    world.clockMs = atMs;
+    identities.recordDelivery({ deliveryId, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: proposalWords });
+    return deliveryId;
+  };
+  const msgProposal = recordMsg("b", Date.now() - 60_000);
+  const first = await add({ words: "Use direct calls." });
+  const made = await ask(pivotOfId(first.id, {
+    tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: proposalWords, saidAt: "2027-01-15T21:13:00-05:00", message: msgProposal, machine: "m1",
+  }), "asked");
+  assert.equal(await answer(made.askId, "Change it"), undefined);
+  const second = (await summaries(browser)).find((row) => row.ended === undefined)!;
+  const ended = await ask(pivotOfId(second.id, { covers: undefined, proof: undefined, end: true }), "asked");
+  assert.equal(await answer(ended.askId, "End it"), undefined);
+  const endedMs = Date.parse((await summaries(browser)).find((row) => row.id === second.id)!.ended!.at);
+  const msgBefore = recordMsg("c", endedMs - 10_000);
+  const msgAfter = recordMsg("d", endedMs + 10_000);
+  const typedAfterEnd = new Date(endedMs + 86_400_000).toISOString();
+
+  for (const words of [proposalWords, proposalPart]) {
+    const refused = await ask({ ...NO_RECEIPT, words, saidAt: typedAfterEnd, message: msgBefore, machine: "m1" }, "error");
+    assert.ok(refused.detail.includes("ask the operator and add their answer"), refused.detail);
+    const saved = await ask({ ...NO_RECEIPT, words, saidAt: typedAfterEnd, message: msgAfter, machine: "m1" }, "saved");
+    database().prepare("DELETE FROM design_decisions WHERE id = ?").run(saved.decision.id);
+    database().prepare("DELETE FROM design_decision_checks WHERE id = ?").run(saved.decision.id);
+  }
 });
 
 void test("a pivot proposal's words give same while the entry is in force", { timeout }, async (context) => {

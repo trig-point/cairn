@@ -44,7 +44,7 @@ async function fixture(context: TestContext) {
   /** Saves an entry the way an earlier host or another writer did, with or without a check row. */
   const entry = (receipt: DesignDecisionDraft["receipt"], words: string) => {
     const draft = { words, saidAt: "2027-01-15T00:00:00.000Z", covers: "Covers", proof: "Proves", receipt, tickets: [] };
-    const saved = addDesignDecision(db, draft, { writtenBy: "lane", node: "m1" }, false, { result: "not-checked" }, new Date());
+    const saved = addDesignDecision(db, draft, { writtenBy: "lane", node: "m1" }, false, { result: "not-checked" }, new Date(), undefined);
     if (!("decision" in saved)) throw new Error(`Not saved: ${saved.kind}`);
     db.prepare("DELETE FROM design_decision_checks WHERE id = ?").run(saved.decision.entry.id);
   };

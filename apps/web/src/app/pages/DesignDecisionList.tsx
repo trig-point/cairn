@@ -16,7 +16,7 @@ function DecisionRow({ decision, wanted, show }: { decision: DesignDecisionSumma
   // Once for each pick, so a later render does not move the page under the reader.
   useEffect(() => { if (wanted) row.current?.scrollIntoView(); }, [wanted]);
   return <li className="min-w-0 rounded border border-border p-4" ref={row}>
-    <p className="m-0 whitespace-pre-wrap break-words">{words === "" ? `Chose ${chose}` : how === "chosen" ? `Chose ${words}` : words}</p>
+    <p className="m-0 whitespace-pre-wrap break-words">{words === "" ? `Chose ${chose}` : chose === undefined && how === "chosen" ? `Chose ${words}` : words}</p>
     {proposal !== undefined && <p className="m-0 whitespace-pre-wrap break-words text-ink-2">Agent: {proposal}</p>}
     <p className="m-0 break-words text-ink-2">
       <time dateTime={saidAt}>{easternTime.format(new Date(saidAt))} ET</time> · {ended === undefined ? "In force"
