@@ -2449,7 +2449,7 @@ export type AgentModelRestartMessage = {
   occurrenceId: string;
   epoch: number;
   model: string;
-  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
 };
 
 export type AgentForgetMessage = {
@@ -2946,11 +2946,11 @@ export type AgentStateMessage = {
     launch?: {
       to: {
         model: string;
-        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
       };
       from?: {
         model: string;
-        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
       } | undefined;
     } | undefined;
     forRole?: true | undefined;
@@ -3276,11 +3276,11 @@ export type AgentRestartsResultMessage = {
         launch?: {
           to: {
             model: string;
-            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
           };
           from?: {
             model: string;
-            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
           } | undefined;
         } | undefined;
         forRole?: true | undefined;
@@ -3987,7 +3987,7 @@ export type AgentModelRestartResultMessage = {
   agentId: string;
   occurrenceId: string;
   model: string;
-  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
   outcome: "switching" | "working" | "draft" | "background-task" | "queued" | "question" | "in-progress" | "same-pair" | "model-not-served" | "models-unread" | "model-not-passed" | "mode-unread" | "screen-unread" | "bypass-not-allowed" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "no-name" | "unsupported";
   sessionId?: string | undefined;
   switchId?: string | undefined;
