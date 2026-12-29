@@ -1,12 +1,16 @@
 import { existsSync } from "node:fs";
 import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
-import { ReviewAdmission } from "@cairn/critic-harness";
+import { ReviewAdmission, reviewPanelRoster } from "@cairn/critic-harness";
 import { createReviewHistory } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { readOptionalText } from "./optional-text.ts";
+import { withOutsideCommandStepFallback } from "./outside-command.ts";
+import { REVIEWER_REPORT_MILLISECONDS } from "./outside-command-limits.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
+import { readReviewConfig, reviewersSetUp } from "./review-panel/seat-login.ts";
+import { companiesLine, recordSetUp, type SetUpRecord } from "./review-request.ts";
 import { hostReviewHistoryPath, reviewHistoryProblem } from "./review-history-setting.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
@@ -29,6 +33,31 @@ const notActive = (reason: string) => `Reviews are not active: ${reason}. ${ACTI
 export async function reviewsNotActiveLine(context: ReviewContext, progress = bindInstallProgress()): Promise<string | undefined> {
   try { return await installWait({ progress }, "checking reviews", admissionClock, () => isActive(context)) ? undefined : `Reviews are not active. ${ACTIVATE}`; }
   catch (error) { return notActive(firstLine(error)); }
+}
+
+/** Tells the host what is set up here; the line only when one company reviews, and nothing when the host can't be asked. */
+export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
+  signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
+  try {
+    const companies = await installWait({ progress, elapsed: true }, "checking reviewers", admissionClock,
+      () => withOutsideCommandStepFallback(REVIEWER_REPORT_MILLISECONDS, limit => {
+        const ended = AbortSignal.any([signal, limit]);
+        const stopped = new Promise<never>((_resolve, reject) => {
+          const stop = () => { reject(ended.reason as Error); };
+          ended.addEventListener("abort", stop, { once: true });
+          if (ended.aborted) stop();
+        });
+        return Promise.race([stopped, record(
+          reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
+          ended, environment)]);
+      }));
+    return signal.aborted || companies.state === "not-read" ? undefined : companiesLine(companies);
+  } catch (error) {
+    if (signal.aborted) return undefined;
+    // Setup has finished; a notice never fails it.
+    console.error(`Reviewers could not be checked: ${firstLine(error)}`);
+    return undefined;
+  }
 }
 
 /** A step that may refuse: setup still finishes, with one line that says why. */
