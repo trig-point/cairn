@@ -282,6 +282,15 @@ function failure(error: unknown): ReviewRequestResult {
   return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
 }
 
+function panelResult(envelope: ReturnType<typeof buildPanelEnvelope>, otherwiseSucceeded: boolean): ReviewRequestResult {
+  const noVerdict = envelope.verdictSeatCount === 0;
+  return {
+    exitCode: otherwiseSucceeded && !noVerdict ? 0 : 2,
+    stdout: JSON.stringify(envelope),
+    stderr: [stoppedLine(envelope.stopReason), noVerdict ? "No reviewer gave a verdict." : ""].filter(Boolean).join("\n"),
+  };
+}
+
 function stoppedLine(reason: string | undefined): string {
   return reason === undefined ? "" : `Review round stopped: ${reason}`;
 }
@@ -1129,10 +1138,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
-    const noVerdict = envelope.verdictSeatCount === 0;
-    const exitCode = context && !signal.aborted && sidecarErrors.length === 0 && !noVerdict ? 0 : 2;
-    const stderr = [stoppedLine(stopReason), noVerdict ? "No reviewer gave a verdict." : ""].filter(Boolean).join("\n");
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr }, finalize, stored };
+    return { result: panelResult(envelope, context !== null && !signal.aborted && sidecarErrors.length === 0), finalize, stored };
   } catch (error) {
     const failed = failure(error);
     const stopped = stoppedLine(roundStopReason(signal));
