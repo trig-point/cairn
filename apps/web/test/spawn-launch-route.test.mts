@@ -346,6 +346,8 @@ for (const [kind, label] of [["muse", "Muse gateway"], ["gemini", "Gemini gatewa
   void test(`an offered ${kind} gateway route keeps the billing the machine reported`, () => {
     const feed = macFeed(snapshotWith({ launchRoutes: { [kind]: { route: "configured", label } } }));
     const offer = { nodeId: "mac", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", kind, route: { label, revision: "a".repeat(64) } };
-    assert.deepEqual(offeredLaunchRoute(offer, feed), launchRouteView(kind, feed));
+    const preview = launchRouteView(kind, feed);
+    assert.ok(preview);
+    assert.deepEqual(offeredLaunchRoute(offer, feed), { ...preview, route: { ...preview.route, value: label } });
   });
 }

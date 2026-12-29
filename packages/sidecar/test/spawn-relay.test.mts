@@ -915,7 +915,7 @@ void test("a new managed start for a team no workspace has is refused by name be
 void test("a Muse relay start carrying a route other than its gateway's refuses before creating a workspace", async () => {
   const muse = { ...frame, kind: "muse", profile: null } as const;
   const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: { label: "Own login", revision: "a".repeat(64), native: "muse" } });
-  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "This machine has no Muse gateway (not dispatched)" });
+  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "This machine offers no Muse gateway now (not dispatched)" });
   assert.deepEqual(actions, []);
 });
 

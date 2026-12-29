@@ -3209,8 +3209,9 @@ function composedSpawnHandler(options: Readonly<{
         const harness = uplink?.harnessFor(nodeId);
         const program = harness?.freshness === "current"
           ? harness.report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind] : undefined;
-        if (uplink?.agentCliPresenceFor(nodeId)?.[kind] === "missing"
-          || program?.status === "unknown" && program.reason === "not-installed") {
+        const presence = uplink?.agentCliPresenceFor(nodeId)?.[kind];
+        if (presence === "missing" || (presence !== "present" || kind !== "gemini")
+          && program?.status === "unknown" && program.reason === "not-installed") {
           return agentCliRefusalLine(`${kind}-cli-missing`, nodeId);
         }
         const launchStatus = uplink?.launchRoutesFor(nodeId)?.[kind];

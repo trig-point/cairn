@@ -763,16 +763,15 @@ function unusableRoute(message: AgentSpawnMessage, route: LaunchRoute | undefine
 /** Why a kind with a gateway of its own cannot be placed on this route. */
 export function unqualifiedRouteReason(kind: string, route: ManagedRoute | undefined): string | undefined {
   const label = GATEWAY_LABELS.get(kind);
-  return label === undefined || isKindGatewayRoute(kind, route) ? undefined : `This machine has no ${label}`;
+  return label === undefined || isKindGatewayRoute(kind, route) ? undefined : `This machine offers no ${label} now`;
 }
 
 /** Machines that give one reason stand together. */
-function noEligibleMachine(refusals: ReadonlyArray<Readonly<{ nodeId: string; reason: string }>>): string {
+function placementRefusalMessage(summary: string, refusals: ReadonlyArray<Readonly<{ nodeId: string; reason: string }>>): string {
   const machines = new Map<string, string[]>();
   for (const { nodeId, reason } of refusals) machines.set(reason, [...(machines.get(reason) ?? []), nodeId]);
   const reasons = [...machines].map(([reason, nodeIds]) => `${nodeIds.join(", ")}: ${reason}`).join("; ");
-  // A spawn relay reply refuses a message over 4096 characters.
-  return reasons === "" ? "No eligible machine" : `No eligible machine. ${reasons}`.slice(0, 4000);
+  return reasons === "" ? summary : `${summary}. ${reasons}`.slice(0, 4000);
 }
 
 /** A refusal, or what a paid Codex start takes with it. */
@@ -814,7 +813,7 @@ export class SpawnHandler {
   readonly #paidKeyRefusalFor: SpawnHandlerOptions["paidKeyRefusalFor"];
   readonly #readPaidModel: SpawnHandlerOptions["readPaidModel"];
   /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
-  readonly #paidRefusals = new WeakMap<ErrorMessage, "machine" | "start">();
+  readonly #paidStartRefusals = new WeakSet<ErrorMessage>();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
@@ -1180,22 +1179,23 @@ export class SpawnHandler {
     if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code, error: refusal };
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
     if (selection !== undefined && placement.mode === "explicit" && pool.hasCapacityPolicy) pool.checkCapacity(placement.nodeId, 1);
-    return selection ?? {
-      message: ready.length > 0 ? "Lane capacity unavailable"
-        : noEligibleMachine(checked.every(reason => typeof reason === "string")
-          ? checked.map((reason, index) => ({ nodeId: candidates[index]!.nodeId, reason })) : []),
+    if (selection !== undefined) return selection;
+    const reasons = checked.flatMap((entry, index) => {
+      const nodeId = candidates[index]!.nodeId;
+      if (typeof entry === "string") return [{ nodeId, reason: entry }];
+      return "code" in entry ? [{ nodeId, reason: entry.message }] : [];
+    });
+    return {
+      message: placementRefusalMessage(ready.length > 0 ? "Lane capacity unavailable" : "No eligible machine", reasons),
       code: ready.length === 0
         ? checked.find(candidate => typeof candidate !== "string" && "code" in candidate)?.code : undefined,
     };
   }
 
-  /** What to say when no machine can take an automatic start; a machine's own reason speaks only when all gave one. */
   #fleetRefusal(checked: readonly unknown[]): ErrorMessage | undefined {
     const refusals = checked.filter((entry): entry is ErrorMessage => typeof entry === "object" && entry !== null && "code" in entry);
-    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || entry.fieldPath === "ticket" || isNoAccountRefusal(entry.message)
-      || this.#paidRefusals.get(entry) === "start");
-    const everyMachines = refusals.length === checked.length && refusals.every(entry => this.#paidRefusals.get(entry) === "machine");
-    return shared ?? (everyMachines ? refusals[0] : undefined);
+    return refusals.find(entry => entry.fieldPath === "parentAgentId" || entry.fieldPath === "ticket" || entry.fieldPath === "name"
+      || isNoAccountRefusal(entry.message) || this.#paidStartRefusals.has(entry));
   }
 
   private async spawn(
@@ -1855,7 +1855,7 @@ export class SpawnHandler {
 
   private startRefusal(message: AgentSpawnMessage, refusal: string, thisMachine: boolean): ErrorMessage {
     const response = this.preSendError(message, "validation-failed", refusal);
-    if (message.paidKey !== undefined) this.#paidRefusals.set(response, thisMachine ? "machine" : "start");
+    if (message.paidKey !== undefined && !thisMachine) this.#paidStartRefusals.add(response);
     return response;
   }
 

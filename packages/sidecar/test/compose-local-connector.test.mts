@@ -1764,8 +1764,8 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
     const rows = [
       { kind: "gemini", label: "Gemini gateway", present: "present" },
       { kind: "muse", label: "Muse gateway", present: "present" },
-      { kind: "gemini", label: "Own login", present: "present", message: "This machine has no Gemini gateway" },
-      { kind: "muse", present: "present", message: "This machine has no Muse gateway" },
+      { kind: "gemini", label: "Own login", present: "present", message: "This machine offers no Gemini gateway now" },
+      { kind: "muse", present: "present", message: "This machine offers no Muse gateway now" },
       { kind: "muse", label: "Muse gateway", present: "missing", message: "Muse is not installed on this machine" },
       { kind: "gemini", label: "Gemini gateway", present: "missing", message: "Antigravity CLI (agy) is not installed on this machine" },
       // The missing program is read, not the route that is also unusable.
@@ -1915,7 +1915,7 @@ void test("managed placement through the composed sidecar", async context => {
         assert.partialDeepStrictEqual(await send("named", explicit), { type: "agent.spawn.placement", status: "confirm", offer });
         assert.partialDeepStrictEqual(await send("missing", { ...explicit, nodeId: "missing-node" }),
           { type: "agent.spawn.placement", status: "reusable" });
-        assert.partialDeepStrictEqual(await send("web-spawn-1", automatic, "Invalid name"), { status: "reusable", message: "No eligible machine" });
+        assert.partialDeepStrictEqual(await send("web-spawn-1", automatic, "Invalid name"), { status: "reusable", message: "Agent name is invalid." });
         assert.match(world.diagnostics.map(String).join("\n"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn outcome .*"requestId":"web-spawn-1".*"outcome":"validation-failed"/mu);
       });
       await context.test("a changed route revision requires confirmation", async () => {
