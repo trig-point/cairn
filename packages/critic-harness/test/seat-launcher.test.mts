@@ -3650,16 +3650,17 @@ void test("only a successful identical review snapshot is reused and shared snap
   let nextFailure: Error | undefined;
   let stopAfter = Number.POSITIVE_INFINITY;
   const stopped = new AbortController();
-  const gate: SeatProcessGate = async start => {
+  const gate: SeatProcessGate = start => {
     calls += 1;
     if (nextFailure) {
       const error = nextFailure;
       nextFailure = undefined;
-      throw error;
+      return Promise.reject(error);
     }
-    const result = await start(() => undefined);
-    if (calls === stopAfter) stopped.abort(new Error("snapshot stopped"));
-    return result;
+    return Promise.resolve(start(() => undefined)).then(result => {
+      if (calls === stopAfter) stopped.abort(new Error("snapshot stopped"));
+      return result;
+    });
   };
   const cache: ReviewSnapshotCache = new Map();
   const load = (commit = head, limit = 128 * 1024, excluded?: PatchExclusion, signal = new AbortController().signal) => {
