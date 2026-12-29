@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { DatabaseSync } from "node:sqlite";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
@@ -8,7 +7,7 @@ import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
 import { membersToRead } from "../src/tracked-work-pr-status.ts";
 import { createReadPullNow } from "../src/tracked-work-read-pull.ts";
-import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+import { openFastStore } from "./support/tracked-work-fast-store.mts";
 
 const REPO = "trig-point/cairn";
 const HEAD = "a".repeat(40);
@@ -22,8 +21,7 @@ const TICKET = { key: "CAI-1", title: "Ticket", url: new URL("/cai/issue/CAI-1",
   project: null, updatedAt: STORED_AT, status: { name: "Done", category: "completed" } } as const;
 
 function trackedStore(context: TestContext, linkCount: number) {
-  const opened = TrackedWorkStore.open(":memory:", { busyTimeoutMs: 0, platform: "linux",
-    databaseFactory: () => new DatabaseSync(":memory:") });
+  const opened = openFastStore(":memory:", { busyTimeoutMs: 0 });
   assert.equal(opened.kind, "opened");
   const { store } = opened;
   context.after(() => store.close());

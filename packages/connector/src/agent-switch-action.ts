@@ -45,6 +45,8 @@ export type AgentSwitchDependencies = Readonly<{
   allowBypass: boolean;
   /** The mode the session runs in now; undefined where it cannot be read. */
   readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
+  /** The mode the newest record of a Codex session says; undefined where none is read. */
+  readCodexMode(sessionId: string): Promise<string | undefined>;
   /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
   geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
   /** What a model switch reads at its save; a connector without it saves none. */
@@ -223,7 +225,7 @@ async function releaseEnd(marked: SavedSwitch, updateSwitch: NonNullable<SwitchS
 }
 
 function sameConversation(record: AgentIdentityRecord, sessionId: string): boolean {
-  return (record.agentKind === "claude" || record.agentKind === "gemini") && record.tuple.value === sessionId;
+  return switchKind(record.agentKind === "gemini" ? "agy" : record.agentKind) !== undefined && record.tuple.value === sessionId;
 }
 
 async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
@@ -237,6 +239,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (agent === undefined || !session || kind === undefined || session.value !== sessionId) throw refuse("not-found", WORDS.gone);
   if (agents.filter((row) => listedTuple(row)?.value === sessionId).length > 1) throw refuse("launch-precondition-failed", WORDS.twoPanes);
   if (!agent.name) throw refuse("launch-precondition-failed", WORDS.unnamed);
+  if (kind === "codex") requireRestartableCodex(payload, deps, records);
   const info = await deps.processInfo(paneId);
   const pid = agentProcessId(info);
   const process = pid === undefined ? undefined : await deps.readBirth(pid);
@@ -248,7 +251,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     : await modelAim(deps, wanted.to, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
   const { permissionMode, mode, keptMode } = await switchModes(deps, payload,
     { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode });
-  const route = kind === "claude" ? expectedRoute : geminiSavedRoute(deps, paneId, sessionId);
+  const route = kind === "gemini" ? geminiSavedRoute(deps, paneId, sessionId) : claudeRoute(kind, expectedRoute);
   return {
     cairnAgentId: deps.newAgentId(),
     herdrSession: deps.identities.herdrSession,
@@ -272,9 +275,22 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   };
 }
 
+function claudeRoute(kind: SwitchKind, route: ManagedRoute | undefined): ManagedRoute | undefined {
+  return kind === "claude" ? route : undefined;
+}
+
+function requireRestartableCodex({ forRole, sessionId, launch }: Extract<AgentSwitchActionPayload, { step: "save" }>,
+  { refuse }: AgentSwitchDependencies, records: readonly AgentIdentityRecord[]): void {
+  if (forRole !== true || launch !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
+  // Its start would be refused, which is too late once the agent has ended.
+  if (records.some((record) => sameConversation(record, sessionId) && record.codexProfileDigest !== undefined)) {
+    throw refuse("launch-precondition-failed", WORDS.codexProfile);
+  }
+}
+
 /** The mode the switch starts in, and the one the record says the agent ran in before. */
 async function switchModes(deps: AgentSwitchDependencies, payload: Extract<AgentSwitchActionPayload, { step: "save" }>,
-  agent: Readonly<{ kind: "claude" | "gemini"; info: unknown; startedAtMs: number; cwd: string; recorded: "default" | "bypass" | undefined }>) {
+  agent: Readonly<{ kind: SwitchKind; info: unknown; startedAtMs: number; cwd: string; recorded: "default" | "bypass" | undefined }>) {
   const { kind, info, startedAtMs, cwd, recorded } = agent;
   // A model switch and a restart for the role both keep the running mode, which only this machine reads.
   const running = payload.forRole === true || payload.launch !== undefined
@@ -283,7 +299,7 @@ async function switchModes(deps: AgentSwitchDependencies, payload: Extract<Agent
   if (permissionMode === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
   // Asked once the mode is known, which for those two is only here.
   if (permissionMode === "bypass" && !deps.allowBypass) throw deps.refuse("launch-precondition-failed", WORDS.bypass);
-  const mode = (payload.launch === undefined ? undefined : permissionMode) ?? recorded
+  const mode = (payload.launch !== undefined || kind === "codex" ? permissionMode : undefined) ?? recorded
     ?? await unrecordedMode(deps, kind, payload.sessionId, info);
   return { permissionMode, mode, keptMode: running?.keptMode };
 }
@@ -295,7 +311,7 @@ const MODEL_REFUSAL_WORDS = {
 
 /** Refuses an agent that cannot take the pair now, and names the pair it leaves. */
 async function modelAim(deps: AgentSwitchDependencies, to: ModelPair, agent: Readonly<{
-  kind: "claude" | "gemini"; paneId: string; status: unknown; sessionId: string; info: unknown; startedAtMs: number;
+  kind: SwitchKind; paneId: string; status: unknown; sessionId: string; info: unknown; startedAtMs: number;
 }>): Promise<SwitchLaunch> {
   const { refuse, model } = deps;
   if (model === undefined || agent.kind !== "gemini") throw refuse("unsupported-action", WORDS.unsupported);
@@ -322,16 +338,25 @@ export function modelRefusalWords(refusal: ModelSwitchRefusal) {
 type RunningMode = Readonly<{ permissionMode: "bypass" | "default"; keptMode?: KeptClaudeMode }>;
 
 /** The mode the agent runs in now, which a restart for the role has to bring back; refused where nothing says it. */
-async function runningMode(deps: AgentSwitchDependencies, kind: "claude" | "gemini", sessionId: string, info: unknown,
+async function runningMode(deps: AgentSwitchDependencies, kind: SwitchKind, sessionId: string, info: unknown,
   startedAtMs: number, cwd: string): Promise<RunningMode> {
   const argv = harnessArgv(info);
-  const found = kind === "gemini" ? geminiRunningMode(argv) : await claudeRunningMode(deps, sessionId, argv, harnessCwd(info, process.platform) ?? cwd, startedAtMs);
+  const found = kind === "codex" ? await codexRunningMode(deps, sessionId) : kind === "gemini" ? geminiRunningMode(argv) : await claudeRunningMode(deps, sessionId, argv, harnessCwd(info, process.platform) ?? cwd, startedAtMs);
   if (found === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
   return found;
 }
 
 function geminiRunningMode(argv: readonly string[] | undefined): RunningMode | undefined {
   return argv === undefined ? undefined : { permissionMode: geminiArgvBypass(argv) ? "bypass" : "default" };
+}
+
+/** Codex brings its own mode back on a resume, and its arguments only say where it began, so only its record counts. */
+async function codexRunningMode(deps: AgentSwitchDependencies, sessionId: string): Promise<RunningMode | undefined> {
+  const recorded = await deps.readCodexMode(sessionId).catch((error: unknown) => {
+    deps.onError?.("Could not read the session's mode", error);
+    throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
+  });
+  return recorded === "default" || recorded === "bypass" ? { permissionMode: recorded } : undefined;
 }
 
 /** What Claude recorded, else what its arguments name, else what its settings give those arguments. */
@@ -392,13 +417,15 @@ async function liveMode(deps: AgentSwitchDependencies, sessionId: string): Promi
   });
 }
 
-function switchKind(listed: string | undefined): "claude" | "gemini" | undefined {
-  if (listed === "claude") return "claude";
+type SwitchKind = "claude" | "codex" | "gemini";
+
+function switchKind(listed: string | undefined): SwitchKind | undefined {
+  if (listed === "claude" || listed === "codex") return listed;
   return listed === "agy" ? "gemini" : undefined;
 }
 
 /** A hand-started agent has no record, and its arguments only say the mode it began in. */
-async function unrecordedMode(deps: AgentSwitchDependencies, kind: "claude" | "gemini", sessionId: string,
+async function unrecordedMode(deps: AgentSwitchDependencies, kind: SwitchKind, sessionId: string,
   processInfo: unknown): Promise<"bypass" | "default" | undefined> {
   // agy changes its mode by no command, so the arguments it runs with say it.
   const argv = kind === "gemini" ? harnessArgv(processInfo) : undefined;

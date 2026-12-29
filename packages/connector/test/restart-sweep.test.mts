@@ -124,6 +124,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     prompt: (): Promise<PromptState> => Promise.resolve("prompt"),
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
     settings: "none" as "named" | "warns" | "none" | "unread",
+    codexMode: "default" as string | undefined,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
@@ -175,6 +176,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       shellPrompt: () => state.prompt(),
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
+      readCodexMode: () => Promise.resolve(state.codexMode),
       settingsBypass: () => Promise.resolve(state.settings),
     },
     ...changes,
@@ -2035,7 +2037,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
-    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"), rename: () => Promise.resolve(), listedAgent: () => Promise.resolve(undefined),
+    shellPrompt: () => Promise.resolve("prompt"), readCodexMode: () => Promise.resolve(undefined), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"), rename: () => Promise.resolve(), listedAgent: () => Promise.resolve(undefined),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
@@ -2565,6 +2567,7 @@ void test("a restart for the role is saved, read again from disk and started wit
       nowMs: () => 0,
       newAgentId: () => idOf(9),
       allowBypass: true,
+      readCodexMode: () => Promise.resolve(undefined),
       readMode: () => Promise.resolve(live),
       geminiRoute: () => undefined,
       settingsBypass: () => Promise.resolve("none"),
@@ -2577,4 +2580,53 @@ void test("a restart for the role is saved, read again from disk and started wit
     assert.deepEqual([started?.agentRole, started?.keptMode, started?.sayDefaultMode],
       ["orchestrator", "keptMode" in named ? named.keptMode : undefined, "sayDefaultMode" in named ? true : undefined], live);
   }
+});
+
+const switchedTuple = { agent: "codex", source: "herdr:codex", kind: "id", value: sessionOf(1) } as const;
+const savedCodex = () => record(1, { lastBoundTerminalId: "new-1", agentKind: "codex", tuple: switchedTuple });
+const codexInPane = { shell_pid: 10, foreground_process_group_id: 20,
+  foreground_processes: [{ pid: 20, name: "codex", argv: ["codex", "--no-daemon", "resume", sessionOf(1)] }] };
+const codexLine = `codex resume ${sessionOf(1)}`;
+
+/** A Codex switch whose start has gone out; `running` puts its process where the sweep looks. */
+async function codexStarted(context: TestContext, mode: "bypass" | "default" = "default") {
+  const lines: string[] = [];
+  const made = await switchRig(context, goneSwitch({ permissionMode: mode, forRole: true, agentRole: "orchestrator" }),
+    { commandLines: () => Promise.resolve(lines) }, [savedCodex()]);
+  await made.list([shellPane()]);
+  const running = () => {
+    lines.push(codexLine);
+    made.state.processes.set("w1:p1", codexInPane);
+  };
+  const listed = { ...agent(1), agent: "codex", agent_session: switchedTuple } as RawAgentSnapshot;
+  return { ...made, running, listed: () => made.list([shellPane({ session: switchedTuple })], [listed]) };
+}
+
+void test("a Codex switch is started as a Codex resume with the role and mode, and is done once it is listed in that mode", async (context) => {
+  const made = await codexStarted(context);
+  const [started] = made.state.started;
+  assert.deepEqual([started?.kind, started?.agentRole, started?.permissionMode, started?.expectedRoute, started?.ownLogin, started?.sayDefaultMode],
+    ["codex", "orchestrator", "default", undefined, undefined, undefined]);
+  made.running();
+  await made.list([shellPane()]);
+  assert.equal((await made.stored()).switch?.state, "starting", "not listed yet");
+  await made.listed();
+  assert.equal((await made.stored()).switch, undefined);
+});
+
+void test("a Codex that came back in another mode closes its switch", async (context) => {
+  const made = await codexStarted(context);
+  made.state.codexMode = "bypass";
+  made.running();
+  await made.listed();
+  assert.deepEqual(await made.standing(), ["closed", "other-mode", undefined]);
+});
+
+void test("a Codex start that fails and leaves the shell in front is never done, and ends stopped", async (context) => {
+  const made = await codexStarted(context);
+  await made.list([shellPane()]);
+  made.state.now += LOCAL_RESUME_BUDGET_MS;
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["stopped", "start-unconfirmed", undefined]);
+  assert.equal(made.state.started.length, 1);
 });

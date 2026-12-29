@@ -9,7 +9,7 @@ import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, signedInReviewSeatPins, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -61,6 +61,7 @@ type SeatContext = { readonly repo: string; readonly head: string; readonly base
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
   readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void; readonly exclusion?: PatchExclusion;
+  readonly snapshotCache?: ReviewSnapshotCache;
   readonly withCommitMessages?: boolean };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
@@ -461,6 +462,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let setup: Promise<SeatSetup> | undefined;
   const seatSetup = (repo: string | undefined) => setup ??= readSeatSetup(repo, enabled);
   let exclusion: PatchExclusion | undefined;
+  const snapshotCache: ReviewSnapshotCache = new Map();
   return {
     key: profile.key,
     fingerprint: async () => {
@@ -474,12 +476,12 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     },
     verifyReplay: undefined,
     store: undefined,
-    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion),
+    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion, snapshotCache),
     whoWorks: (signal: AbortSignal) => askWhoWorks(options, commits, execution.askWhoWorks, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, notSetUp, setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, notSetUp, snapshotCache, setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -502,7 +504,7 @@ type SeatSetup = Awaited<ReturnType<typeof readSeatSetup>>;
 const briefContext = ({ promptFile }: PanelOptions, prompt: string) => ({ prompt, ...(promptFile === undefined && { withCommitMessages: true }) });
 
 async function patchRefusal(selected: readonly Seat[], checkout: string, brief: ReturnType<typeof briefContext>, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
-  seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined) {
+  seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined, snapshotCache: ReviewSnapshotCache) {
   // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
   const seats = selected.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
     profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
@@ -511,7 +513,7 @@ async function patchRefusal(selected: readonly Seat[], checkout: string, brief: 
   try {
     const repo = realpathSync.native(checkout);
     const { seatTools: { tools }, rules: { text } } = await seatSetup(repo);
-    return await findPatchRefusal({ repo, head, baseRef: base, ...brief, seats, signal,
+    return await findPatchRefusal({ repo, head, baseRef: base, ...brief, seats, signal, snapshotCache,
       ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }), ...(exclusion && { exclusion }) });
   } catch (error) {
     // Each seat still measures for itself, so a failed check only loses the early refusal.
@@ -791,7 +793,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; setUp: ReturnType<typeof reviewersSetUp>; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
-    evidenceDirectory: string | undefined; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
+    evidenceDirectory: string | undefined; snapshotCache: ReviewSnapshotCache; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -840,7 +842,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
     const gitCommand = windows ? git?.command : undefined;
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
-      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, ...briefContext(options, prompt), signal, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
+      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, ...briefContext(options, prompt), signal, snapshotCache: execution.snapshotCache, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
     let originUrl = "";

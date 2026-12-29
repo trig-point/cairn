@@ -34,6 +34,7 @@ import { INSTALL_OPTIONS } from "./install-command.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { AGENT_SEND_USAGE, runAgentSendCommand } from "./agent-send.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
@@ -85,6 +86,7 @@ const USAGE = [
   LANE_COPIES_USAGE,
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
+  AGENT_SEND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
@@ -340,6 +342,16 @@ async function reviewPanel(args: string[]): Promise<number> {
   return runReviewPanelCommand(args);
 }
 
+/** The `cairn agent` commands that open the plane; `agent report` starts in bin.ts. */
+function runAgentVerb(verb: "command" | "send", args: readonly string[], signal: AbortSignal | undefined): Promise<number> {
+  const runtime = {
+    progress: bindInstallProgress(), signal, environment: process.env,
+    print: (line: string) => { process.stdout.write(`${line}\n`); }, warn: (line: string) => { process.stderr.write(`${line}\n`); },
+  };
+  if (verb === "command") return runAgentCommand(args, runtime);
+  return runAgentSendCommand(args, { ...runtime, stdin: process.stdin, connect: (budget, report) => connectLanePlane(process.env, budget, report) });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -462,10 +474,9 @@ async function runCli(): Promise<number> {
       ?? (laneArgs[0] === "direct" ? runLaneDirectCommand(laneArgs.slice(1), options) : undefined)
       ?? runLaneStartCommand(laneArgs, { ...options, heartbeat: true });
   }
-  if (argumentList[0] === "agent" && argumentList[1] === "command") return runAgentCommand(argumentList.slice(2), {
-    progress: bindInstallProgress(), signal: commandContext.signal, environment: process.env,
-    print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
-  });
+  if (argumentList[0] === "agent" && (argumentList[1] === "command" || argumentList[1] === "send")) {
+    return runAgentVerb(argumentList[1], argumentList.slice(2), commandContext.signal);
+  }
   if (argumentList[0] === "profile") return runProfileCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), heartbeat: true, signal: commandContext.signal,
     environment: process.env, print: line => { process.stdout.write(`${line}\n`); },

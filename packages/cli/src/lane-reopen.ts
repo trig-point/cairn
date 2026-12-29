@@ -6,6 +6,7 @@ import type { AttemptRow, OpenAttempt } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
 import { readLiveHerdrAgents, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
+import { reopenAgentName } from "@cairn/connector";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--one-shot]\n"
@@ -62,7 +63,9 @@ const openUnderAnotherName = (open: readonly OpenAttempt[], sessionId: string): 
   open.find(attempt => attempt.sessionId === sessionId);
 
 function chooseClosedLane(ended: readonly AttemptRow[], open: readonly OpenAttempt[], command: ReopenArguments, config: CairnConfig): ReopenableLane | Refusal {
-  const named = (row: Readonly<{ name: string; machine: string }>): boolean => row.name === command.name && (command.machine === undefined || row.machine === command.machine);
+  const named = ({ name, machine, sessionId }: Pick<OpenAttempt, "name" | "machine" | "sessionId">): boolean =>
+    (command.machine === undefined || machine === command.machine)
+    && (name === command.name || (sessionId !== undefined && reopenAgentName({ name, machine, sessionId }) === command.name));
   // Raw attempts are scanned before sessions collapse, so a start with no session yet still blocks the name.
   const blocking = open.filter(named).sort((left, right) => right.rowid - left.rowid)[0];
   if (blocking !== undefined) return { refusal: OPEN_REFUSALS[blocking.state](command.name, blocking.machine, releaseAdvice(config, blocking.machine)) };
@@ -106,6 +109,7 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
   const attempts = await loadSavedLaneAttempts(config, options);
   if ("error" in attempts) { options.warn(`cairn: ${attempts.error}`); return 1; }
   if (attempts.issue !== undefined) { options.warn(`cairn: ${attempts.issue.label}`); return 1; }
+  if (attempts.seenIssue !== undefined) options.warn(`cairn: ${attempts.seenIssue.label}`);
   const reopenParent = (row: AttemptRow) => command.parent === undefined || command.parent === row.parentName
     ? { parentName: row.parentName, parentNode: row.parentNode } : { parentName: command.parent, parentNode: undefined };
   const refuse = (refused: Refusal): number => {
@@ -126,7 +130,7 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
   const { parentName, parentNode } = reopenParent(lane);
   options.print(`One-shot: ${command.oneShot ? "yes" : "no"}`);
   return [
-    "start", lane.name, "--machine", lane.machine, "--kind", lane.kind, "--cwd", lane.workingDirectory, "--resume", lane.sessionId, "--brief", command.briefPath,
+    "start", reopenAgentName(lane), "--machine", lane.machine, "--kind", lane.kind, "--cwd", lane.workingDirectory, "--resume", lane.sessionId, "--brief", command.briefPath,
     ...reopenSettings(lane).flags,
     ...(parentName === undefined ? [] : ["--parent", parentName]),
     ...(parentNode === undefined ? [] : ["--parent-machine", parentNode]),
