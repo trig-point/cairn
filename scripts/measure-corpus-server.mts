@@ -61,7 +61,7 @@ export function parseTasklistMemoryBytes(output: string, pid: number): number {
   throw new Error(`Tasklist output did not contain PID ${expectedPid}`);
 }
 
-export async function readChildMemoryBytes(pid: number, platform: NodeJS.Platform = process.platform): Promise<number> {
+async function readChildMemoryBytes(pid: number, platform: NodeJS.Platform = process.platform): Promise<number> {
   if (platform === "win32") {
     const { stdout } = await runExecFile("tasklist", ["/FI", `PID eq ${String(pid)}`, "/FO", "CSV", "/NH"], { windowsHide: true });
     return parseTasklistMemoryBytes(stdout, pid);
@@ -70,7 +70,7 @@ export async function readChildMemoryBytes(pid: number, platform: NodeJS.Platfor
   return parsePsRssBytes(stdout);
 }
 
-export function formatMegabytes(bytes: number): string {
+function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
