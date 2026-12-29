@@ -5,11 +5,26 @@ export const GITHUB_API_ORIGIN = "https://api.github.com";
  * Every name people have seen the product under, oldest first. Append a new name and keep the others:
  * setup finds its Cloudflare application by them, and writes the first.
  */
-export const PRODUCT_NAMES = ["Cairn", "Tidewaiter"] as const;
+export const PRODUCT_NAMES = ["Cairn", "Tidewaiter", "Harborwall"] as const;
 /** The name people see. No "a", plural or new capitals around it: a later name may not take them. */
 export const PRODUCT_NAME: string = PRODUCT_NAMES.at(-1)!;
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
+/** The names Cairn's commands are typed with. */
+export const CAIRN_PROGRAMS: readonly string[] = ["cairn"];
+const PROFILE_MODE_FLAGS = ["--host", "--lane", "--member", "--codex"];
+
+/**
+ * The program of a Cairn command line and the words behind it that can name a command.
+ * Nothing else of the line, which may hold a credential, may leave the page.
+ */
+export function cairnCommandWords(line: string): readonly string[] | undefined {
+  const [program, ...rest] = line.trim().split(/\s+/u);
+  if (program === undefined || !CAIRN_PROGRAMS.includes(program)) return undefined;
+  const end = rest.findIndex((word, at) => !/^[a-z][a-z-]*$/u.test(word)
+    && !(at === 1 && rest[0] === "profile" && PROFILE_MODE_FLAGS.includes(word)));
+  return [program, ...(end === -1 ? rest : rest.slice(0, end))];
+}
 /** The agent rules and tools every machine installs. Its default branch is master. */
 export const AGENT_CONFIG_REPOSITORY = "trig-point/agent-config";
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
