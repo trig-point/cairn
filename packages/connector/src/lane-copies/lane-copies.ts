@@ -292,8 +292,7 @@ export class LaneCopies {
   }
 
   private writeActive(copy: LaneCopy): void {
-    const { lastAgentEndedAt: _ended, ...active } = copy;
-    this.options.store.write({ ...active, used: true });
+    this.options.store.write({ ...copy, lastAgentEndedAt: undefined, used: true });
   }
 
   public startRefusal(folder: string): string | undefined {

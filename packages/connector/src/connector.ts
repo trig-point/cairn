@@ -1,5 +1,4 @@
-import { realpath } from "node:fs/promises";
-import { moveCopy, outsideTerminal } from "./lane-copies/native.ts";
+import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
@@ -2717,19 +2716,8 @@ export class FleetConnector {
           const result = await daemonClient.request(this.options.credential.nodeId, "pane.list", {}, "pane_list",
             { expectedGeneration: generation });
           if (!Array.isArray(result.panes)) return "The connector could not read the terminals.";
-          for (const pane of result.panes) {
-            const { cwd, foreground_cwd: foreground } = pane as { cwd?: unknown; foreground_cwd?: unknown };
-            if (typeof cwd !== "string" || cwd === "") return "A terminal's folder is unknown.";
-            for (const path of [cwd, foreground]) {
-              if (typeof path !== "string" || path === "") continue;
-              if (isInsideRoot(folder, path)) return "A terminal is still open there.";
-              const resolved = await realpath(path).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === "ENOENT") return path;
-                throw error;
-              });
-              if (isInsideRoot(folder, resolved)) return "A terminal is still open there.";
-            }
-          }
+          const hold = await terminalInCopy(folder, result.panes);
+          if (hold !== undefined) return hold;
           if (await outsideTerminal(folder, signal)) return "A process is still open there.";
           if (unresolvedStart(copy.attemptId) || this.actionExecutor?.hasStartInCopy(copy.root) === true) return "A start has not been confirmed.";
           return current() ? undefined : "The connection changed during the check.";

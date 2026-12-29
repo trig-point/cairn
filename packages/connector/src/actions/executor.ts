@@ -10138,11 +10138,7 @@ export class ActionExecutor {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
       return words === undefined ? reason : { ...reason, cause: words };
     }
-    if (request.action !== "agent.start") {
-      const copy = code === "source-held" && (request.action === "directory.resolve" || request.action === "workspace.create")
-        ? Object.values(LANE_COPY_REFUSALS).find(line => line === detail) : undefined;
-      return copy === undefined ? reason : { ...reason, cause: copy };
-    }
+    if (request.action !== "agent.start") return fixedCopyRefusal(request.action, reason, detail);
     const fixedCause = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
     const cause = fixedCause ?? (code === "daemon-refused" ? "Herdr refused the launch."
       : code === "gateway-unreachable" ? GATEWAY_UNAVAILABLE_CAUSE : reason.code);
@@ -10758,6 +10754,12 @@ function failureCause(error: unknown): string {
       : error instanceof ActionRefusalError ? `:${error.code}` : "";
   const message = error instanceof Error ? error.message : String(error);
   return `${errorClassName(error)}${detail} ${JSON.stringify(message)}`;
+}
+
+function fixedCopyRefusal(action: UplinkActionName, reason: UplinkRefusalReason, detail: string | undefined): UplinkRefusalReason {
+  const cause = reason.code === "source-held" && (action === "directory.resolve" || action === "workspace.create")
+    ? Object.values(LANE_COPY_REFUSALS).find(line => line === detail) : undefined;
+  return cause === undefined ? reason : { code: "source-held", cause };
 }
 
 function startRefusalCause(error: unknown): string | undefined {

@@ -22,7 +22,7 @@ export type LaneCopy = Readonly<{
   /** Why a copy that should have gone is still there. */
   kept?: string;
   used?: boolean;
-  lastAgentEndedAt?: number;
+  lastAgentEndedAt?: number | undefined;
   removal?: LaneCopyRemoval;
 }>;
 

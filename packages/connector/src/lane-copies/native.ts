@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, rename } from "node:fs/promises";
+import { lstat, realpath, rename } from "node:fs/promises";
 import { promisify } from "node:util";
 import { HERDR_SIGNING_OSASCRIPT_PROGRAM } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
@@ -35,4 +35,23 @@ export async function outsideTerminal(root: string, signal: AbortSignal): Promis
   const folders = stdout.split("\0").flatMap(field => field.startsWith("n/") ? [field.slice(1)] : []);
   if (stderr !== "" || folders.length === 0) throw new Error("Process folders could not be read.");
   return folders.some(folder => isInsideRoot(root, folder));
+}
+
+
+export async function terminalInCopy(root: string, panes: readonly unknown[]): Promise<string | undefined> {
+  for (const pane of panes) {
+    if (typeof pane !== "object" || pane === null) return "A terminal's folder is unknown.";
+    const { cwd, foreground_cwd: foreground } = pane as { cwd?: unknown; foreground_cwd?: unknown };
+    if (typeof cwd !== "string" || cwd === "") return "A terminal's folder is unknown.";
+    for (const path of [cwd, foreground]) {
+      if (typeof path !== "string" || path === "") continue;
+      if (isInsideRoot(root, path)) return "A terminal is still open there.";
+      const resolved = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return path;
+        throw error;
+      });
+      if (isInsideRoot(root, resolved)) return "A terminal is still open there.";
+    }
+  }
+  return undefined;
 }
