@@ -178,6 +178,59 @@ void test("a list that misses a file of a proven build stops the clean-up, which
   }
 });
 
+/** Three builds; the first reading of the files after `armed` misses one of build 1's, as a deletion between pages does. */
+function hidingOnce(armed: () => boolean) {
+  let hidden = false;
+  const fake = fakeGitHub({ intercept: (method, path) => {
+    if (hidden || !armed() || method !== "GET" || !path.includes("/assets?")) return undefined;
+    hidden = true;
+    return new Response(JSON.stringify(fake.state.files.filter(file => file.name !== buildFileNames(commit(1))[0])));
+  } });
+  for (let index = 1; index <= 3; index += 1) addBuild(fake, index, index);
+  return fake;
+}
+
+void test("a file that one reading misses does not stop the clean-up", async context => {
+  context.mock.method(console, "log", () => undefined);
+  const fake = hidingOnce(() => true);
+  addProof(fake, 1);
+  await cleanBuilds(fake.github, 2);
+  assert.equal(left(fake, 1), 5);
+});
+
+void test("a file that one reading misses takes no proof back", async () => {
+  let sent = false;
+  const fake = hidingOnce(() => sent);
+  const request = fake.github.request!;
+  await publishProof({ ...fake.github, request: (address, init) => { sent ||= init.method === "POST"; return request(address, init); } }, proofOf(1));
+  assert.equal(fake.state.files.filter(file => file.name.endsWith(".proof.json")).length, 1);
+});
+
+/** Three builds and build 1's proof, whose download answers 404; `deleted` also drops it from the list, as a clean-up does. */
+function proofAnswering404(deleted: boolean) {
+  const fake = fakeGitHub({ intercept: (_method, path) => {
+    if (!path.endsWith(".proof.json")) return undefined;
+    if (deleted) fake.state.files = fake.state.files.filter(file => !file.name.endsWith(".proof.json"));
+    return new Response(null, { status: 404 });
+  } });
+  for (let index = 1; index <= 3; index += 1) addBuild(fake, index, index);
+  addProof(fake, 1);
+  return fake;
+}
+
+void test("a proof deleted after it was listed does not stop the clean-up", async context => {
+  context.mock.method(console, "log", () => undefined);
+  const fake = proofAnswering404(true);
+  await cleanBuilds(fake.github, 2);
+  assert.equal(left(fake, 1), 0);
+});
+
+void test("a proof that answers 404 but is still listed stops the clean-up, which deletes nothing", async () => {
+  const fake = proofAnswering404(false);
+  await assert.rejects(cleanBuilds(fake.github, 2), /Public download failed after 10 tries: .*proof\.json: HTTP 404/u);
+  assert.equal(fake.state.files.length, 13);
+});
+
 void test("a refused archive says whether it is not in the list or its bytes differ", async () => {
   const fake = fakeGitHub(), files = addBuild(fake, 1, 1);
   assert.deepEqual(await downloadBuildArchive(fake.github, files, commit(1)), files[0]!.bytes);
