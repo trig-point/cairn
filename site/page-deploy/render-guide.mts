@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import GithubSlugger from "github-slugger";
 import { Marked } from "marked";
 import { parseFragment, serialize, type DefaultTreeAdapterTypes } from "parse5";
-import { CAIRN_SOURCE_REPOSITORY } from "../../packages/contract/src/config-values.ts";
+import { CAIRN_SOURCE_REPOSITORIES } from "../../packages/contract/src/config-values.ts";
 import type { PublicRelease } from "../../scripts/deploy-release.mts";
 import { INTERNAL_CLOSE, INTERNAL_OPEN } from "../../scripts/release-notes.mts";
 
@@ -18,7 +18,8 @@ const text = (node: Node): string => "value" in node ? node.value : "childNodes"
 const elements = (parent: Parent): Element[] => parent.childNodes.flatMap(node => "tagName" in node ? [node, ...elements(node)] : []);
 const mermaidScripts = '<script src="/guide/mermaid.min.js"></script><script>mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" }); mermaid.run();</script>';
 
-const privatePath = new RegExp(String.raw`(?:^|/)${CAIRN_SOURCE_REPOSITORY.replaceAll(".", String.raw`\.`)}(?:\.git)?(?:/|$)|/issues(?:/|$)`, "iu");
+const privateRepositories = CAIRN_SOURCE_REPOSITORIES.map(name => name.replaceAll(".", String.raw`\.`)).join("|");
+const privatePath = new RegExp(String.raw`(?:^|/)(?:${privateRepositories})(?:\.git)?(?:/|$)|/issues(?:/|$)`, "iu");
 
 function publicDestination(target: URL): string | undefined {
   if (target.protocol !== "https:") return undefined;
