@@ -84,3 +84,4 @@
 - 2026-12-28 | 5.20 | added | missed | The trial of cheaper reviews needs the effort beside each stored answer.
 - 2026-12-28 | 6.26 | added | bug | The review launcher ignored `--leave-out` and sent the whole patch.
 - 2026-12-28 | 6.27 | added | bug | On a busy machine a read of the remotes that ran out of time was reported as a wrong checkout.
+- 2026-12-28 | 21.6 | added | bug | The test file for the review command ran into its 150-second limit on the macOS job and held up finished pull requests.

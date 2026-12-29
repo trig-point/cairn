@@ -308,6 +308,7 @@ Tasks 19.2 to 19.8 move the review judge from Gemini to the Claude and Codex sub
 - [x] 21.3 The seat launcher's tests stay well under their time limit on the macOS job (CAI-6872, #685 merged, bf8e10251)
 - [x] 21.4 The Windows test that hands a gateway seat its key passes on a slow runner, where the boot check can run out of time (CAI-6960)
 - [x] 21.5 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048, #939 merged, a1d200e9)
+- [ ] 21.6 The review command's tests end well under their time limit on the macOS job (CAI-7726)
 
 ## 22. The plan matches its tickets
 
@@ -516,6 +517,7 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "21.3", "ticket": "CAI-6872", "noPr": null, "dependsOn": ["13.15"], "complexity": "standard", "gate": "none"},
     {"task": "21.4", "ticket": "CAI-6960", "noPr": null, "dependsOn": [], "waitsFor": "A second failure of this test in CI.", "complexity": "standard", "gate": "none"},
     {"task": "21.5", "ticket": "CAI-7048", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "21.6", "ticket": "CAI-7726", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.1", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.2", "ticket": "CAI-6239", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.3", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
