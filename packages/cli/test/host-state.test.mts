@@ -970,7 +970,8 @@ cases.push(suite.test("a real start of the sidecar and an opened answer between 
   rmSync(each.paths.fleetStatePath);
   const answer = randomUUID();
   // A member can post an answer only when the host can return a public link.
-  const access = { teamDomain: ["fixture", "cloudflareaccess", "com"].join("."), audienceTag: "a".repeat(64), operatorEmail: "operator@example.invalid" };
+  const fixtureDomain = ["fixture", "example", "invalid"].join(".");
+  const access = { teamDomain: fixtureDomain, audienceTag: "a".repeat(64), operatorEmail: `operator@${fixtureDomain}` };
   await runSidecar(each, [], () => true, (ask) => ask("lane", { action: "post-answer", id: answer, crew: "crew", title: "title", question: "question", body: "body" }), access);
   const add = (path: string, table: string, ...values: (string | number)[]): void => {
     const database = new DatabaseSync(path);
