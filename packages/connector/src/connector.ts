@@ -19,12 +19,12 @@ import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
 import { readPaneRunsMuse } from "./muse-proof.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
-import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
+import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations, windowsGeminiRoute } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { readProcessTable } from "./process-table.ts";
 import { herdrHookSequence } from "./actions/executor.ts";
 import { geminiSessionOf, UnroutedGemini } from "./actions/unrouted-gemini.ts";
-import type { StarterRecordPrivacy } from "./gemini-agent-proof.ts";
+import { isMarkedGeminiAgent, WINDOWS_GEMINI_PROOF_MS, type StarterRecordPrivacy } from "./gemini-agent-proof.ts";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
@@ -129,7 +129,7 @@ import { HerdrRestoreGate, type HerdrConfigBinding } from "./model-gateway/herdr
 import { HerdrRun } from "./herdr-run.ts";
 import { canEnterFolder, RestartSweep } from "./restart-sweep.ts";
 import { shellPrompt } from "./shell-prompt.ts";
-import { geminiIsBack, geminiRunningHerdr } from "./gemini-restart.ts";
+import { geminiIsBack } from "./gemini-restart.ts";
 import type { AgentRestartsResult } from "@cairn/contract/fleet";
 import type { ConnectorAgentIdentities } from "./agent-identity-runtime.ts";
 import {
@@ -1236,8 +1236,10 @@ export class FleetConnector {
         (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
       processTable: async () => await this.readPaneShellTable(),
       geminiBack: async (pane, info, sessionId) => await geminiIsBack({ attempts: this.startAttempts,
-        daemonIdentity: geminiRunningHerdr(process.platform, () => daemonClient.readSocketIdentity?.(), () => this.actionExecutor,
-          () => this.daemonGeneration), lock: this.geminiLockOptions() }, pane, info, sessionId),
+        daemonIdentity: () => daemonClient.readSocketIdentity?.(), lock: this.geminiLockOptions(),
+        windowsReading: (terminalId, pid) => this.geminiSessions?.readingFor(terminalId, pid) ?? "unknown",
+        windowsGatewayBack: async (pane, conversation) => await this.geminiSessions?.windowsGatewayBack(pane, conversation) === true,
+      }, pane, info, sessionId),
       geminiHeld: async (sessionId) => await readLockHeld(sessionId, this.geminiLockOptions()),
       claudeSessions: async () => await this.options.claudeSessionStatus?.sessionsByProcess() ?? new Map(),
       liveClaudeSessions: async () => this.options.claudeSessionStatus === undefined
@@ -2100,13 +2102,21 @@ export class FleetConnector {
   }
 
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
-    if (daemon === undefined || (process.platform !== "darwin" && process.platform !== "linux")) return undefined;
+    const windows = process.platform === "win32";
+    if (daemon === undefined || (!windows && process.platform !== "darwin" && process.platform !== "linux")) return undefined;
     const { options } = this;
     const geminiHome = this.geminiHome();
     const bounds = () => ({ ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
       deadline: Deadline.after(5_000, options.actionClock ?? monotonicNowMs) });
     const read = (method: string, params: Readonly<Record<string, string>>, expected: string) =>
       daemon.request(options.credential.nodeId, method, params, expected, bounds());
+    const seen = new Set<string>();
+    const onStampError = (message: string, error?: unknown) => {
+      const key = String(error);
+      if (seen.has(key)) return;
+      seen.add(key);
+      this.onDiagnostic(message, error);
+    };
     return new GeminiSessionSync({
       foreground: async (paneId) => {
         const pane = (await read("pane.get", { pane_id: paneId }, "pane_info")).pane as Record<string, unknown> | undefined;
@@ -2114,15 +2124,25 @@ export class FleetConnector {
         const pid = programName(harnessArgv(info)?.[0] ?? "") === "agy" ? agentProcessId(info) : undefined;
         if (pid === undefined) return undefined;
         if (typeof pane?.terminal_id !== "string" || typeof pane.workspace_id !== "string") throw new Error("Unreadable pane");
-        const startedAtMs = (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs;
-        if (startedAtMs === undefined) throw new Error("Unreadable agy process start");
+        const startedAtMs = windows ? undefined : (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs;
+        if (!windows && startedAtMs === undefined) throw new Error("Unreadable agy process start");
         return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id, session: geminiSessionOf(pane.agent_session),
-          pid, startedAtMs, info };
+          pid, ...(startedAtMs === undefined ? {} : { startedAtMs }), info };
       },
-      readHeld: (pids, onDiagnostic) => readHeldConversations(pids, { geminiHome, onDiagnostic }),
+      readHeld: (pids, onDiagnostic, signal) => readHeldConversations(pids, { geminiHome, onDiagnostic,
+        signal: signal === undefined ? this.localReviewStop.signal : AbortSignal.any([signal, this.localReviewStop.signal]) }),
       saved: savedGeminiConversations(geminiHome, this.onDiagnostic),
       record: (pane, conversation) =>
         recordGeminiRoute(this.startAttempts, daemon.readSocketIdentity?.(), pane, conversation, readGeminiGatewayMark),
+      ...(windows && { windowsRoute: windowsGeminiRoute(this.startAttempts, async (marker, pane) => {
+        if (marker.childEnv === undefined) return false;
+        const deadline = Deadline.after(WINDOWS_GEMINI_PROOF_MS, options.actionClock ?? monotonicNowMs);
+        const matches = await isMarkedGeminiAgent({ ...marker, childEnv: marker.childEnv }, pane, {
+          platform: "win32", windowsPrivacy: options.windowsPrivacy, readEnvironment: async () => undefined,
+          onDiagnostic: this.onDiagnostic, bounds: { timeoutMs: deadline.remainingMs(), signal: this.localReviewStop.signal },
+        });
+        return deadline.expired() || this.localReviewStop.signal.aborted ? undefined : matches;
+      }) }),
       report: async (paneId, conversation) => {
         await daemon.request(options.credential.nodeId, "pane.report_agent_session", {
           pane_id: paneId,
@@ -2132,14 +2152,20 @@ export class FleetConnector {
           seq: herdrHookSequence(process.platform, Date.now()),
         }, "ok", bounds());
       },
-      listedName: async (paneId) => {
+      listedName: async (paneId, terminalId) => {
+        if (windows) {
+          const { agents } = await read("agent.list", {}, "agent_list");
+          const listed = parseHerdrAgentListResponse({ result: { type: "agent_list", agents } });
+          const name = listed.find(agent => agent.pane_id === paneId && agent.terminal_id === terminalId)?.name;
+          return name === "" ? undefined : name ?? undefined;
+        }
         const agent = (await read("agent.get", { target: paneId }, "agent_info")).agent as Record<string, unknown> | undefined;
         return typeof agent?.name === "string" && agent.name !== "" ? agent.name : undefined;
       },
       rename: async (paneId, name) => { await read("agent.rename", { target: paneId, name }, "agent_info"); },
       refresh: () => options.feedSource.refresh?.(),
-      folderStamp: () => geminiFolderStamp(geminiHome),
-      summariesStamp: () => geminiSummariesStamp(geminiHome),
+      folderStamp: () => geminiFolderStamp(geminiHome, onStampError),
+      summariesStamp: () => geminiSummariesStamp(geminiHome, onStampError),
       onDiagnostic: this.onDiagnostic,
     });
   }
@@ -2664,7 +2690,7 @@ export class FleetConnector {
       (terminalId) => processes?.reader.readingFor(terminalId),
       panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
         ...(this.geminiSessions === undefined ? {} : { geminiHeld: this.geminiSessions.heldNow() }) },
-      (terminalId, session) => this.geminiSessions?.proven(terminalId, session) ?? true,
+      (terminalId, session) => this.geminiSessions?.allowsListedSession(terminalId, session) ?? true,
       this.options.museSessions !== undefined,
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
@@ -2683,7 +2709,11 @@ export class FleetConnector {
     }
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
-        heldNow: () => this.geminiSessions?.lastHeld(rotation.launchTerminalId) })));
+        heldNow: () => {
+          if (process.platform !== "win32") return this.geminiSessions?.lastHeld(rotation.launchTerminalId);
+          const reading = this.geminiSessions?.readingFor(rotation.launchTerminalId, rotation.launchProcess.pid);
+          return typeof reading === "object" && reading.startedAtMs === rotation.launchProcess.startedAtMs ? reading.conversation : undefined;
+        } })));
     }
     // A process is called gone only on a fresh list whose own changes are in the store.
     if (event.event === "agent.list" && panes !== undefined && !early && store.kind === "ok") {

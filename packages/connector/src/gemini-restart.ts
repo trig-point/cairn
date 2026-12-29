@@ -1,15 +1,14 @@
 import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/contract";
 
-import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 
 import type { StartAttempts } from "./actions/start-attempts.ts";
-import { WINDOWS_GEMINI_PROOF_MS } from "./gemini-agent-proof.ts";
 import type { GeminiSentence } from "./herdr-run.ts";
-import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
+import { readHeldConversations, type GeminiLockOptions, type HeldConversation } from "./gemini-lock.ts";
+import type { GeminiRouteProcess } from "./gemini-session-sync.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 import type { ProcessLine } from "./windows-command-lines.ts";
-import { agentProcessId, argvNamesSession, harnessArgv, programName } from "./launch-readback.ts";
+import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
 import { markedProcess } from "./managed-pane-launch.ts";
 
 /** Refusals that pass by themselves, by the sentence the start was refused with, and what the list says meanwhile. */
@@ -37,28 +36,9 @@ export type GeminiBackOptions = Readonly<{
   attempts: Pick<StartAttempts, "geminiConversationRoute" | "geminiTerminalLane"> | undefined;
   daemonIdentity(paneId: string): string | undefined | Promise<string | undefined>;
   lock?: GeminiLockOptions;
+  windowsReading?: (terminalId: string, pid: number) => HeldConversation;
+  windowsGatewayBack?: (pane: GeminiRouteProcess, conversation: string) => Promise<boolean>;
 }>;
-
-/** The executor's reading of which Herdr runs. */
-type HerdrReader = Readonly<{
-  readGeminiDaemonIdentity(generation: number, paneId: string, deadline: Deadline): Promise<void>;
-  geminiDaemonIdentity(generation: number): string | undefined;
-}>;
-
-/** Windows names no socket identity for its pipe, so it asks the reader whose answer the start recorded. */
-export function geminiRunningHerdr(
-  platform: NodeJS.Platform, socketIdentity: () => string | undefined,
-  starts: () => HerdrReader | undefined, generation: () => number | undefined,
-): GeminiBackOptions["daemonIdentity"] {
-  if (platform !== "win32") return socketIdentity;
-  return async (paneId) => {
-    const reader = starts();
-    const current = generation();
-    if (reader === undefined || current === undefined) return undefined;
-    await reader.readGeminiDaemonIdentity(current, paneId, Deadline.after(WINDOWS_GEMINI_PROOF_MS, monotonicNowMs));
-    return reader.geminiDaemonIdentity(current);
-  };
-}
 
 type AgyPane = Readonly<{ paneId: string; conversation: string }>;
 
@@ -76,7 +56,7 @@ type AgyLook = Readonly<{
 }>;
 
 /**
- * Whether an agy may hold this conversation; Windows only, where the lock cannot be read. An agy in a pane that
+ * Whether an agy may hold this conversation outside the panes sampled by session sync. An agy in a pane that
  * lists it may be in it whatever its arguments say, and so may one that nothing places elsewhere, or one behind a
  * read that failed. A `/clear` or `/resume` shows once agy tells Herdr.
  */
@@ -143,23 +123,23 @@ function paneRoots(info: unknown): ReadonlySet<number> {
 
 /**
  * Whether the pane's agy holds exactly this conversation's lock, and is the marked launch where the
- * conversation is a gateway one. The command line still names the old conversation after /clear, so it
- * stands in for the lock only on Windows, where the lock cannot be read.
+ * conversation is a gateway one. After /clear, its command line still names the old conversation.
  */
 export async function geminiIsBack(
   options: GeminiBackOptions, pane: Readonly<{ paneId: string; terminalId: string }>, info: unknown, conversation: string,
 ): Promise<boolean> {
   const pid = programName(harnessArgv(info)?.[0] ?? "") === "agy" ? agentProcessId(info) : undefined;
   if (pid === undefined) return false;
-  if ((options.lock?.platform ?? process.platform) === "win32") {
-    if (!argvNamesSession("gemini", info, conversation)) return false;
-  } else {
-    const held = (await readHeldConversations([pid], options.lock)).get(pid);
-    if (typeof held !== "object" || held.conversation !== conversation) return false;
-  }
+  const windows = (options.lock?.platform ?? process.platform) === "win32";
+  const held = windows && options.windowsReading !== undefined ? options.windowsReading(pane.terminalId, pid)
+    : (await readHeldConversations([pid], options.lock)).get(pid);
+  if (typeof held !== "object" || held.conversation !== conversation) return false;
   const { attempts } = options;
   // With no start store nothing here runs on the gateway.
   if (attempts === undefined || attempts.geminiConversationRoute(conversation, pane.paneId) === "own-login") return true;
+  if (windows) return held.startedAtMs !== undefined && await options.windowsGatewayBack?.({
+    terminalId: pane.terminalId, pid, startedAtMs: held.startedAtMs, info,
+  }, conversation) === true;
   const identity = await options.daemonIdentity(pane.paneId);
   const lane = identity === undefined ? undefined : attempts.geminiTerminalLane(pane.terminalId, identity);
   return lane !== undefined && markedProcess(info, lane.marker) === pid;

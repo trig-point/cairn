@@ -639,17 +639,21 @@ export class StartAttempts {
   }
 
   /** The gateway lane this terminal was started by, wherever the pane has moved to since. */
-  public geminiTerminalLane(terminalId: string, daemonIdentity: string): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
-    const row = this.existingDatabase()?.prepare(`
+  public geminiTerminalLane(terminalId: string, selector: string | Readonly<{ argvDigest: string }>): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
+    const windows = typeof selector !== "string";
+    const rows = this.existingDatabase()?.prepare(`
       SELECT attempts.id, CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
       FROM start_attempts AS attempts JOIN start_receipts USING (id)
       LEFT JOIN launch_settlements ON attempt = attempts.id
       WHERE terminal = ? AND started = 1 AND refusal IS NULL
         AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
-        AND COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) = ?
+        AND ${windows ? "json_extract(result, '$.launch.argvDigest')" :
+          "COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity'))"} = ?
         AND json_extract(result, '$.terminalReleased') IS NOT 1
-      ORDER BY attempts.rowid DESC LIMIT 1
-    `).get(terminalId, daemonIdentity);
+      ORDER BY attempts.rowid DESC LIMIT ${windows ? 2 : 1}
+    `).all(terminalId, windows ? selector.argvDigest : selector);
+    if (rows?.length !== 1) return undefined;
+    const [row] = rows;
     if (row === undefined) return undefined;
     const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
     if (typeof row.id !== "string" || receipt?.launch?.childEnv === undefined) throw new Error("Unreadable Gemini gateway receipt");

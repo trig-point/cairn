@@ -675,7 +675,7 @@ const SCRIPT_HOST_OPERATION = "script-host";
 type SharedScriptRun = ToolRun | Readonly<{ failure: StepFailure; beforeDispatch?: boolean }>;
 
 type SharedPowerShell = Readonly<{
-  run(operation: string, script: string, report?: (timing: ScriptTransportTiming) => void, signal?: AbortSignal, drain?: boolean, privateInput?: string): Promise<SharedScriptRun>;
+  run(operation: string, script: string, report?: (timing: ScriptTransportTiming) => void, signal?: AbortSignal, drain?: boolean, privateInput?: string, onDispatch?: () => void): Promise<SharedScriptRun>;
   close(): Promise<SharedPowerShellReport>;
 }>;
 /** What one shared scope did: requests answered, helpers started, and the longest a request waited for its turn. */
@@ -763,7 +763,7 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies, backgr
   };
 
   return {
-    run: (operation, script, report, signal, drain, privateInput) => {
+    run: (operation, script, report, signal, drain, privateInput, onDispatch) => {
       const queuedAt = now();
       let dispatched = false;
       const cancelled = { failure: { step: operation, message: "the shared PowerShell request was cancelled" }, beforeDispatch: true };
@@ -777,7 +777,10 @@ function openSharedPowerShell(dependencies: SharedPowerShellDependencies, backgr
         return Promise.resolve({ failure: { step: operation, message: `could not read the calling folder: ${error instanceof Error ? error.message : String(error)}` } });
       }
       // A rejection must not poison the queue for later requests, and runScript never throws.
-      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, request, queuedAt, report, signal, () => { dispatched = true; }, drain)).catch((error: unknown) =>
+      const outcome = queue.then(() => signal?.aborted ? cancelled : send(operation, request, queuedAt, report, signal, () => {
+        dispatched = true;
+        onDispatch?.();
+      }, drain)).catch((error: unknown) =>
         ({ failure: { step: operation, message: `could not reach the ${SCRIPT_HOST_OPERATION} helper: ${error instanceof Error ? error.message : String(error)}` } }));
       queue = outcome;
       if (signal === undefined) return outcome;
@@ -818,6 +821,141 @@ export async function withSharedPowerShell<T>(work: () => Promise<T>, dependenci
 /** Runs a whole script in the shared session, answering as its own powershell.exe would; undefined when there is none. */
 export function runInSharedPowerShell(operation: string, script: string, drain?: boolean, privateInput?: string): Promise<SharedScriptRun> | undefined {
   return currentSharedPowerShell()?.run(operation, script, undefined, currentWindowsScriptSignal(), drain, privateInput);
+}
+
+/** A read-only request gets its full budget when it reaches the helper. */
+async function readWithSharedPowerShell(operation: string, body: string, timeoutMs: number, signal?: AbortSignal): Promise<ScriptOutcome | "skipped"> {
+  const invocation = scriptInvocation(operation, body);
+  if ("failure" in invocation) return invocation;
+  const shared = currentSharedPowerShell();
+  if (shared === undefined) return { failure: { step: operation, message: "The shared PowerShell helper is unavailable" } };
+  const limit = new AbortController();
+  const cancellation = signal === undefined ? limit.signal : AbortSignal.any([limit.signal, signal]);
+  let timer: NodeJS.Timeout | undefined;
+  let expiresAt: number | undefined;
+  try {
+    const result = await shared.run(operation, invocation.script, undefined, cancellation, true, undefined, () => {
+      expiresAt = performance.now() + timeoutMs;
+      timer = setTimeout(() => limit.abort(), timeoutMs);
+    });
+    if ("failure" in result) return result.beforeDispatch && signal?.aborted ? "skipped" : result;
+    if (expiresAt === undefined || performance.now() >= expiresAt || cancellation.aborted) {
+      return { failure: { step: operation, message: "The shared PowerShell read expired" } };
+    }
+    return readScriptResult(operation, result);
+  } finally { clearTimeout(timer); }
+}
+
+const PRESENCE_FILES = `using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class CairnPresenceFiles {
+  const uint ReadAttributes = 0x80, ShareReadWriteDelete = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+  const uint GenericRead = 0x80000000, FileTypeDisk = 1, QueryLimitedInformation = 0x1000;
+  const int FileProcessIdsUsingFileInformation = 47, LockViolation = 33, HandleEof = 38;
+
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool ReadFile(SafeFileHandle file, byte[] bytes, uint length, out uint read, IntPtr overlapped);
+  [DllImport("kernel32.dll")] static extern uint GetFileType(SafeFileHandle file);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool GetProcessTimes(SafeFileHandle process, out long start, out long exited, out long kernel, out long user);
+  [StructLayout(LayoutKind.Sequential)]
+  struct IoStatus { public IntPtr Status; public UIntPtr Information; }
+  [DllImport("ntdll.dll")]
+  static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus io, byte[] buffer, uint length, int infoClass);
+
+  public sealed class Reading {
+    public int Pid;
+    public string Started;
+    public List<string> Paths = new List<string>();
+  }
+
+  static SafeFileHandle Open(string path, uint access) {
+    var file = CreateFileW(path, access, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+    if (file.IsInvalid) {
+      int error = Marshal.GetLastWin32Error();
+      file.Dispose();
+      throw new Win32Exception(error);
+    }
+    return file;
+  }
+
+  static bool Locked(SafeFileHandle file) {
+    if (GetFileType(file) != FileTypeDisk) throw new System.IO.IOException("A presence file is not on disk");
+    uint read;
+    if (ReadFile(file, new byte[1], 1, out read, IntPtr.Zero)) return false;
+    int error = Marshal.GetLastWin32Error();
+    if (error == HandleEof) return false;
+    if (error == LockViolation) return true;
+    throw new Win32Exception(error);
+  }
+
+  static void ReadFileOwners(string path, int helper, Dictionary<int, Reading> readings, byte[] buffer) {
+    using (var contents = Open(path, GenericRead)) {
+      if (!Locked(contents)) return;
+      using (var file = Open(path, ReadAttributes)) {
+        IoStatus io;
+        int status = NtQueryInformationFile(file, out io, buffer, (uint)buffer.Length, FileProcessIdsUsingFileInformation);
+        if (status != 0) throw new System.IO.IOException("Presence PID query failed: " + status.ToString("X8"));
+        int count = BitConverter.ToInt32(buffer, 0);
+        ulong size = io.Information.ToUInt64();
+        if (count < 0 || ((ulong)count + 1) * (ulong)IntPtr.Size > size || size > (ulong)buffer.Length)
+          throw new System.IO.IOException("Incomplete presence PID list");
+        if (!Locked(contents)) throw new System.IO.IOException("The presence lock moved during the read");
+        var owners = new HashSet<int>();
+        for (int index = 0; index < count; index++) {
+          int offset = (index + 1) * IntPtr.Size;
+          long pid = IntPtr.Size == 8 ? BitConverter.ToInt64(buffer, offset) : BitConverter.ToUInt32(buffer, offset);
+          if (pid > 0 && pid <= Int32.MaxValue && pid != helper) owners.Add((int)pid);
+        }
+        if (owners.Count == 0) throw new System.IO.IOException("The byte is locked without a listed opener");
+        foreach (int pid in owners) {
+          Reading reading;
+          if (!readings.TryGetValue(pid, out reading)) continue;
+          if (owners.Count == 1) reading.Paths.Add(path);
+          else reading.Started = "";
+        }
+      }
+    }
+  }
+
+  public static Reading[] Read(string folder, string ending, int helper, int[] pids) {
+    var readings = new Dictionary<int, Reading>();
+    var handles = new Dictionary<int, SafeFileHandle>();
+    try {
+      foreach (int pid in pids) {
+        var handle = OpenProcess(QueryLimitedInformation, false, pid);
+        handles.Add(pid, handle);
+        if (!handle.IsInvalid) readings.Add(pid, new Reading { Pid = pid });
+      }
+      var buffer = new byte[65536];
+      string[] files;
+      try { files = System.IO.Directory.GetFiles(folder); }
+      catch (System.IO.DirectoryNotFoundException) { files = new string[0]; }
+      foreach (string path in files) {
+        if (path.EndsWith(ending, StringComparison.OrdinalIgnoreCase)) ReadFileOwners(path, helper, readings, buffer);
+      }
+      foreach (var item in readings.Values) {
+        long start, exited, kernel, user;
+        if (item.Started == null && GetProcessTimes(handles[item.Pid], out start, out exited, out kernel, out user) && exited == 0)
+          item.Started = DateTime.FromFileTimeUtc(start).ToString("o");
+      }
+      return new List<Reading>(readings.Values).ToArray();
+    } finally { foreach (var handle in handles.Values) handle.Dispose(); }
+  }
+}`;
+
+export function readWindowsPresence(pids: readonly number[], folder: string, ending: string, timeoutMs: number, signal?: AbortSignal): Promise<ScriptOutcome | "skipped"> {
+  return readWithSharedPowerShell("presence-locks", `
+if (-not ('CairnPresenceFiles' -as [type])) { Add-CairnType -TypeDefinition '${PRESENCE_FILES}' }
+$rows = [CairnPresenceFiles]::Read(${quote(folder)}, ${quote(ending)}, $PID, [int[]]@(${pids.join(",")}))
+Emit @{ rows = @($rows) }`, timeoutMs, signal);
 }
 
 // One definition for every script: Add-Type refuses a second, different definition of the same type in a shared session.

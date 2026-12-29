@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { StartAttempts } from "./actions/start-attempts.ts";
 import { geminiPresenceFolder, type HeldConversation } from "./gemini-lock.ts";
-import { markedProcess } from "./managed-pane-launch.ts";
+import { harnessArgv } from "./launch-readback.ts";
+import { argvDigest, markedProcess, type LaunchMarker } from "./managed-pane-launch.ts";
 
 /** An agent the list shows as agy. */
 export interface GeminiListedAgent {
@@ -22,19 +23,25 @@ export interface GeminiForeground {
   readonly info: unknown;
 }
 
+type ForegroundReading = Omit<GeminiForeground, "startedAtMs"> & { readonly startedAtMs?: number };
+export type GeminiRouteProcess = Pick<GeminiForeground, "terminalId" | "pid" | "startedAtMs" | "info">;
+type WindowsRoute = "pending" | "other" | (() => boolean);
+type StarterProof = (marker: LaunchMarker, pane: GeminiRouteProcess) => Promise<boolean | undefined>;
+
 export interface GeminiSessionSyncOptions {
   /** The pane's foreground agy; undefined when the pane has none. Throws when it cannot be read. */
-  readonly foreground: (paneId: string) => Promise<GeminiForeground | undefined>;
+  readonly foreground: (paneId: string) => Promise<ForegroundReading | undefined>;
   readonly readHeld: (
-    pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void,
+    pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void, signal?: AbortSignal,
   ) => Promise<ReadonlyMap<number, HeldConversation>>;
   /** The conversations agy has saved a turn of; undefined when that cannot be read just now. */
   readonly saved: () => Pick<ReadonlySet<string>, "has"> | undefined;
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
+  readonly windowsRoute?: (pane: GeminiRouteProcess, conversation: string) => Promise<WindowsRoute>;
   readonly report: (paneId: string, conversation: string) => Promise<void>;
   /** The agent name Herdr lists for the pane; a report of another conversation drops it. */
-  readonly listedName: (paneId: string) => Promise<string | undefined>;
+  readonly listedName: (paneId: string, terminalId: string) => Promise<string | undefined>;
   readonly rename: (paneId: string, name: string) => Promise<void>;
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
@@ -60,6 +67,36 @@ interface PaneState {
   unsaved?: string;
 }
 
+/** The Windows starter's record proves ownership after the terminal and arguments identify one start. */
+export function windowsGeminiRoute(
+  attempts: Pick<StartAttempts, "geminiTerminalLane" | "recordGeminiGatewayConversation"> | undefined,
+  prove: StarterProof,
+): NonNullable<GeminiSessionSyncOptions["windowsRoute"]> {
+  const proven = new Map<string, Readonly<{ key: string; result: Promise<boolean | undefined> }>>();
+  return async (pane, conversation) => {
+    const argv = harnessArgv(pane.info);
+    if (attempts === undefined || argv === undefined) return "other";
+    const selector = { argvDigest: argvDigest(argv) };
+    const lane = attempts.geminiTerminalLane(pane.terminalId, selector);
+    if (lane === undefined || markedProcess(pane.info, lane.marker) !== pane.pid) return "other";
+    if (!Number.isFinite(pane.startedAtMs)) return "pending";
+    const key = JSON.stringify([lane.id, pane.pid, pane.startedAtMs]);
+    let cached = proven.get(pane.terminalId);
+    if (cached?.key !== key) {
+      cached = { key, result: prove(lane.marker, pane) };
+      proven.set(pane.terminalId, cached);
+    }
+    let matched: boolean | undefined;
+    try { matched = await cached.result; }
+    finally {
+      if (matched !== true && cached === proven.get(pane.terminalId)) proven.delete(pane.terminalId);
+    }
+    if (matched !== true) return matched === false ? "other" : "pending";
+    return () => attempts.geminiTerminalLane(pane.terminalId, selector)?.id === lane.id
+      && attempts.recordGeminiGatewayConversation(lane.id, conversation);
+  };
+}
+
 /**
  * Records the conversation on the route of the lane this agy was started by. True only when the route
  * is known: recorded there, or an agy shown not to be a gateway one. Throws where it cannot be told yet.
@@ -81,15 +118,20 @@ export async function recordGeminiRoute(
   return !gateway && (attempts?.rememberOwnGeminiConversation(conversation) ?? true);
 }
 
-export function geminiSummariesStamp(geminiHome: string): string {
+function fileStamp(path: string, onDiagnostic?: GeminiSessionSyncOptions["onDiagnostic"]): string {
+  try { return String(statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0); }
+  catch (error: unknown) { onDiagnostic?.("A Gemini change could not be read.", error); return "unread"; }
+}
+
+export function geminiSummariesStamp(geminiHome: string, onDiagnostic?: GeminiSessionSyncOptions["onDiagnostic"]): string {
   return ["conversation_summaries.db", "conversation_summaries.db-wal"]
-    .map((name) => statSync(join(geminiHome, name), { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");
+    .map(name => fileStamp(join(geminiHome, name), onDiagnostic)).join(":");
 }
 
 /** A new conversation adds a lock file; `/resume` to an older one only rewrites agy's last-conversations file. */
-export function geminiFolderStamp(geminiHome: string): string {
+export function geminiFolderStamp(geminiHome: string, onDiagnostic?: GeminiSessionSyncOptions["onDiagnostic"]): string {
   return [geminiPresenceFolder(geminiHome), join(geminiHome, "cache", "last_conversations.json")]
-    .map((path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");
+    .map(path => fileStamp(path, onDiagnostic)).join(":");
 }
 
 function notReported(label: string, pane: { readonly paneId: string }, conversation: string): string {
@@ -105,7 +147,7 @@ export class GeminiSessionSync {
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
   private readonly held = new Map<string, string | null>();
   /** By terminal: only its own end or change takes a start away. */
-  private readonly started = new Map<string, Readonly<{ conversation: string; atMs: number }>>();
+  private readonly started = new Map<string, Readonly<{ conversation: string; atMs: number; pid: number }>>();
   /** Terminals whose last read failed. Their proof stays, but a record is not marked from it. */
   private readonly unread = new Set<string>();
   /** Outlasts its agy, for a write that comes after the quit. */
@@ -117,6 +159,7 @@ export class GeminiSessionSync {
   private readonly diagnosed = new Set<string>();
   private readonly remembered = new Set<string>();
   private epoch = 0;
+  private windowsRead = new AbortController();
   private savedNow: { readonly ids: Pick<ReadonlySet<string>, "has"> | undefined } | undefined;
 
   public constructor(options: GeminiSessionSyncOptions) {
@@ -135,6 +178,11 @@ export class GeminiSessionSync {
     return this.held.get(terminalId) === conversation;
   }
 
+  /** Windows keeps binding the listed session even while its lock is unread. */
+  public allowsListedSession(terminalId: string, conversation: string): boolean {
+    return this.options.windowsRoute !== undefined || this.proven(terminalId, conversation);
+  }
+
   /** What each terminal's agy holds now, for the list that is being judged. */
   public heldNow(): ReadonlyMap<string, string | null> {
     return new Map([...this.held].filter(([terminalId]) => !this.unread.has(terminalId)));
@@ -143,6 +191,17 @@ export class GeminiSessionSync {
   /** What the terminal's agy was last seen holding, also after it ended. */
   public lastHeld(terminalId: string): string | null | undefined {
     return this.last.get(terminalId);
+  }
+
+  public readingFor(terminalId: string, pid: number): HeldConversation {
+    const read = this.started.get(terminalId);
+    return !this.unread.has(terminalId) && read?.pid === pid ? { conversation: read.conversation, startedAtMs: read.atMs } : "unknown";
+  }
+
+  public async windowsGatewayBack(pane: GeminiRouteProcess, conversation: string): Promise<boolean> {
+    const epoch = this.epoch;
+    const route = await this.options.windowsRoute?.(pane, conversation);
+    return epoch === this.epoch && typeof route === "function";
   }
 
   private hold(terminalId: string, conversation: string | null): void {
@@ -170,6 +229,8 @@ export class GeminiSessionSync {
   /** A new daemon numbers its panes and terminals afresh. */
   public reset(): void {
     this.epoch += 1;
+    this.windowsRead.abort();
+    this.windowsRead = new AbortController();
     this.panes.clear();
     this.changed.clear();
     this.held.clear();
@@ -203,21 +264,28 @@ export class GeminiSessionSync {
 
   private wantsAnotherList(agents: readonly GeminiListedAgent[]): boolean {
     const { readAgain, folderStamp } = this.options;
+    if (this.options.windowsRoute !== undefined) {
+      return folderStamp?.() !== this.folder || this.options.summariesStamp?.() !== this.summaries
+        || agents.length !== this.panes.size || agents.some(agent => this.changed.has(agent.paneId) || this.changedListing(agent));
+    }
     return readAgain !== undefined && (agents.some(readAgain) || folderStamp?.() !== this.folder);
   }
 
   private async pass(agents: readonly GeminiListedAgent[]): Promise<void> {
     this.savedNow = undefined;
+    if (this.windowsRead.signal.aborted) this.windowsRead = new AbortController();
     const epoch = this.epoch;
     this.forget(agents);
     if (agents.length === 0) return;
-    const read = await this.readForegrounds(this.due(agents));
-    if (read.length === 0) return;
-    const held = await this.readLocks(read);
+    const read = await this.readForegrounds(this.due(agents), epoch);
+    if (read.length === 0 || epoch !== this.epoch) return;
+    const held = await this.readLocks(read, epoch);
     let reported = false;
     for (const pane of read) {
       if (epoch !== this.epoch) return;
-      reported = await this.apply(pane, held.get(pane.pid) ?? "unknown") || reported;
+      const lock = held.get(pane.pid) ?? "unknown";
+      if (this.options.windowsRoute !== undefined) reported = await this.applyWindows(pane, lock, epoch) || reported;
+      else if (pane.startedAtMs !== undefined) reported = await this.apply({ ...pane, startedAtMs: pane.startedAtMs }, lock) || reported;
     }
     if (reported) this.options.refresh();
   }
@@ -225,6 +293,7 @@ export class GeminiSessionSync {
   private forget(agents: readonly GeminiListedAgent[]): void {
     const listed = new Set(agents.map((agent) => agent.paneId));
     for (const paneId of this.panes.keys()) if (!listed.has(paneId)) this.panes.delete(paneId);
+    for (const paneId of this.changed) if (!listed.has(paneId)) this.changed.delete(paneId);
     const terminals = new Set(agents.map((agent) => agent.terminalId));
     for (const terminalId of this.held.keys()) if (!terminals.has(terminalId)) this.held.delete(terminalId);
     for (const terminalId of this.started.keys()) if (!terminals.has(terminalId)) this.started.delete(terminalId);
@@ -238,7 +307,18 @@ export class GeminiSessionSync {
     const summaries = this.options.summariesStamp?.();
     const written = summaries !== this.summaries;
     this.summaries = summaries;
+    if (this.options.windowsRoute !== undefined) return agents.filter(agent => {
+      const state = this.panes.get(agent.paneId);
+      if (state === undefined || this.changedListing(agent)) return true;
+      if (this.changed.has(agent.paneId) || folderChanged || written) state.emptyLeft = EMPTY_READINGS;
+      return state.emptyLeft > 0;
+    });
     return agents.filter((agent) => folderChanged || this.options.readAgain?.(agent) === true || this.paneDue(agent, written));
+  }
+
+  private changedListing(agent: GeminiListedAgent): boolean {
+    const state = this.panes.get(agent.paneId);
+    return state?.terminalId !== agent.terminalId || state.session !== agent.session;
   }
 
   private paneDue(agent: GeminiListedAgent, written: boolean): boolean {
@@ -257,36 +337,53 @@ export class GeminiSessionSync {
     return this.savedNow.ids;
   }
 
-  private async readForegrounds(agents: readonly GeminiListedAgent[]): Promise<readonly (GeminiForeground & { paneId: string })[]> {
-    const read: (GeminiForeground & { paneId: string })[] = [];
+  private async readForegrounds(agents: readonly GeminiListedAgent[], epoch: number): Promise<readonly (ForegroundReading & { paneId: string })[]> {
+    const read: (ForegroundReading & { paneId: string })[] = [];
     for (const agent of agents) {
-      this.changed.delete(agent.paneId);
-      const before = this.panes.get(agent.paneId);
-      const same = before?.terminalId === agent.terminalId;
-      const state: PaneState = { terminalId: agent.terminalId, session: agent.session,
-        emptyLeft: same ? before.emptyLeft : EMPTY_READINGS, again: false };
-      this.panes.set(agent.paneId, state);
-      try {
-        const pane = await this.options.foreground(agent.paneId);
-        if (pane !== undefined) read.push({ ...pane, paneId: agent.paneId });
-        else {
-          // The proof was an agy's, and there is none in front now.
-          this.held.delete(agent.terminalId);
-          state.emptyLeft = Math.max(0, state.emptyLeft - 1);
-        }
-      } catch (error: unknown) {
-        state.again = true;
-        this.unread.add(agent.terminalId);
-        this.onDiagnosticOnce(`${this.label} pane ${agent.paneId}: processes not read.`, error);
-      }
+      if (epoch !== this.epoch) break;
+      const pane = await this.readForeground(agent, epoch);
+      if (pane !== undefined) read.push({ ...pane, paneId: agent.paneId });
     }
     return read;
   }
 
-  private async readLocks(read: readonly (GeminiForeground & { paneId: string })[]): Promise<ReadonlyMap<number, HeldConversation>> {
+  private async readForeground({ paneId, terminalId, session }: GeminiListedAgent, epoch: number): Promise<ForegroundReading | undefined> {
+    this.changed.delete(paneId);
+    const before = this.panes.get(paneId);
+    const windows = this.options.windowsRoute !== undefined;
+    const same = before?.terminalId === terminalId && (!windows || before.session === session);
+    const state: PaneState = { terminalId, session, emptyLeft: same ? before.emptyLeft : EMPTY_READINGS, again: false };
+    this.panes.set(paneId, state);
+    if (windows) {
+      state.emptyLeft -= 1;
+      if (!same) this.unread.add(terminalId);
+    }
     try {
-      return await this.options.readHeld(read.map((pane) => pane.pid), (message, error) => this.onDiagnosticOnce(message, error));
+      const pane = await this.options.foreground(paneId);
+      if (epoch !== this.epoch) return undefined;
+      if (pane === undefined) {
+        this.held.delete(terminalId);
+        if (windows) this.started.delete(terminalId);
+        else state.emptyLeft = Math.max(0, state.emptyLeft - 1);
+      } else if (!windows || pane.terminalId === terminalId && pane.session === session) return pane;
+      else this.unread.add(terminalId);
     } catch (error: unknown) {
+      if (epoch !== this.epoch) return undefined;
+      state.again = true;
+      this.unread.add(terminalId);
+      this.onDiagnosticOnce(`${this.label} pane ${paneId}: processes not read.`, error);
+    }
+    return undefined;
+  }
+
+  private async readLocks(read: readonly (ForegroundReading & { paneId: string })[], epoch: number): Promise<ReadonlyMap<number, HeldConversation>> {
+    const windowsSignal = this.options.windowsRoute === undefined ? undefined : this.windowsRead.signal;
+    try {
+      return await this.options.readHeld(read.map((pane) => pane.pid), (message, error) => {
+        if (epoch === this.epoch) this.onDiagnosticOnce(message, error);
+      }, windowsSignal);
+    } catch (error: unknown) {
+      if (epoch !== this.epoch) return new Map();
       for (const pane of read) {
         const state = this.panes.get(pane.paneId);
         if (state !== undefined) state.again = true;
@@ -296,9 +393,64 @@ export class GeminiSessionSync {
     }
   }
 
+  private async stillWindows(paneId: string, pane: GeminiForeground, conversation: string, epoch: number, session = pane.session): Promise<boolean> {
+    if (epoch !== this.epoch) return false;
+    const now = await this.options.foreground(paneId);
+    if (epoch !== this.epoch || now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.session !== session) return false;
+    const lock = (await this.readLocks([{ ...now, paneId }], epoch)).get(now.pid);
+    return epoch === this.epoch && typeof lock === "object" && lock.startedAtMs === pane.startedAtMs && lock.conversation === conversation;
+  }
+
+  private async applyWindows(read: ForegroundReading & { paneId: string }, lock: HeldConversation, epoch: number): Promise<boolean> {
+    const { paneId, terminalId, pid } = read;
+    const state = this.panes.get(paneId)!;
+    if (lock === "skipped") { state.emptyLeft += 1; return false; }
+    if (typeof lock !== "object" || lock.startedAtMs === undefined) {
+      this.unread.add(terminalId);
+      if (lock === "none" && state.emptyLeft === 0) this.hold(terminalId, null);
+      return false;
+    }
+    const { conversation, startedAtMs } = lock;
+    const pane = { ...read, startedAtMs };
+    this.hold(terminalId, conversation);
+    this.started.set(terminalId, { conversation, atMs: startedAtMs, pid });
+    try { return await this.writeWindowsConversation(pane, conversation, state, epoch); }
+    catch (error: unknown) { this.onDiagnosticOnce(notReported(this.label, pane, conversation), error); return false; }
+  }
+
+  private async writeWindowsConversation(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState, epoch: number): Promise<boolean> {
+    const { paneId, terminalId, pid, startedAtMs } = pane;
+    const settle = () => { state.emptyLeft = 0; };
+    const key = JSON.stringify([terminalId, pid, startedAtMs, conversation]);
+    const still = async () => {
+      const same = await this.stillWindows(paneId, pane, conversation, epoch);
+      if (!same && epoch === this.epoch) this.unread.add(terminalId);
+      return same;
+    };
+    if (conversation !== pane.session) {
+      const saved = this.saved();
+      if (saved === undefined) return false;
+      if (!saved.has(conversation)) { settle(); return false; }
+    } else if (this.remembered.has(key)) { settle(); return false; }
+    const route = await this.options.windowsRoute!(pane, conversation);
+    if (route === "pending") return false;
+    if (route === "other") { settle(); return false; }
+    if (!await still()) return false;
+    if (!route()) { settle(); return false; }
+    if (conversation === pane.session) { this.remembered.add(key); settle(); return false; }
+    const name = await this.options.listedName(paneId, terminalId);
+    if (!await still()) return false;
+    await this.reportNamed(pane, conversation, name, epoch);
+    if (epoch !== this.epoch || (await this.options.foreground(paneId))?.session !== conversation) return false;
+    this.remembered.add(key);
+    settle();
+    return true;
+  }
+
   /** True when Herdr was told of another conversation. */
   private async apply(pane: GeminiForeground & { paneId: string }, lock: HeldConversation): Promise<boolean> {
     const state = this.panes.get(pane.paneId)!;
+    if (lock === "skipped") return false;
     if (lock === "unknown") {
       state.again = true;
       this.unread.add(pane.terminalId);
@@ -310,7 +462,7 @@ export class GeminiSessionSync {
     }
     state.emptyLeft = 0;
     this.hold(pane.terminalId, lock.conversation);
-    this.started.set(pane.terminalId, { conversation: lock.conversation, atMs: pane.startedAtMs });
+    this.started.set(pane.terminalId, { conversation: lock.conversation, atMs: pane.startedAtMs, pid: pane.pid });
     try {
       if (lock.conversation === pane.session) {
         await this.remember(pane, lock.conversation);
@@ -355,18 +507,13 @@ export class GeminiSessionSync {
       state.again = true;
       return false;
     }
-    if (!await this.options.record(now, conversation)) {
+    if (!await this.options.record({ ...now, startedAtMs: now.startedAtMs }, conversation)) {
       this.onDiagnosticOnce(notReported(this.label, pane, conversation), new Error("Its route is not known."));
       return false;
     }
     if (epoch !== this.epoch) return false;
-    const name = await this.options.listedName(pane.paneId);
-    try {
-      await this.options.report(pane.paneId, conversation);
-    } finally {
-      // A report can throw after Herdr applied it, and the name is gone then too.
-      if (name !== undefined) await this.keepName(pane, conversation, name);
-    }
+    const name = await this.options.listedName(pane.paneId, pane.terminalId);
+    await this.reportNamed(pane, conversation, name);
     const listed = (await this.options.foreground(pane.paneId))?.session;
     if (listed !== conversation) {
       // Herdr answers ok to a report it ignored.
@@ -376,23 +523,32 @@ export class GeminiSessionSync {
     return true;
   }
 
+  private async reportNamed(pane: GeminiForeground & { paneId: string }, conversation: string, name: string | undefined, epoch?: number): Promise<void> {
+    try { await this.options.report(pane.paneId, conversation); }
+    finally {
+      // A report can throw after Herdr applied it, and the name is gone then too.
+      if (name !== undefined && (epoch === undefined || epoch === this.epoch)) await this.keepName(pane, conversation, name, epoch);
+    }
+  }
+
   /** Cairn finds an agent by this name. A failure is said once, and the report stands. */
-  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string): Promise<void> {
+  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string, epoch?: number): Promise<void> {
     const { paneId } = pane;
     const lost = `${this.label} pane ${paneId}: the agent may not be listed as ${name} any more.`;
     try {
       // Another agent can have taken the pane, and must not get this one's name.
       const done = await renameUnnamed({
         stillThat: async () => {
+          if (epoch !== undefined) return await this.stillWindows(paneId, pane, conversation, epoch, conversation);
           const now = await this.options.foreground(paneId);
           return now?.terminalId === pane.terminalId && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs && now.session === conversation;
         },
-        listedName: async () => await this.options.listedName(paneId),
+        listedName: async () => await this.options.listedName(paneId, pane.terminalId),
         rename: async () => await this.options.rename(paneId, name),
       });
       // Its own sentence, so that a later failed rename is still logged.
       if (done === "other") this.onDiagnosticOnce(`${this.label} pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
-      if (done === "renamed" && await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+      if (done === "renamed" && await this.options.listedName(paneId, pane.terminalId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
     } catch (error: unknown) {
       this.onDiagnosticOnce(lost, error);
     }

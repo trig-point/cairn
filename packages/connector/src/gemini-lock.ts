@@ -1,15 +1,17 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { isResumeSessionId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
+import { readWindowsPresence } from "@cairn/host-service";
+import { windowsStartTime } from "./process-table-rows.ts";
 
 const run = promisify(execFile);
 
 /** The conversation a running agy holds the lock of. `unknown` covers a failed reading and two locks. */
-export type HeldConversation = Readonly<{ conversation: string }> | "none" | "unknown";
+export type HeldConversation = Readonly<{ conversation: string; startedAtMs?: number }> | "none" | "unknown" | "skipped";
 
 export interface GeminiLockOptions {
   readonly geminiHome?: string;
@@ -17,6 +19,8 @@ export interface GeminiLockOptions {
   readonly lsofPath?: string;
   readonly procRoot?: string;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly windowsReader?: typeof readWindowsPresence;
   readonly onDiagnostic?: (message: string, error: unknown) => void;
   /** Another agent that holds one file per conversation: its folder and the file's ending. Unset is agy. */
   readonly conversations?: Readonly<{ folder: string; ending: string; program: RegExp }>;
@@ -40,6 +44,7 @@ export async function readHeldConversations(
 ): Promise<ReadonlyMap<number, HeldConversation>> {
   const platform = options.platform ?? process.platform;
   if (pids.length === 0) return new Map();
+  if (platform === "win32" && options.conversations === undefined) return await readWindowsLocks(pids, options);
   if (platform !== "darwin" && platform !== "linux") return new Map(pids.map((pid) => [pid, "unknown"]));
   const { folder, ending } = conversationsOf(options);
   // The system names an open file by its real path.
@@ -53,6 +58,39 @@ export async function readHeldConversations(
     const files = open.get(pid);
     return [pid, files === undefined ? "unknown" : heldIn(files, real, ending, options.conversations !== undefined)];
   }));
+}
+
+async function readWindowsLocks(pids: readonly number[], options: GeminiLockOptions): Promise<ReadonlyMap<number, HeldConversation>> {
+  const folder = geminiPresenceFolder(options.geminiHome);
+  const resolved = await realpath(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return folder;
+    throw error;
+  });
+  const result = await (options.windowsReader ?? readWindowsPresence)(
+    [...new Set(pids)].filter(pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff),
+    resolved, ".lock", options.timeoutMs ?? 2_000, options.signal);
+  const held = new Map<number, HeldConversation>(pids.map(pid => [pid, result === "skipped" ? "skipped" : "unknown"]));
+  if (result === "skipped") return held;
+  if ("failure" in result || !Array.isArray(result.answer.rows)) {
+    options.onDiagnostic?.("Gemini presence files not read.", "failure" in result ? result.failure : new Error("Incomplete Windows presence answer"));
+    return held;
+  }
+  const seen = new Set<number>();
+  const rows: readonly unknown[] = result.answer.rows;
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const { Pid: pid, Started: started, Paths: paths } = row as Record<string, unknown>;
+    if (typeof pid !== "number" || !held.has(pid)) continue;
+    const startedAtMs = windowsStartTime(started);
+    if (seen.has(pid) || startedAtMs === undefined || !Array.isArray(paths)
+      || !paths.every((path: unknown) => typeof path === "string" && win32.isAbsolute(path))) held.set(pid, "unknown");
+    else {
+      const lock = heldIn(paths as string[], resolved, ".lock", false, true);
+      held.set(pid, typeof lock === "object" ? { ...lock, startedAtMs } : lock);
+    }
+    seen.add(pid);
+  }
+  return held;
 }
 
 /**
@@ -132,11 +170,15 @@ async function processHolds(folder: string, file: string): Promise<boolean> {
 }
 
 /** Muse keeps one folder for all of them, so another file it holds there is no conversation. */
-function heldIn(files: readonly string[], folder: string, ending: string, idsOnly: boolean): HeldConversation {
+function heldIn(files: readonly string[], folder: string, ending: string, idsOnly: boolean, windows = false): HeldConversation {
+  const normalize = (path: string) => win32.normalize(path).toLowerCase();
+  const path = windows ? win32 : { basename, dirname };
+  const parent = windows ? normalize(folder) : folder;
   const held = new Set<string>();
-  for (const file of files) {
-    const name = basename(file, ending);
-    if (dirname(file) === folder && file.endsWith(ending) && (!idsOnly || isResumeSessionId(name))) held.add(name);
+  for (const entry of files) {
+    const file = windows ? normalize(entry) : entry;
+    const name = path.basename(file, ending);
+    if (path.dirname(file) === parent && file.endsWith(ending) && (!idsOnly || isResumeSessionId(name))) held.add(name);
   }
   const [conversation, second] = held;
   if (conversation === undefined) return "none";
