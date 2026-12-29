@@ -94,6 +94,20 @@ void test("a boot probe that runs out of time is run once more and the answer is
   assert.deepEqual([read(probe), read(probe), probes], ["answer", "answer", 2]);
 });
 
+void test("a boot probe retries on the next call after both attempts time out", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-timeout-retry", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  const probe = () => {
+    probes += 1;
+    if (probes <= 2) throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  assert.throws(() => read(probe), /Windows boot identity unavailable/u);
+  assert.equal(read(probe), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(probes, 3);
+});
+
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
 type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
 const WHO = "Emit @{ pid = $PID; file = [Environment]::GetCommandLineArgs()[-1]; folder = [Environment]::CurrentDirectory; probe = $env:CAIRN_DEFAULT_PROBE }";
