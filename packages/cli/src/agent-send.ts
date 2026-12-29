@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { quotePowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 
-import { readBody } from "./body-file.ts";
+import { BODY_BYTE_LIMIT, bodyTooLarge, readBody } from "./body-file.ts";
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { LANE_EXIT, messageOf, type LaneCommandRuntime } from "./lane-target.ts";
 
@@ -13,9 +14,9 @@ export const AGENT_SEND_USAGE = "  cairn agent send <agent> --file <path | -> [-
   + "  Exit: 0 delivered, 1 refused and nothing typed, 2 usage, 3 pending: do not send it again, 4 not confirmed: repeat only with the same --id.";
 
 const PENDING = 3;
-const EXIT = { delivered: LANE_EXIT.done, refused: LANE_EXIT.refused, pending: PENDING, "not-confirmed": LANE_EXIT.unconfirmed } as const;
+const EXIT: Record<AgentMessageResultMessage["outcome"], number> = { delivered: LANE_EXIT.done, refused: LANE_EXIT.refused, pending: PENDING, "not-confirmed": LANE_EXIT.unconfirmed };
 
-type AgentSendRuntime = LaneCommandRuntime & Readonly<{ stdin: NodeJS.ReadableStream; checkPane?: PaneCheck }>;
+type AgentSendRuntime = LaneCommandRuntime & Readonly<{ stdin: AsyncIterable<string | Buffer>; checkPane?: PaneCheck; platform?: NodeJS.Platform }>;
 /** `repeat`: an earlier send of this ID may have typed, so only the host may answer "refused". */
 type AgentSendRequest = Readonly<{ id: string; agent?: string | undefined; machine?: string | undefined; question: boolean; text: string; repeat: boolean }>;
 type AgentSendAnswer = Pick<AgentMessageResultMessage, "outcome" | "reason" | "target" | "unsearched">;
@@ -35,7 +36,8 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
       () => runtime.connect(signal, line => { runtime.warn(line); }));
     close = () => { plane.close(); };
     // Last before the send, because the pane can change hands while the connection opens.
-    const refused = await (runtime.checkPane ?? createPaneCheck(runtime.environment))(caller.paneId);
+    const refused = await installWait(progress, "checking your pane", installProgressClock,
+      () => (runtime.checkPane ?? createPaneCheck(runtime.environment))(caller.paneId));
     signal.throwIfAborted();
     if (refused !== undefined) return unsent(CALLER_PANE_REFUSALS[refused.refusal]);
     const message: AgentMessageRequestMessage = { type: "agent.message.request", requestId: request.id, question: request.question,
@@ -49,26 +51,28 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
       () => plane.waitFor(found => (found.type === "error" || found.type === "agent.message.result")
         && found.requestId === request.id ? found : undefined, signal, from));
     if (reply.type !== "error") return reply;
-    // The host turned the request away before reading it.
-    sent = false;
-    return unsent(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "update Cairn on the host" : `${reply.code}: ${reply.message}`);
+    const reason = `${reply.code}: ${reply.message}`;
+    if (reply.code === "internal") return { outcome: "not-confirmed", reason, unsearched: [] };
+    return unsent(reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "update Cairn on the host" : reason);
   } catch (error: unknown) {
     return sent ? { outcome: "not-confirmed", reason: messageOf(error), unsearched: [] } : unsent(messageOf(error));
   } finally { close?.(); }
 }
 
-const quoted = (word: string): string => /^[\w./:@-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+const quotePosix = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
 
-function line(answer: AgentSendAnswer, request: AgentSendRequest, file: string): string {
+function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, file: string, platform: NodeJS.Platform): string {
   const asked = request.agent === undefined ? "your parent" : `${request.agent}${request.machine === undefined ? "" : ` on ${request.machine}`}`;
   const who = answer.target === undefined ? asked : `${answer.target.name} on ${answer.target.machine}`;
   const missed = answer.unsearched ?? [];
   const unsearched = missed.length === 0 || answer.reason?.includes("not searched:") ? "" : `; not searched: ${missed.join(", ")}`;
   const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
-  const again = ["cairn agent send", request.agent === undefined ? "--parent" : quoted(request.agent), "--file", quoted(file),
-    ...(request.machine === undefined ? [] : ["--machine", quoted(request.machine)]),
-    ...(request.question ? ["--question"] : []), "--id", request.id].join(" ");
-  const repeat = file === "-" ? `${again} (with the same text on stdin)` : again;
+  const quote = platform === "win32" ? quotePowerShell : quotePosix;
+  const again = ["cairn agent send", ...(request.agent === undefined ? ["--parent"] : []), quote(`--file=${file}`),
+    ...(request.machine === undefined ? [] : [quote(`--machine=${request.machine}`)]),
+    ...(request.question ? ["--question"] : []), quote(`--id=${request.id}`),
+    ...(request.agent === undefined ? [] : ["--", quote(request.agent)])].join(" ");
+  const repeat = file === "-" ? `With the same text on stdin: ${again}` : again;
   if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
   if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
   return answer.outcome === "pending"
@@ -88,11 +92,17 @@ function parseCommand(args: readonly string[]): Command {
   return { agent, machine: values.machine, question: values.question === true, file: values.file, id: values.id };
 }
 
-async function readText(file: string, stdin: NodeJS.ReadableStream): Promise<string> {
+async function readText(file: string, stdin: AsyncIterable<string | Buffer>): Promise<string> {
   if (file !== "-") return await readBody(file, "Text");
   const chunks: Buffer[] = [];
-  for await (const chunk of stdin) chunks.push(Buffer.from(chunk));
-  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  let length = 0;
+  for await (const chunk of stdin) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += bytes.length;
+    if (length > BODY_BYTE_LIMIT) throw bodyTooLarge("Text");
+    if (bytes.length > 0) chunks.push(bytes);
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length));
 }
 
 export async function runAgentSendCommand(args: readonly string[], runtime: AgentSendRuntime): Promise<number> {
@@ -107,21 +117,24 @@ export async function runAgentSendCommand(args: readonly string[], runtime: Agen
     return LANE_EXIT.usage;
   }
   const request = { ...command, id: command.id ?? randomUUID(), repeat: command.id !== undefined };
-  let answer: AgentSendAnswer;
+  const platform = runtime.platform ?? process.platform;
+  let text: string;
   try {
-    const text = await readText(command.file, runtime.stdin);
-    const checked = checkAgentMessageText(text);
-    if (checked.ok) {
-      // Before the send, so a command that dies still leaves the ID to repeat with.
-      runtime.print(`message ID ${request.id}`);
-      answer = await requestAgentMessage({ ...request, text }, runtime);
-    } else answer = { outcome: request.repeat ? "not-confirmed" : "refused", reason: checked.reason, unsearched: [] };
-    runtime.print(line(answer, { ...request, text }, command.file));
+    text = await readText(command.file, runtime.stdin);
   } catch (error: unknown) {
-    // Only reading the text can throw here: nothing was sent.
+    // Reading failed before the request could be sent.
     const reason = error instanceof TypeError ? "the text is not valid UTF-8" : messageOf(error);
-    answer = { outcome: request.repeat ? "not-confirmed" : "refused", reason, unsearched: [] };
-    runtime.print(line(answer, { ...request, text: "" }, command.file));
+    const answer: AgentSendAnswer = { outcome: request.repeat ? "not-confirmed" : "refused", reason, unsearched: [] };
+    runtime.print(line(answer, request, command.file, platform));
+    return EXIT[answer.outcome];
   }
+  const checked = checkAgentMessageText(text);
+  let answer: AgentSendAnswer;
+  if (checked.ok) {
+    // Print the ID before sending so it is available if the command exits early.
+    runtime.print(`message ID ${request.id}`);
+    answer = await requestAgentMessage({ ...request, text }, runtime);
+  } else answer = { outcome: request.repeat ? "not-confirmed" : "refused", reason: checked.reason, unsearched: [] };
+  runtime.print(line(answer, request, command.file, platform));
   return EXIT[answer.outcome];
 }

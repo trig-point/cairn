@@ -13,7 +13,7 @@ import { TerminalRecord } from "../src/terminal-record.ts";
 
 type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean;
   /** The parent link names the parent's conversation, not its Cairn ID. */
-  sessionLink?: boolean; unsettled?: boolean; lost?: boolean; unnamed?: boolean };
+  sessionLink?: boolean; unsettled?: boolean; identityAbsent?: boolean; handStarted?: boolean; lost?: boolean; unnamed?: boolean };
 
 const MACHINES = ["m5", "jetragon", "m1", "um870"];
 
@@ -33,12 +33,14 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   context.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
+  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, ...(agent.lost ? { restoredName: agent.name } : agent.unnamed ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: "idle",
-    cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound", ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
+    ...(agent.identityAbsent ? {} : agent.handStarted
+      ? { cairnAgentIdStatus: "none" }
+      : { cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound" }), ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
     ...(agent.unreadable ? { parentLinksUnavailable: true } : {}),
     ...(agent.parent === undefined ? {} : { parentRef: agent.sessionLink
       ? { kind: "session", node: "jetragon", value: JSON.stringify(["claude", `s-${agent.parent}`]) }
@@ -48,10 +50,13 @@ function host(context: TestContext) {
     parentRosterUnread: (_node: string, agent: string) => world.rosterUnread.has(agent) },
     director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
     machines: () => MACHINES,
-    savedRole: (ref: { value: string }) => world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role,
-    hidden: (_node: string, pane: string) => (world.recordUnreadable ? undefined : world.hidden.has(pane)) };
-  const handler = agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined && !world.inboxUnreadable) throw error; },
-    messages: { store, delivery: { submit: (message) => {
+    savedRole: (ref: { value: string }) => {
+      if (world.roleUnread.has(ref.value)) throw new Error("role unavailable");
+      return world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
+    },
+    hidden: (_node: string, pane: string) => (world.recordUnreadable || world.hiddenUnread.has(pane) ? undefined : world.hidden.has(pane)) };
+  const handler = (storeAvailable: boolean) => agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined && !world.inboxUnreadable && world.roleUnread.size === 0) throw error; },
+    messages: !storeAvailable ? undefined : { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
       if (accepted.kind === "differs") return Promise.resolve({ state: "differs" });
@@ -67,10 +72,11 @@ function host(context: TestContext) {
       } },
   });
   let ids = 0;
-  const send = async (from: string, more: Partial<AgentMessageRequestMessage>): Promise<AgentMessageResultMessage> => {
+  const send = async (from: string, more: Partial<AgentMessageRequestMessage>, storeAvailable = true): Promise<AgentMessageResultMessage> => {
     const replies: AgentMessageResultMessage[] = [];
-    if (handler.kind !== "handler") throw new Error("not a handler");
-    await handler.handle({ type: "agent.message.request", requestId: `id-${String(ids += 1)}`, question: false, text: "hello",
+    const disposition = handler(storeAvailable);
+    if (disposition.kind !== "handler") throw new Error("not a handler");
+    await disposition.handle({ type: "agent.message.request", requestId: `id-${String(ids += 1)}`, question: false, text: "hello",
       senderRef: { kind: "pane", value: `pane-${from}` }, ...more }, {
       laneNodeId: listed(from).node, laneAskOwner: "credential", revoked: new AbortController().signal, laneCredentialCurrent: () => true,
       send: (reply: unknown) => { replies.push(reply as AgentMessageResultMessage); },
@@ -409,6 +415,7 @@ void test("a sender that never had a name is told to get one, not to try again",
   const { listed, send } = host(context);
   listed("lane-a").parent = undefined;
   listed("lane-a").unnamed = true;
+  listed("lane-a").handStarted = true;
   assert.equal((await send("lane-a", { parent: true })).reason, `Cairn can't name your parent: ${nameless("lane-a", "m1")}`);
   assert.equal((await send("lane-a", { agent: "a-orch" })).reason, `Cairn can't tell whether a-orch on jetragon is above you: ${nameless("lane-a", "m1")}`);
 });
@@ -441,4 +448,54 @@ void test("an agent without a name that decides nothing changes no answer", asyn
   listed("lane-b").role = "lane";
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason, ORCHESTRATOR);
   assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
+});
+
+void test("a hidden unnamed agent neither appears in a refusal nor makes it uncertain", async (context) => {
+  const { world, send, listed } = host(context);
+  world.agents.push({ name: "private-pane", node: listed("lane-a").node, unnamed: true });
+  world.hidden.add("pane-private-pane");
+  assert.equal((await send("a-orch", { agent: "lane-b" })).reason, ORCHESTRATOR);
+  assert.equal((await send("private-pane", { parent: true })).reason, "you have no parent");
+});
+
+void test("an unnamed agent of unknown visibility makes the host wait without naming it", async (context) => {
+  const { world, send, listed } = host(context);
+  world.agents.push({ name: "unclear", node: listed("lane-a").node, unnamed: true });
+  world.hiddenUnread.add("pane-unclear");
+  assert.equal((await send("a-orch", { agent: "lane-b" })).reason, UNTOLD);
+  listed("lane-a").parent = undefined;
+  listed("lane-a").unnamed = true;
+  world.hiddenUnread.add("pane-lane-a");
+  assert.equal((await send("lane-a", { parent: true })).reason, UNTOLD);
+});
+
+void test("a list of unnamed agents counts only visible ones", async (context) => {
+  const { world, send, listed } = host(context);
+  world.agents.push({ name: "private-pane", node: listed("lane-a").node, unnamed: true }, { name: "stray", node: listed("lane-a").node, unnamed: true });
+  world.hidden.add("pane-private-pane");
+  assert.equal((await send("a-orch", { agent: "lane-b" })).reason,
+    `lane-b on ${listed("lane-b").node} isn't in your chain, and Cairn can't tell whether it is an orchestrator: ${nameless("stray", listed("lane-a").node)}`);
+});
+
+void test("an unnamed sender with no identity status gets a wait", async (context) => {
+  const { listed, send } = host(context);
+  Object.assign(listed("lane-a"), { parent: undefined, unnamed: true, identityAbsent: true });
+  assert.equal((await send("lane-a", { parent: true })).reason, UNTOLD);
+});
+
+void test("an unreadable role takes precedence over an unnamed agent at the end of a walk", async (context) => {
+  const { world, listed, send } = host(context);
+  world.agents.push({ name: "lane-deep", node: listed("lane-a").node, parent: "lane-a" });
+  Object.assign(listed("lane-a"), { parent: undefined, unnamed: true });
+  world.roleUnread.add("c-lane-deep");
+  assert.equal((await send("lane-deep", { agent: "b-orch" })).reason, UNTOLD);
+});
+
+void test("a repeated ID cannot rule out delivery while the store is unavailable", async (context) => {
+  const { world, send } = host(context);
+  const request = { agent: "lane-a", requestId: "once" };
+  assert.equal((await send("a-orch", request)).outcome, "pending");
+  assert.partialDeepStrictEqual(await send("a-orch", request, false),
+    { outcome: "not-confirmed", reason: "the host can't keep messages" });
+  assert.equal(world.sent.length, 1);
 });

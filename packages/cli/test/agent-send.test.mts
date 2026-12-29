@@ -10,13 +10,13 @@ import { checkAgentMessageText, type AgentMessageResultMessage, type ClientMessa
 import { AGENT_SEND_USAGE, runAgentSendCommand } from "../src/agent-send.ts";
 import { fakePlane, HERE } from "./fake-lane-plane.mts";
 
-type Reply = Partial<AgentMessageResultMessage> | "lost" | "old-host";
-type Setup = Readonly<{ text?: string | Buffer; environment?: NodeJS.ProcessEnv; offline?: boolean; inPane?: boolean }>;
+type Reply = Partial<AgentMessageResultMessage> | "lost" | "old-host" | "internal";
+type Setup = Readonly<{ text?: string | Buffer; environment?: NodeJS.ProcessEnv; offline?: boolean; inPane?: boolean; platform?: NodeJS.Platform; fileName?: string; stdin?: AsyncIterable<string | Buffer> }>;
 
 async function send(context: TestContext, args: readonly string[], reply: Reply = {}, setup: Setup = {}) {
   const folder = await mkdtemp(join(tmpdir(), "agent-send-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
-  const file = join(folder, "text");
+  const file = join(folder, setup.fileName ?? "text");
   await writeFile(file, setup.text ?? "hello");
   const printed: string[] = [];
   let printedAtSend: string[] = [];
@@ -24,13 +24,15 @@ async function send(context: TestContext, args: readonly string[], reply: Reply 
     if (message.type !== "agent.message.request") return [];
     printedAtSend = [...printed];
     if (reply === "lost") return ["close"];
+    if (reply === "internal") return [{ type: "error", requestId: message.requestId, code: "internal", message: "reply failed" }];
     if (reply === "old-host") return [{ type: "error", requestId: message.requestId, code: "unknown-message-type", message: "unknown" }];
     return [{ type: "agent.message.result", requestId: message.requestId, outcome: "delivered", unsearched: [], ...reply }];
   });
   const code = await runAgentSendCommand(args.map(arg => arg === "FILE" ? file : arg), {
-    environment: setup.environment ?? { HERDR_PANE_ID: "w1:p1" }, stdin: Readable.from([Buffer.from("from stdin")]),
+    environment: setup.environment ?? { HERDR_PANE_ID: "w1:p1" }, stdin: setup.stdin ?? Readable.from([Buffer.from("from stdin")]),
+    ...(setup.platform === undefined ? {} : { platform: setup.platform }),
     print: line => printed.push(line), warn: () => undefined, progress: { write: () => undefined, isTerminal: false },
-    checkPane: () => Promise.resolve(setup.inPane === false ? { refusal: "no-pane-id" } : undefined),
+    checkPane: () => Promise.resolve(setup.inPane === false ? { refusal: "not-in-pane" } : undefined),
     connect: () => (setup.offline ? Promise.reject(new Error("no connection")) : Promise.resolve({ plane: fake.plane, nodeId: HERE })) });
   const sent = fake.sent.filter((message: ClientMessage) => message.type === "agent.message.request");
   return { code, printed, printedAtSend, sent, last: printed.at(-1) ?? "", file };
@@ -40,7 +42,7 @@ const BY_NAME = ["lane", "--file", "FILE", "--id", "id-1"];
 const target = { name: "lane", machine: "m1" };
 
 void test("agent send takes its exit code from the host's outcome and names the agent, machine and unsearched ones", async context => {
-  const again = (file: string) => `cairn agent send lane --file ${file} --id id-1`;
+  const again = (file: string) => `cairn agent send '--file=${file.replaceAll("'", "'\\''")}' '--id=id-1' -- 'lane'`;
   for (const [reply, code, expected] of [
     [{ outcome: "delivered", target }, 0, () => "delivered to lane on m1"],
     [{ outcome: "refused", reason: "lane was not found; not searched: um870", unsearched: ["um870"] }, 1,
@@ -50,7 +52,7 @@ void test("agent send takes its exit code from the host's outcome and names the 
     [{ outcome: "not-confirmed", reason: "it may or may not have been typed", target }, 4,
       (file: string) => `not confirmed for lane on m1: it may or may not have been typed. Repeat only with this ID: ${again(file)}`],
   ] as const) {
-    const result = await send(context, BY_NAME, reply);
+    const result = await send(context, BY_NAME, reply, { platform: "linux" });
     assert.deepEqual([result.code, result.printed], [code, ["message ID id-1", expected(result.file)]]);
     assert.deepEqual(result.sent, [{ type: "agent.message.request", requestId: "id-1", question: false, agent: "lane", text: "hello",
       senderRef: { kind: "pane", value: "w1:p1" } }]);
@@ -63,7 +65,7 @@ void test("agent send prints a new ID before it sends, and repeats with the whol
   assert.deepEqual(result.printedAtSend, [`message ID ${requestId}`]);
   assert.deepEqual(request, { type: "agent.message.request", question: true, parent: true, text: "from stdin", senderRef: { kind: "pane", value: "w1:p1" } });
   assert.match(result.last, /^pending for your parent\. /u);
-  assert.ok(result.last.endsWith(`cairn agent send --parent --file - --question --id ${requestId} (with the same text on stdin)`));
+  assert.ok(result.last.endsWith(`With the same text on stdin: cairn agent send --parent '--file=-' --question '--id=${requestId}'`));
 });
 
 void test("agent send says refused only when nothing can have been typed", async context => {
@@ -74,7 +76,7 @@ void test("agent send says refused only when nothing can have been typed", async
     [first, "old-host", {}, 1, /: update Cairn on the host$/u],
     [first, {}, { inPane: false }, 1, /^refused, nothing typed to lane: /u],
     [first, {}, { environment: {} }, 1, /^refused, nothing typed to lane: /u],
-    [BY_NAME, {}, { offline: true }, 4, /^not confirmed for lane: no connection\. Repeat only with this ID: .*--id id-1$/u],
+    [BY_NAME, {}, { offline: true }, 4, /^not confirmed for lane: no connection\. Repeat only with this ID: .*'--id=id-1' -- 'lane'$/u],
   ] as const) {
     const result = await send(context, args, reply, setup);
     assert.equal(result.code, code, result.last);
@@ -95,4 +97,40 @@ void test("agent send refuses a bad text in the host's words and a bad command w
     assert.deepEqual([result.code, result.sent.length], [2, 0]);
   }
   assert.deepEqual((await send(context, ["--help"])).printed, [AGENT_SEND_USAGE]);
+});
+
+void test("agent send cannot rule out typing after an internal error reply", async context => {
+  const result = await send(context, ["lane", "--file", "FILE"], "internal");
+  assert.equal(result.sent.length, 1);
+  assert.equal(result.code, 4);
+  assert.match(result.last, /^not confirmed for lane: internal: reply failed/u);
+});
+
+void test("the printed repeat command parses in POSIX shells and PowerShell", async context => {
+  const agent = "-lane's name";
+  const machine = "-test node";
+  const id = "test's id";
+  for (const [platform, apostrophe] of [["linux", "'\\''"], ["win32", "''"]] as const) {
+    const result = await send(context, [`--id=${id}`, `--machine=${machine}`, "--file", "FILE", "--", agent],
+      { outcome: "not-confirmed" }, { platform, fileName: "agent's message" });
+    const printed = result.last.slice(result.last.indexOf("cairn agent send ") + "cairn agent send ".length);
+    const words = printed.match(platform === "win32" ? /'(?:''|[^'])*'|[^ '\s]+/gu : /'(?:[^']|'\\'')*'|[^ '\s]+/gu);
+    assert.ok(words);
+    const args = words.map(word => word.startsWith("'") ? word.slice(1, -1).replaceAll(apostrophe, "'") : word);
+    assert.deepEqual(args, [`--file=${result.file}`, `--machine=${machine}`, `--id=${id}`, "--", agent], platform);
+    const repeated = await send(context, args);
+    assert.equal(repeated.code, 0);
+    assert.deepEqual(repeated.sent, result.sent);
+  }
+});
+
+void test("agent send stops reading stdin at the same byte limit as a file", async context => {
+  async function* oversized() {
+    yield Buffer.alloc(80_000, "a");
+    yield Buffer.from("a");
+    throw new Error("read beyond the byte limit");
+  }
+  const piped = await send(context, ["lane", "--file", "-"], {}, { stdin: oversized() });
+  const file = await send(context, ["lane", "--file", "FILE"], {}, { text: Buffer.alloc(80_001, "a") });
+  assert.deepEqual([piped.code, piped.sent.length, piped.last], [1, 0, file.last]);
 });

@@ -55,12 +55,12 @@ const hiddenEntry = (fleet: Pick<Fleet, "hidden">, entry: ReturnType<FeedConsume
   fleet.hidden(entry.nodeId, entry.message.paneId, entry.message.agentId);
 
 /** `nameless`: what a refusal says of a row that never had a Herdr name. No parent is read for it, so trying again can't help. */
-type Row = ListedAgent & Readonly<{ roleUnread?: boolean; nameless?: string | undefined }>;
+type Row = ListedAgent & Readonly<{ hidden: boolean | undefined; roleUnread?: boolean; nameless?: string | undefined }>;
 
 /** A lost name leaves the restored one behind, or an ID the connector couldn't settle. */
 function neverNamed(fleet: Fleet, { nodeId, message }: ReturnType<FeedConsumer["getRoster"]>[number]): boolean {
   return message.agentName === undefined && message.restoredName === undefined && message.parentRef === undefined
-    && message.cairnAgentIdStatus !== "unproven" && message.cairnAgentIdStatus !== "store-unreadable"
+    && (message.cairnAgentIdStatus === "none" || message.cairnAgentIdStatus === "bound")
     && message.parentLinksUnavailable !== true && !fleet.feed.parentRosterUnread(nodeId, message.agentId);
 }
 
@@ -70,9 +70,17 @@ function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, d
   const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
   return agents.map((row, index) => {
     const entry = roster[index]!;
-    const agent: { -readonly [Key in keyof Row]: Row[Key] } = { ...row };
-    if (neverNamed(fleet, entry)) agent.nameless = `the agent in pane ${entry.message.paneId} on ${entry.nodeId} has no name in Herdr`;
+    const hidden = hiddenEntry(fleet, entry);
+    const agent: { -readonly [Key in keyof Row]: Row[Key] } = { ...row, hidden };
     delete agent.role;
+    if (hidden === true) {
+      delete agent.parentRef;
+      agent.linksUnreadable = false;
+      return agent;
+    }
+    if (hidden === false && neverNamed(fleet, entry)) {
+      agent.nameless = `the agent in pane ${entry.message.paneId} on ${entry.nodeId} has no name in Herdr`;
+    }
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
     try {
       const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && fleet.savedRole(ref)), undefined);
@@ -115,16 +123,17 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
   if (orchestrator ? down.chain.includes(from) || isOrchestrator(agents, to) : up.chain.includes(to)) return "yes";
   // Without a saved role, an unread link may hide an agent under this one, which makes it an orchestrator.
   const unread = agents.filter((agent) => agent.linksUnreadable);
-  const unsure = (at: number) => agents[at]!.roleUnread === true || (agents[at]!.role === undefined && unread.length > 0 && !isOrchestrator(agents, at));
+  const unsure = (at: number) => agents[at]!.role === undefined && unread.length > 0 && !isOrchestrator(agents, at);
   // Why the no can't be trusted as it stands: the row that stops the walk, or the unread ones that may be under `at`.
   const target = `${nameOf(agents[to]!)} on ${agents[to]!.nodeId}`;
   const doubt = (walk: ReturnType<typeof parentWalk>, at: number, stops: string, roles: string): MayWrite | undefined => {
+    if (agents[at]!.roleUnread === true) return "wait";
     if (walk.end === "unknown") {
       const stopped = agents[walk.chain.at(-1)!]!.nameless;
       return stopped === undefined ? "wait" : { refused: `${stops}: ${stopped}` };
     }
     if (!unsure(at)) return undefined;
-    if (agents[at]!.roleUnread === true || unread.some((agent) => agent.nameless === undefined)) return "wait";
+    if (unread.some((agent) => agent.nameless === undefined)) return "wait";
     const others = unread.length - 1;
     return { refused: `${roles}: ${unread[0]!.nameless!}${others === 0 ? "" : `, and ${String(others)} more ${others === 1 ? "has" : "have"} none`}` };
   };
@@ -259,10 +268,9 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
 
 async function toParent(send: Send): Promise<Answer> {
   const { options, agents, from } = send;
-  const { nameless } = agents[from]!;
+  const { nameless, linksUnreadable, parentRef: ref } = agents[from]!;
   if (nameless !== undefined) return refused(`Cairn can't name your parent: ${nameless}`);
-  if (agents[from]!.linksUnreadable) return refused(UNREADABLE);
-  const ref = agents[from]!.parentRef;
+  if (linksUnreadable) return refused(UNREADABLE);
   if (ref === undefined) return refused("you have no parent");
   const wire = fleetParentRefToWire(ref);
   const { chain, end } = parentWalk(agents, from);
@@ -278,7 +286,7 @@ async function toParent(send: Send): Promise<Answer> {
   }
   if (mayBeDirector(options, agents, to)) return refused(UNREADABLE);
   const parent = agents[to]!;
-  const hidden = hiddenEntry(options, send.roster[to]!);
+  const { hidden } = parent;
   if (hidden !== false) return refused(hidden ? "your parent can't be reached" : CANT_CHECK);
   if (!parent.sessionId) return refused(`${nameOf(parent)} is still starting`);
   return await deliver(send, { node: parent.nodeId, agentKind: parent.agentKind!, sessionId: parent.sessionId, name: nameOf(parent), byParent: true,
@@ -290,12 +298,12 @@ async function byName(send: Send, name: string): Promise<Answer> {
   const director = options.director();
   const directorIndex = directorAt(options, agents);
   const searched = (node: string) => message.machine === undefined || node === message.machine;
-  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && hiddenEntry(options, send.roster[index]!) !== true ? [index] : []));
+  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && agent.hidden !== true ? [index] : []));
   const onlyDirector = found.length === 1 && found[0] === directorIndex;
   if (onlyDirector || (found.length === 0 && director !== null && director.label === name && searched(director.ref.node))) {
     return refused(`${name} is the named director; use cairn director post`);
   }
-  if (found.some((index) => hiddenEntry(options, send.roster[index]!) === undefined)) return refused(CANT_CHECK);
+  if (found.some((index) => agents[index]!.hidden === undefined)) return refused(CANT_CHECK);
   const [to, another] = found;
   if (to === undefined) {
     const missing = unsearched.length === 0 ? `no agent named ${name}${message.machine === undefined ? "" : ` on ${message.machine}`}` : `${name} was not found`;
@@ -335,7 +343,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   if (parent === true ? agent !== undefined || machine !== undefined : agent === undefined) return refused("name one agent, or the parent");
   const checked = checkAgentMessageText(message.text);
   if (!checked.ok) return refused(checked.reason);
-  if (options.messages === undefined) return refused(NOT_KEPT);
+  if (options.messages === undefined) return { outcome: "not-confirmed", reason: NOT_KEPT };
   const request: AgentMessageRequest = { id: requestId, senderKey: JSON.stringify([node, senderRef.value]),
     written: parent === true ? "--parent" : JSON.stringify([agent, machine ?? null]), question, text: checked.text };
   const before = answeredBefore(options.messages.store, request);
