@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { PassThrough, Writable, type Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { processSignal } from "./process-signal.ts";
-import type { AtomicLaunchIdentity, AtomicSession } from "./windows-atomic-client.ts";
+import { AtomicOpenError, type AtomicLaunchIdentity, type AtomicSession } from "./windows-atomic-client.ts";
 import { AtomicSessionError, type AtomicReceiptFacts } from "./windows-atomic-result.ts";
 import { openAtomicSession, type AtomicOpenOptions } from "./windows-atomic-transport.ts";
 import { openWorkerChannel, workerChannelPath, type WorkerChannel } from "./windows-worker-channel.ts";
 
-export { AtomicOpenError } from "./windows-atomic-client.ts";
-export { AtomicSessionError, processSignal };
+export { AtomicOpenError, AtomicSessionError, processSignal };
 
 /** The most stdin one acknowledgement covers, so the writer never runs further ahead of the reader. */
 const PIECE_BYTES = 65_536;
