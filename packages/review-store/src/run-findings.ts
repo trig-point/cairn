@@ -84,7 +84,7 @@ function droppedSeriousFindingProblems(priorFindings: readonly RoundFinding[], n
   const byId = new Map(nextFindings.map((finding) => [finding.id, finding]));
   const problems: string[] = [];
   for (const prior of priorFindings) {
-    if (!isOpenAndSerious(prior)) continue;
+    if (!isOpenAndSerious({ assessment: prior.assessment, critical: prior.critical, touches: prior.touches === undefined ? undefined : [...prior.touches] })) continue;
     const next = byId.get(prior.id) ?? byId.get(findingId(prior.foundBy, prior.summary, prior.locations));
     if (next !== undefined && (declaredWrongWithReason(next) || !downgradedSeriousFinding(prior, next))) continue;
     problems.push(`finding ${prior.id} ("${prior.summary}") is open and serious: keep it, or list it as declared wrong with a reason`);

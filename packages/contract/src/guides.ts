@@ -108,7 +108,7 @@ A review reads commits only. Never commit, stash or move the person's work for i
 
        cairn review-panel --repo "<folder>" --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
 
-   If your sandbox stops it, ask to run it outside. In Git Bash on Windows, type cairn.cmd for cairn.
+   Add --pr <number> for a pull request. If your sandbox stops it, ask to run it outside. In Git Bash on Windows, type cairn.cmd for cairn.
    The same line with the same ID, without a new fetch, only gets the earlier result; if you removed the folder, make it again at the same place.
    To review the same commit again, after a stopped run or when the target branch moved, use a new ID. If the ID is refused as used, add -2, -3.
    If no reviewer started, the output says why and what to run. If that is refused too, give the person that line.
@@ -129,7 +129,7 @@ A review reads commits only. Never commit, stash or move the person's work for i
 ## Repair only a change you wrote yourself in this session, or one you were asked to repair
 Asked only to review: tell the person the findings too, then stop. Edit nothing and push nothing.
 Otherwise repair what you accepted, push, and say which findings you did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
-If it passed, don't review again. Run in the background: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <repaired commit> --author <model> --request-id <new ID>. Write the commit in full. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail, not-needed (the repaired commit already has a passed review) or not-checked: tell the person which, and why. Without a pull request, review the repaired commit instead. Do the same if the count was no-result.
+If it passed, don't review again. Run in the background: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <repaired commit> --author <model> --request-id <new ID>. Write the commit in full. Repeat --author for every model that wrote part of the repair, by its full name. Pass --target-branch if not main. The result is pass, fail, not-needed (the repaired commit has a passed review and no open serious findings) or not-checked: tell the person which, and why. Without a pull request, review the repaired commit instead. Do the same if the count was no-result.
 `;
 
 const ORCHESTRATOR_GUIDE = `# Run agents as an orchestrator

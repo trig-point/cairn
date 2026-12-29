@@ -112,9 +112,35 @@ const activeRounds = (database: DatabaseSync, repository: string, commit: string
     AND repo IN (SELECT value FROM json_each(?)) AND ${activeReviewRoundClause("round")}`)
     .all(commit, JSON.stringify(runRepositories(database, repository))) as RoundRow[];
 
-/** The round payloads for this commit that no later record replaced. */
-export const roundPayloads = (database: DatabaseSync, repository: string, commit: string) =>
-  activeRounds(database, repository, commit).map(({ payload_json }) => JSON.parse(payload_json) as Record<string, unknown>);
+/** Target branches of stored runs for these commits, keyed by [machine, runId] and by commit. */
+export function runTargetBranches(database: DatabaseSync, repository: string, commits: readonly string[]) {
+  const byRun = new Map<string, string>();
+  const byCommit = new Map<string, Set<string>>();
+  if (!tableExists(database) || commits.length === 0) return { byRun, byCommit };
+  const rows = database.prepare(`SELECT node_id, run_id, commit_id, json_extract(body_json, '$.targetBranch') AS target_branch
+      FROM main.${table} WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(runRepositories(database, repository)), JSON.stringify(commits)) as
+    { node_id: string; run_id: string; commit_id: string; target_branch: string | null }[];
+  for (const row of rows) {
+    if (typeof row.target_branch !== "string") continue;
+    byRun.set(JSON.stringify([row.node_id, row.run_id]), row.target_branch);
+    const branches = byCommit.get(row.commit_id) ?? new Set<string>();
+    branches.add(row.target_branch);
+    byCommit.set(row.commit_id, branches);
+  }
+  return { byRun, byCommit };
+}
+
+/** Pull request numbers stored directly on runs of this commit for the repository (or its renamed names). */
+export function commitRunPullRequests(database: DatabaseSync, repository: string, commit: string): number[] {
+  const spellings = new Set(runRepositories(database, repository));
+  const numbers = new Set<number>();
+  for (const row of commitRows(database, { repository, commit })) {
+    const body = JSON.parse(row.body_json) as Body;
+    if (body.pullRequest !== undefined && spellings.has(body.pullRequest.repository)) numbers.add(body.pullRequest.number);
+  }
+  return [...numbers];
+}
 
 type RecordedRound = Readonly<{ key: string; at: string; payloadJson: string;
   payload: ReviewRoundInput & { readonly declinedHolds?: readonly StampedHold[] } }>;

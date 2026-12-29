@@ -279,6 +279,50 @@ function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pul
   }) };
 }
 
+export type PullRequestRound = Readonly<{
+  key: string;
+  commit: string;
+  pr: number | null;
+  at: number;
+  recordedAt: string;
+  payload: Record<string, unknown>;
+}>;
+
+function loadRoundPayloads(database: DatabaseSync, rounds: readonly ReportRound[]): PullRequestRound[] {
+  if (rounds.length === 0) return [];
+  const rows = database.prepare("SELECT round_key, payload_json FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))")
+    .all(JSON.stringify(rounds.map(({ key }) => key))) as { round_key: string; payload_json: string }[];
+  const payloads = new Map(rows.map(({ round_key, payload_json }) => [round_key, JSON.parse(payload_json) as Record<string, unknown>]));
+  return rounds.map((round) => ({
+    key: round.key, commit: commitOf(round.commit), pr: round.pr, at: round.at, recordedAt: round.recordedAt,
+    payload: payloads.get(round.key)!,
+  }));
+}
+
+/** Active panel rounds of one pull request (plus unnamed rounds on `extraCommit`, if given), oldest first, in one query. */
+export function readPullRequestRounds(database: DatabaseSync, repository: string, pr: number, extraCommit?: string): PullRequestRound[] {
+  const { rounds, asked } = readAskedRounds(database, [{ repository, number: pr }]);
+  const own = asked[0]?.own ?? [];
+  const seen = new Set(own.map(({ key }) => key));
+  const extra = extraCommit === undefined ? []
+    : rounds.filter((round) => round.pr === null && commitOf(round.commit) === extraCommit && !seen.has(round.key));
+  const combined = extra.length === 0 ? own : [...own, ...extra].sort(inOrder);
+  return loadRoundPayloads(database, combined);
+}
+
+/** Active panel rounds on one commit, oldest first, with their resolved pull request numbers. */
+export function readCommitRounds(database: DatabaseSync, repository: string, commit: string): PullRequestRound[] {
+  const spellings = selectRepo(database, repository);
+  if (spellings.length === 0) return [];
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const times = seatTimes(database);
+  const matching = readRounds(database, times, spellings)
+    .map(completeCorrection(database, times, display))
+    .filter((round) => commitOf(round.commit) === commit)
+    .sort(inOrder);
+  return loadRoundPayloads(database, matching);
+}
+
 /** Every round that no later record replaced, spelled, numbered and dated as the other readers have it, in the order they started. */
 export function readChangeRounds(database: DatabaseSync): ReportRound[] {
   const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
