@@ -125,12 +125,14 @@ void test("the printed repeat command parses in POSIX shells and PowerShell", as
 });
 
 void test("agent send stops reading stdin at the same byte limit as a file", async context => {
-  async function* oversized() {
+  function* chunks() {
     yield Buffer.alloc(80_000, "a");
     yield Buffer.from("a");
     throw new Error("read beyond the byte limit");
   }
-  const piped = await send(context, ["lane", "--file", "-"], {}, { stdin: oversized() });
+  const input = chunks();
+  const stdin = { [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve().then(() => input.next()) }) };
+  const piped = await send(context, ["lane", "--file", "-"], {}, { stdin });
   const file = await send(context, ["lane", "--file", "FILE"], {}, { text: Buffer.alloc(80_001, "a") });
   assert.deepEqual([piped.code, piped.sent.length, piped.last], [1, 0, file.last]);
 });
