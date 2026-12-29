@@ -12,7 +12,9 @@
     "build-test-cli": 10,
     "build-test-sidecar": 10,
     "build-test-rest": 10,
-    "coverage": 5
+    "coverage": 5,
+    "quick-tests": 15,
+    "queue-result": 5
   },
   "setupMinutes": {
     "route": 0,
@@ -26,7 +28,9 @@
     "build-test-cli": 2,
     "build-test-sidecar": 2,
     "build-test-rest": 2,
-    "coverage": 1
+    "coverage": 1,
+    "quick-tests": 5,
+    "queue-result": 0
   },
   "testTimeoutMs": 150000,
   "hangCeilingMs": 120000
