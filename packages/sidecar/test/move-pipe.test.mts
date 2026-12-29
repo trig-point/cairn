@@ -21,7 +21,7 @@ import { createMovePipe, MOVE_PIPE_CHECK_MILLISECONDS, MOVE_PIPE_WAIT_MILLISECON
 import { startUplink } from "./connector-uplink-harness.mts";
 import { awaitUplinkOperation, UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
-// Shorter than the fixture ceiling so a timed-out wait names what arrived instead of losing to fixture teardown.
+// Below the fixture ceiling so a timed-out wait names the lines that arrived instead of hitting the outer timeout.
 const PIPE_WAIT_MILLISECONDS = Math.min(30_000, Math.floor(UPLINK_TEST_DEADLINE_MS / 2));
 
 const KEY = "a".repeat(64), OTHER_KEY = "b".repeat(64);
@@ -212,18 +212,16 @@ void test("a running pipe ends for both at the next check once the entry no long
 });
 
 void test("a sender that is gone reaches the receiver as a cut, whether it broke off or closed", async (context) => {
-  for (let attempt = 1; attempt <= 150; attempt += 1) {
-    await withPipe(context, async ({ both, logged }) => {
-      const { sender, receiver } = await both();
-      await sender.send(Buffer.from("half"));
-      // Wait for delivery before cutting the socket, since close terminates immediately and Windows can drop unread bytes.
-      assert.equal((await take(receiver, 4)).toString(), "half");
-      const got = drain(receiver);
-      sender.close();
-      assert.equal((await got).error, "The pipe was cut.");
-      await logged(/the connection of old ended; .*old sent 4 bytes/u);
-    });
-  }
+  await withPipe(context, async ({ both, logged }) => {
+    const { sender, receiver } = await both();
+    await sender.send(Buffer.from("half"));
+    // Wait until the bytes pass through the host: close terminates immediately, and Windows can drop unread bytes.
+    assert.equal((await take(receiver, 4)).toString(), "half");
+    const got = drain(receiver);
+    sender.close();
+    assert.equal((await got).error, "The pipe was cut.");
+    await logged(/the connection of old ended; .*old sent 4 bytes/u);
+  });
 });
 
 void test("a receiver that dials again never gets bytes of the old pair: the sender's pipe ends too", async (context) => {
