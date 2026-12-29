@@ -205,7 +205,7 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets, 
   if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > target!) throw new Error("coverage timeout must fit its PR time target");
 }
 
-const TEST_RESULTS_ACTIONS = new Set(["actions/download-artifact@v4", "Mergifyio/setup-cli@09c0dfea9eb887ea5c3fb36f0c13d42332828598"]);
+const TEST_RESULTS_ACTIONS = new Set(["actions/download-artifact@v4", "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", "Mergifyio/setup-cli@09c0dfea9eb887ea5c3fb36f0c13d42332828598"]);
 
 function grantsIdentity(permissions: unknown): boolean {
   return permissions === "write-all" || (typeof permissions === "object" && permissions !== null && "id-token" in permissions);
