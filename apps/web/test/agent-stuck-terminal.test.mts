@@ -44,7 +44,10 @@ void test("a starting agent past 120 seconds keeps its terminal and draft, with 
   const terminal = page.locator(".xterm");
   await terminal.waitFor();
   const draft = page.locator("textarea:not(.xterm-helper-textarea)");
+  // The box belongs to the chat view, which opens even while this agent has no conversation.
+  await page.getByRole("tab", { name: "Chat · unavailable" }).click();
   await draft.fill("half typed");
+  await page.getByRole("tab", { name: "Terminal" }).click();
   const terminalBefore = await terminal.elementHandle();
   const draftBefore = await draft.elementHandle();
   assert.equal(await page.getByRole("region", { name: "Agent stuck" }).count(), 0);

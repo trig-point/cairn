@@ -49,7 +49,7 @@ function readDarwinFolders(signal: AbortSignal) {
   });
 }
 
-export async function outsideTerminal(root: string, signal: AbortSignal, platform = process.platform, lsof = readDarwinFolders): Promise<boolean> {
+export async function outsideTerminal(root: string, signal: AbortSignal, platform = process.platform, lsof: (signal: AbortSignal) => Promise<{ stdout: string }> = readDarwinFolders): Promise<boolean> {
   if (platform === "win32") return false;
   if (platform === "linux") return (await linuxProcessFolders(signal)).some(folder => isInsideRoot(root, folder));
   if (platform !== "darwin") throw new Error("Process folder checks are unavailable.");

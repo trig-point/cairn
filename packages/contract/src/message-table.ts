@@ -240,6 +240,11 @@ const postedRepositoryField = { ...nonEmptyStringField, optional: true } as cons
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
 const askTextField = { kind: "string", pattern: `^(?=[\\s\\S]{1,${ASK_TEXT_MAX_CHARS}}$)[\\s\\S]*\\S[\\s\\S]*$` } as const;
+const receiptSourceField = { kind: "union", discriminator: "kind", variants: {
+  message: { id: nonEmptyStringField, machine: nonEmptyStringField },
+  ask: { id: nonEmptyStringField },
+  none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
+} } as const;
 const receiptCheckFields: FieldTable = {
   result: { kind: "enum", values: DESIGN_DECISION_CHECKS },
   how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
@@ -249,15 +254,20 @@ const receiptCheckFields: FieldTable = {
   question: { ...nonEmptyStringField, optional: true },
   questionLength: { kind: "integer", min: 1, optional: true },
 };
+const rulingSourceField = { ...receiptSourceField, optional: true } as const;
+/** `words` are those of a clear, which the entry has no place for. */
+const rulingCheckFields: FieldTable = { ...receiptCheckFields, words: { ...nonEmptyStringField, optional: true } };
+const rulingReceiptsField = { kind: "object", optional: true, fields: {
+  raw: { kind: "object", fields: rulingCheckFields },
+  confirmed: { kind: "object", optional: true, fields: rulingCheckFields },
+  ended: { kind: "object", optional: true, fields: rulingCheckFields },
+  earlier: { kind: "array", items: { kind: "object", fields: rulingCheckFields } },
+} } satisfies FieldDefinition;
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
   words: nonEmptyStringField,
   saidAt: nonEmptyStringField,
-  receipt: { kind: "union", discriminator: "kind", variants: {
-    message: { id: nonEmptyStringField, machine: nonEmptyStringField },
-    ask: { id: nonEmptyStringField },
-    none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
-  } },
+  receipt: receiptSourceField,
   covers: nonEmptyStringField,
   proof: nonEmptyStringField,
   tickets: { kind: "array", items: { kind: "object", fields: {
@@ -479,6 +489,17 @@ const launchModelsField = {
     muse: launchModelListField,
     gemini: launchModelListField,
   } satisfies Readonly<Record<SupportedAgentKind, FieldTable[string]>>,
+  optional: true,
+} as const;
+const codexModelEffortsField = {
+  kind: "array",
+  items: {
+    kind: "object",
+    fields: {
+      model: { kind: "string", minLength: 1 },
+      efforts: { kind: "array", items: { kind: "enum", values: AGENT_EFFORT_LEVELS }, minItems: 1 },
+    },
+  },
   optional: true,
 } as const;
 // Reason codes stay strings, as on the uplink, so a newer connector's code still reaches the page.
@@ -1755,15 +1776,17 @@ export const wireMessageTable = {
       operation: { kind: "union", discriminator: "action", variants: {
         list: {
           includeEnded: { kind: "boolean" },
+          withTexts: { kind: "boolean", optional: true },
           cursor: { kind: "object", optional: true, fields: { ...rulingRevisionFields, offset: rulingOffsetField } },
         },
-        add: { entry: rulingEntryField },
+        add: { entry: rulingEntryField, rawSource: rulingSourceField, confirmedSource: rulingSourceField },
         clear: {
           id: nonEmptyStringField, setAt: nonEmptyStringField, clearedAt: nonEmptyStringField,
           clearedReason: { ...nonEmptyStringField, optional: true },
+          words: { ...nonEmptyStringField, optional: true }, source: rulingSourceField,
         },
-        retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
+        retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields }, source: rulingSourceField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField, source: rulingSourceField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },
@@ -1776,12 +1799,19 @@ export const wireMessageTable = {
       result: { kind: "union", discriminator: "kind", variants: {
         list: {
           ...rulingRevisionFields,
-          entries: { kind: "array", items: { kind: "object", fields: { entry: rulingEntryField, origin: rulingOriginField } } },
+          entries: { kind: "array", items: { kind: "object", fields: {
+            entry: rulingEntryField, origin: rulingOriginField, receipts: rulingReceiptsField,
+            // The texts that were asked for did not fit in this reply.
+            textsLeftOut: { kind: "boolean", optional: true },
+          } } },
           nextOffset: { ...rulingOffsetField, nullable: true },
         },
         entry: {
           entry: rulingEntryField, origin: rulingOriginField, revision: rulingRevisionField,
           changed: { kind: "boolean" },
+          receipts: rulingReceiptsField,
+          // One line for each source that could not be checked.
+          notes: { kind: "array", optional: true, items: nonEmptyStringField },
         },
         import: {
           ...rulingRevisionFields,
@@ -2038,7 +2068,11 @@ export const wireMessageTable = {
         discriminator: "kind",
         variants: {
           /** `first` is the ticket the page's next step names, when that is not the asked one. */
-          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
+          ready: {
+            first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } },
+            /** Present when the operator lifted everything that held the ticket. */
+            lifted: { kind: "object", optional: true, fields: { id: nonEmptyStringField, by: nonEmptyStringField } },
+          },
           "already-started": {},
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
@@ -2115,6 +2149,32 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "tracked-work.orchestrator.saved" },
       requestId: usageRequestIdField,
       itemId: nonEmptyStringField,
+    },
+  },
+  "tracked-work.lifted-stops.get": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.lifted-stops.get" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+    },
+  },
+  "tracked-work.lifted-stops.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.lifted-stops.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          /** A `LiftedStops` as JSON. */
+          list: { json: nonEmptyStringField },
+          error: { code: { kind: "enum", values: ["not-allowed", "unavailable"] } },
+        },
+      },
     },
   },
   "director.startup-asks.request": {
@@ -3363,6 +3423,7 @@ export const wireMessageTable = {
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
+      codexModelEfforts: codexModelEffortsField,
       agentCliPresence: {
         kind: "object",
         fields: {

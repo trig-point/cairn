@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, formatAgentMessageAnswer, formatAgentSendCommand, type AgentMessageAnswer, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 import { quotePowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 
@@ -19,7 +19,7 @@ const EXIT: Record<AgentMessageResultMessage["outcome"], number> = { delivered: 
 type AgentSendRuntime = LaneCommandRuntime & Readonly<{ stdin: AsyncIterable<string | Buffer>; checkPane?: PaneCheck; platform?: NodeJS.Platform }>;
 /** `repeat`: an earlier send of this ID may have typed, so only the host may answer "refused". */
 type AgentSendRequest = Readonly<{ id: string; agent?: string | undefined; machine?: string | undefined; question: boolean; text: string; repeat: boolean }>;
-type AgentSendAnswer = Pick<AgentMessageResultMessage, "outcome" | "reason" | "target" | "unsearched">;
+type AgentSendAnswer = AgentMessageAnswer;
 
 /** Asks the host to send. An absent `agent` means the parent. Prints nothing but the connection's own wait lines. */
 async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSendRuntime): Promise<AgentSendAnswer> {
@@ -59,26 +59,13 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
   } finally { close?.(); }
 }
 
-const quotePosix = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
-
 function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, file: string, platform: NodeJS.Platform): string {
-  const asked = request.agent === undefined ? "your parent" : `${request.agent}${request.machine === undefined ? "" : ` on ${request.machine}`}`;
-  const who = answer.target === undefined ? asked : `${answer.target.name} on ${answer.target.machine}`;
-  const missed = answer.unsearched ?? [];
-  const unsearched = missed.length === 0 || answer.reason?.includes("not searched:") ? "" : `; not searched: ${missed.join(", ")}`;
-  const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
-  const quote = platform === "win32" ? quotePowerShell : quotePosix;
-  const again = ["cairn agent send", ...(request.agent === undefined ? ["--parent"] : []), quote(`--file=${file}`),
-    ...(request.machine === undefined ? [] : [quote(`--machine=${request.machine}`)]),
-    ...(request.question ? ["--question"] : []), quote(`--id=${request.id}`),
-    ...(request.agent === undefined ? [] : ["--", quote(request.agent)])].join(" ");
+  const again = formatAgentSendCommand(request, file, platform === "win32" ? quotePowerShell : undefined);
   const repeat = file === "-" ? `With the same text on stdin: ${again}` : again;
-  if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
-  if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
-  if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}${unsearched}`;
-  return answer.outcome === "pending"
-    ? `pending for ${who}${why}${unsearched}. The host has it and delivers it; don't send it again. To see where it stands: ${repeat}`
-    : `not confirmed for ${who}${why}${unsearched}. Repeat only the same text with this ID: ${repeat}`;
+  return formatAgentMessageAnswer(answer, request, {
+    pending: `To see where it stands: ${repeat}`,
+    notConfirmed: `Repeat only the same text with this ID: ${repeat}`,
+  });
 }
 
 type Command = Readonly<{ agent: string | undefined; machine: string | undefined; question: boolean; file: string; id: string | undefined }>;
