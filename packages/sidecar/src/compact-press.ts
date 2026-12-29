@@ -19,6 +19,7 @@ import type { SenderIdentityStore } from "./sender-identity.ts";
 const PROOF_POLL_MILLISECONDS = 2_000;
 const HANDOFF_LIMIT_MILLISECONDS = 15 * 60_000;
 const COMPACTION_LIMIT_MILLISECONDS = 10 * 60_000;
+const COMPACTION_QUIET_MILLISECONDS = 60_000;
 const QUIET_WAIT_MILLISECONDS = 10_000;
 export const ENDED_SHOWN_MILLISECONDS = 10 * 60_000;
 const PROOF_DEADLINE_MILLISECONDS = 30_000;
@@ -41,7 +42,6 @@ const ENDINGS: Readonly<Record<EndReason, "done" | "refused" | "not-confirmed" |
   "agent-changed": "refused",
   cancelled: "refused",
   "host-restarted": "refused",
-  "not-compacted": "not-confirmed",
   "compaction-unconfirmed": "not-confirmed",
   "compact-sent": "sent",
 };
@@ -112,6 +112,8 @@ export class CompactPresses {
 
   /** Starts a press, or says why none started. `anyway` sends /compact without asking for the handoff. */
   public start(pressId: string, target: CompactTarget, sender: PromptSender, anyway = false): string | undefined {
+    const existing = this.#presses.get(keyOf(target));
+    if (existing !== undefined && existing.view.step !== "ended") return "Compact already running";
     const found = this.#find(target);
     if (found === undefined) return "Agent session changed";
     const { entry, terminalId, occurrenceId } = found;
@@ -179,7 +181,7 @@ export class CompactPresses {
       const state = await this.#proof(run, from, pressId);
       if (this.#ended(run)) break;
       if (this.#handoffExpired(run, until)) break;
-      if (state === "confirmed") return true;
+      if (isConfirmedAndIdle(state, found, () => this.#agent(run))) return true;
       const refusal = confirmationRefusal(state);
       if (refusal !== undefined) { this.#end(run, refusal); break; }
       // A turn that just ended can go on (a Stop hook), so only an agent that stays idle ends the press.
@@ -199,8 +201,8 @@ export class CompactPresses {
     return (state === "no-line" || state === "pending") && isIdle(agent) ? since ?? this.#clock.now() : undefined;
   }
 
-  #quietExpired(since: number | undefined): boolean {
-    return since !== undefined && this.#clock.now() - since >= QUIET_WAIT_MILLISECONDS;
+  #quietExpired(since: number | undefined, limit = QUIET_WAIT_MILLISECONDS): boolean {
+    return since !== undefined && this.#clock.now() - since >= limit;
   }
 
   async #awaitCompaction(run: Run, from: number): Promise<void> {
@@ -213,7 +215,7 @@ export class CompactPresses {
       const asking = typeof found === "object" && isAsking(found);
       if (asking || this.#clock.now() >= until) return this.#end(run, "compaction-unconfirmed");
       quietSince = state === "pending" && typeof found === "object" && isIdle(found) ? quietSince ?? this.#clock.now() : undefined;
-      if (this.#quietExpired(quietSince)) return this.#end(run, "not-compacted");
+      if (this.#quietExpired(quietSince, COMPACTION_QUIET_MILLISECONDS)) return this.#end(run, "compaction-unconfirmed");
     }
   }
 
@@ -233,6 +235,7 @@ export class CompactPresses {
     let epoch: number | undefined;
     let mark: number | undefined;
     const claim = (): Readonly<{ epoch: number }> | ErrorMessage => {
+      if (this.#ended(run)) return { type: "error", requestId, code: "validation-failed", message: "Compact ended" };
       const holder = this.#options.holderOf(nodeId, sessionId);
       const operatorView = holder !== undefined && this.#options.holdsOperatorView(holder.ownerId);
       // One operator, one lease: a web view must not hold back the operator's own press.
@@ -246,10 +249,10 @@ export class CompactPresses {
       const answer = await this.#options.input.handleClientMessage(
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId: found.occurrenceId, epoch: 0, prompt },
         ownerId, undefined, undefined, run.abort.signal, "operator", claim, () => { if (compacting) run.sent = true; }, undefined,
-        { receiptOnly: true, observeWireSend: true, sender: run.sender, current: () => !this.#closing.signal.aborted,
+        { receiptOnly: true, observeWireSend: true, sender: compacting ? run.sender : { kind: "automation" }, current: () => !this.#closing.signal.aborted,
           // Read again at the write: a cancel may have come while this waited its turn.
           canDispatch: () => !this.#ended(run), expectedTerminalId: run.terminalId,
-          ...(compacting ? { beforeDispatch: () => this.#options.identities.markCompactSending(run.pressId) } : {}),
+          ...(compacting ? { beforeDispatch: () => this.#markSending(run.pressId) } : {}),
           idleEmpty: { claudeSessionId: sessionId, onMark: (transcriptMark: number) => { mark = transcriptMark; }, ...guard } });
       if (answer.type !== "error") return { mark, refused: undefined };
       // These are answered only when nothing was typed, so the press is not "sent".
@@ -257,6 +260,15 @@ export class CompactPresses {
       return { mark, refused: answer.message };
     } finally {
       if (epoch !== undefined) this.#options.leases.release(key, ownerId, epoch, requestId);
+    }
+  }
+
+  #markSending(pressId: string): void {
+    try {
+      this.#options.identities.markCompactSending(pressId);
+    } catch (error: unknown) {
+      this.#options.diagnostics(error);
+      throw error;
     }
   }
 
@@ -329,6 +341,12 @@ export class CompactPresses {
 function confirmationRefusal(state: AgentCompactProof["state"] | undefined): EndReason | undefined {
   if (state === "outdated" || state === "queued") return "out-of-date";
   return state === "compacted" ? "already-compacted" : undefined;
+}
+
+function isConfirmedAndIdle(state: AgentCompactProof["state"] | undefined, before: AgentStateMessage, readAgent: () => AgentStateMessage | "away" | "changed"): boolean {
+  if (state !== "confirmed" || !isIdle(before)) return false;
+  const agent = readAgent();
+  return typeof agent === "object" && isIdle(agent);
 }
 
 const isAsking = (agent: AgentStateMessage): boolean => agent.questionId !== null && agent.questionId !== undefined;

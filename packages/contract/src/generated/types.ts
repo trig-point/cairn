@@ -3180,7 +3180,7 @@ export type AgentStateMessage = {
   paneSize?: "off" | "kept" | "setting" | "cannot-keep" | "unavailable" | undefined;
   compactPress?: {
     step: "handoff" | "compacting" | "ended";
-    reason?: "compacted" | "already-compacted" | "not-confirmed" | "out-of-date" | "send-refused" | "agent-changed" | "cancelled" | "not-compacted" | "compaction-unconfirmed" | "compact-sent" | "host-restarted" | undefined;
+    reason?: "compacted" | "already-compacted" | "not-confirmed" | "out-of-date" | "send-refused" | "agent-changed" | "cancelled" | "compaction-unconfirmed" | "compact-sent" | "host-restarted" | undefined;
     detail?: string | undefined;
   } | undefined;
   inputReady?: boolean | undefined;

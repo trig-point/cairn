@@ -3433,7 +3433,7 @@ export const agentStateSchema = zod.object({
   "paneSize": zod.enum(["off", "kept", "setting", "cannot-keep", "unavailable"]).optional(),
   "compactPress": zod.object({
     "step": zod.enum(["handoff", "compacting", "ended"]),
-    "reason": zod.enum(["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled", "not-compacted", "compaction-unconfirmed", "compact-sent", "host-restarted"]).optional(),
+    "reason": zod.enum(["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled", "compaction-unconfirmed", "compact-sent", "host-restarted"]).optional(),
     "detail": zod.string().min(1).optional(),
   }).strip().optional(),
   "inputReady": zod.boolean().optional(),

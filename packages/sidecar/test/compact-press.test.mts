@@ -24,6 +24,8 @@ type World = {
   refuse: (text: string) => string | undefined;
   onSend: (text: string) => void;
   noCompactMark?: true;
+  pageLease?: true;
+  beforeClaim?: (prompt: string) => void;
 };
 
 const idleAgent = () => ({ type: "agent.state", agentKind: "claude", sessionId: TARGET.sessionId, occurrenceId: "occurrence-1",
@@ -49,6 +51,9 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => undefined });
   openStores.get(path)!.push(identities);
   const typed: { prompt: string; guard: Record<string, unknown> }[] = [];
+  const takeovers: boolean[] = [];
+  const senders: unknown[] = [];
+  const errors: unknown[] = [];
   let now = 0;
   let finish!: () => void;
   const ended = new Promise<void>((resolve) => { finish = resolve; });
@@ -59,18 +64,24 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
       restateCompactPress: () => { if (presses.view(TARGET.nodeId, TARGET.sessionId)?.step === "ended") finish(); },
     },
     identities,
-    leases: { claim: () => ({ type: "lease.granted", epoch: 1 }), release: () => undefined },
-    holderOf: () => undefined,
-    holdsOperatorView: () => false,
+    leases: { claim: (_key: unknown, _owner: string, _id: string, options: { takeover: boolean }) => {
+      takeovers.push(options.takeover); return { type: "lease.granted", epoch: 1 };
+    }, release: () => undefined },
+    holderOf: () => state.pageLease ? { ownerId: "page" } : undefined,
+    holdsOperatorView: (ownerId: string) => ownerId === "page",
     input: { handleClientMessage: (...args: unknown[]) => {
       const { prompt } = args[0] as { prompt: string };
-      const claim = args[6] as () => unknown;
+      const claim = args[6] as () => { type?: string };
       const issued = args[7] as () => void;
-      const dispatch = args[9] as { canDispatch: () => boolean; idleEmpty: { onMark: (mark: number) => void } & Record<string, unknown> };
-      claim();
+      const dispatch = args[9] as { canDispatch: () => boolean; beforeDispatch?: () => void; sender: unknown; idleEmpty: { onMark: (mark: number) => void } & Record<string, unknown> };
+      state.beforeClaim?.(prompt);
+      const lease = claim();
+      if (lease.type === "error") return Promise.resolve(lease);
       state.onSend(prompt);
       if (!dispatch.canDispatch()) return Promise.resolve({ type: "error", code: "operator-session-required", message: "not sent" });
+      dispatch.beforeDispatch?.();
       issued();
+      senders.push(dispatch.sender);
       const refusal = state.refuse(prompt);
       if (refusal !== undefined) return Promise.resolve({ type: "error", code: "validation-failed", message: refusal });
       const { onMark, ...guard } = dispatch.idleEmpty;
@@ -88,7 +99,7 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
     } },
     capabilitiesFor: () => ["agent.compact.proof"],
     isConnected: () => true,
-    diagnostics: (error: unknown) => { throw error; },
+    diagnostics: (error: unknown) => { errors.push(error); },
     clock: {
       now: () => now,
       wait: (milliseconds: number, signal: AbortSignal) => new Promise<void>((resolve) => {
@@ -105,38 +116,38 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   const stored = () => {
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      return db.prepare("SELECT outcome, reason, press_open FROM agent_commands ORDER BY rowid").all().map((row) => ({ ...row }));
+      return db.prepare("SELECT outcome, reason, press_open, press_step FROM agent_commands ORDER BY rowid").all().map((row) => ({ ...row }));
     } finally {
       db.close();
     }
   };
-  return { presses, identities, state, typed, commands, ended, view, stored };
+  return { presses, identities, state, typed, commands, ended, view, stored, senders, takeovers, errors, now: () => now };
 }
 
-type Ending = Readonly<{ name: string; anyway?: true; world: () => Partial<World>; reason: string; typed: string[] }>;
+type Ending = Readonly<{ name: string; anyway?: true; world: () => Partial<World>; reason: string; outcome: string; typed: string[] }>;
 
 const ENDINGS: readonly Ending[] = [
-  { name: "confirmed then compacted", world: () => ({}), reason: "compacted", typed: ["question", "compact"] },
-  { name: "no confirmation from an idle agent", world: () => ({ handoff: ["pending"] }), reason: "not-confirmed", typed: ["question"] },
-  { name: "a reply without the line", world: () => ({ handoff: ["no-line"] }), reason: "not-confirmed", typed: ["question"] },
-  { name: "a message after the line", world: () => ({ handoff: ["outdated"] }), reason: "out-of-date", typed: ["question"] },
-  { name: "a message still queued", world: () => ({ handoff: ["queued"] }), reason: "out-of-date", typed: ["question"] },
-  { name: "compacted by itself before the send", world: () => ({ handoff: ["compacted"] }), reason: "already-compacted", typed: ["question"] },
-  { name: "no compaction from an idle agent", world: () => ({ compaction: ["pending"] }), reason: "not-compacted", typed: ["question", "compact"] },
-  { name: "a question after the send", reason: "compaction-unconfirmed", typed: ["question", "compact"], world: () => {
+  { name: "confirmed then compacted", world: () => ({}), reason: "compacted", outcome: "done", typed: ["question", "compact"] },
+  { name: "no confirmation from an idle agent", world: () => ({ handoff: ["pending"] }), reason: "not-confirmed", outcome: "refused", typed: ["question"] },
+  { name: "a reply without the line", world: () => ({ handoff: ["no-line"] }), reason: "not-confirmed", outcome: "refused", typed: ["question"] },
+  { name: "a message after the line", world: () => ({ handoff: ["outdated"] }), reason: "out-of-date", outcome: "refused", typed: ["question"] },
+  { name: "a message still queued", world: () => ({ handoff: ["queued"] }), reason: "out-of-date", outcome: "refused", typed: ["question"] },
+  { name: "compacted by itself before the send", world: () => ({ handoff: ["compacted"] }), reason: "already-compacted", outcome: "refused", typed: ["question"] },
+  { name: "no compaction from an idle agent", world: () => ({ compaction: ["pending"] }), reason: "compaction-unconfirmed", outcome: "not-confirmed", typed: ["question", "compact"] },
+  { name: "a question after the send", reason: "compaction-unconfirmed", outcome: "not-confirmed", typed: ["question", "compact"], world: () => {
     const world: Partial<World> = { agent: idleAgent() };
     world.compaction = [() => { world.agent!.questionId = "question-1"; return "pending"; }];
     return world;
   } },
-  { name: "the question refused", world: () => ({ refuse: () => "Agent is busy" }), reason: "send-refused", typed: [] },
+  { name: "the question refused", world: () => ({ refuse: () => "Agent is busy" }), reason: "send-refused", outcome: "refused", typed: [] },
   { name: "Compact anyway without a transcript mark ends as sent", anyway: true, world: () => ({ noCompactMark: true }),
-    reason: "compact-sent", typed: ["compact"] },
+    reason: "compact-sent", outcome: "sent", typed: ["compact"] },
   { name: "/compact refused", world: () => ({ refuse: (text) => text === "/compact" ? "Handoff out of date" : undefined }),
-    reason: "send-refused", typed: ["question"] },
+    reason: "send-refused", outcome: "refused", typed: ["question"] },
 ];
 
 void test("a press ends by what the conversation and the agent show", async (context) => {
-  for (const { name, world, reason, typed, anyway } of ENDINGS) {
+  for (const { name, world, reason, outcome, typed, anyway } of ENDINGS) {
     await context.test(name, async (nested) => {
       const shared = world();
       const press = host(nested, await storePath(nested), shared);
@@ -145,7 +156,8 @@ void test("a press ends by what the conversation and the agent show", async (con
       assert.equal(press.view()?.reason, reason);
       assert.deepEqual(press.commands(), typed);
       assert.equal(press.stored()[0]!.reason, reason);
-      if (reason === "compact-sent") assert.equal(press.stored()[0]!.outcome, "sent");
+      assert.equal(press.stored()[0]!.outcome, outcome);
+      if (name === "no compaction from an idle agent") assert.equal(press.now(), 64_000);
       assert.equal(press.stored()[0]!.press_open, 0);
     });
   }
@@ -224,14 +236,78 @@ void test("a reconnect's new occurrence is followed, and another terminal ends t
   }
 });
 
-void test("the store refuses a second open press on a conversation, from any process", async (context) => {
-  const path = await storePath(context);
-  const first = host(context, path, { handoff: ["pending"], agent: { ...idleAgent() } });
-  first.state.handoff = [() => { first.state.agent!.state = "running"; return "pending"; }];
-  assert.equal(first.presses.start("press-1", TARGET, SENDER), undefined);
-  const second = host(context, path);
-  assert.equal(second.presses.start("press-2", TARGET, SENDER), "Compact already running");
-  assert.deepEqual(second.commands(), []);
+// Test contract corrected because: only a press running in this host blocks the next press.
+void test("a running press refuses a second press", async (context) => {
+  const press = host(context, await storePath(context));
+  assert.equal(press.presses.start("press-1", TARGET, SENDER), undefined);
+  assert.equal(press.presses.start("press-2", TARGET, SENDER), "Compact already running");
+  await press.ended;
+  assert.equal(press.stored().length, 1);
+});
+
+void test("a failed end write leaves the next press free to start", async (context) => {
+  const press = host(context, await storePath(context));
+  const failure = new Error("End write failed");
+  context.mock.method(press.identities, "endCompactPress", () => { throw failure; }, { times: 1 });
+  assert.equal(press.presses.start("press-1", TARGET, SENDER), undefined);
+  await press.ended;
+  assert.deepEqual(press.errors, [failure]);
+  assert.equal(press.stored()[0]!.press_open, 1);
+  assert.equal(press.presses.start("press-2", TARGET, SENDER), undefined);
+  assert.equal(press.stored()[0]!.reason, "compaction-unconfirmed");
+});
+
+void test("a failed startup settlement leaves the next press free to start", async (context) => {
+  const press = host(context, await storePath(context));
+  press.identities.beginCompactPress({ pressId: "stopped", ...TARGET, occurrenceId: "occurrence-1",
+    caller: { nodeId: TARGET.nodeId, paneId: "agent.compact", sender: SENDER } });
+  context.mock.method(press.identities, "settleCompactPresses", () => { throw new Error("Settlement failed"); }, { times: 1 });
+  press.presses.settleAfterRestart();
+  assert.equal(press.errors.length, 1);
+  assert.equal(press.presses.start("press-1", TARGET, SENDER), undefined);
+  await press.ended;
+  assert.equal(press.stored()[0]!.reason, "host-restarted");
+});
+
+void test("confirmation is read again once the agent is idle", async (context) => {
+  const agent = idleAgent();
+  const press = host(context, await storePath(context), { agent, handoff: [
+    () => { agent.state = "running"; return "confirmed"; },
+    "confirmed",
+    () => { agent.state = "waiting"; return "pending"; },
+    "confirmed",
+  ] });
+  press.presses.start("press-1", TARGET, SENDER);
+  await press.ended;
+  assert.equal(press.view()?.reason, "compacted");
+  assert.equal(press.now(), 10_000);
+});
+
+void test("the handoff uses an automation sender and Compact takes over the operator lease", async (context) => {
+  const press = host(context, await storePath(context), { pageLease: true });
+  press.presses.start("press-1", TARGET, SENDER);
+  await press.ended;
+  assert.deepEqual(press.senders, [{ kind: "automation" }, SENDER]);
+  assert.deepEqual(press.takeovers, [true, true]);
+});
+
+void test("a cancelled press cannot claim the operator lease", async (context) => {
+  const press = host(context, await storePath(context), { pageLease: true,
+    beforeClaim: (prompt) => { if (prompt === "/compact") press.presses.cancel(TARGET); } });
+  press.presses.start("press-1", TARGET, SENDER);
+  await press.ended;
+  assert.deepEqual(press.takeovers, [true]);
+  assert.deepEqual(press.commands(), ["question"]);
+});
+
+void test("the send marker is stored before typing and a failed write sends nothing", async (context) => {
+  const press = host(context, await storePath(context));
+  const failure = new Error("Marker write failed");
+  context.mock.method(press.identities, "markCompactSending", () => { throw failure; });
+  press.presses.start("press-1", TARGET, SENDER, true);
+  await press.ended;
+  assert.ok(press.errors.includes(failure));
+  assert.deepEqual(press.commands(), []);
 });
 
 void test("a restarted host ends an open press without sending, and says whether /compact had gone", async (context) => {

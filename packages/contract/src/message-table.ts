@@ -3605,7 +3605,7 @@ export const wireMessageTable = {
             kind: "enum",
             optional: true,
             values: ["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled",
-              "not-compacted", "compaction-unconfirmed", "compact-sent", "host-restarted"],
+              "compaction-unconfirmed", "compact-sent", "host-restarted"],
           },
           // Why the machine refused a send.
           detail: { ...nonEmptyStringField, optional: true },

@@ -118,6 +118,10 @@ export function displayNameOf({ agentName, name, paneId }: AttributedAgentStateM
   return realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
 }
 
+const SETTLE_COMPACT_PRESSES = "UPDATE agent_commands SET press_open = 0, "
+  + "outcome = CASE press_step WHEN 'compacting' THEN 'not-confirmed' ELSE 'refused' END, "
+  + "reason = CASE press_step WHEN 'compacting' THEN 'compaction-unconfirmed' ELSE 'host-restarted' END WHERE press_open = 1";
+
 type CompactPressRecord = Readonly<{
   pressId: string; nodeId: string; sessionId: string; occurrenceId: string; caller: AgentCommandRecord["caller"];
 }>;
@@ -603,12 +607,17 @@ export class SenderIdentityStore {
     });
   }
 
-  /** False where this conversation already has an open press, or the ID was used. Throws when it cannot write. */
+  /** Replaces an interrupted press. The runner checks whether it still owns an open press. */
   public beginCompactPress({ pressId, nodeId, sessionId, occurrenceId, caller }: CompactPressRecord): boolean {
-    const inserted = this.#store().prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, "
-      + "recorded_at, session_id, press_step, press_open) VALUES (?, ?, 'compact', ?, ?, 'not-confirmed', ?, ?, 'handoff', 1) ON CONFLICT DO NOTHING")
-      .run(`compact:${pressId}`, JSON.stringify(caller), nodeId, occurrenceId, this.#nowMs(), sessionId);
-    return Number(inserted.changes) > 0;
+    const db = this.#store();
+    let inserted = 0;
+    inTransaction(db, () => {
+      db.prepare(SETTLE_COMPACT_PRESSES + " AND node_id = ? AND session_id = ?").run(nodeId, sessionId);
+      inserted = Number(db.prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, "
+        + "recorded_at, session_id, press_step, press_open) VALUES (?, ?, 'compact', ?, ?, 'not-confirmed', ?, ?, 'handoff', 1) ON CONFLICT DO NOTHING")
+        .run(`compact:${pressId}`, JSON.stringify(caller), nodeId, occurrenceId, this.#nowMs(), sessionId).changes);
+    });
+    return inserted > 0;
   }
 
   /** Saved before /compact is typed, so a restart never reads a sent one as nothing compacted. */
@@ -626,9 +635,7 @@ export class SenderIdentityStore {
     const db = this.#store();
     const open = db.prepare("SELECT node_id, session_id, press_step FROM agent_commands WHERE press_open = 1").all()
       .map(row => ({ nodeId: String(row.node_id), sessionId: String(row.session_id), sent: row.press_step === "compacting" }));
-    db.exec("UPDATE agent_commands SET press_open = 0, "
-      + "outcome = CASE press_step WHEN 'compacting' THEN 'not-confirmed' ELSE 'refused' END, "
-      + "reason = CASE press_step WHEN 'compacting' THEN 'compaction-unconfirmed' ELSE 'host-restarted' END WHERE press_open = 1");
+    db.exec(SETTLE_COMPACT_PRESSES);
     return open;
   }
 
