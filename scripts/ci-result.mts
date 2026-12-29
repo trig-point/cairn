@@ -19,10 +19,27 @@ export function parseRequiredPlatforms(source: string): Platform[] {
   }
   return targets.requiredPlatforms;
 }
+/** The steps of the route job that decide whether any other job starts, by their names in ci.yml. */
+export const QUICK_CHECKS = ["Config guard", "Dependency-cruiser shrink-only baseline", "Knip shrink-only baseline", "Cross-package source-import fence"] as const;
+function quickCheckFailures(route: NeededJob | undefined): string[] {
+  let outcomes: Map<string, unknown>;
+  try { outcomes = new Map(Object.entries(JSON.parse(route?.outputs?.quick_checks ?? "{}") as object)); }
+  catch (error) { return [`quick checks: ${String(error)}`]; }
+  return QUICK_CHECKS.flatMap((name) => {
+    const value = outcomes.get(name), outcome = typeof value === "string" && value !== "" ? value : "missing";
+    const allowed = outcome === "success" || (outcome === "skipped" && name !== "Config guard" && route?.outputs?.docs_only === "true");
+    return allowed ? [] : [`${name}: ${outcome}`];
+  });
+}
+/** A red route names the quick checks that failed; a green one must have run them all, because GitHub counts a skipped step as passed. */
+function routeFailures(route: NeededJob | undefined, needsQuickChecks: boolean): string[] {
+  if (route?.result === "success") return needsQuickChecks ? quickCheckFailures(route).map((failure) => `route: ${failure}`) : [];
+  const red = quickCheckFailures(route).filter((failure) => failure.endsWith(": failure"));
+  return [`route: ${route?.result ?? "missing"}${red.length ? ` (${red.join(", ")}), so no test job started` : ""}`];
+}
 export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast?: FastChecks, windowsSteps?: StepStates): string[] {
-  const failures: string[] = [];
   const route = needs.route;
-  if (route?.result !== "success") failures.push(`route: ${route?.result ?? "missing"}`);
+  const failures = routeFailures(route, true);
   if (fast && (!fast.expectedHead || fast.checkedHead !== fast.expectedHead)) failures.push("fast-ci: missing success for the PR head");
   for (const [job, reasonKey, eligibilityKey] of [
     ["build-test-cli", "cli_reason", "cli_test"],
@@ -33,21 +50,24 @@ export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast
   ] as const) {
     const result = needs[job]?.result;
     if (result === "success" || (job === "checks" && fast && result === "skipped")) continue;
+    // Every job stays off behind a red route, which is reported above.
+    if (result === "skipped" && route?.result !== "success") continue;
     const reason = route?.outputs?.[reasonKey];
     const allowed = job !== "checks" && (reason === "docs-only" || reason === "not-affected")
       && (!fast || route?.outputs?.[eligibilityKey] === "false");
-    if (result === "skipped" && route?.result === "success" && allowed) continue;
+    if (result === "skipped" && allowed) continue;
     failures.push(`${job}: ${result ?? "missing"} (${reason || "no skip reason"})`);
   }
+  return [...failures, ...touchedNightlyFailures(route, windowsSteps)];
+}
+function touchedNightlyFailures(route: NeededJob | undefined, windowsSteps: StepStates | undefined): string[] {
   const touched = touchedNightlyTests(route?.outputs?.nightly_touched);
-  if (touched === undefined) failures.push("windows: route nightly_touched is not a list of test files");
-  else if (touched.length > 0) {
-    for (const step of TOUCHED_NIGHTLY_STEPS) {
-      const state = windowsSteps?.[step] ?? "missing";
-      if (state !== "success") failures.push(`${SHARD_ONE_JOB} step "${step}": ${state} (touched nightly-only tests need a Windows pass: ${touched.join(", ")})`);
-    }
-  }
-  return failures;
+  if (touched === undefined) return ["windows: route nightly_touched is not a list of test files"];
+  if (touched.length === 0 || route?.result !== "success") return [];
+  return TOUCHED_NIGHTLY_STEPS.flatMap((step) => {
+    const state = windowsSteps?.[step] ?? "missing";
+    return state === "success" ? [] : [`${SHARD_ONE_JOB} step "${step}": ${state} (touched nightly-only tests need a Windows pass: ${touched.join(", ")})`];
+  });
 }
 /** Absent means a route without the scan; undefined means a value that is not a list of paths. */
 export function touchedNightlyTests(value: string | undefined): string[] | undefined {
@@ -59,8 +79,7 @@ export function touchedNightlyTests(value: string | undefined): string[] | undef
 }
 export function checkPlatformResult(needs: Record<string, NeededJob | undefined>, event: EventContext, requiredPlatforms: readonly Platform[]): string[] {
   const route = needs.route;
-  const failures: string[] = [];
-  if (route?.result !== "success") failures.push(`route: ${route?.result ?? "missing"}`);
+  const failures = routeFailures(route, false);
   if (event.eventName === "pull_request") {
     for (const platform of requiredPlatforms) {
       const result = needs[platform]?.result;
@@ -161,19 +180,24 @@ export async function findTouchedNightlySteps(
   throw new Error(`windows: timed out waiting for ${waitingOn}, which touched nightly-only tests need`);
 }
 
+/** Fast CI's checks for a pilot pull request. Behind a red route it isn't asked, so the red quick check shows at once. */
+export async function pilotFastChecks(needs: Record<string, NeededJob | undefined>, env = process.env, options: FastLookupOptions = {}): Promise<FastChecks | undefined> {
+  return env.CI_PILOT_PR === "true" && needs.route?.result === "success" ? findFastChecks(env, options) : undefined;
+}
+
 async function main(): Promise<void> {
   const requiredPlatforms = parseRequiredPlatforms(readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"));
   const needs = JSON.parse(process.env.CI_NEEDS ?? "null") as Record<string, NeededJob | undefined>;
   const event = { eventName: process.env.GITHUB_EVENT_NAME };
   const touched = touchedNightlyTests(needs.route?.outputs?.nightly_touched);
-  const windowsSteps = !process.argv.includes("--platforms") && touched !== undefined && touched.length > 0
+  const windowsSteps = !process.argv.includes("--platforms") && needs.route?.result === "success" && touched !== undefined && touched.length > 0
     ? await findTouchedNightlySteps(process.env, { progress: elapsedSeconds => process.stdout.write(`Waiting for ${SHARD_ONE_JOB} (${elapsedSeconds}s elapsed)\n`) })
     : undefined;
   const failures = process.argv.includes("--platforms")
     ? checkPlatformResult(needs, event, requiredPlatforms)
-    : checkCiResult(needs, process.env.CI_PILOT_PR === "true" ? await findFastChecks(process.env, {
+    : checkCiResult(needs, await pilotFastChecks(needs, process.env, {
       progress: elapsedSeconds => process.stdout.write(`Waiting for Fast CI (${elapsedSeconds}s elapsed)\n`),
-    }) : undefined, windowsSteps);
+    }), windowsSteps);
   if (failures.length) { process.stderr.write(failures.join("\n") + "\n"); process.exitCode = 1; }
   else process.stdout.write(`CI passed: ${successReason(needs)}\n`);
 }

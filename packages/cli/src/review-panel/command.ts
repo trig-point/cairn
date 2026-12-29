@@ -7,7 +7,7 @@ import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, signedInReviewSeatPins, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
@@ -217,6 +217,12 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
     maxCompletionTokens: seat.tokens, reasoningEffort: seat.effort, requireServedModel: true, stream: true,
     ...(seat.temperature === undefined ? {} : { temperature: seat.temperature }),
   }), seat.pool);
+}
+
+function askedSeatEffort(seat: Seat): string {
+  if (seat.kind === "gateway" || seat.kind === "direct") return seat.effort;
+  if (seat.kind === "neon") return neonReviewEffort;
+  return signedInReviewSeatPins[seat.kind].effort;
 }
 
 function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string): {
@@ -708,8 +714,12 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
       base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, pullRequestAgent,
       // The result's own weight: a reviewer that is not set up here lost its vote there.
-      seats: results.map(result => ({ askedModel: result.seat.model, votes: result.seat.voteWeight !== 0,
-        cannotRunHere: result.notSetUp === true, result })),
+      seats: results.map(result => {
+        const selected = options.seats.find(seat => seat.id === result.seat.id);
+        if (!selected) throw new Error(`Missing selected reviewer ${result.seat.id} while recording effort`);
+        const askedEffort = askedSeatEffort(selected);
+        return { askedModel: result.seat.model, askedEffort, votes: result.seat.voteWeight !== 0, cannotRunHere: result.notSetUp === true, result };
+      }),
     });
   } catch (error) {
     process.stderr.write(`cairn review-panel: Run ${options.requestId} is not stored: ${error instanceof Error ? error.message : String(error)}\n`);

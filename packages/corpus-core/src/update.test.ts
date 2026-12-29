@@ -722,7 +722,7 @@ describe("aidbUpdate with the approval switched off", () => {
 
 	async function admission(): Promise<NonNullable<UpdateRequest["directPublish"]>> {
 		const real = await realpath(root);
-		const {dev, ino} = await stat(real);
+		const {dev, ino} = await stat(real, {bigint: true});
 		return {root: real, identity: {dev, ino}};
 	}
 

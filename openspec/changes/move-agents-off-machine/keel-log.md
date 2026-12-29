@@ -27,3 +27,5 @@
 - 2026-12-28 | 7.12 | added | split | Taken out of 7.7 for its size
 - 2026-12-28 | 7.13 | added | split | Taken out of 7.7 for its size
 - 2026-12-28 | 7.10 | dependency | split | The proof needs the host's part and the notice, which are 7.12 and 7.13 now
+- 2026-12-28 | 7.8, 7.9, 7.10, 7.11 | dependency | split | They need the one notice, which is 7.13 now.
+- 2026-12-28 | 11.1 | added | bug | A test agent that the operator had closed was missing from the list; the host keeps no record of such a start.

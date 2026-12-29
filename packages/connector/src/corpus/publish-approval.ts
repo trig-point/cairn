@@ -40,8 +40,8 @@ function sameRequest(intent: AuditIntent, request: CorpusApprovalSavePayload, ro
     && intent.root === root && intent.rootId === request.rootId && intent.requested === request.approvalRequired;
 }
 
-function rootIdentity(binding: PublishPolicyBinding): string {
-  return createHash("sha256").update(JSON.stringify([binding.root, binding.identity.dev, binding.identity.ino])).digest("hex");
+export function rootIdentity(binding: Pick<PublishPolicyBinding, "root" | "identity">): string {
+  return createHash("sha256").update(JSON.stringify([binding.root, String(binding.identity.dev), String(binding.identity.ino)])).digest("hex");
 }
 
 function refusal(error: unknown, step = "binding"): CorpusApprovalResult {
@@ -69,8 +69,8 @@ async function currentPolicy(binding: PublishPolicyBinding, requested: boolean):
 }
 
 function assertBindingCurrent(binding: ApprovalBinding): void {
-  const directory = lstatSync(binding.directory);
-  const root = lstatSync(binding.root);
+  const directory = lstatSync(binding.directory, { bigint: true });
+  const root = lstatSync(binding.root, { bigint: true });
   if (directory.dev !== binding.directoryIdentity.dev || directory.ino !== binding.directoryIdentity.ino
     || root.dev !== binding.identity.dev || root.ino !== binding.identity.ino) throw new Error("Corpus policy binding changed");
   for (const [path, identity] of binding.configs) {

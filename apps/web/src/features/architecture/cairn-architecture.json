@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Every agent can read the fleet lane model settings. The named director can save them. Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, reads like ready tickets.",
+      "details": "Setup registers it; the connector passes it to Codex lanes. The host reads the corpus; a member goes through its connector and sidecar, but not for aidb_conventions. Writes need the host the operator's record names, pass a secret scan, then wait for approval or go live. Agents can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Every agent can read the fleet lane model settings. The named director can save them. Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, ready-ticket reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -287,7 +287,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "Docker containers on one machine: teamclaude and codex-lb for shared accounts, and optionally cliproxyapi for Gemini, on in a new setup; a new Antigravity lane uses it when the gateway serves Gemini; so does each Muse lane. cairn install uses pinned or your codex-lb images, makes a new codex-lb's logins, and records what it creates for uninstall. It also forwards to endpoints you add, holds paid OpenAI keys, and serves a pinned page locally. A new kind or pin leaves running ones alone. Commands refuse changes during a gateway move. Members reach it through the relay. Others keep their login.",
+      "details": "Docker containers on one machine: teamclaude and codex-lb for shared accounts, and optionally cliproxyapi for Gemini, on in a new setup; a new Antigravity lane uses it when the gateway serves Gemini; so does each Muse lane. cairn install uses pinned or your codex-lb images, makes a new codex-lb's logins, and records what uninstall removes or keeps. It also forwards to endpoints you add, holds paid OpenAI keys, and serves a pinned page locally. A new kind or pin leaves running ones alone. Commands refuse changes during a gateway move. Members reach it through the relay. Others keep their login.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [

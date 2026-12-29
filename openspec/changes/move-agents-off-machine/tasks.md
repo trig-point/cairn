@@ -19,15 +19,15 @@ Moving agents between machines, and agents that report their own state, wait for
 
 ## 7. An agent that stands still goes on by itself, or its orchestrator knows why
 
-- [ ] 7.4 CAI-7680 On a Mac an agent that stopped on an API error goes on after one minute, prompted by the watchdog
-- [ ] 7.5 CAI-7681 The watchdog also runs on jetragon and the UM870, as a Windows task (depends on: 7.4)
+- [x] 7.4 CAI-7680 On a Mac an agent that stopped on an API error goes on after one minute, prompted by the watchdog
+- [x] 7.5 CAI-7681 The watchdog also runs on jetragon and the UM870, as a Windows task (depends on: 7.4)
 - [x] 7.6 CAI-7700 Cairn knows how each agent's last turn ended, an API error included
-- [x] 7.7 CAI-7701 Cairn lets an agent that stopped on an API error go on, and tells its orchestrator once when that fails or can't work (depends on: 7.6)
-- [ ] 7.8 CAI-7702 The agent's page says that it continued after an API error, or why it stands still (depends on: 7.7)
-- [ ] 7.9 CAI-7703 The watchdog in agent-config loses its part for API errors (depends on: 7.7)
-- [ ] 7.10 CAI-7678 OPS (no PR): an agent that stopped on an API error goes on by itself, shown on the host and one other machine (depends on: 7.7, 7.8, 7.9, 7.12, 7.13)
-- [ ] 7.11 CAI-7679 Cairn looks at every agent for the usual reasons to stand still, fixes what has a fixed cure, and names the rest (depends on: 7.7)
-- [ ] 7.12 CAI-7733 The host lets an agent that stopped on an API error go on, with saved tries, when the setting is on (depends on: 7.7)
+- [x] 7.7 CAI-7701 A prompt can be sent on condition: it is typed only if the agent still stands at the same failed turn with an empty input line (depends on: 7.6)
+- [ ] 7.8 CAI-7702 The agent's page says that it continued after an API error, or why it stands still (depends on: 7.13)
+- [ ] 7.9 CAI-7703 The watchdog in agent-config loses its part for API errors (depends on: 7.13)
+- [ ] 7.10 CAI-7678 OPS (no PR): an agent that stopped on an API error goes on by itself, shown on the host and one other machine (depends on: 7.8, 7.9, 7.13)
+- [ ] 7.11 CAI-7679 Cairn looks at every agent for the usual reasons to stand still, fixes what has a fixed cure, and names the rest (depends on: 7.13)
+- [x] 7.12 CAI-7733 The host lets an agent that stopped on an API error go on, with saved tries, when the setting is on (depends on: 7.7)
 - [ ] 7.13 CAI-7734 One notice says that an agent stands still after an API error, to its orchestrator, its director or the operator (depends on: 7.12)
 
 ## 9. A Gemini agent comes back in its own pane and conversation
@@ -38,6 +38,10 @@ Moving agents between machines, and agents that report their own state, wait for
 
 - [ ] 10.1 CAI-5875 OPS (no PR): Claude and Codex lanes on the M1 can read Linear. Waits: The operator signs in to Linear once for Claude and once for Codex on the M1.
 - [ ] 10.2 CAI-5872 OPS (no PR): the M1 has an SSH config, so the machine check reaches the Windows host by name. Waits: The operator allows a key and an Access token entry for the M1.
+
+## 11. Every agent that has ended can be started again from the page
+
+- [ ] 11.1 CAI-7809 An agent started by command without a ticket, an orchestrator for example, shows in "Recently closed" and can be started again from there
 
 ## Keel
 
@@ -54,15 +58,16 @@ Moving agents between machines, and agents that report their own state, wait for
     { "task": "7.5", "ticket": "CAI-7681", "noPr": null, "dependsOn": ["7.4"], "complexity": "standard", "gate": "none" },
     { "task": "7.6", "ticket": "CAI-7700", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.7", "ticket": "CAI-7701", "noPr": null, "dependsOn": ["7.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.8", "ticket": "CAI-7702", "noPr": null, "dependsOn": ["7.7"], "complexity": "standard", "gate": "none" },
-    { "task": "7.9", "ticket": "CAI-7703", "noPr": null, "dependsOn": ["7.7"], "complexity": "standard", "gate": "none" },
-    { "task": "7.10", "ticket": "CAI-7678", "noPr": "OPS", "dependsOn": ["7.7", "7.8", "7.9", "7.12", "7.13"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.11", "ticket": "CAI-7679", "noPr": null, "dependsOn": ["7.7"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.8", "ticket": "CAI-7702", "noPr": null, "dependsOn": ["7.13"], "complexity": "standard", "gate": "none" },
+    { "task": "7.9", "ticket": "CAI-7703", "noPr": null, "dependsOn": ["7.13"], "complexity": "standard", "gate": "none" },
+    { "task": "7.10", "ticket": "CAI-7678", "noPr": "OPS", "dependsOn": ["7.8", "7.9", "7.13"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.11", "ticket": "CAI-7679", "noPr": null, "dependsOn": ["7.13"], "complexity": "judgment", "gate": "none" },
     { "task": "7.12", "ticket": "CAI-7733", "noPr": null, "dependsOn": ["7.7"], "complexity": "judgment", "gate": "none" },
     { "task": "7.13", "ticket": "CAI-7734", "noPr": null, "dependsOn": ["7.12"], "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-7068", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-5875", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator signs in to Linear once for Claude and once for Codex on the M1.", "complexity": "standard", "gate": "none" },
-    { "task": "10.2", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator allows a key and an Access token entry for the M1.", "complexity": "standard", "gate": "none" }
+    { "task": "10.2", "ticket": "CAI-5872", "noPr": "OPS", "dependsOn": [], "waitsFor": "The operator allows a key and an Access token entry for the M1.", "complexity": "standard", "gate": "none" },
+    { "task": "11.1", "ticket": "CAI-7809", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
