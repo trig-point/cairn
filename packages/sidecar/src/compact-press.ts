@@ -187,11 +187,18 @@ export class CompactPresses {
       const refusal = confirmationRefusal(state);
       if (refusal !== undefined) { this.#end(run, refusal); break; }
       // A turn that just ended can go on (a Stop hook), so only an agent that stays idle ends the press.
-      const quiet = (state === "no-line" || state === "pending") && isIdle(found);
-      quietSince = quiet ? quietSince ?? this.#clock.now() : undefined;
-      if (quietSince !== undefined && this.#clock.now() - quietSince >= QUIET_WAIT_MILLISECONDS) { this.#end(run, "not-confirmed"); break; }
+      quietSince = this.#confirmationQuietSince(state, found, quietSince);
+      if (this.#quietExpired(quietSince)) { this.#end(run, "not-confirmed"); break; }
     }
     return false;
+  }
+
+  #confirmationQuietSince(state: AgentCompactProof["state"] | undefined, agent: AgentStateMessage, since?: number): number | undefined {
+    return (state === "no-line" || state === "pending") && isIdle(agent) ? since ?? this.#clock.now() : undefined;
+  }
+
+  #quietExpired(since: number | undefined): boolean {
+    return since !== undefined && this.#clock.now() - since >= QUIET_WAIT_MILLISECONDS;
   }
 
   async #awaitCompaction(run: Run, from: number): Promise<void> {
@@ -204,7 +211,7 @@ export class CompactPresses {
       const asking = typeof found === "object" && isAsking(found);
       if (asking || this.#clock.now() >= until) return this.#end(run, "compaction-unconfirmed");
       quietSince = state === "pending" && typeof found === "object" && isIdle(found) ? quietSince ?? this.#clock.now() : undefined;
-      if (quietSince !== undefined && this.#clock.now() - quietSince >= QUIET_WAIT_MILLISECONDS) return this.#end(run, "not-compacted");
+      if (this.#quietExpired(quietSince)) return this.#end(run, "not-compacted");
     }
   }
 
