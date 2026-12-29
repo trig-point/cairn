@@ -1842,7 +1842,7 @@ async function composeStartedSidecar(
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
     gatewayStartRefusal,
-    paidKeyRefusalFor,
+    paidKeyRefusalFor: async (nodeId, name) => (await paidKeyRefusalFor(nodeId, name))?.message,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
@@ -3145,7 +3145,7 @@ function composedSpawnHandler(options: Readonly<{
   bulkMoves: BulkMoves | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   gatewayStartRefusal: ReturnType<typeof createGatewayStartRefusal>;
-  paidKeyRefusalFor: (nodeId: string, name: string) => Promise<string | undefined>;
+  paidKeyRefusalFor: ReturnType<typeof createPaidKeyRefusal>;
   readPaidModel: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   config: CairnConfig;
   consumer: FeedConsumer;
@@ -3210,7 +3210,7 @@ function composedSpawnHandler(options: Readonly<{
         const program = harness?.freshness === "current"
           ? harness.report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind] : undefined;
         const presence = uplink?.agentCliPresenceFor(nodeId)?.[kind];
-        if (presence === "missing" || (presence !== "present" || kind !== "gemini")
+        if (presence === "missing" || (presence !== "present" || kind !== "gemini" || program?.source !== "pane")
           && program?.status === "unknown" && program.reason === "not-installed") {
           return agentCliRefusalLine(`${kind}-cli-missing`, nodeId);
         }

@@ -1266,7 +1266,12 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (leg === undefined || leg.agentCliPresence?.[kind] === "missing") return undefined;
     const report = leg.harness;
     const runtime = report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind];
-    return runtime?.status === "read" ? runtime.value.version : undefined;
+    if (runtime?.status === "read") return runtime.value.version;
+    if (kind === "gemini" && leg.agentCliPresence?.gemini === "present" && runtime?.source === "pane") {
+      const service = runtime.alternates?.find(copy => copy.origin !== "pane" && copy.version.status === "read");
+      if (service?.version.status === "read") return service.version.value.version;
+    }
+    return undefined;
   }
 
   /**

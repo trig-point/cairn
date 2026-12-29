@@ -50,7 +50,7 @@ import type {
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
-import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
+import { isNoAccountRefusal, type PaidKeyRefusal } from "../gateway-accounts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../input/index.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 export type { SupportedAgentKind } from "@cairn/contract";
@@ -554,7 +554,7 @@ export type SpawnHandlerOptions = Readonly<{
   /** Why a start through the gateways is refused while they move. */
   gatewayStartRefusal?: (nodeId: string, kind: string, paid: boolean) => string | undefined;
   /** Why a start on that paid key is refused; without it, every paid start is. */
-  paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<string | undefined>;
+  paidKeyRefusalFor?: (nodeId: string, name: string) => Promise<PaidKeyRefusal | undefined>;
   /** The machine's answer about a paid Codex key, with the route a start on it must take. */
   readPaidModel?: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
@@ -775,9 +775,9 @@ function placementRefusalMessage(summary: string, refusals: ReadonlyArray<Readon
 }
 
 /** A refusal, or what a paid Codex start takes with it. */
-type LaunchCheck = string | Readonly<{ paidRoute: ManagedRoute }> | undefined;
+type LaunchCheck = PaidKeyRefusal | Readonly<{ paidRoute: ManagedRoute }> | undefined;
 
-const PAID_MODELS_UNREAD = "The paid key's model list could not be read.";
+const paidStartRefusal = (message: string): PaidKeyRefusal => ({ message, scope: "start" });
 
 /** A paid Codex start takes its key's route, which the machine does not report among its own. */
 function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: PlacementCandidate): Pick<SpawnRequester, "expectedRoute" | "paidCodexKey"> {
@@ -1183,7 +1183,7 @@ export class SpawnHandler {
     const reasons = checked.flatMap((entry, index) => {
       const nodeId = candidates[index]!.nodeId;
       if (typeof entry === "string") return [{ nodeId, reason: entry }];
-      return "code" in entry ? [{ nodeId, reason: entry.message }] : [];
+      return [{ nodeId, reason: "code" in entry ? entry.message : pool.capacityRefusal(nodeId) }];
     });
     return {
       message: placementRefusalMessage(ready.length > 0 ? "Lane capacity unavailable" : "No eligible machine", reasons),
@@ -1811,14 +1811,19 @@ export class SpawnHandler {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    const checked: LaunchCheck = ownRouteRefusal(message, route, requester)
-      ?? this.#gatewayStartRefusal?.(message.nodeId, message.kind, message.paidKey !== undefined) ?? (message.paidKey === undefined
-      ? this.routeRefusal(message, route) : await this.paidLaunch(message, message.paidKey, requester, placed));
-    if (typeof checked === "string") {
-      const thisMachine = checked === NO_PAID_GATEWAY || checked === PAID_MODELS_UNREAD;
-      const response = this.startRefusal(message, checked, thisMachine);
-      return { kind: "error", response: message.kind === "gemini" && checked === unusableRoute(message, route)
+    const ownRefusal = ownRouteRefusal(message, route, requester);
+    const gatewayRefusal = ownRefusal === undefined
+      ? this.#gatewayStartRefusal?.(message.nodeId, message.kind, message.paidKey !== undefined) : undefined;
+    const localRefusal = ownRefusal ?? gatewayRefusal
+      ?? (message.paidKey === undefined ? this.routeRefusal(message, route) : undefined);
+    if (localRefusal !== undefined) {
+      const response = this.startRefusal(message, localRefusal, gatewayRefusal === undefined);
+      return { kind: "error", response: message.kind === "gemini" && localRefusal === unusableRoute(message, route)
         ? { ...response, daemonCode: GEMINI_ROUTE_UNUSABLE_FAILURE } : response };
+    }
+    const checked = message.paidKey === undefined ? undefined : await this.paidLaunch(message, message.paidKey, requester, placed);
+    if (checked !== undefined && "message" in checked) {
+      return { kind: "error", response: this.startRefusal(message, checked.message, checked.scope === "machine") };
     }
     const paidRoute = checked?.paidRoute;
     const parentResolution = this.resolveParent(message);
@@ -1863,14 +1868,14 @@ export class SpawnHandler {
     return unusableRoute(message, route) ?? this.#accountRefusalFor(message.nodeId, message.kind);
   }
 
-  private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<string | undefined> {
+  private async paidRefusal(message: AgentSpawnMessage, name: string, requester: SpawnRequester): Promise<PaidKeyRefusal | undefined> {
     // Lane automation may start agents, but money is the operator's.
-    if (requester.operator !== true) return "Only the operator can start on a paid key.";
-    if (message.kind !== "claude" && message.kind !== "codex") return "A paid key starts Claude or Codex only.";
-    if (requester.profile != null) return "A pinned profile cannot use a paid key.";
+    if (requester.operator !== true) return paidStartRefusal("Only the operator can start on a paid key.");
+    if (message.kind !== "claude" && message.kind !== "codex") return paidStartRefusal("A paid key starts Claude or Codex only.");
+    if (requester.profile != null) return paidStartRefusal("A pinned profile cannot use a paid key.");
     // OpenAI keys are not among the Claude accounts: the machine's answer about key and model proves a Codex start.
     if (message.kind === "codex") return undefined;
-    if (this.#paidKeyRefusalFor === undefined) return "Paid keys could not be read. Try again.";
+    if (this.#paidKeyRefusalFor === undefined) return paidStartRefusal("Paid keys could not be read. Try again.");
     return await this.#paidKeyRefusalFor(message.nodeId, name);
   }
 
@@ -1878,16 +1883,16 @@ export class SpawnHandler {
     const refusal = await this.paidRefusal(message, name, requester);
     if (refusal !== undefined || message.kind !== "codex") return refusal;
     const asked = await this.paidCodexAnswer(message, name, placed);
-    return typeof asked === "string" ? asked : { paidRoute: asked };
+    return "message" in asked ? asked : { paidRoute: asked };
   }
 
   /** Asked before anything is made: the model has to be served, and the start takes the route of the answer. */
-  private async paidCodexAnswer(message: AgentSpawnMessage, name: string, placed: boolean): Promise<ManagedRoute | string> {
+  private async paidCodexAnswer(message: AgentSpawnMessage, name: string, placed: boolean): Promise<ManagedRoute | PaidKeyRefusal> {
     // Only a placed start carries the route the connector compares.
-    if (!placed) return "A paid Codex agent starts from the start form.";
+    if (!placed) return paidStartRefusal("A paid Codex agent starts from the start form.");
     const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
     const payload = message.model === undefined ? asked : { name, model: message.model };
-    if (payload === undefined) return "Choose a model for a paid key.";
+    if (payload === undefined) return paidStartRefusal("Choose a model for a paid key.");
     let reading: AgentPaidModelReadResult | undefined;
     try {
       reading = await this.#readPaidModel?.(message.nodeId, payload);
@@ -1895,7 +1900,8 @@ export class SpawnHandler {
       this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`);
     }
     if (reading?.answer === "served") return reading.route;
-    return reading?.answer === "not-served" ? "This paid key does not serve that model." : PAID_MODELS_UNREAD;
+    return reading?.answer === "not-served" ? paidStartRefusal("This paid key does not serve that model.")
+      : { message: "The paid key's model list could not be read.", scope: "machine" };
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

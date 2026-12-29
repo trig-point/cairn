@@ -1764,6 +1764,8 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
     const rows = [
       { kind: "gemini", label: "Gemini gateway", present: "present" },
       { kind: "muse", label: "Muse gateway", present: "present" },
+      { kind: "gemini", label: "Gemini gateway", present: "present", missingFrom: "service", message: "Antigravity CLI (agy) is not installed on this machine" },
+      { kind: "gemini", label: "Gemini gateway", present: "present", missingFrom: "pane" },
       { kind: "gemini", label: "Own login", present: "present", message: "This machine offers no Gemini gateway now" },
       { kind: "muse", present: "present", message: "This machine offers no Muse gateway now" },
       { kind: "muse", label: "Muse gateway", present: "missing", message: "Muse is not installed on this machine" },
@@ -1784,7 +1786,10 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
           keepaliveIntervalMs: heartbeatIntervalMs, keepaliveTimeoutMs: 10, keepaliveTimer: heartbeats,
           agentCliPresence: () => ({ [row.kind]: row.present }),
           ...("unusable" in row ? { launchRoutes: () => ({ [row.kind]: { route: "unusable" as const, reason: "route-missing" as const } }) } : {}),
-          harness: { current: () => ({ ...calibrationHarness, agy: version,
+          harness: { current: () => ({ ...calibrationHarness, agy: "missingFrom" in row
+            ? { status: "unknown" as const, reason: "not-installed" as const, source: row.missingFrom,
+              ...(row.missingFrom === "pane" ? { alternates: [{ path: "/service/bin/agy", origin: "service" as const, version }] } : {}) }
+            : version,
             muse: row.present === "missing" ? { status: "unknown" as const, reason: "not-installed" as const } : version }), refresh() {}, stop() {} },
         });
         connector.start();
@@ -1796,7 +1801,7 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
               && sidecar.connectorUplink.actionCapabilitiesFor(LOCAL_NODE_ID).includes("bulk-move.hold")
               && sidecar.connectorUplink.managedRoutesFor(LOCAL_NODE_ID)?.[row.kind]?.label === route?.label;
           }, `row ${index} report`);
-          await context.test(`${row.kind}: ${"message" in row ? row.message : "offered its gateway"}`, async () => {
+          await context.test(`${row.kind}: ${"message" in row ? row.message : "offered its gateway"}${"missingFrom" in row ? ` (missing from ${row.missingFrom})` : ""}`, async () => {
             const requestId = `gateway-kind-${index}`;
             browser.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId, name: "lane-placed", kind: row.kind,
               workingDirectory: "./workspace", parentAgentId: null,
@@ -1904,7 +1909,7 @@ void test("managed placement through the composed sidecar", async context => {
             type: "agent.spawn.placement", requestId: "busy-explicit", status: "reusable", message: "Machine load too high",
           });
           assert.partialDeepStrictEqual(await send("busy-automatic", automatic), {
-            status: "reusable", message: "Lane capacity unavailable",
+            status: "reusable", message: `Lane capacity unavailable. ${LOCAL_NODE_ID}: Machine load too high`,
           });
           assert.equal(mutations().length, 0);
         } finally {

@@ -40,22 +40,21 @@ export function createGatewayStartRefusal({ launchRoutesFor, moving }: Readonly<
   };
 }
 
-/** The one paid refusal that is about the machine asked, not about the key. */
-export const NO_PAID_GATEWAY = "This machine has no gateway for a paid key.";
+export type PaidKeyRefusal = Readonly<{ message: string; scope: "machine" | "start" }>;
 
 /** Why a Claude start or restart on this paid key is refused: it needs that exact row, whatever subscriptions there are. */
 export function createPaidKeyRefusal({ launchRoutesFor, listAccounts }: Readonly<{
   launchRoutesFor: (nodeId: string) => LaunchRoutes | undefined;
   /** The gateway's Claude accounts; undefined when they could not be asked. */
   listAccounts: () => Promise<ProviderAccountsResult | undefined>;
-}>): (nodeId: string, name: string) => Promise<string | undefined> {
+}>): (nodeId: string, name: string) => Promise<PaidKeyRefusal | undefined> {
   return async (nodeId, name) => {
     const route = launchRoutesFor(nodeId)?.claude;
-    if (route?.route === "unusable") return `The claude launch route on machine ${nodeId} is unusable: ${route.reason}`;
-    if (route?.route !== "configured" || route.label !== GATEWAY_ROUTE_LABEL) return NO_PAID_GATEWAY;
+    if (route?.route === "unusable") return { message: `The claude launch route on machine ${nodeId} is unusable: ${route.reason}`, scope: "machine" };
+    if (route?.route !== "configured" || route.label !== GATEWAY_ROUTE_LABEL) return { message: "This machine has no gateway for a paid key.", scope: "machine" };
     const listed = await listAccounts();
-    if (listed?.status !== "available") return "Paid keys could not be read. Try again.";
+    if (listed?.status !== "available") return { message: "Paid keys could not be read. Try again.", scope: "machine" };
     return listed.accounts.some((account) => account.paidKey !== undefined && account.displayLabel === `${PAID_KEY_PREFIX}${name}`)
-      ? undefined : `Paid key ${name} is not in Settings.`;
+      ? undefined : { message: `Paid key ${name} is not in Settings.`, scope: "start" };
   };
 }
