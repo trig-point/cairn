@@ -42,7 +42,7 @@ type RoleMoveStartContext = Output & Readonly<{
   releaseLink?: ReleaseLinkPaths;
 }>;
 
-export type MoveJobRemoval = Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false; message: string }>;
+type MoveJobRemoval = Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false; message: string }>;
 
 const secondsText = (milliseconds: number): string => {
   const seconds = Math.max(1, Math.ceil(milliseconds / 1_000));
