@@ -54,6 +54,7 @@ export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-opera
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
@@ -61,6 +62,7 @@ export {
   agentKindReportForPeer,
   herdrAgentKindFor,
   herdrSessionSourceFor,
+  isDirectStartKind,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
