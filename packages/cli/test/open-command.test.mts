@@ -37,7 +37,7 @@ void test("cairn open opens the page with the code and prints neither", async co
   const opening = await world(context, granted, true);
   assert.equal(await opening.run(), 0);
   assert.deepEqual(opening.asked, ["Bearer passphrase-of-this-test"]);
-  assert.deepEqual(opening.opened, ["http://localhost:4319/#code=one-time-code"]);
+  assert.deepEqual(opening.opened, ["http://localhost:4319/signin#code=one-time-code"]);
   assert.deepEqual(opening.printed, ["Opened Cairn in your browser."]);
 });
 

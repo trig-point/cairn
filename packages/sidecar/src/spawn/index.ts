@@ -1,3 +1,4 @@
+import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
@@ -1900,15 +1901,10 @@ export class SpawnHandler {
     const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
     const payload = message.model === undefined ? asked : { name, model: message.model };
     if (payload === undefined) return paidStartRefusal("Choose a model for a paid key.");
-    let reading: AgentPaidModelReadResult | undefined;
-    try {
-      reading = await this.#readPaidModel?.(message.nodeId, payload);
-    } catch (error: unknown) {
-      this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`);
-    }
-    if (reading?.answer === "served") return reading.route;
-    return reading?.answer === "not-served" ? paidStartRefusal("This paid key does not serve that model.")
-      : { message: "The paid key's model list could not be read.", scope: "machine" };
+    const answer = await paidCodexModelAnswer(() => this.#readPaidModel?.(message.nodeId, payload),
+      error => this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`));
+    if (typeof answer !== "string") return answer;
+    return answer === PAID_MODELS_UNREAD ? { message: answer, scope: "machine" } : paidStartRefusal(answer);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

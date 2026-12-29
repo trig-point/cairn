@@ -191,6 +191,17 @@ from the member. Keep the reusable credential out of messages and shared files. 
 
 Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`; on a Cloudflare install it means the Access settings are missing. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off or local, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
 
+## Signing in without Cloudflare
+
+| The page says | What to do |
+| --- | --- |
+| Code used or expired. Run cairn open. | A code works once and for 60 seconds. Run `cairn open` again. |
+| No answer. Run cairn open. | The host didn't answer. Check that the Cairn host service runs, then run `cairn open` again. |
+| No answer from the host. Check that Cairn is running. | Start the Cairn host service if it has stopped. The page keeps trying. |
+| This browser can't keep the sign-in | Allow the page to store data, or leave the private window. |
+| Host unavailable. Sign-out finishes when it’s back. | This browser has signed out. Leave the page open or reopen it after the host recovers so it can finish signing out. |
+| The host can't read its sign-ins | Use your passphrase to continue. The host log names the reason. |
+
 ## Fleet and service checks
 
 On macOS, inspect the services on the machine with the problem. Members have no sidecar

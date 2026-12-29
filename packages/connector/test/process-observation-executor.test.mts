@@ -6,10 +6,10 @@ import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { link, chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { link, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { syncBuiltinESMExports } from "node:module";
 import { promises as fsPromises } from "node:fs";
@@ -46,6 +46,7 @@ import { geminiChildEnvironment, type GeminiChildEnvironment } from "../src/gemi
 import type { LaunchMarker } from "../src/managed-pane-launch.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
 import { readWindowsProcessStatuses, type WindowsStatusRead } from "../src/windows-process-end.ts";
+import { seedCodexTrust } from "../src/trust/codex-trust.ts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { expectedGetterRows, statusScriptWithUncertainGetters } from "./support/windows-status-fixture.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
@@ -259,6 +260,37 @@ function readAgent<Listed extends Readonly<{ agent_session: object }>>(listed: L
   return working ? { ...agent, agent_status: "working" } : agent;
 }
 
+/** Codex's ruled box as 0.179.0 paints it: a grey example in the empty line, plain text once typed. */
+function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>, sent: readonly string[]): string {
+  if (asking === true) return "  Allow command?\n› 1. Yes, proceed\n  Press enter to confirm or esc to cancel";
+  const line = sent[0] ?? box ?? "\x1b[2mAsk Codex to do anything\x1b[0m";
+  // A typed command opens its menu above the box.
+  const menu = line === "/exit" ? ["› /exit  exit Codex"] : [];
+  return [...menu, "─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
+}
+
+/** The screen of an agent that is asked to leave by typing; a Claude's is scripted by its own reads. */
+function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScreen>[0] | undefined; codex?: Parameters<typeof codexScreen>[0] | undefined }>,
+  sent: readonly string[], keys: readonly string[], saved: boolean): string | undefined {
+  if (agy !== undefined) return agyScreen(agy, sent, keys, saved);
+  return codex === undefined ? undefined : codexScreen(codex, sent);
+}
+
+async function switchFixtureProgram(folder: string, sessionId: string, options: Readonly<{ agy?: object; codex?: Readonly<{ bareProgram?: true; realTrust?: true }> }>) {
+  const codexProgram = join(folder, "codex");
+  if (options.codex?.bareProgram === true) await symlink(process.execPath, codexProgram);
+  const codexHome = join(folder, ".codex");
+  const config = join(codexHome, "config.toml");
+  const contents = "# untouched\n";
+  if (options.codex?.realTrust === true) {
+    await mkdir(codexHome);
+    await writeFile(config, contents);
+  }
+  const program = options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? codexProgram : "claude.exe";
+  const argv = options.codex?.bareProgram === true ? ["codex", "resume", sessionId] : [program];
+  return { codexProgram, config, contents, argv };
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -279,6 +311,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[];
     /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
     model?: string; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
+  /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
+  codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -287,13 +321,15 @@ async function switchEndFixture(context: test.TestContext, options: {
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
   const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId,
     ...(options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
+    ...(options.codex === undefined ? {} : { forRole: true as const }),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
-    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }) };
-  const info = { shell_pid: 10, foreground_process_group_id: 11,
-    foreground_processes: [{ pid: 11, argv: [options.agy === undefined ? "claude.exe" : "agy.exe"] }] };
+    ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }),
+    ...(options.codex === undefined ? {} : { agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }) };
+  const { codexProgram, config, contents, argv } = await switchFixtureProgram(folder, sessionId, options);
+  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv }] };
   const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
   const link = { send: (text: string) => {
@@ -311,7 +347,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     platform: options.platform ?? "win32", nodeId: NODE_ID, maxBudgetMilliseconds: 60_000, maxOutstandingActions: 1,
     isCurrentLink: (candidate) => candidate === link, clock: clock.clock, timer: clock.timer, wallClock: () => new Date(clock.nowMs + wallAheadMs),
     processAlive: () => {
-      if (options.agy !== undefined) return options.agy.stays === true || !keys.includes("enter");
+      const typedTo = options.agy ?? options.codex;
+      if (typedTo !== undefined) return typedTo.stays === true || !keys.includes("enter");
       if (options.leaves === true) return keys.length < 2;
       if (options.alive !== undefined) return options.alive();
       return !(options.diesAtFirstKey === true && keys.length > 0);
@@ -331,7 +368,8 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      if (method === "pane.read" && options.agy !== undefined) return Promise.resolve({ read: { text: agyScreen(options.agy, sent, keys, saveAnswered) } });
+      const painted = method === "pane.read" ? typedScreen(options, sent, keys, saveAnswered) : undefined;
+      if (painted !== undefined) return Promise.resolve({ read: { text: painted } });
       if (method === "pane.read") {
         clock.advance(2_000);
         if (keys.length >= 2) clock.advance(options.lookTakesMs ?? 0);
@@ -346,12 +384,28 @@ async function switchEndFixture(context: test.TestContext, options: {
       return Promise.resolve({ process_info: claudePid === 11 ? info
         : { ...info, foreground_process_group_id: claudePid, foreground_processes: [{ pid: claudePid, argv: ["claude.exe"] }] } });
     } },
-    identities: createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
+    identities: { ...createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
+      codexHookTrust: (launch, args) => {
+        assert.equal(launch.executable, options.codex?.bareProgram === true ? realpathSync(process.execPath) : codexProgram);
+        assert.equal(launch.cwd, folder);
+        assert.equal(launch.environment.CODEX_HOME, folder);
+        assert.deepEqual(args, ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"]);
+        return Promise.resolve(options.codex?.refusal === "review"
+          ? { flags: [], message: "Codex hook trust: project hook needs review" }
+          : options.codex?.refusal === "unread" ? { flags: [], message: "Codex hook trust: listing unread", unread: true }
+            : { flags: [], message: "Codex hook trust: no hooks need review", reviewNotNeeded: true });
+      },
+    },
+    ...(options.codex?.refusal !== "gateway" ? {} : {
+      launchRoute: () => ({ accepted: false, code: "gateway-unreachable", gatewayFailure: "unavailable", reason: "model gateway unreachable" }),
+    }),
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
-    seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
+    seedTrust: request => options.codex?.realTrust === true
+      ? seedCodexTrust({ ...request, spawnRoot: dirname(folder), homeDirectory: folder })
+      : Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
     switchGeminiConversation: () => Promise.resolve(options.agy?.unlocked === true ? undefined : sessionId),
     agyProcesses: () => Promise.resolve((options.agy?.others ?? []).map((line, index) => ({ pid: 900 + index, line }))),
     ...(options.agy?.gateway === true ? { startAttempts: { geminiConversationRoute: () => "gateway", close: () => undefined } as never,
@@ -361,9 +415,14 @@ async function switchEndFixture(context: test.TestContext, options: {
     geminiModels: () => Promise.resolve(options.agy?.listedModels),
     ...(options.agy?.model === undefined || options.agy.gateway !== true ? {}
       : { launchRoute: (() => ({ accepted: true, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) })) as never }),
-    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present" }),
+    ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
+    ...(options.codex === undefined ? {} : {
+      environment: { USERPROFILE: folder, CODEX_HOME: folder },
+      readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`, `PATH=${folder}`]),
+    }),
+    codexPermissionMode: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
-      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
+      read: () => Promise.resolve(tableOk([row(10, 1, options.codex?.refusal === "cmd" ? "cmd.exe" : "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
       calls.push(targets.map(({ pid }) => pid));
       if (options.answer !== undefined) return options.answer(targets, bounds);
@@ -398,7 +457,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   if (options.held === "before the save") await hold();
   const first = await ask(wish);
   saveAnswered = true;
-  if (options.held !== "before the save") assert.equal(first.outcome, "ok");
+  if (options.held !== "before the save" && options.codex?.refusal === undefined) assert.equal(first.outcome, "ok");
   if (options.held === "after the save") await hold();
   if (options.replaced === true) claudePid = 14;
   const saved = async () => {
@@ -408,7 +467,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   return { executor, saved, first, end: () => ask({ step: "end", switchId: wish.switchId }),
     cancel: () => ask({ step: "cancel", switchId: wish.switchId }), saveAgain: () => ask({ ...wish, switchId: "switch-two" }),
-    calls, diagnostics, reads, keys, sent, clock };
+    calls, diagnostics, reads, keys, sent, clock, config, contents };
 }
 
 // From the first key on the answer is never a refusal, and the mark keeps Cancel off until the process has had its time.
@@ -2477,3 +2536,53 @@ for (const [conversation, words] of [["not held", AGENT_SWITCH_REFUSALS.conversa
     assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
   });
 }
+
+void test("a Codex end types /exit and Enter on every machine, and never signals the process", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  for (const platform of ["darwin", "win32"] as const) {
+    const fixture = await switchEndFixture(context, { platform, codex: {} });
+    assert.equal((await fixture.end()).outcome, "ok", platform);
+    assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], ["enter"]], platform);
+  }
+  assert.deepEqual(signal.mock.calls, []);
+});
+
+void test("a Codex with unsent text or an approval prompt is not ended, and is told why", async (context) => {
+  for (const [codex, cause] of [[{ box: "half a thought" }, AGENT_SWITCH_REFUSALS.draft],
+    [{ asking: true }, AGENT_SWITCH_REFUSALS.question]] as const) {
+    const fixture = await switchEndFixture(context, { platform: "darwin", codex });
+    const reply = await fixture.end();
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  }
+});
+
+for (const [refusal, cause] of [
+  ["review", AGENT_SWITCH_REFUSALS.codexHooksReview],
+  ["unread", AGENT_SWITCH_REFUSALS.codexHooksUnread],
+  ["gateway", AGENT_SWITCH_REFUSALS.signIn],
+  ["cmd", AGENT_SWITCH_REFUSALS.codexHooksUnread],
+] as const) {
+  void test(`a Codex restart leaves the pane untouched on ${refusal} refusal`, async context => {
+    const fixture = await switchEndFixture(context, { platform: refusal === "cmd" ? "win32" : "darwin", codex: { refusal } });
+    const reply = fixture.first.outcome === "ok" ? await fixture.end() : fixture.first;
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  });
+}
+
+void test("a Codex restart finds the native program in the running process PATH",
+  { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
+    const fixture = await switchEndFixture(context, { platform: process.platform, codex: { bareProgram: true } });
+    assert.equal((await fixture.end()).outcome, "ok");
+    assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], ["enter"]]);
+  });
+
+void test("a later Codex restart refusal leaves workspace trust unchanged", async context => {
+  const fixture = await switchEndFixture(context, { platform: "darwin", codex: { refusal: "gateway", realTrust: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.signIn });
+  assert.deepEqual(await readFile(fixture.config), Buffer.from(fixture.contents));
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});
