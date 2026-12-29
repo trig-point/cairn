@@ -1,5 +1,6 @@
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
+import { glmReviewModelId } from "@cairn/contract/review-panel";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
@@ -620,6 +621,21 @@ void test("a paused seat is refused by name in review mode and stays excludable"
   if (options === "help") assert.fail("Expected review options");
   assert.ok(options.seats.every(seat => seat.id !== "gemini-4-neon"));
   assert.doesNotThrow(() => refusePausedSeats(["gemini-4-neon"], []));
+});
+
+void test("the old and the new GLM name both mean the one GLM seat", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "glm-names"];
+  const seatsOf = (...more: string[]) => {
+    const options = parseReviewPanelOptions([...args, ...more]);
+    return options === "help" ? assert.fail("Expected review options") : options.seats.map(seat => seat.id);
+  };
+  assert.deepEqual(seatsOf("--include", "glm-5.3,glm-5.4"), ["glm-gw"]);
+  for (const name of ["glm-5.3", "glm-5.4"]) {
+    assert.deepEqual(seatsOf("--include", name), ["glm-gw"]);
+    assert.deepEqual(seatsOf("--include", "qwen3.8,glm-5.3", "--exclude", name), ["qwen3.8-gw"]);
+    assert.ok(!seatsOf("--exclude", `${name},qwen3.8,kimi-k3.1-pro`).includes("glm-gw"), name);
+  }
+  assert.deepEqual(reviewPanelRoster.filter(seat => seat.id === "glm-gw").map(seat => [seat.model, seat.displayName]), [[glmReviewModelId, "GLM-5.4 (gateway)"]]);
 });
 
 void test("retired gateway IDs remain accepted only as exclusions", () => {
@@ -2277,7 +2293,7 @@ void test("a Neon seat that ran and failed counts like any failed seat", posix, 
   context.after(() => gemini.close());
   gemini.listen(0, "127.0.0.1");
   await once(gemini, "listening");
-  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: glmReviewModelId }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
     prepare: (scratch, _repo, bin) => {
       writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
@@ -2296,7 +2312,7 @@ void test("a Neon seat that ran and failed counts like any failed seat", posix, 
 });
 
 void test("a Neon seat on a machine with no Gemini gateway is named and raises no bar", posix, async context => {
-  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: glmReviewModelId }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
   });
   assert.equal(round.seats.get("neon-agy")?.[0], "unavailable", round.stderr);
@@ -2307,7 +2323,7 @@ void test("a Neon seat on a machine with no Gemini gateway is named and raises n
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
 
 void test("a gateway seat whose model is not on the list is named and makes no call", posix, async context => {
-  const data = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const data = [glmReviewModelId, "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
   const listCurl = watchListProcess(context);
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,kimi-k3.1-pro");
   assert.deepEqual(round.seats.get("kimi-k3.1-pro-gw"), ["unavailable", "Gateway model list has no model kimi-k3.1-pro"]);
@@ -2415,7 +2431,7 @@ void test("a round that waited longer than its seats' limit still gives them the
     }, () => 100),
   });
   assert.equal(round.stopReason, undefined, round.stderr);
-  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), ["glm-5.3", "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), [glmReviewModelId, "qwen3.8-2.4t-a95b"].sort());
 });
 
 void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
@@ -2494,7 +2510,7 @@ void test("a second caller that takes over gives up 60 minutes after its own sta
 
 void test("a refused seat launch is named on its seat and as the stop of the others", posix, async context => {
   const asked = Promise.withResolvers<void>();
-  const data = ["glm-5.3", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const data = [glmReviewModelId, "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,glm-5.3,kimi-k3.1-pro", undefined, {
     heldModel: () => asked.resolve(),
     seatLaunch: launch => (...parameters) => parameters[4] !== "glm-gw" ? launch(...parameters)
@@ -2587,7 +2603,7 @@ function reviewStream(model: string, review = shipReview): string {
 void test("a seat whose request fails ends alone and the other seat still reviews", posix, async context => {
   const round = await gatewayRound(context, emptyList, undefined, undefined, {
     heldModel: (response, model) => {
-      if (model === "glm-5.3") return void response.destroy();
+      if (model === glmReviewModelId) return void response.destroy();
       response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
     },
   });
@@ -2653,8 +2669,8 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
-  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
-  assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.seats.get("glm-gw"), refused(glmReviewModelId));
+  assert.deepEqual(round.requests.sort(), [glmReviewModelId, "list", "qwen3.8-2.4t-a95b"].sort());
   assert.match(round.stderr, /^Yo adapter model list could not be read; gateway seats start unchecked$/mu);
 }
 
@@ -3293,17 +3309,18 @@ void test("with another company set up the request and the profile are named as 
   mkdirSync(join(process.env.HOME!, ".codex"), { recursive: true });
   writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
   mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
-  const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture"]);
+  // Both names hash each seat's model; GLM is left out because its model is meant to change.
+  const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "glm-5.3"]);
   assert.ok(options !== "help");
   const round = joinAloneSeats(options, {});
   assert.equal(requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
-    "66f4d6b15a966e3f71752c9e8caf4ef46e1e5046d0c474cb594b1e5b4c306824");
-  const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "opus"]);
+    "b71a3e6db7090c27fc070a9b1392b3093874a74d7db81d37d460da764e50a9a9");
+  const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "glm-5.3,opus"]);
   assert.ok(excluding !== "help");
   assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(options, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
-  assert.equal(profileName, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
+  assert.equal(profileName, "review-panel-v1:93e3f41b3a31211f36b20e316821067d0899d9cb3fe9c094a6ece9ddeaf2d0fe");
 });
 
 void test("only a reviewer that is plainly not set up is called so", posix, context => {
