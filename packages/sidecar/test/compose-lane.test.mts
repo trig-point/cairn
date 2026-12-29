@@ -448,7 +448,9 @@ void test("the composed host writes approval only while it is canonical and Acce
       const reply = () => browser.messages.find((frame) => frame.type === "corpus.approval.result" && frame.requestId === message.requestId);
       browser.socket.send(JSON.stringify(message));
       await waitFor(() => reply() !== undefined, message.requestId);
-      return reply()!.result;
+      const received = reply();
+      assert.ok(received?.type === "corpus.approval.result");
+      return received.result;
     };
     const remote = await start(OTHER_NODE_ID);
     assert.deepEqual(await request(remote, { type: "corpus.approval", requestId: "remote-approval",

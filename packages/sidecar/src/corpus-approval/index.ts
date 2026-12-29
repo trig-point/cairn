@@ -74,8 +74,8 @@ export class CorpusApprovalHandler {
           check, () => { accepted = true; });
         if (result.outcome === "refused" || result.outcome === "audit-failed") {
           if (!isLiveOperator(caller)) return requireSession();
-          if (result.outcome === "audit-failed") return refuse("audit-failed", "audit-failed");
-          return refuse(result.reason ?? "policy-refused", "refused", result.reason !== undefined);
+          if (result.outcome === "refused") return refuse(result.reason ?? "policy-refused", "refused", result.reason !== undefined);
+          return refuse("audit-failed", "audit-failed");
         }
         return result;
       } catch (error) {
