@@ -1,4 +1,5 @@
 import { earlierTasks, planKeelTasks, type KeelMember } from "@cairn/contract/keel";
+import { reasonsLeft, type Lift, type StartReason } from "@cairn/contract/lifted-stops";
 import { KEEL_NOT_FOUND, type ExternalRef, type KeelSource, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
@@ -12,13 +13,11 @@ import type { TrackedWorkStore } from "./tracked-work-store.ts";
 /** Counted from the start's acceptance; what is not read by then is "not read". */
 export const START_JUDGE_LIMITS = Object.freeze({ running: 2, waiting: 100, ms: 10_000 });
 
-export type StartReason = Readonly<{ holds: boolean }> & (
-  | Readonly<{ kind: "plan-task"; repository: string; change: string; task: string; ticket?: string }>
-  | Readonly<{ kind: "wait"; words: string; where: "plan"; repository: string; change: string; task: string }>
-  | Readonly<{ kind: "wait"; words: string; where: "description" }>
-  | Readonly<{ kind: "blocker"; connectionId: string; issueId?: string; ticket: string }>
-  | Readonly<{ kind: "finished" }>);
-type StartUnread = Readonly<{ kind: string; [detail: string]: string }>;
+export type StartUnreadKind = "connection" | "ticket" | "ticket-not-found" | "blockers" | "description" | "plan" | "plan-link"
+  | "plan-not-ready" | "earlier-task" | "earlier-tickets" | "no-time";
+type StartUnread = Readonly<{ kind: StartUnreadKind; [detail: string]: string }>;
+/** What a judged start could not read; the judge adds causes of its own. */
+type JudgedUnread = Readonly<{ kind: string; [detail: string]: string }>;
 /** Every reason a ticket has now and every source that could not be read. Nothing is recorded. */
 export type StartReasons = Readonly<{
   issue?: Readonly<{ connectionId: string; issueId: string }>;
@@ -44,6 +43,15 @@ export type StartReasonsOptions = Readonly<{
 }>;
 type Found = { reasons: StartReason[]; unread: StartUnread[] };
 type Read = <Value>(cause: StartUnread, work: () => Promise<Value> | Value) => Promise<Value | undefined>;
+
+export function stopText(reason: StartReason): string {
+  switch (reason.kind) {
+    case "plan-task": return `Waits for ${reason.ticket ?? `task ${reason.task}`} in the plan ${reason.change}`;
+    case "blocker": return `Blocked by ${reason.ticket}`;
+    case "wait": return `Waits for: ${reason.words}`;
+    case "finished": return "The ticket is finished";
+  }
+}
 
 /** Ends a read with the judgment's time, also one that ignores its signal. */
 function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value> {
@@ -209,7 +217,7 @@ async function readTask(tasks: readonly PlanTask[], held: PlanTask, member: Keel
 export type Verdict = Readonly<{ answer: "clear" | "waits" | "not-read"; wouldRefuse: boolean | null }>;
 
 /** The one table of answers. `worked` matters only for a ticket in progress. */
-export function startVerdict(facts: Pick<StartReasons, "status" | "reasons" | "unread">, worked: Worked): Verdict {
+export function startVerdict(facts: Pick<StartReasons, "status" | "reasons"> & Readonly<{ unread: readonly JudgedUnread[] }>, worked: Worked): Verdict {
   if (facts.reasons.some(({ kind }) => kind === "finished")) return { answer: "clear", wouldRefuse: false };
   const held = facts.reasons.some(({ holds }) => holds);
   const inWork = facts.status === "started";
@@ -285,13 +293,18 @@ export type Judgment = Readonly<{
   answer: Verdict["answer"]; wouldRefuse: boolean | null; factsAt: number;
   /** What holds, and that the ticket is finished. */
   reasons: readonly Readonly<Record<string, string>>[];
-  unread: readonly StartUnread[];
+  unread: readonly JudgedUnread[];
 }>;
+
+const recorded = (reason: StartReason) =>
+  Object.fromEntries(Object.entries(reason).filter(([name, value]) => name !== "holds" && value !== undefined)) as Readonly<Record<string, string>>;
 
 /** Judges recorded starts, two at a time. A start whose time runs out while it waits is "not read", never dropped. */
 export function createStartJudge(options: Readonly<{
   reasons: () => ReadStartReasons | undefined;
   earlier: EarlierWork;
+  /** The lifts of one ticket. A throw counts as none, so the start stays held. */
+  lifts?: ((issue: NonNullable<StartReasons["issue"]>) => readonly Lift[]) | undefined;
   save: (start: StartToJudge, judgment: Judgment) => void;
   schedule: LeaseScheduler;
   now?: () => number;
@@ -302,22 +315,33 @@ export function createStartJudge(options: Readonly<{
   let running = 0;
   const unread = (start: StartToJudge, kind: string) =>
     options.save(start, { answer: "not-read", wouldRefuse: null, factsAt: now(), reasons: [], unread: [{ kind }] });
+  const liftsOf = (issue: StartReasons["issue"]): readonly Lift[] => {
+    try {
+      return issue === undefined ? [] : options.lifts?.(issue) ?? [];
+    } catch (error: unknown) {
+      options.diagnostics(error);
+      return [];
+    }
+  };
   const judge = async (start: StartToJudge, signal: AbortSignal) => {
     if (now() >= start.acceptedMs + START_JUDGE_LIMITS.ms) return unread(start, "no-time");
     const read = options.reasons();
     if (read === undefined) return unread(start, "not-available");
     const facts = await read(start.ticket, signal);
-    const missing = [...facts.unread];
+    const missing: JudgedUnread[] = [...facts.unread];
+    const { left, lifted } = reasonsLeft(facts.reasons, liftsOf(facts.issue));
     let worked: Worked = "no";
-    if (facts.status === "started" && (facts.reasons.some(({ holds }) => holds) || missing.length > 0)) {
+    if (facts.status === "started" && (left.some(({ holds }) => holds) || missing.length > 0)) {
       worked = await workedBefore(options.earlier, { startId: start.startId, attemptId: start.attemptId, keys: facts.keys, beforeMs: start.acceptedMs }, facts.issue, signal, options.diagnostics);
       // A "no" asked under today's key alone proves nothing.
       if (worked === "no" && facts.earlierKeysUnknown) worked = "unread";
       if (worked === "unread") missing.push({ kind: "earlier-work" });
     }
-    const reasons = facts.reasons.filter(({ holds, kind }) => holds || kind === "finished")
-      .map((reason) => Object.fromEntries(Object.entries(reason).filter(([name]) => name !== "holds")) as Readonly<Record<string, string>>);
-    options.save(start, { ...startVerdict({ ...facts, unread: missing }, worked), factsAt: facts.factsAt, reasons, unread: missing });
+    const reasons = [
+      ...left.filter(({ holds, kind }) => holds || kind === "finished").map(recorded),
+      ...lifted.map(({ reason, lift }) => ({ ...recorded(reason), liftId: lift.id, liftedBy: lift.by })),
+    ];
+    options.save(start, { ...startVerdict({ ...facts, reasons: left, unread: missing }, worked), factsAt: facts.factsAt, reasons, unread: missing });
   };
   const next = () => {
     while (running < START_JUDGE_LIMITS.running && waiting.length > 0) {

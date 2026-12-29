@@ -617,7 +617,7 @@ export class SenderIdentityStore {
     this.#store().prepare("UPDATE agent_commands SET press_step = 'compacting' WHERE request_id = ?").run(`compact:${pressId}`);
   }
 
-  public endCompactPress(pressId: string, outcome: AgentCommandOutcome["outcome"], reason: string): void {
+  public endCompactPress(pressId: string, outcome: AgentCommandOutcome["outcome"] | "sent", reason: string): void {
     this.#store().prepare("UPDATE agent_commands SET outcome = ?, reason = ?, press_open = 0 WHERE request_id = ?")
       .run(outcome, reason, `compact:${pressId}`);
   }

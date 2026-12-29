@@ -143,6 +143,7 @@ void test("a press ends by what the conversation and the agent show", async (con
       assert.equal(press.view()?.reason, reason);
       assert.deepEqual(press.commands(), typed);
       assert.equal(press.stored()[0]!.reason, reason);
+      if (reason === "compact-sent") assert.equal(press.stored()[0]!.outcome, "sent");
       assert.equal(press.stored()[0]!.press_open, 0);
     });
   }

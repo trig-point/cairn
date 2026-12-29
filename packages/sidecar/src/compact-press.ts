@@ -30,7 +30,7 @@ export const handoffQuestion = (pressId: string): string => "Before compacting: 
 type Press = NonNullable<AgentStateMessage["compactPress"]>;
 type EndReason = NonNullable<Press["reason"]>;
 
-const ENDINGS: Readonly<Record<EndReason, "done" | "refused" | "not-confirmed">> = {
+const ENDINGS: Readonly<Record<EndReason, "done" | "refused" | "not-confirmed" | "sent">> = {
   compacted: "done",
   "already-compacted": "refused",
   "not-confirmed": "refused",
@@ -41,7 +41,7 @@ const ENDINGS: Readonly<Record<EndReason, "done" | "refused" | "not-confirmed">>
   "host-restarted": "refused",
   "not-compacted": "not-confirmed",
   "compaction-unconfirmed": "not-confirmed",
-  "compact-sent": "not-confirmed",
+  "compact-sent": "sent",
 };
 
 export type CompactPressOptions = Readonly<{
