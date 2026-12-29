@@ -52,6 +52,8 @@ const goBytesOf = (paths: Paths): Buffer => {
 };
 const goDigestOf = (paths: Paths): string => sha256(goBytesOf(paths));
 const canaryHelp = "  cairn lane canary --kind claude|codex --json [--deadline-at <unix-ms>]\n";
+// Past the quiet limit with margin so sub-millisecond file mtime never undercuts Date.now().
+const pastJournalDeadLimit = (now = Date.now()): number => now + runner.JOURNAL_DEAD_AFTER_MS + 1_000;
 const scratch = (context: { after: (done: () => void) => void }): string => {
   const root = mkdtempSync(join(tmpdir(), "deploy-runner-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2437,7 +2439,7 @@ void test("a kill after the first stop or a damaged journal refuses the next upd
   }));
   assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
   assert.match(receiptOf(paths).reason ?? "", /stopped at install; follow docs\/wiki\/install\/go-back\.md/u);
-  await runner.closeRunJournal(paths, postStop, "went-back", "Restored by hand", Date.now() + runner.JOURNAL_DEAD_AFTER_MS);
+  await runner.closeRunJournal(paths, postStop, "went-back", "Restored by hand", pastJournalDeadLimit());
 
   // Damaged journal also refuses, and closeRunJournal keeps the damaged copy beside it.
   const damaged = "3".repeat(64);
@@ -2613,7 +2615,7 @@ void test("an open journal whose receipt ended DONE lets the next update close i
     writeFileSync(join(paths.receipts.run, `${blocked}.json`), JSON.stringify({ digest: blocked, outcome }));
     writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(Date.now() - (outcome === "FAILED" ? 2_000 : 3_000)).toISOString(), notAfter: new Date(Date.now() + 300_000).toISOString() }));
     assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED, outcome);
-    await runner.closeRunJournal(paths, blocked, "went-back", "cleanup", Date.now() + runner.JOURNAL_DEAD_AFTER_MS);
+    await runner.closeRunJournal(paths, blocked, "went-back", "cleanup", pastJournalDeadLimit());
   }
 });
 
@@ -2717,8 +2719,8 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
     steps: runner.UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: "waiting", at: null, reason: null })),
   }));
   await assert.rejects(runner.closeRunJournal(paths, freshOpen, "went-back", "too soon", Date.now()), /was active \d+ s ago; wait \d+ s/u);
-  await assert.rejects(runner.closeRunJournal(paths, freshOpen, "failed" as "went-back", "bad end", Date.now() + runner.JOURNAL_DEAD_AFTER_MS), /accepts only went-back or stayed/u);
-  assert.match(await runner.closeRunJournal(paths, freshOpen, "went-back", "after 2 min", Date.now() + runner.JOURNAL_DEAD_AFTER_MS), /Closed journal .* as went-back/u);
+  await assert.rejects(runner.closeRunJournal(paths, freshOpen, "failed" as "went-back", "bad end", pastJournalDeadLimit()), /accepts only went-back or stayed/u);
+  assert.match(await runner.closeRunJournal(paths, freshOpen, "went-back", "after 2 min", pastJournalDeadLimit()), /Closed journal .* as went-back/u);
   const failedEnd = "c".repeat(64);
   mkdirSync(runner.runDir(paths, failedEnd), { recursive: true });
   writeFileSync(runner.runJournalPath(paths, failedEnd), JSON.stringify({
