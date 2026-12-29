@@ -214,8 +214,8 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   }), seat.pool);
 }
 
-function askedSeatEffort(seat: Seat): string | undefined {
-  if (seat.kind === "gateway" || seat.kind === "direct") return seat.effort === "default" ? undefined : seat.effort;
+function askedSeatEffort(seat: Seat): string {
+  if (seat.kind === "gateway" || seat.kind === "direct") return seat.effort;
   if (seat.kind === "neon") return neonReviewEffort;
   return signedInReviewSeatPins[seat.kind].effort;
 }
@@ -656,7 +656,8 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
       // The result's own weight: a reviewer that is not set up here lost its vote there.
       seats: results.map(result => {
         const selected = options.seats.find(seat => seat.id === result.seat.id);
-        const askedEffort = selected && askedSeatEffort(selected);
+        if (!selected) throw new Error(`Missing selected reviewer ${result.seat.id} while recording effort`);
+        const askedEffort = askedSeatEffort(selected);
         return { askedModel: result.seat.model, askedEffort, votes: result.seat.voteWeight !== 0, cannotRunHere: result.notSetUp === true, result };
       }),
     });

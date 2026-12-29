@@ -31,7 +31,7 @@ export interface PanelRunFacts {
   readonly filesNotInPatch: readonly string[];
   readonly brief: string;
   readonly setUp: PanelRunWrite["setUp"];
-  readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string | undefined; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
+  readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
 export interface PanelRunEnd {
@@ -52,7 +52,7 @@ export async function singleMergeBase(git: Git, base: string, head: string): Pro
 function storedSeat({ askedModel, askedEffort, votes, cannotRunHere, result }: PanelRunFacts["seats"][number]): PanelRunWrite["seats"][number] {
   const { outcome } = result;
   const observedModel = "observedModel" in outcome ? outcome.observedModel : undefined;
-  return { seatId: result.seat.id, askedModel, ...(askedEffort !== undefined && { askedEffort }), ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
+  return { seatId: result.seat.id, askedModel, askedEffort, ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
     status: outcome.status, text: "text" in outcome ? outcome.text ?? "" : "", startedAt: result.startedAt, durationMs: result.durationMs,
     durationSource: result.durationSource, timedOut: result.timedOut, ...("reason" in outcome && outcome.reason && { reason: outcome.reason }),
     ...("usage" in outcome && outcome.usage && { usage: outcome.usage }) };

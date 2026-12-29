@@ -2838,7 +2838,7 @@ void test("a pull request panel stores each answer for the exact commit without 
   assert.ok(defaultRun, fixture.errors.join(""));
   const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
   assert.ok(qwen);
-  assert.equal(Object.hasOwn(qwen, "askedEffort"), false);
+  assert.equal(qwen.askedEffort, "default");
   // Every reviewer it knows is named, chosen or not.
   assert.deepEqual(write.setUp!.map(entry => entry.seatId), reviewPanelRoster.map(seat => seat.id));
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
