@@ -19,8 +19,8 @@ Moving agents between machines, and agents that report their own state, wait for
 
 ## 7. An agent that stands still goes on by itself, or its orchestrator knows why
 
-- [ ] 7.4 CAI-7680 On a Mac an agent that stopped on an API error goes on after one minute, prompted by the watchdog
-- [ ] 7.5 CAI-7681 The watchdog also runs on jetragon and the UM870, as a Windows task (depends on: 7.4)
+- [x] 7.4 CAI-7680 On a Mac an agent that stopped on an API error goes on after one minute, prompted by the watchdog
+- [x] 7.5 CAI-7681 The watchdog also runs on jetragon and the UM870, as a Windows task (depends on: 7.4)
 - [x] 7.6 CAI-7700 Cairn knows how each agent's last turn ended, an API error included
 - [x] 7.7 CAI-7701 A prompt can be sent on condition: it is typed only if the agent still stands at the same failed turn with an empty input line (depends on: 7.6)
 - [ ] 7.8 CAI-7702 The agent's page says that it continued after an API error, or why it stands still (depends on: 7.13)
