@@ -1156,9 +1156,8 @@ export class SpawnHandler {
       if (unqualified !== undefined) return unqualified;
       if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
       if (current.runtime !== reading.runtime) return "Runtime changed";
-      if (message.permissionMode === "bypass" && (this.#bypassFor?.(message.nodeId) !== "allowed" || this.lacksMuseMark(message))) {
-        return "Bypass unavailable";
-      }
+      const bypassRefusal = this.bypassRefusal(message, message.permissionMode ?? "default");
+      if (bypassRefusal !== undefined) return bypassRefusal;
       const resumeRefusal = this.resumeRefusal(message);
       if (resumeRefusal !== undefined) return resumeRefusal;
       const parent = this.resolveParent(message);
