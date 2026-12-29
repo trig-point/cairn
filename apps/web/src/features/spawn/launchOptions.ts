@@ -1,7 +1,11 @@
 import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   BUILT_IN_LAUNCH_MODELS,
+  GEMINI_HELIUM_EFFORTS,
+  GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   SUPPORTED_AGENT_KINDS,
+  agentKindAcceptsEffort,
   type AgentEffortLevel,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -24,8 +28,11 @@ export function effortOptionsForKind(
   machineFeed?: Pick<MachineFeed, "launchModels">,
 ): readonly AgentEffortLevel[] {
   if (usesGeminiModelEffort(kind, model, machineFeed)) return [];
+  if (kind === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_EFFORTS;
   const agentKind = supportedKind(kind);
-  return agentKind === undefined ? [] : AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
+  if (agentKind === undefined) return [];
+  const levels = AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
+  return agentKind === "gemini" ? levels.filter(effort => effort !== "minimal") : levels;
 }
 
 export function usesGeminiModelEffort(
@@ -35,8 +42,9 @@ export function usesGeminiModelEffort(
 ): boolean {
   const suffixStart = model?.lastIndexOf("-") ?? -1;
   return kind === "gemini" && model !== undefined
-    && machineFeed?.launchModels?.gemini?.includes(model) === true
-    && suffixStart > 0 && kindAcceptsEffort(kind, model.slice(suffixStart + 1));
+    && (GEMINI_HELIUM_MODELS.some(variant => variant !== GEMINI_HELIUM_MODEL && variant === model)
+      || machineFeed?.launchModels?.gemini?.includes(model) === true)
+    && suffixStart > 0 && agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 
 /** The chosen machine's reported list for that kind, falling back to the offline built-in table. */
@@ -52,7 +60,7 @@ export function knownModelsForKind(
 }
 
 export function kindAcceptsEffort(kind: string, effort: string): boolean {
-  return (effortOptionsForKind(kind) as readonly string[]).includes(effort);
+  return agentKindAcceptsEffort(kind, effort);
 }
 
 /** Why this agent type cannot start in bypass on any machine. */
