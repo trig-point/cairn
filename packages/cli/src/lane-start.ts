@@ -578,6 +578,7 @@ function printStartedLane(reply: Extract<SpawnRelayReply, { agentId: string }>, 
   if (reply.route !== undefined) print(`route: ${reply.route === "gateway" ? "gateway" : "own sign-in"}`);
   printLaunched(reply, print);
   printOwnCopy(reply, print);
+  if (reply.modelUnchecked === true) warn("cairn: screen could not be read; model was not checked");
 }
 
 function printOwnCopy({ ownCopy, ownCopyLine }: Extract<SpawnRelayReply, { agentId: string }>, print: (line: string) => void): void {
@@ -793,6 +794,7 @@ async function runGuardedLaneStart(
         return printReply(reply, { name, parentName: parsed.parentName, orchestrator: parsed.orchestrator }, describeGrouping(undefined, parsed.parentName !== undefined), options, true);
       }
       if (result.outcome === "placement" && result.status === "replay") {
+        if (result.ended === true) journal.clear(saved.startId);
         endLine();
         return printPlacementReply(result, options.warn);
       }

@@ -957,6 +957,7 @@ export async function buildConnector(
       readers: {
         codex: new CodexTranscriptReader({
           server: sharedCodexAppServer,
+          codexSkills: slashCommands.codexSkillNamesForThread.bind(slashCommands),
           threadListed: threadListedThroughDaemon(
             (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),
             monotonicNowMs,
@@ -981,6 +982,7 @@ export async function buildConnector(
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
+      codexSkills: slashCommands.readCodexSkillNames.bind(slashCommands),
       startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
       startMuseListServer: () => createMuseServeClient(homedir(), onDiagnostic, MUSE_LIST_LAUNCH),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,

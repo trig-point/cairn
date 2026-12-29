@@ -21,7 +21,7 @@ export function checkMergifyConfig(source: string, settingsSource = readFileSync
   const settings = parseMergeQueueSettings(settingsSource);
   const config = parse(source) as {
     merge_queue?: unknown;
-    queue_rules?: { name?: unknown; queue_conditions?: unknown; merge_conditions?: unknown; merge_method?: unknown; branch_protection_injection_mode?: unknown; checks_timeout?: unknown }[];
+    queue_rules?: { name?: unknown; queue_conditions?: unknown; merge_conditions?: unknown; merge_method?: unknown; branch_protection_injection_mode?: unknown; merge_bot_account?: unknown; checks_timeout?: unknown }[];
     commands_restrictions?: unknown;
   };
   if (!config || !isDeepStrictEqual(Object.keys(config).sort(), ["commands_restrictions", "merge_queue", "queue_rules"])) {
@@ -34,8 +34,13 @@ export function checkMergifyConfig(source: string, settingsSource = readFileSync
   const rules = config.queue_rules;
   if (!Array.isArray(rules) || rules.length !== 1) throw new Error("Mergify must have one main queue");
   const main = rules[0]!;
-  if (main?.name !== "main" || main.merge_method !== "squash" || main.branch_protection_injection_mode !== "merge" || !isDeepStrictEqual(Object.keys(main).sort(),
-    ["batch_max_wait_time", "batch_size", "branch_protection_injection_mode", "checks_timeout", "merge_conditions", "merge_method", "name", "queue_conditions"])) {
+  // Mergify refuses "merge" beside a required_status_checks rule; require "none" with mhaslinsky.
+  if (main?.name !== "main" || main.merge_method !== "squash"
+    || main.branch_protection_injection_mode !== "none" || main.merge_bot_account !== "mhaslinsky"
+    || !isDeepStrictEqual(Object.keys(main).sort(), [
+      "batch_max_wait_time", "batch_size", "branch_protection_injection_mode", "checks_timeout",
+      "merge_bot_account", "merge_conditions", "merge_method", "name", "queue_conditions",
+    ])) {
     throw new Error("Mergify must squash from the main queue without automatic queueing");
   }
   const required = ["check-success = ci-result", "check-success = guardrails"];
