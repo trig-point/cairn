@@ -1,11 +1,12 @@
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { LiftedStops, StartStopsSwitch } from "@cairn/contract/lifted-stops";
 
 import { formatEastern } from "../../shared/easternTime.ts";
-import { START_STOPS_UNREADABLE_TEXT, liftKeys, readLiftedStops, setStartStops } from "./requests.ts";
+import {
+  START_STOPS_UNREADABLE_TEXT, liftKeys, liftedStopsQueryOptions, setStartStops, startStopsMutationKey,
+} from "./requests.ts";
 
 function switchHistoryText(startStops: StartStopsSwitch): string {
-  if (startStops.state === "not-read") return START_STOPS_UNREADABLE_TEXT;
   if (startStops.by !== null && startStops.at !== null) {
     const label = startStops.state === "on" ? "Switched on" : "Switched off";
     return `${label} by ${startStops.by}, ${formatEastern(startStops.at)}`;
@@ -19,6 +20,8 @@ export function startStopsMutationOptions(
   save: (enabled: boolean) => Promise<StartStopsSwitch> = setStartStops,
 ) {
   return {
+    mutationKey: startStopsMutationKey,
+    networkMode: "always" as const,
     mutationFn: save,
     onSuccess: (startStops: StartStopsSwitch) => {
       queryClient.setQueryData<LiftedStops>(
@@ -26,68 +29,83 @@ export function startStopsMutationOptions(
         (current) => current === undefined ? current : { ...current, startStops },
       );
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: liftKeys.all() }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: liftKeys.all() });
+    },
   };
 }
 
 type StartStopsSectionViewProps = Readonly<{
   startStops: StartStopsSwitch | undefined;
   listError: string | undefined;
-  pending: boolean;
+  disabled: boolean;
   changeError: string | undefined;
   onToggle: (enabled: boolean) => void;
 }>;
 
-export function StartStopsSectionView({
+function StartStopsBody({
   startStops,
   listError,
-  pending,
+  disabled,
   changeError,
   onToggle,
 }: StartStopsSectionViewProps): React.JSX.Element {
-  const unreadableList = listError !== undefined && (startStops === undefined || changeError === undefined);
+  if (listError !== undefined && (startStops === undefined || changeError === undefined)) {
+    return <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{listError}</p>;
+  }
+  if (startStops === undefined) {
+    return <p className="m-0 text-step--1 text-ink-2" role="status">Loading switch</p>;
+  }
+  const errors = (
+    <>
+      {changeError !== undefined && (
+        <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{changeError}</p>
+      )}
+      {listError !== undefined && (
+        <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{listError}</p>
+      )}
+    </>
+  );
+  if (startStops.state === "not-read") {
+    return (
+      <>
+        <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{START_STOPS_UNREADABLE_TEXT}</p>
+        {errors}
+      </>
+    );
+  }
+  return (
+    <>
+      <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="Refuse starts that have to wait"
+          checked={startStops.state === "on"}
+          disabled={disabled}
+          onChange={(event) => onToggle(event.currentTarget.checked)}
+        />
+        <span>Refuse them</span>
+      </label>
+      <p className="m-0 break-words text-step--1 text-ink-2">{switchHistoryText(startStops)}</p>
+      {errors}
+    </>
+  );
+}
+
+export function StartStopsSectionView(props: StartStopsSectionViewProps): React.JSX.Element {
   return (
     <section className="grid min-w-0 gap-3 border border-border-strong p-5 sm:p-7">
       <h2 className="m-0 text-step-1 font-semibold">Starts that have to wait</h2>
-      {unreadableList ? (
-        <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{listError}</p>
-      ) : startStops === undefined ? (
-        <p className="m-0 text-step--1 text-ink-2" role="status">Loading switch</p>
-      ) : (
-        <>
-          <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label="Refuse starts that have to wait"
-              checked={startStops.state === "on"}
-              disabled={startStops.state === "not-read" || pending || listError !== undefined}
-              onChange={(event) => onToggle(event.currentTarget.checked)}
-            />
-            <span>Refuse them</span>
-          </label>
-          <p
-            className="m-0 break-words text-step--1 text-ink-2"
-            role={startStops.state === "not-read" ? "alert" : undefined}
-          >
-            {switchHistoryText(startStops)}
-          </p>
-          {changeError !== undefined && (
-            <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{changeError}</p>
-          )}
-          {listError !== undefined && (
-            <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{listError}</p>
-          )}
-        </>
-      )}
+      <StartStopsBody {...props} />
       <details className="text-step--1 text-ink-2">
-        <summary className="cursor-pointer">When to switch it on</summary>
+        <summary className="cursor-pointer pointer-coarse:min-h-[44px]">When to switch it on</summary>
         <p className="m-0 pt-2">
           After 200 merges in a row that the ledger watched, with at most two wrong stops and every planted mistake caught
         </p>
       </details>
       <details className="text-step--1 text-ink-2">
-        <summary className="cursor-pointer">What it covers</summary>
+        <summary className="cursor-pointer pointer-coarse:min-h-[44px]">What it covers</summary>
         <div className="grid gap-1 pt-2">
           <p className="m-0">New agents, and resumed ones that Cairn puts into a new pane</p>
           <p className="m-0">
@@ -101,14 +119,27 @@ export function StartStopsSectionView({
 
 export function StartStopsSection(): React.JSX.Element {
   const queryClient = useQueryClient();
-  const list = useQuery({ queryKey: liftKeys.all(), queryFn: ({ signal }) => readLiftedStops(signal), retry: false });
+  const list = useQuery(liftedStopsQueryOptions());
   const toggle = useMutation(startStopsMutationOptions(queryClient));
+  const mutations = useMutationState({
+    filters: { mutationKey: startStopsMutationKey },
+    select: (mutation) => ({
+      status: mutation.state.status,
+      error: mutation.state.error,
+      submittedAt: mutation.state.submittedAt,
+    }),
+  });
+  const latest = mutations.at(-1);
+  const pending = latest?.status === "pending";
+  const failed = latest !== undefined && latest.status === "error" ? latest : undefined;
+  const changeError = failed === undefined ? undefined : (failed.error?.message ?? "Change not confirmed");
+  const waitingForRefresh = failed !== undefined && (list.dataUpdatedAt <= failed.submittedAt || list.isError);
   return (
     <StartStopsSectionView
       startStops={list.data?.startStops}
       listError={list.isError ? list.error.message : undefined}
-      pending={toggle.isPending}
-      changeError={toggle.isError ? toggle.error.message : undefined}
+      disabled={pending || waitingForRefresh || list.isError}
+      changeError={changeError}
       onToggle={(enabled) => toggle.mutate(enabled)}
     />
   );

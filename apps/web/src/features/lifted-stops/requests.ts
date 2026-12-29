@@ -5,11 +5,13 @@ import {
 } from "@cairn/contract/lifted-stops";
 
 export const liftKeys = { all: () => ["lifted-stops"] as const, ticket: (ticket: string) => ["lifted-stops", "ticket", ticket] as const };
+export const startStopsMutationKey = ["lifted-stops", "start-switch"] as const;
 
 /** Shown in both Settings and Stops when the host could not read the start switch. */
 export const START_STOPS_UNREADABLE_TEXT = "The switch can't be read, so starts aren't refused";
 
 const REQUEST_TIMEOUT_MILLISECONDS = 20_000;
+const POLL_MILLISECONDS = 30_000;
 
 /** `manual` keeps a redirect to the sign-in page apart from a host that doesn't answer. */
 async function sendRaw(path: string, signal?: AbortSignal, body?: object): Promise<Response> {
@@ -33,7 +35,15 @@ async function read(path: string, signal: AbortSignal): Promise<unknown> {
   return response.json() as Promise<unknown>;
 }
 
-export const readLiftedStops = async (signal: AbortSignal): Promise<LiftedStops> => liftedStopsSchema.parse(await read(LIFTED_STOPS_API_PATH, signal));
+const readLiftedStops = async (signal: AbortSignal): Promise<LiftedStops> => liftedStopsSchema.parse(await read(LIFTED_STOPS_API_PATH, signal));
+
+/** Shared query options so Settings and Stops poll the same lifted-stops query. */
+export const liftedStopsQueryOptions = () => ({
+  queryKey: liftKeys.all(),
+  queryFn: ({ signal }: { signal: AbortSignal }) => readLiftedStops(signal),
+  refetchInterval: POLL_MILLISECONDS,
+  retry: false as const,
+});
 export const readTicketStops = async (ticket: string, signal: AbortSignal): Promise<TicketStops> =>
   ticketStopsSchema.parse(await read(`${LIFT_TICKET_API_PATH}?key=${encodeURIComponent(ticket)}`, signal));
 

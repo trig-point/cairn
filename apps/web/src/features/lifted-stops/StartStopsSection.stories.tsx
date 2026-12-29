@@ -21,7 +21,7 @@ const OPERATOR = "operator@cairn.invalid";
 function renderSection(props: Readonly<{
   startStops?: StartStopsSwitch | undefined;
   listError?: string | undefined;
-  pending?: boolean;
+  disabled?: boolean;
   changeError?: string | undefined;
 }>): React.JSX.Element {
   return (
@@ -29,7 +29,7 @@ function renderSection(props: Readonly<{
       <StartStopsSectionView
         startStops={props.startStops}
         listError={props.listError}
-        pending={props.pending ?? false}
+        disabled={props.disabled ?? false}
         changeError={props.changeError}
         onToggle={noop}
       />
@@ -58,7 +58,7 @@ export const ListUnavailable: Story = {
 };
 
 export const Saving: Story = {
-  render: () => renderSection({ startStops: { state: "off", by: OPERATOR, at: WHEN }, pending: true }),
+  render: () => renderSection({ startStops: { state: "off", by: OPERATOR, at: WHEN }, disabled: true }),
 };
 
 export const ChangeRefused: Story = {

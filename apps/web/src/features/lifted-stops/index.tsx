@@ -7,9 +7,7 @@ import { Button } from "../../shared/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../shared/ui/dialog.tsx";
 import { Input } from "../../shared/ui/input.tsx";
 import { Textarea } from "../../shared/ui/textarea.tsx";
-import { START_STOPS_UNREADABLE_TEXT, liftKeys, liftStop, readLiftedStops, readTicketStops, takeBackLift } from "./requests.ts";
-
-const POLL_MILLISECONDS = 30_000;
+import { START_STOPS_UNREADABLE_TEXT, liftKeys, liftStop, liftedStopsQueryOptions, readTicketStops, takeBackLift } from "./requests.ts";
 
 type Lift = LiftedStops["lifts"][number];
 
@@ -95,7 +93,7 @@ function LiftEntry({ lift }: Readonly<{ lift: Lift }>): React.JSX.Element {
 export function Stops(): React.JSX.Element {
   const [typed, setTyped] = useState("");
   const [open, setOpen] = useState<string>();
-  const list = useQuery({ queryKey: liftKeys.all(), queryFn: ({ signal }) => readLiftedStops(signal), refetchInterval: POLL_MILLISECONDS, retry: false });
+  const list = useQuery(liftedStopsQueryOptions());
   return <section className="grid min-w-0 gap-3">
     <h2>Stops</h2>
     {list.isError ? <p role="alert">{list.error.message}</p> : list.data === undefined ? <p role="status">Loading stops</p> : <>

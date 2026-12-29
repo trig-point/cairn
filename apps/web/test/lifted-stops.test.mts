@@ -1,24 +1,27 @@
 import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { createElement } from "react";
-import { MutationObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationObserver, onlineManager, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { START_STOPS_SWITCH_API_PATH, type LiftedStops, type StartStopsSwitch } from "@cairn/contract/lifted-stops";
 
 import type { Stops } from "../src/features/lifted-stops/index.tsx";
-import type { liftKeys as LiftKeys, setStartStops as SetStartStops } from "../src/features/lifted-stops/requests.ts";
+import type {
+  liftKeys as LiftKeys,
+  liftedStopsQueryOptions as LiftedStopsQueryOptions,
+  setStartStops as SetStartStops,
+} from "../src/features/lifted-stops/requests.ts";
 import type {
   StartStopsSection,
-  StartStopsSectionView,
   startStopsMutationOptions as StartStopsMutationOptions,
 } from "../src/features/lifted-stops/StartStopsSection.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 let renderStops: typeof Stops;
 let renderSection: typeof StartStopsSection;
-let renderSectionView: typeof StartStopsSectionView;
 let mutationOptions: typeof StartStopsMutationOptions;
 let stopQueryKeys: typeof LiftKeys;
+let stopQueryOptions: typeof LiftedStopsQueryOptions;
 let saveStartStops: typeof SetStartStops;
 
 before(async () => {
@@ -30,15 +33,18 @@ before(async () => {
   ({ Stops: renderStops } = stops as { Stops: typeof Stops });
   ({
     StartStopsSection: renderSection,
-    StartStopsSectionView: renderSectionView,
     startStopsMutationOptions: mutationOptions,
   } = section as {
     StartStopsSection: typeof StartStopsSection;
-    StartStopsSectionView: typeof StartStopsSectionView;
     startStopsMutationOptions: typeof StartStopsMutationOptions;
   });
-  ({ liftKeys: stopQueryKeys, setStartStops: saveStartStops } = requests as {
+  ({
+    liftKeys: stopQueryKeys,
+    liftedStopsQueryOptions: stopQueryOptions,
+    setStartStops: saveStartStops,
+  } = requests as {
     liftKeys: typeof LiftKeys;
+    liftedStopsQueryOptions: typeof LiftedStopsQueryOptions;
     setStartStops: typeof SetStartStops;
   });
 });
@@ -57,15 +63,21 @@ function stopsPayload(overrides: Partial<LiftedStops> = {}): LiftedStops {
   };
 }
 
+function renderClient(client: QueryClient, component: typeof renderStops | typeof renderSection): string {
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(component)));
+}
+
 function renderWithStops(component: typeof renderStops | typeof renderSection, data?: LiftedStops): string {
   const client = new QueryClient();
   if (data !== undefined) client.setQueryData(stopQueryKeys.all(), data);
-  try {
-    return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(component)));
-  } finally {
-    client.clear();
-  }
+  try { return renderClient(client, component); }
+  finally { client.clear(); }
 }
+
+const switchInput = (markup: string): string => /<input[^>]*role="switch"[^>]*>/u.exec(markup)?.[0] ?? "";
+const alertPattern = (text: string): RegExp => new RegExp(`<p[^>]*role="alert"[^>]*>${text.replaceAll("'", "(?:&#x27;|')")}</p>`, "u");
+const requestUrl = (input: Parameters<typeof fetch>[0]): string =>
+  typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
 void test("Stops shows an alert when lifted stops cannot be read instead of an empty list", () => {
   assert.match(renderWithStops(renderStops, stopsPayload({ liftsState: "not-read" })), /<p role="alert">Lifted stops can(&#x27;|')t be read<\/p>/u);
@@ -106,31 +118,33 @@ void test("Stops row text follows each start's own refusal and outcome regardles
 });
 
 void test("StartStopsSection renders on, off, never set, not-read and unreadable list states", async () => {
-  const states: readonly (readonly [string, StartStopsSwitch, boolean, boolean, RegExp])[] = [
-    ["on", { state: "on", by: OPERATOR, at: WHEN }, true, false, /Switched on by operator@cairn\.invalid, Dec 29, 1:15 PM ET/u],
-    ["off", { state: "off", by: OPERATOR, at: WHEN }, false, false, /Switched off by operator@cairn\.invalid, Dec 29, 1:15 PM ET/u],
-    ["never set", { state: "off", by: null, at: null }, false, false, /Never switched on/u],
-    ["not-read", { state: "not-read", by: null, at: null }, false, true, /The switch can(?:&#x27;|')t be read, so starts aren(?:&#x27;|')t refused/u],
+  const shared = stopQueryOptions();
+  assert.deepEqual([shared.queryKey, shared.refetchInterval, shared.retry], [stopQueryKeys.all(), 30_000, false]);
+
+  const switchStates: readonly (readonly [string, StartStopsSwitch, boolean, RegExp])[] = [
+    ["on", { state: "on", by: OPERATOR, at: WHEN }, true, /Switched on by operator@cairn\.invalid, Dec 29, 1:15 PM ET/u],
+    ["off", { state: "off", by: OPERATOR, at: WHEN }, false, /Switched off by operator@cairn\.invalid, Dec 29, 1:15 PM ET/u],
+    ["never set", { state: "off", by: null, at: null }, false, /Never switched on/u],
   ];
-  for (const [label, startStops, checked, disabled, line] of states) {
+  for (const [label, startStops, checked, line] of switchStates) {
     const markup = renderWithStops(renderSection, stopsPayload({ startStops }));
-    const switchTag = /<input[^>]*role="switch"[^>]*>/u.exec(markup)?.[0] ?? "";
-    assert.ok(switchTag.includes('aria-label="Refuse starts that have to wait"'), `${label}: accessible name`);
-    assert.equal(switchTag.includes('checked=""'), checked, `${label}: checked`);
-    assert.equal(switchTag.includes('disabled=""'), disabled, `${label}: disabled`);
+    const tag = switchInput(markup);
+    assert.ok(tag.includes('aria-label="Refuse starts that have to wait"'), `${label}: accessible name`);
+    assert.equal(tag.includes('checked=""'), checked, `${label}: checked`);
+    assert.equal(tag.includes('disabled=""'), false, `${label}: enabled`);
     assert.match(markup, line, `${label}: status line`);
-    assert.match(markup, /When to switch it on/u, `${label}: condition toggle`);
-    assert.match(markup, /What it covers/u, `${label}: coverage toggle`);
+    assert.equal(markup.match(/<summary[^>]*pointer-coarse:min-h-\[44px\]/gu)?.length, 2, `${label}: summary touch height`);
   }
+
+  const unreadableMarkup = renderWithStops(renderSection, stopsPayload({ startStops: { state: "not-read", by: null, at: null } }));
+  assert.doesNotMatch(unreadableMarkup, /role="switch"/u);
+  assert.match(unreadableMarkup, alertPattern("The switch can't be read, so starts aren't refused"));
 
   const failedClient = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   try {
-    await failedClient.prefetchQuery({
-      queryKey: stopQueryKeys.all(),
-      queryFn: () => Promise.reject(new Error("Stops can't be read")),
-    });
-    const failedMarkup = renderToStaticMarkup(createElement(QueryClientProvider, { client: failedClient }, createElement(renderSection)));
-    assert.match(failedMarkup, /<p[^>]*role="alert"[^>]*>Stops can(?:&#x27;|')t be read<\/p>/u);
+    await failedClient.prefetchQuery({ queryKey: stopQueryKeys.all(), queryFn: () => Promise.reject(new Error("Stops can't be read")) });
+    const failedMarkup = renderClient(failedClient, renderSection);
+    assert.match(failedMarkup, alertPattern("Stops can't be read"));
     assert.doesNotMatch(failedMarkup, /role="switch"/u);
   } finally {
     failedClient.clear();
@@ -140,16 +154,68 @@ void test("StartStopsSection renders on, off, never set, not-read and unreadable
   assert.doesNotMatch(loadingMarkup, /role="switch"/u);
 });
 
+async function assertFailedSwitchRound(
+  label: string,
+  respond: () => Promise<Response>,
+  expectedError: string,
+  refetchFails: boolean,
+): Promise<void> {
+  const getReply = Promise.withResolvers<Response>();
+  globalThis.fetch = (input) => requestUrl(input) === START_STOPS_SWITCH_API_PATH ? respond() : getReply.promise;
+  const failClient = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  const listObserver = new QueryObserver(failClient, stopQueryOptions());
+  const listErrored = Promise.withResolvers<void>();
+  const unsubscribe = listObserver.subscribe((result) => { if (result.isError) listErrored.resolve(); });
+  try {
+    const initialAt = Date.now() - 10;
+    const oldPayload = stopsPayload({ startStops: { state: "off", by: OPERATOR, at: WHEN } });
+    failClient.setQueryData(stopQueryKeys.all(), oldPayload, { updatedAt: initialAt });
+    const failObserver = new MutationObserver(failClient, mutationOptions(failClient, saveStartStops));
+    let settled = false;
+    const attempt = failObserver.mutate(true).finally(() => { settled = true; });
+    await Promise.race([attempt.catch((error: unknown) => error), new Promise<void>((resolve) => { setImmediate(resolve); })]);
+    assert.equal(settled, true, `${label}: settles before refetch completes`);
+    await assert.rejects(attempt, { message: expectedError }, label);
+
+    // Connected StartStopsSection sees the failed mutation across remounts and stays disabled until re-read.
+    const beforeRefresh = renderClient(failClient, renderSection);
+    const beforeTag = switchInput(beforeRefresh);
+    assert.equal(beforeTag.includes('checked=""'), false, `${label}: switch stays off`);
+    assert.equal(beforeTag.includes('disabled=""'), true, `${label}: disabled until refreshed`);
+    assert.match(beforeRefresh, alertPattern(expectedError), `${label}: reason shown at once`);
+
+    if (refetchFails) {
+      getReply.resolve(new Response("down", { status: 503 }));
+      await listErrored.promise;
+      const stillFailed = renderClient(failClient, renderSection);
+      assert.equal(switchInput(stillFailed).includes('disabled=""'), true, `${label}: stays disabled on list error`);
+      assert.match(stillFailed, alertPattern(expectedError), `${label}: keeps change reason`);
+      assert.match(stillFailed, alertPattern("Stops can't be read"), `${label}: shows list error`);
+    } else {
+      getReply.resolve(new Response(JSON.stringify(oldPayload), { status: 200, headers: { "content-type": "application/json" } }));
+      const submittedAt = failObserver.getCurrentResult().submittedAt;
+      failClient.setQueryData(stopQueryKeys.all(), oldPayload, { updatedAt: submittedAt + 1 });
+      const afterRefresh = renderClient(failClient, renderSection);
+      assert.equal(switchInput(afterRefresh).includes('disabled=""'), false, `${label}: re-enabled after fresh read`);
+      assert.match(afterRefresh, alertPattern(expectedError), `${label}: keeps reason`);
+    }
+  } finally {
+    getReply.resolve(new Response("closed", { status: 503 }));
+    unsubscribe();
+    failClient.clear();
+  }
+}
+
 void test("setStartStops and its mutation save confirmed changes and keep the old state with the reason on refusal or no answer", async (context) => {
   const realFetch = globalThis.fetch;
   context.after(() => { globalThis.fetch = realFetch; });
 
-  // Saved change: pending disables the switch on the old state, then success updates Settings and Stops.
+  // Saved change: connected StartStopsSection disables while pending in the cache, then updates Settings and Stops.
   const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
   const saved: StartStopsSwitch = { state: "on", by: OPERATOR, at: WHEN };
   const reply = Promise.withResolvers<Response>();
   globalThis.fetch = (input, init) => {
-    calls.push({ url: String(input), init });
+    calls.push({ url: requestUrl(input), init });
     return reply.promise;
   };
   const client = new QueryClient();
@@ -158,17 +224,9 @@ void test("setStartStops and its mutation save confirmed changes and keep the ol
   const observer = new MutationObserver(client, mutationOptions(client, saveStartStops));
   const pendingPromise = observer.mutate(true);
   await Promise.resolve();
-  assert.equal(observer.getCurrentResult().isPending, true);
-  const pendingMarkup = renderToStaticMarkup(createElement(renderSectionView, {
-    startStops: client.getQueryData<LiftedStops>(stopQueryKeys.all())?.startStops,
-    listError: undefined,
-    pending: observer.getCurrentResult().isPending,
-    changeError: undefined,
-    onToggle: () => undefined,
-  }));
-  const pendingInput = /<input[^>]*role="switch"[^>]*>/u.exec(pendingMarkup)?.[0] ?? "";
-  assert.equal(pendingInput.includes('disabled=""'), true);
-  assert.equal(pendingInput.includes('checked=""'), false);
+  const pendingTag = switchInput(renderClient(client, renderSection));
+  assert.equal(pendingTag.includes('disabled=""'), true);
+  assert.equal(pendingTag.includes('checked=""'), false);
 
   reply.resolve(new Response(JSON.stringify({ startStops: saved }), { status: 200, headers: { "content-type": "application/json" } }));
   assert.deepEqual(await pendingPromise, saved);
@@ -176,43 +234,47 @@ void test("setStartStops and its mutation save confirmed changes and keep the ol
   assert.equal(calls[0]?.init?.method, "POST");
   assert.equal(calls[0]?.init?.body, JSON.stringify({ enabled: true }));
   assert.equal(client.getQueryState(stopQueryKeys.all())?.isInvalidated, true);
-  assert.match(renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(renderSection))), /checked=""/u);
-  assert.match(renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(renderStops))), /Starts that have to wait are refused/u);
+  const savedTag = switchInput(renderClient(client, renderSection));
+  assert.equal(savedTag.includes('checked=""'), true);
+  assert.equal(savedTag.includes('disabled=""'), false);
+  assert.match(renderClient(client, renderStops), /Starts that have to wait are refused/u);
 
-  // Refused and unconfirmed changes keep the old state and report the host's sentence or "Change not confirmed".
-  const failures: readonly (readonly [string, () => Promise<Response>, string, string | undefined])[] = [
-    ["host 403 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Operator sign-in required" }), { status: 403 })), "Operator sign-in required", undefined],
-    ["host 503 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Stops can't be read" }), { status: 503 })), "Stops can't be read", undefined],
-    ["server error without JSON", () => Promise.resolve(new Response("bad gateway", { status: 502 })), "Change not confirmed", undefined],
-    ["401 without JSON", () => Promise.resolve(new Response("unauthorized", { status: 401 })), "Sign in again", undefined],
-    ["network failure", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed", undefined],
-    ["failed change when list cannot be read", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed", "Stops can't be read"],
+  const failures: readonly (readonly [string, () => Promise<Response>, string, boolean])[] = [
+    ["host 403 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Operator sign-in required" }), { status: 403 })), "Operator sign-in required", false],
+    ["host 503 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Stops can't be read" }), { status: 503 })), "Stops can't be read", false],
+    ["server error without JSON", () => Promise.resolve(new Response("bad gateway", { status: 502 })), "Change not confirmed", false],
+    ["401 without JSON", () => Promise.resolve(new Response("unauthorized", { status: 401 })), "Sign in again", false],
+    ["network failure", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed", false],
+    ["failed change when list cannot be read", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed", true],
   ];
-  for (const [label, respond, expectedError, listError] of failures) {
-    globalThis.fetch = () => respond();
-    const failClient = new QueryClient();
-    try {
-      failClient.setQueryData(stopQueryKeys.all(), stopsPayload({ startStops: { state: "off", by: OPERATOR, at: WHEN } }));
-      const failObserver = new MutationObserver(failClient, mutationOptions(failClient, saveStartStops));
-      await assert.rejects(failObserver.mutate(true), { message: expectedError }, label);
-      const current = failClient.getQueryData<LiftedStops>(stopQueryKeys.all())?.startStops;
-      assert.equal(current?.state, "off", `${label}: old state kept`);
-      const markup = renderToStaticMarkup(createElement(renderSectionView, {
-        startStops: current,
-        listError,
-        pending: false,
-        changeError: failObserver.getCurrentResult().error?.message,
-        onToggle: () => undefined,
-      }));
-      const switchTag = /<input[^>]*role="switch"[^>]*>/u.exec(markup)?.[0] ?? "";
-      assert.equal(switchTag.includes('checked=""'), false, `${label}: switch stays off`);
-      assert.equal(switchTag.includes('disabled=""'), listError !== undefined, `${label}: disabled when list failed`);
-      assert.match(markup, new RegExp(`<p[^>]*role="alert"[^>]*>${expectedError.replace("'", "(?:&#x27;|')")}</p>`, "u"), `${label}: reason shown`);
-      if (listError !== undefined) {
-        assert.match(markup, new RegExp(`<p[^>]*role="alert"[^>]*>${listError.replace("'", "(?:&#x27;|')")}</p>`, "u"), `${label}: list error shown`);
-      }
-    } finally {
-      failClient.clear();
-    }
+  for (const [label, respond, expectedError, refetchFails] of failures) {
+    await assertFailedSwitchRound(label, respond, expectedError, refetchFails);
+  }
+});
+
+void test("a switch change while offline ends with Change not confirmed and is not replayed when back online", async (context) => {
+  const realFetch = globalThis.fetch;
+  context.after(() => { globalThis.fetch = realFetch; });
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls += 1;
+    return Promise.reject(new TypeError("fetch failed"));
+  };
+  const client = new QueryClient();
+  context.after(() => { client.clear(); });
+  client.setQueryData(stopQueryKeys.all(), stopsPayload());
+  onlineManager.setOnline(false);
+  try {
+    const observer = new MutationObserver(client, mutationOptions(client, saveStartStops));
+    const attempt = observer.mutate(true);
+    await Promise.resolve();
+    assert.equal(observer.getCurrentResult().isPaused, false);
+    await assert.rejects(attempt, { message: "Change not confirmed" });
+    assert.equal(calls, 1);
+    onlineManager.setOnline(true);
+    await Promise.resolve();
+    assert.equal(calls, 1);
+  } finally {
+    onlineManager.setOnline(true);
   }
 });

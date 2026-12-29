@@ -286,17 +286,17 @@ export class ReadinessStartStore {
   /** For each ticket whose newest judged start since `sinceMs` waits, returns the holds, their lifts and whether a source was unread. */
   public waitingTickets(sinceMs: number): Readonly<{ state: "read" | "not-read"; rows: readonly WaitingTicket[] }> {
     const rows = this.#query((database) => database.prepare(`WITH judged AS (
-        SELECT rowid, start_id, attempt_id, started_ms, ticket, answer, would_refuse, outcome, reasons, unread_causes,
+        SELECT rowid, start_id, attempt_id, started_ms, ticket, answer, would_refuse, reasons, unread_causes,
           ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS judged_rank
         FROM readiness_starts
         WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ?1
       ), latest_any AS (
-        SELECT ticket, start_id, attempt_id,
+        SELECT ticket, start_id, attempt_id, outcome,
           ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS any_rank
         FROM readiness_starts
         WHERE ticket IS NOT NULL AND started_ms >= ?1
       )
-      SELECT j.ticket, j.answer, j.would_refuse, j.outcome, j.reasons, j.unread_causes,
+      SELECT j.ticket, j.answer, j.would_refuse, a.outcome, j.reasons, j.unread_causes,
         (j.start_id = a.start_id
           AND coalesce(j.attempt_id, '') = coalesce(a.attempt_id, '')
           AND EXISTS(SELECT 1 FROM refused_starts r WHERE r.start_id = j.start_id AND r.attempt_id = coalesce(j.attempt_id, ''))) AS refused
