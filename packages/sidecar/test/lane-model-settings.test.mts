@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { LANE_MODEL_SETTINGS_PATH, laneModelSettingsAnswerSchema, laneModelSettingsSchema, type ServerMessage } from "@cairn/contract";
-import { createLaneModelSettings, laneModelSettingsDisposition } from "../src/lane-model-settings.ts";
+import { createLaneModelSettings } from "../src/lane-model-settings.ts";
+import { laneModelSettingsDisposition } from "../src/lane-model-settings-socket.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
@@ -36,6 +37,11 @@ void test("lane model settings survive a host restart and reset a broken file at
   const rejected = await request("PUT", invalid);
   assert.equal(rejected.status, 400);
   assert.deepEqual(await rejected.json(), { error: "Invalid field: document.providers.gemini.starts.orchestrator" });
+  invalid.document.providers.gemini.starts.orchestrator = 5;
+  invalid.document.providers.gemini.workerRetryThrough = 6;
+  const retryRejected = await request("PUT", invalid);
+  assert.equal(retryRejected.status, 400);
+  assert.deepEqual(await retryRejected.json(), { error: "Invalid field: document.providers.gemini.workerRetryThrough" });
   const response = await request("PUT", change);
   assert.equal(response.status, 200);
   const saved = laneModelSettingsAnswerSchema.parse(await response.json());

@@ -4,6 +4,7 @@ import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 
 export const LANE_MODEL_SETTINGS_PATH = "/api/lanes/model-settings";
 export const LANE_MODEL_SETTINGS_FILE_NAME = "lane-model-settings.json";
+export const LANE_MODEL_SETTINGS_CACHE_PREFIX = "lane-model-settings-";
 export const LANE_MODEL_SETTINGS_UNSET = "unset";
 
 const provider = z.enum(SUPPORTED_AGENT_KINDS);
@@ -19,7 +20,9 @@ const line = z.strictObject({
 type Invalid = (path: (number | string)[], message: string) => void;
 function validateLine(kind: z.infer<typeof provider>, { steps, starts, workerRetryThrough }: z.infer<typeof line>, invalid: Invalid) {
   const path = ["providers", kind];
-  if (workerRetryThrough >= steps.length) invalid([...path, "workerRetryThrough"], "Step is outside the line");
+  if (steps[workerRetryThrough] === undefined || steps[workerRetryThrough].neverByItself) {
+    invalid([...path, "workerRetryThrough"], "Choose a step eligible for automatic retries");
+  }
   for (const [role, index] of Object.entries(starts)) {
     if (steps[index] === undefined || steps[index].neverByItself || (role !== "orchestrator" && index > workerRetryThrough)) {
       invalid([...path, "starts", role], "Choose a step eligible for automatic starts");

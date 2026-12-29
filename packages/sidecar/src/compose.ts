@@ -1,7 +1,8 @@
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
-import { createLaneModelSettings, laneModelSettingsDisposition } from "./lane-model-settings.ts";
+import { createLaneModelSettings } from "./lane-model-settings.ts";
+import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";

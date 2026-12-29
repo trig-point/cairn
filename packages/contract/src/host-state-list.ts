@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
-import { LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
+import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
@@ -159,7 +159,8 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Programs and releases beside the link.", { launcher: ["tools/*-*", "tools/gh", "tools/pnpm", "tools/cloudflared", "tools/bootstrap.lock", "tools/releases"], commands: ["herdr.pre-sign"], account: ["herdr-signing"] }),
   ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
   ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", `.codex/${CODEX_PROFILE_FOLDER_NAME}`] }),
-  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"] }),
+  ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"],
+    state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
   ...leftAlone("A lock.", {
     state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],

@@ -6,15 +6,12 @@ import {
   type LaunchModels,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
-import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, confirmConfigFileSurvives, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { readSettingsJson, replySettings, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { checkNamedDirector } from "./named-director.ts";
-import { isCurrentLane } from "./operator-asks.ts";
-import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 
-const MAX_SETTINGS_BYTES = 32 * 1024;
+export const MAX_SETTINGS_BYTES = 32 * 1024;
 
 export function createLaneModelSettings(
   filePath: string, offers: () => readonly LaunchModels[], onError: (error: unknown) => void,
@@ -70,15 +67,19 @@ export function createLaneModelSettings(
       if (savedBy === undefined) return { status: 403, body: { error: "Model settings change refused" } };
       if (revision !== parsed.data.revision) return { status: 409, body: { error: "Model settings changed" } };
       if (parsed.data.document === null) {
-        if (revision !== LANE_MODEL_SETTINGS_UNSET) await unlink(filePath);
+        if (revision !== LANE_MODEL_SETTINGS_UNSET) {
+          await unlink(filePath);
+          await confirmConfigFileSurvives(filePath);
+        }
       } else {
         const saved = { document: parsed.data.document, savedBy, savedAt: new Date().toISOString(), saveId: randomUUID() };
-        await writeConfigFileAtomically(filePath, JSON.stringify(saved, null, 2) + "\n", { replaceExisting: true });
+        await writeConfigFileAtomically(filePath, JSON.stringify(saved, null, 2) + "\n", { replaceExisting: true, flushFolder: true });
       }
       return { status: 200, body: await read() };
     }).catch((error: unknown) => {
       onError(error);
-      return { status: 503, body: { error: "Could not save model settings" } };
+      return { status: 503, body: { error: error instanceof ConfigPublicationError && error.outcome === "unconfirmed"
+        ? "Model settings change unconfirmed" : "Could not save model settings" } };
     });
     pending = result.then(() => undefined);
     return await result;
@@ -114,35 +115,4 @@ export function laneModelSettingsRoute(
     });
     return true;
   };
-}
-
-export function laneModelSettingsDisposition(
-  store: ReturnType<typeof createLaneModelSettings> | undefined,
-  director: (context: RouterHandlerContext, paneId: string) => ReturnType<typeof checkNamedDirector>,
-): RouterDispositionTable["lane-model-settings.request"] {
-  return { kind: "handler", async handle({ requestId, operation }, context) {
-    const refused = { status: "unreadable", error: "Model settings request refused" };
-    const reply = (answer: object) => context.send({ type: "lane-model-settings.result", requestId, answer: JSON.stringify(answer) });
-    if (store === undefined || !isCurrentLane(context)) return reply(refused);
-    if (operation.op === "read") {
-      const answer = await store.read();
-      return reply(isCurrentLane(context) ? answer : refused);
-    }
-    const author = () => {
-      const identity = director(context, operation.paneId);
-      return "refused" in identity ? undefined : identity.name ?? "Director";
-    };
-    if (author() === undefined) return reply(refused);
-    if (Buffer.byteLength(operation.change) > MAX_SETTINGS_BYTES) {
-      return reply({ status: "unreadable", error: "Invalid field: request" });
-    }
-    let change: unknown;
-    try { change = JSON.parse(operation.change); }
-    catch (error) {
-      console.error("Model settings change could not be parsed:", error instanceof Error ? error.name : typeof error);
-      return reply({ status: "unreadable", error: error instanceof SyntaxError ? "Invalid field: request" : "Could not read change" });
-    }
-    const result = await store.write(change, author);
-    return reply("error" in result.body ? { status: "unreadable", error: result.body.error } : result.body);
-  } };
 }

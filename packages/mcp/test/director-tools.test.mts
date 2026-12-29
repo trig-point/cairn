@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {tmpdir} from "node:os";
-import {rm, writeFile} from "node:fs/promises";
+import {readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
@@ -148,18 +148,25 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
 
 void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
-	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
-	const sidecar = await fakeSidecar(() => ({type: "lane-model-settings.result", answer: JSON.stringify(answer)}));
+	const document: unknown = JSON.parse(await readFile(new URL("../../sidecar/test/fixtures/lane-model-settings.json", import.meta.url), "utf8"));
+	const readAt = "2026-12-28T20:00:00.000Z";
+	const copy = {status: "fresh", document, revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "Operator"};
+	const answer = {...copy, notOffered: [{provider: "gemini", model: "gemini-helium"}]};
+	let replyJson = JSON.stringify(answer);
+	const sidecar = await fakeSidecar(() => ({type: "lane-model-settings.result", answer: replyJson}));
 	const stateHome = await makePrivateFixtureDirectory("lane-settings-");
 	context.after(() => rm(stateHome, {recursive: true, force: true}));
 	try {
 		const {call, options} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "lane", XDG_STATE_HOME: stateHome});
 		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), answer);
 		const reply = await call({name: "lane_model_settings_read", arguments: {}});
-		assert.deepEqual(reply, {text: JSON.stringify(answer), isError: false});
+		assert.equal(reply.isError, false);
+		assert.deepEqual(JSON.parse(reply.text), answer);
 		assert.deepEqual(sidecar.connections[0]?.frames.at(-1)?.operation, {op: "read"});
+		replyJson = "{broken";
+		assert.equal((await readLaneModelSettings(options.environment, undefined, options.clock)).status, "unreadable");
 		await sidecar.close();
-		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy: answer});
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
 	} finally {
 		await sidecar.close();
 	}
