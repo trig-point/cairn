@@ -376,12 +376,12 @@ void test("a tab drops the sign-in removed before its storage listener starts", 
   const tab = await played.tab();
   await tab.addInitScript(() => {
     const add = window.addEventListener.bind(window);
-    window.addEventListener = ((name, listener, options) => {
+    window.addEventListener = (name: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void => {
       if (name === "storage" && localStorage.getItem("cairn.sign-in") !== null) {
         localStorage.removeItem("cairn.sign-in");
       }
       add(name, listener, options);
-    }) as typeof window.addEventListener;
+    };
   });
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).or(signedOut(tab)).waitFor();
