@@ -142,12 +142,17 @@ export function parseGo(bytes: Buffer, now: number): Go {
     const agent = object(entry, ["name", "pane", "session_id"], at);
     return { name: agent.name === null ? null : text(agent.name, LABEL, `${at}.name`), pane: text(agent.pane, LABEL, `${at}.pane`), session_id: text(agent.session_id, SESSION_ID, `${at}.session_id`) };
   });
-  const expectedTasks = list(fields.expectedTasks, 16, "go.expectedTasks", (entry, at) => text(entry, PRODUCT_TASK, at)).filter((name) => !name.startsWith(BACKUP_TASK_PREFIX));
-  if (!expectedTasks.includes("cairn.herdr")) throw new Refused("go.expectedTasks must include cairn.herdr");
+  const expectedTasks = readExpectedTasks(fields.expectedTasks);
   return {
     mode: fields.mode, nodeId: text(fields.nodeId, LABEL, "go.nodeId"), issuedAt: fields.issuedAt as string, notAfter: fields.notAfter as string, target,
     rollback: pinned, allow, expectedTasks, runnerSha256: text(fields.runnerSha256, DIGEST, "go.runnerSha256"), track: fields.track,
   };
+}
+
+function readExpectedTasks(value: unknown): string[] {
+  const tasks = list(value, 16, "go.expectedTasks", (entry, at) => text(entry, PRODUCT_TASK, at)).filter((name) => !name.startsWith(BACKUP_TASK_PREFIX));
+  if (!tasks.includes("cairn.herdr")) throw new Refused("go.expectedTasks must include cairn.herdr");
+  return tasks;
 }
 
 /** Process, token and task checks over facts read from Windows. Returns every problem, not only the first. */
@@ -711,8 +716,9 @@ const RESUME_FACTS_SCRIPT = String.raw`$all=@{}; Get-ScheduledTask -TaskPath '\'
 $tasks=@{}; foreach($name in @($all.Keys)){ if($name -like 'cairn.*'){ $tasks[$name]=$all[$name] } }
 [pscustomobject]@{update=[string]$all[$env:CAIRN_RUNNER_TASK];tasks=$tasks} | ConvertTo-Json -Compress -Depth 3`;
 
-const START_TASKS_SCRIPT = String.raw`foreach($name in ($env:CAIRN_RUNNER_START -split ',')){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($task.State.ToString() -ne 'Running'){ if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
-[pscustomobject]@{started=$true} | ConvertTo-Json -Compress`;
+const START_TASKS_SCRIPT = String.raw`$skipped=@()
+foreach($name in ($env:CAIRN_RUNNER_START -split ',')){ $task=Get-ScheduledTask -TaskPath '\' -TaskName $name; if($task.State.ToString() -eq 'Running'){ $skipped+= $name } else { if(-not $task.Settings.Enabled){ Enable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null }; Start-ScheduledTask -TaskPath '\' -TaskName $name } }
+[pscustomobject]@{skipped=$skipped} | ConvertTo-Json -Compress`;
 
 const RUNNING_TASKS_SCRIPT = String.raw`$names=@(Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -like 'cairn.*' -and $_.TaskName -notlike '${BACKUP_TASK_PREFIX}*' -and $_.TaskName -ne 'cairn.herdr' -and $_.State.ToString() -eq 'Running' } | ForEach-Object { $_.TaskName })
 [pscustomobject]@{running=$names} | ConvertTo-Json -Compress`;
@@ -1223,29 +1229,47 @@ async function stopTasks(io: DeployIo, names: string[], timeoutMs: number, wayBa
 export type StoppedTasks = { digest: string; at: string; target: string; rollback: string; tasks: string[] };
 const stoppedFile = ({ owned }: Paths, digest: string): string => join(owned, `${digest}.stopped.json`);
 
+function readStopped(paths: Paths, digest: string): string[] {
+  const path = stoppedFile(paths, digest);
+  if (existsSync(path)) return (readJson(path) as StoppedTasks).tasks;
+  const archived = join(paths.root, `go-${digest}.json`);
+  const bytes = readFileSync(existsSync(archived) ? archived : paths.go);
+  if (sha256(bytes) !== digest) throw new Error("The go file belongs to another update");
+  return cairnTasks({ expectedTasks: readExpectedTasks((JSON.parse(bytes.toString("utf8")) as Record<string, unknown>).expectedTasks) });
+}
+
 function writeStopped({ go, paths, digest }: Run, now: number): void {
   const stopped: StoppedTasks = { digest, at: new Date(now).toISOString(), target: go.target.sha, rollback: go.rollback.sha, tasks: cairnTasks(go) };
   replaceFile(stoppedFile(paths, digest), JSON.stringify(stopped));
 }
 
 /** Starts `start`, then requires `sha` served healthy and after that every expected task Running, before the time is up. */
-async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number) {
+async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, partialStop = false) {
   const began = io.now();
   const remaining = (ceiling = timeoutMs) => Math.max(1, Math.min(ceiling, began + timeoutMs - io.now()));
-  await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: start.join(",") }, timeoutMs);
+  const startTasks = (names: string[], budget: number) => io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: names.join(",") }, budget);
+  const first = await startTasks(start, timeoutMs);
+  let skipped = partialStop ? first.skipped as string[] : [];
+  const taskLimit = Math.min(timeoutMs, TASKS_RUNNING_MS);
   let tasks: Record<string, string> | undefined;
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
     const healthy = served.served === sha && served.health === "ok";
     const missing = () => go.expectedTasks.filter((name) => tasks?.[name] !== "Running");
-    if (healthy || missing().length > 0) {
+    if (healthy || skipped.length > 0 || missing().length > 0) {
       tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(",") }, remaining())).tasks as Record<string, string>;
     }
     const notRunning = missing(), spent = io.now() - began;
-    if (healthy && notRunning.length === 0) return { tasks, served, problem: undefined };
-    if (notRunning.length > 0 && spent >= Math.min(timeoutMs, TASKS_RUNNING_MS)) return { tasks, served, problem: `tasks not Running: ${notRunning.join(",")}` };
+    // A task can still say Running while the failed stop is taking effect.
+    const retry = skipped.filter((name) => tasks?.[name] === "Ready");
+    if (retry.length > 0 && spent < taskLimit) {
+      const retried = await startTasks(retry, remaining(taskLimit - spent));
+      skipped = [...skipped.filter((name) => !retry.includes(name)), ...retried.skipped as string[]];
+    }
+    if (healthy && notRunning.length === 0 && (skipped.length === 0 || spent >= taskLimit)) return { tasks, served, problem: undefined };
+    if (notRunning.length > 0 && spent >= taskLimit) return { tasks, served, problem: `tasks not Running: ${notRunning.join(",")}` };
     if (spent >= timeoutMs) return { tasks, served, problem: "served stamp or health is wrong" };
-    await io.pause(remaining(SERVED_RETRY_MS));
+    await io.pause(remaining(spent < taskLimit ? Math.min(SERVED_RETRY_MS, taskLimit - spent) : SERVED_RETRY_MS));
   }
 }
 
@@ -1328,10 +1352,10 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   };
   const before = await fingerprint();
   receipt.hostBeforeInstall = before;
-  const restart = async (name: string) => {
+  const restart = async (name: string, partialStop = false) => {
     step(name);
     try {
-      const started = await startAndCheck(io, run.go, checked, cairnTasks(run.go), go.rollback.sha, left(120_000));
+      const started = await startAndCheck(io, run.go, checked, cairnTasks(run.go), go.rollback.sha, left(120_000), partialStop);
       receipt.tasks = started.tasks;
       receipt.served = started.served;
       return started.problem;
@@ -1348,9 +1372,11 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   if (liveJudges(checked) !== undefined) return undefined;
   run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
   try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
+  let stopped = false;
   try {
     step("stop-tasks");
     const { stoppingAt } = await stopTasks(io, cairnTasks(run.go), left(90_000));
+    stopped = true;
     receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt, gapMs: Date.parse(stoppingAt) - lookedAt };
     step("store-backup");
     receipt.storeBackup = { path: folder };
@@ -1369,7 +1395,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
       return problem === undefined ? {} : { problem };
     } };
   } catch (error) {
-    const problem = await restart("restart-tasks");
+    const problem = await restart("restart-tasks", !stopped);
     if (problem === undefined) throw new Refused(message(error));
     throw new Error(`${message(error)}; ${problem}`, { cause: error });
   }
@@ -1736,7 +1762,11 @@ function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string,
   const left: string[] = [];
   try {
     const older = readdirSync(owned).filter((name) => SAVED_SET.test(name) && name !== `${digest}.stores`);
-    left.push(...older.map((name) => removeUnpacked(join(owned, name))).filter((problem) => problem !== undefined));
+    for (const name of older) {
+      const problem = removeUnpacked(join(owned, name));
+      if (problem !== undefined) left.push(problem);
+      else rmSync(stoppedFile({ owned }, name.replace(SAVED_SET, "$1")), { force: true });
+    }
   } catch (error) { left.push(message(error)); }
   if (left.length === 0) return;
   receipt.olderSetsLeft = left;
@@ -1918,7 +1948,7 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Pr
     if (update === "Running") return 0;
     step("resume");
     const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
-    const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = (readJson(stoppedFile(paths, digest)) as StoppedTasks).tasks;
+    const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
     const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
     Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);

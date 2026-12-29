@@ -923,7 +923,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
         events.push(`start ${env.CAIRN_RUNNER_START!}`);
         for (const name of env.CAIRN_RUNNER_START!.split(",")) disabled.delete(name);
         if (options.startFails !== undefined) return Promise.reject(options.startFails);
-        return Promise.resolve({ started: true });
+        return Promise.resolve({ skipped: [] });
       }
       if (env.CAIRN_RUNNER_TASKS !== undefined) {
         taskReads += 1;
@@ -1194,6 +1194,30 @@ void test("the runner never stops or starts Herdr during deploy", async (context
   }
 });
 
+void test("after a partial stop a task skipped as Running starts when it becomes Ready", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const name = "cairn.sidecar";
+  const fake = fakeIo({ code: 0 }, { notStopped: name });
+  const powershell = fake.io.powershell;
+  const starts: string[] = [];
+  let reads = 0;
+  fake.io.powershell = async (script, env, timeoutMs) => {
+    if (env.CAIRN_RUNNER_START !== undefined) {
+      starts.push(env.CAIRN_RUNNER_START);
+      return { skipped: starts.length === 1 ? [name] : [] };
+    }
+    const result = await powershell(script, env, timeoutMs);
+    if (env.CAIRN_RUNNER_TASKS !== undefined && ++reads > 1 && starts.length === 1) {
+      (result.tasks as Record<string, string>)[name] = "Ready";
+    }
+    return result;
+  };
+  wire(steps, releaseDir, fake.io);
+  assert.equal(await runGo(paths, steps), 2);
+  assert.deepEqual(starts, [cairnOnly, name]);
+  assert.equal(receiptOf(paths).outcome, "REFUSED");
+});
+
 void test("a failed stop or backup starts the tasks again, and only a host back on the rollback release refuses", async (context) => {
   const failedBackup = { child: (args: string[]) => (args[1] === "host-state" ? { code: 1, stdout: "", timedOut: false, stderr: "A sidecar holds the stores. Stop it first.\n" } : undefined) };
   const cases: [string, FakeOptions, number, RegExp][] = [
@@ -1383,8 +1407,10 @@ void test("after a passed update only its own saved set stays, and after a faile
     const { paths, steps } = harness(context, trackGo("cairn"), passed ? {} : { deploy: () => Promise.reject(new Error("fixture")) });
     const [own, older] = [`${sha256(readFileSync(paths.go))}.stores`, `${"0".repeat(64)}.stores`];
     for (const name of [own, older, "another-folder"]) mkdirSync(join(paths.owned, name), { recursive: true });
+    const ownList = own.replace(/\.stores$/u, ".stopped.json"), olderList = older.replace(/\.stores$/u, ".stopped.json");
+    for (const name of [ownList, olderList]) writeFileSync(join(paths.owned, name), "{}");
     await runGo(paths, steps);
-    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, "another-folder"] : [own, older, "another-folder"]).sort());
+    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, ownList, "another-folder"] : [own, ownList, older, olderList, "another-folder"]).sort());
   }
   const { paths, steps } = harness(context, trackGo("cairn"), { canary: () => {
     writeFileSync(join(paths.receipts.run, `${sha256(readFileSync(paths.go))}.json.${String(process.pid)}.tmp`), "in the way");
@@ -1436,6 +1462,21 @@ const allTasks = goFields().expectedTasks.join(",");
 const cairnOnly = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
 const reasonsIn = (paths: Paths): string[] => readdirSync(paths.receipts.run).filter((name) => name.endsWith(".steps.jsonl"))
   .flatMap((name) => readFileSync(join(paths.receipts.run, name), "utf8").trim().split("\n").flatMap((line) => (JSON.parse(line) as { reason?: string }).reason ?? []));
+
+void test("at sign-in a missing stop list falls back to the matching archived go file", async (context) => {
+  const { paths, resume } = await cutOff(context, "files", true);
+  const plan = planOf(paths), bytes = readFileSync(paths.go), digest = sha256(bytes);
+  const archived = join(paths.root, `go-${digest}.json`);
+  rmSync(join(paths.owned, `${digest}.stopped.json`));
+  writeFileSync(paths.go, "{}");
+  writeFileSync(archived, "{}");
+  const mismatched = await resume();
+  assert.deepEqual([mismatched.code, mismatched.events, existsSync(plan)], [1, [], true]);
+  assert.match(reasonsIn(paths).join(), /go file belongs to another update/u);
+  writeFileSync(archived, bytes);
+  const after = await resume({ child: (args) => { if (args[2] === "restore") rmSync(plan); return undefined; } });
+  assert.deepEqual([after.code, after.events], [0, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`]]);
+});
 
 void test("a restore that a restart of Windows cut off goes on at sign-in, with the new release's own command, and the old release starts", async (context) => {
   assert.equal(runner.RESTORE_PLAN_FILE, /PLAN_FILE = "([^"]+)"/u.exec(readFileSync(new URL("../packages/cli/src/host-state.ts", import.meta.url), "utf8"))?.[1]);

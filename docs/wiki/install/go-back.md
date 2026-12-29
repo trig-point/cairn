@@ -26,7 +26,7 @@ Get-ChildItem "$env:USERPROFILE\.local\cairn-deploy-runner\private\*.stores\rest
 
 If this prints a file, start no task. Windows tries that restore again when you sign in, so sign in and wait 15 minutes.
 If the file is still there, run the block in [Find the update and its backup](#find-the-update-and-its-backup), then
-step 3. If it prints nothing, start each stopped task with
+the restore steps beginning at step 2. If it prints nothing, start each stopped task with
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
 again. If Cairn works now, stop here.
 
@@ -57,8 +57,8 @@ as it is.
 If Windows restarted during the restore of the way back, sign in and wait 15 minutes: Cairn goes on with it by
 itself. After a restart before the restore had begun, nothing goes on by itself: follow this page.
 
-No update task may be `Running`. Before it stops Cairn, an update can wait up to 62 minutes for a running review judge, so
-let it end by itself:
+No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
+update finish before stopping the tunnel or starting the restore:
 
 ```powershell
 Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Format-Table TaskPath,TaskName,State -AutoSize
@@ -111,13 +111,22 @@ Use the same window.
 
    ```powershell
    $list    = "$runner\private\$digest.stopped.json"
-   $before  = if (Test-Path $list) { (Get-Content $list -Raw | ConvertFrom-Json).tasks } else { $go.expectedTasks }
+if (Test-Path $list) {
+    $before = (Get-Content $list -Raw | ConvertFrom-Json).tasks
+} else {
+    if ((Get-FileHash $goFile -Algorithm SHA256 -ErrorAction Stop).Hash -ne $digest) { throw 'This go file belongs to another update' }
+    $before = (Get-Content $goFile -Raw | ConvertFrom-Json).expectedTasks
+}
+$before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notlike 'cairn.backup-*' })
    $running = (Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | Where-Object State -eq 'Running').TaskName
    $tasks   = @($before) + @($running) | Where-Object { $_ -and $_ -ne 'cairn.herdr' } | Select-Object -Unique
    $tasks | ForEach-Object { Stop-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
-   The first list is what the update stopped. The second is what runs now, because the restore refuses beside a running task.
+   The first list is what the update stopped. If the list is missing, the original go file supplies it.
+   If you had to wait for an update and know a task from the go file had already stopped by its last
+   check before the update stopped services, remove that task from the fallback start list.
+   The second list is what runs now, because the restore refuses beside a running task.
 
    If the restore names another program that still runs, stop that one too.
 
@@ -151,15 +160,15 @@ Use the same window.
    keeps each changed file beside the saved one. Read first
    [what comes back with it](reference.md#rollback).
 
-4. Start Cairn with the last line that the restore printed. If you stopped `cairn.herdr`, start it too:
+4. Start only the tasks in the first list from step 2, and start `cairn.herdr` if you stopped it in step 3.
 
    ```powershell
-   Start-ScheduledTask -TaskPath '\' -TaskName cairn.herdr
+   $before | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
 5. Check that it worked. Run the three commands in
-   [Do you need to go back?](#do-you-need-to-go-back) again: `ok`, the old release, and every task
-   `Running`.
+   [Do you need to go back?](#do-you-need-to-go-back) again. Check for `ok`, the old release, and
+   the tasks you started in step 4 `Running`.
 
 ## If the restore fails
 
@@ -177,7 +186,7 @@ the restore's last lines say. Usually that is the same command again, and it goe
 
 If it keeps failing, leave Cairn stopped. Nothing is lost: `$backup` and the host's own files are both there.
 Delete neither. A restore that stopped halfway is tried again each time you sign in, until it is finished or you install
-Cairn again. While its files are half back, it is not tried again if one of Cairn's tasks runs. For help, open an issue
+Cairn again. For help, open an issue
 in Cairn's GitHub repository with the lines that the restore printed, and never attach files from those folders.
 
 While a restore is unfinished, the next update refuses with `an earlier restore is unfinished` and names a
