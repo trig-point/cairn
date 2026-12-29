@@ -40,6 +40,7 @@ import {
   ALLOWED_ORIGIN,
   COMPOSE_TEST_HANG_CEILING_MILLISECONDS,
   closeWebSocket,
+  openLocalPage,
   openWebSocket,
   VALID_TOKEN,
   withTestDeadline,
@@ -462,7 +463,7 @@ void test("browser machine names persist, fall back on clear and preserve a revo
     return result;
   }
   async function subscribe(sidecar: Awaited<ReturnType<typeof composeSidecar>>) {
-    const socket = await openWebSocket(sidecar, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(VALID_TOKEN).toString("base64url")]);
+    const socket = await openLocalPage(sidecar.address.port, VALID_TOKEN);
     await runClientHello(socket, { requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
       capabilities: [], timeoutMilliseconds: COMPOSE_TEST_HANG_CEILING_MILLISECONDS });
     socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));

@@ -2,11 +2,12 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
@@ -24,6 +25,7 @@ import {
   readLiveJudges, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
+import { UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const rollback = "a226ca4ad0000000000000000000000000000000";
 const issued = Date.parse("2026-12-09T04:00:00.000Z");
@@ -71,6 +73,25 @@ void test("a well-formed go file parses, and every malformed shape refuses", asy
     await context.test(name, () => assert.throws(() => parseGo(encode(change(goFields())), now ?? issued), Refused));
   }
   assert.throws(() => parseGo(Buffer.alloc(20_000, 32), issued), /too large/u);
+});
+
+void test("the runner loads from an empty folder with its journal and hashes both files", async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-runner-copy-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const runnerPath = join(folder, "host-deploy-runner.mts");
+  const journalPath = join(folder, runner.RUN_JOURNAL_FILENAME);
+  writeFileSync(runnerPath, readFileSync(new URL("./host-deploy-runner.mts", import.meta.url)));
+  writeFileSync(journalPath, readFileSync(runner.runnerJournalSource()));
+  const copied = await import(pathToFileURL(runnerPath).href) as typeof runner;
+  const expected = runner.runnerBundleHash();
+  assert.equal(copied.runnerBundleHash(), expected);
+  const originalJournal = readFileSync(journalPath);
+  writeFileSync(journalPath, "// changed journal");
+  assert.notEqual(copied.runnerBundleHash(), expected, "changing the journal changes the bundle hash");
+  writeFileSync(journalPath, originalJournal);
+  writeFileSync(runnerPath, "// changed runner");
+  assert.notEqual(copied.runnerBundleHash(), expected, "changing the runner changes the bundle hash");
+  assert.equal(runner.combineRunnerHashes(runner.sha256(readFileSync(runnerPath)), null), null);
 });
 
 void test("a reused go file finds its claim and never replaces the first receipt", (context) => {
@@ -1345,7 +1366,8 @@ void test("what an update stops is on disk before the first stop, and a stop tha
   wire(steps, releaseDir, fake.io);
   assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
   const tasks = ["cairn.relay", "cairn.sidecar", "cairn.tunnel", "cairn.connector"];
-  assert.deepEqual(atStop, [{ digest: sha256(readFileSync(paths.go)), at: new Date(0).toISOString(), target, rollback, tasks }]);
+  // Test contract corrected because: announceUpdate pauses 2s before the final judge look and writeStopped.
+  assert.deepEqual(atStop, [{ digest: sha256(readFileSync(paths.go)), at: new Date(2_000).toISOString(), target, rollback, tasks }]);
   assert.deepEqual(fake.events, [`stop ${tasks.join()}`, `start ${tasks.join()}`]);
 });
 
@@ -2193,4 +2215,141 @@ void test("the runner's record path takes an absolute XDG_STATE_HOME, else the p
   assert.equal(installRecordFile(profile, undefined), fallback);
   assert.equal(installRecordFile(profile, "relative"), fallback);
   assert.equal(releasesFolder("D:\\host\\local"), "D:\\host\\local\\Cairn\\tools\\releases");
+});
+
+void test("an update tells open pages before it stops the tasks, with the usual time of past runs, and takes the words back at its end", async (context) => {
+  for (const [name, options, code] of [["it goes through", {}, 0], ["a task will not stop", { notStopped: "cairn.sidecar" }, 1]] as const) {
+    await context.test(name, async (inner) => {
+      const { paths, steps, releaseDir } = harness(inner, trackGo("cairn"));
+      mkdirSync(paths.receipts.run, { recursive: true });
+      writeFileSync(join(paths.receipts.run, "past.json"), JSON.stringify({ outcome: "DONE", track: "cairn", servedAt: "2026-01-01T00:01:30.000Z" }));
+      writeFileSync(join(paths.receipts.run, "past.steps.jsonl"), `${JSON.stringify({ step: "stop-tasks", at: "2026-01-01T00:00:00.000Z" })}\n`);
+      const state = join(paths.root, "state");
+      mkdirSync(state, { recursive: true });
+      const notice = join(state, runner.UPDATE_NOTICE_FILE);
+      const fake = fakeIo({ code: 0 }, options);
+      fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(state, "install-record.json") };
+      const said: unknown[] = [];
+      const { pause } = fake.io;
+      fake.io.pause = (milliseconds) => {
+        if (existsSync(notice) && said.length === 0) said.push((JSON.parse(readFileSync(notice, "utf8")) as { usualSeconds?: number }).usualSeconds, fake.events.length, milliseconds);
+        return pause(milliseconds);
+      };
+      wire(steps, releaseDir, fake.io);
+      assert.equal(await runGo(paths, steps) === 0 ? 0 : 1, code);
+      assert.deepEqual(said, [90, 0, 2000], "the usual time, before anything stops, for at most 2 seconds");
+      assert.equal(existsSync(notice), false);
+      const receipt = receiptsIn(paths.receipts.run).find((each) => "digest" in (each as object)) as { servedAt?: string };
+      assert.equal(receipt.servedAt === undefined, code !== 0);
+    });
+  }
+});
+
+void test("the usual time is the median of the last five finished updates of the track, and unknown without one", (context) => {
+  assert.equal(runner.UPDATE_NOTICE_FILE, UPDATE_NOTICE_FILE_NAME);
+  const { paths } = harness(context, goAt("run"));
+  const folder = paths.receipts.run;
+  mkdirSync(folder, { recursive: true });
+  assert.equal(runner.usualUpdateSeconds(folder, "cairn"), undefined);
+  const write = (id: string, seconds: number, fields: Record<string, unknown> = {}) => {
+    const servedAt = new Date(Date.parse(`2026-01-${id}T00:00:00.000Z`) + seconds * 1000).toISOString();
+    writeFileSync(join(folder, `${id}.json`), JSON.stringify({ outcome: "DONE", track: "cairn", servedAt, ...fields }));
+    writeFileSync(join(folder, `${id}.steps.jsonl`), `${JSON.stringify({ step: "stop-tasks", at: `2026-01-${id}T00:00:00.000Z` })}\n`);
+  };
+  write("01", 9000);
+  for (const [id, seconds] of [["02", 50], ["03", 70], ["04", 60], ["05", 400], ["06", 80]] as const) write(id, seconds);
+  write("07", 1000, { outcome: "ROLLED-BACK" });
+  write("08", 1000, { track: "herdr" });
+  write("09", 1000, { servedAt: undefined });
+  writeFileSync(join(folder, "10.json"), "{");
+  assert.equal(runner.usualUpdateSeconds(folder, "cairn"), 70);
+});
+
+void test("a notice that can't be removed leaves the update's outcome and receipt as they are", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const state = join(paths.root, "state");
+  mkdirSync(state, { recursive: true });
+  const notice = join(state, runner.UPDATE_NOTICE_FILE);
+  const fake = fakeIo();
+  fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(state, "install-record.json") };
+  const { pause } = fake.io;
+  fake.io.pause = (milliseconds) => {
+    if (existsSync(notice) && lstatSync(notice).isFile()) {
+      rmSync(notice);
+      mkdirSync(notice);
+      writeFileSync(join(notice, "held"), "");
+    }
+    return pause(milliseconds);
+  };
+  wire(steps, releaseDir, fake.io);
+  assert.equal(await runGo(paths, steps), 0);
+  const receipt = receiptsIn(paths.receipts.run)[0] as { outcome: string; updateNoticeProblem?: string };
+  assert.deepEqual([receipt.outcome, typeof receipt.updateNoticeProblem], ["DONE", "string"]);
+});
+
+void test("the update notice goes out before the last judge look and is removed when a judge starts or writing stops fails", async (context) => {
+  // Normal run: announce happens before lookedAt, so pause does not sit between lookedAt and stopTasks.
+  const { paths: cleanPaths, steps: cleanSteps, releaseDir: cleanRelease } = harness(context, trackGo("cairn"));
+  const cleanState = join(cleanPaths.root, "state");
+  mkdirSync(cleanState, { recursive: true });
+  const cleanNotice = join(cleanState, runner.UPDATE_NOTICE_FILE);
+  const cleanFake = fakeIo();
+  cleanFake.io.releasePaths = { releases: currentNames(cleanPaths, cleanRelease), recordPath: join(cleanState, "install-record.json") };
+  let sawNoticeAtLook = false;
+  const basePreflight = cleanSteps.preflight;
+  cleanSteps.preflight = async (run, archive) => ({
+    ...await basePreflight(run, archive),
+    readJudges: () => { sawNoticeAtLook = sawNoticeAtLook || existsSync(cleanNotice); return undefined; },
+  });
+  wire(cleanSteps, cleanRelease, cleanFake.io);
+  assert.equal(await runGo(cleanPaths, cleanSteps), 0);
+  assert.equal(sawNoticeAtLook, true, "notice is already written when the last judge look runs");
+  const cleanReceipt = receiptOf(cleanPaths) as { judgeLook?: { gapMs?: number } };
+  assert.equal(cleanReceipt.judgeLook?.gapMs, 0, "the 2-second notice pause does not sit between lookedAt and stopTasks");
+
+  // Judge starts between preflight and the last look: notice is removed while waiting for the judge.
+  const { paths: waitPaths, steps: waitSteps, releaseDir: waitRelease } = harness(context, trackGo("cairn"));
+  const waitState = join(waitPaths.root, "state");
+  mkdirSync(waitState, { recursive: true });
+  const waitNotice = join(waitState, runner.UPDATE_NOTICE_FILE);
+  const waitStart = Date.now();
+  let waitNow = waitStart;
+  let looks = 0;
+  let noticeDuringJudgeWait: boolean | undefined;
+  const waitFake = fakeIo();
+  waitFake.io.releasePaths = { releases: currentNames(waitPaths, waitRelease), recordPath: join(waitState, "install-record.json") };
+  waitFake.io.now = () => waitNow;
+  waitFake.io.pause = (milliseconds) => { waitNow += milliseconds; return Promise.resolve(); };
+  const baseWaitPreflight = waitSteps.preflight;
+  waitSteps.preflight = async (run, archive) => ({
+    ...await baseWaitPreflight(run, archive),
+    readJudges: () => {
+      looks += 1;
+      return looks >= 2 && waitNow < waitStart + 60_000 ? { rounds: ["r1"], endsAt: waitStart + 60_000 } : undefined;
+    },
+  });
+  wire(waitSteps, waitRelease, waitFake.io);
+  const waitClock = {
+    now: () => waitNow,
+    pause: (milliseconds: number) => {
+      noticeDuringJudgeWait ??= existsSync(waitNotice);
+      waitNow += milliseconds;
+      return Promise.resolve();
+    },
+  };
+  assert.equal(await runGo(waitPaths, waitSteps, waitClock), 0);
+  assert.equal(noticeDuringJudgeWait, false, "notice is removed while waiting for a judge that started");
+  assert.equal(existsSync(waitNotice), false);
+
+  // Writing the stopped-tasks list fails: notice is removed and update refuses.
+  const { paths: failPaths, steps: failSteps, releaseDir: failRelease } = harness(context, trackGo("cairn"));
+  const failState = join(failPaths.root, "state");
+  mkdirSync(failState, { recursive: true });
+  const failNotice = join(failState, runner.UPDATE_NOTICE_FILE);
+  const failFake = fakeIo();
+  failFake.io.releasePaths = { releases: currentNames(failPaths, failRelease), recordPath: join(failState, "install-record.json") };
+  mkdirSync(join(failPaths.owned, `${sha256(readFileSync(failPaths.go))}.stopped.json`), { recursive: true });
+  wire(failSteps, failRelease, failFake.io);
+  assert.equal(await runGo(failPaths, failSteps), EXIT_CODES.REFUSED);
+  assert.equal(existsSync(failNotice), false, "notice is removed when writing the stopped list fails");
 });

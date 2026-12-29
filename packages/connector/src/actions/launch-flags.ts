@@ -193,19 +193,29 @@ export function codexHiddenSkillFlags(skills: readonly string[]): readonly strin
   return ["-c", `skills.config=[${safe.map((skill) => `{name='${skill}',enabled=false}`).join(",")}]`];
 }
 
+/** Adds the start folder to the settings file, since agy merges its list over the saved one. */
+export function geminiTrustFlags(flags: readonly string[], workingDirectory: string, operations?: DurableWriteOperations): LaunchFlagOutcome {
+  return withGeminiSettings(flags, () => ({ trustedWorkspaces: [...new Set([resolve(workingDirectory), realpathSync.native(workingDirectory)])] }), operations);
+}
+
+/** Lets a check's agent call the one tool the check asks for, for this start only; other agents keep their flags. */
+export function geminiCheckFlags(kind: string, name: string, flags: readonly string[], operations?: DurableWriteOperations): LaunchFlagOutcome {
+  if (kind !== "gemini" || !isSetupCheckAgentName(name)) return { accepted: true, flags };
+  return withGeminiSettings(flags, () => ({ permissions: { allow: [`mcp(${CORPUS_MCP_SERVER_NAME}/${SETUP_CHECK_CORPUS_TOOL})`] } }), operations);
+}
+
 /**
- * Adds the start folder to the last `--settings` file, since agy takes one and merges its list over
- * the saved one. Each content gets its own file, so two starts never trade folders.
+ * Adds to a copy of the last `--settings` file, since agy reads only that one: a file with the
+ * addition alone would drop the gateway. Each content gets its own file, so two starts never trade them.
  */
-export function geminiTrustFlags(flags: readonly string[], workingDirectory: string,
+function withGeminiSettings(flags: readonly string[], added: () => Readonly<Record<string, unknown>>,
   operations: DurableWriteOperations = SYSTEM_DURABLE_WRITE_OPERATIONS): LaunchFlagOutcome {
   const at = flags.lastIndexOf("--settings") + 1;
   const base = at === 0 ? undefined : flags[at];
   if (base === undefined) return { accepted: false, reason: "no Gemini settings file to carry it" };
   try {
     const settings = JSON.parse(operations.read(base).toString("utf8")) as Record<string, unknown>;
-    const trustedWorkspaces = [...new Set([resolve(workingDirectory), realpathSync.native(workingDirectory)])];
-    const contents = JSON.stringify({ ...settings, trustedWorkspaces });
+    const contents = JSON.stringify({ ...settings, ...added() });
     const path = `${base.replace(/\.json$/u, "")}-${createHash("sha256").update(contents).digest("hex").slice(0, 16)}.json`;
     if (readText(path, operations) !== contents) {
       const written = writeFileDurably(path, contents, 0o600, operations);
@@ -365,9 +375,9 @@ export function codexOwnPaneFlags(corpusFlags: readonly string[], paneId: string
   };
 }
 
-/** A check's agent may call the one tool the check asks for, so no permission prompt stops it. */
-export function setupCheckToolFlags(kind: string, name: string): readonly string[] {
-  if (!isSetupCheckAgentName(name)) return [];
+/** A check's agent may call the one tool the check asks for, so no permission prompt stops it. Gemini takes it from geminiCheckFlags. */
+export function setupCheckToolFlags(kind: string, name: string, resumed = false): readonly string[] {
+  if (resumed || !isSetupCheckAgentName(name)) return [];
   // One token with "=", because Claude's flag would otherwise take the arguments after it.
   if (kind === "claude") return [`--allowedTools=mcp__${CORPUS_MCP_SERVER_NAME}__${SETUP_CHECK_CORPUS_TOOL}`];
   return kind === "codex" ? ["-c", `mcp_servers.${CORPUS_MCP_SERVER_NAME}.tools.${SETUP_CHECK_CORPUS_TOOL}.approval_mode='approve'`] : [];

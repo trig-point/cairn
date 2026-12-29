@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { isLoopbackBind, serverMessageSchema } from "@cairn/contract";
+import { isLoopbackBind, PROFILE_CONTROL_PATH, serverMessageSchema } from "@cairn/contract";
 import { loadConfig, type CairnConfig } from "@cairn/contract/config";
 import { decodeSocketText, LANE_PROFILE_SUBPROTOCOL, LANE_UPLINK_PATH, MAX_PROFILE_FRAME_BYTES, machineSubprotocols, parseMachineCredential } from "@cairn/contract/fleet";
 import type { AgentProfileHead } from "@cairn/corpus-core/agent-profile";
@@ -177,7 +177,7 @@ function hostControl(config: CairnConfig) {
   if (!isLoopbackBind(bindHost) || port === 0 || !authToken.isConfigured()) {
     throw new Error("Profile host control is unconfigured.");
   }
-  const root = `http://${bindHost === "::1" ? "[::1]" : bindHost}:${port}/cairn/profile/control`;
+  const root = `http://${bindHost === "::1" ? "[::1]" : bindHost}:${port}${PROFILE_CONTROL_PATH}`;
   return async (action: string, value: string, epoch: string, signal: AbortSignal, body?: Buffer): Promise<ProfileResult> => {
     const url = new URL(root);
     url.search = new URLSearchParams({ action, value, epoch }).toString();

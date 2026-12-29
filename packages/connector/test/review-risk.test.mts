@@ -7,16 +7,17 @@ import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
-import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
+import { RISK_RULES, SCORE_VERSION, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 import { KEPT } from "../src/review-risk.ts";
 
 const commit = (letter: string) => letter.repeat(40);
 const mergeBase = commit("c");
 const note = "recording only, this is no permission to skip a panel";
+const off = { picksPanel: false, note };
 
 // GitHub for one changed file; `away` fails every request, `held` never answers.
-function setup(context: TestContext) {
+function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.ts") {
   const directory = mkdtempSync(join(tmpdir(), "review-risk-"));
   const handles: { close: () => void }[] = [];
   // Windows can't remove an open database.
@@ -26,22 +27,27 @@ function setup(context: TestContext) {
   });
   const databasePath = join(directory, "history.sqlite");
   createReviewHistory(databasePath);
-  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false,
+    loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   const answer = (url: string): unknown => {
     const head = /\.\.\.([0-9a-f]{40})/u.exec(url)?.[1] ?? commit("a");
     if (url.includes("/compare/")) {
       return { status: "ahead", total_commits: 1, commits: [{ sha: head }], merge_base_commit: { sha: mergeBase },
-        files: [{ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }] };
+        files: github.cappedComparison
+          ? Array.from({ length: 300 }, (_, index) => ({ filename: `src/file-${index}.ts`, status: "modified", additions: 1, deletions: 0 }))
+          : [{ filename: changed, status: "modified", additions: 1, deletions: 0 }] };
     }
     if (url.includes("/commits/")) return [{ number: 1, state: "closed", head: { sha: url.split("/commits/")[1]!.slice(0, 40) } }];
-    if (url.includes("/pulls/")) return { head: { sha: commit("a") }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 };
-    const rows = url.includes(mergeBase) ? [] : [{ path: "src/a.ts", mode: "100644", type: "blob", sha: "head" }];
+    if (url.includes("/files?")) return [{ filename: changed, status: "modified", additions: 1, deletions: 0,
+      contents_url: new URL(`?ref=${head}`, url).href }];
+    if (url.includes("/pulls/")) return { head: { sha: commit("a") }, base: { sha: github.cappedComparison ? commit("d") : mergeBase, ref: "main" }, changed_files: 1 };
+    const rows = url.includes(mergeBase) ? [] : [{ path: changed, mode: "100644", type: "blob", sha: "head" }];
     return { truncated: false, tree: rows };
   };
   const nodeId = "writer";
-  const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId, databasePath, serveOnDataHost: true } } as CairnConfig;
+  const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId, databasePath, serveOnDataHost: true, ...(riskPicksPanel === undefined ? {} : { riskPicksPanel }) } } as CairnConfig;
   const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined, undefined, {
     requestToken: (owner) => {
       github.owners.push(owner);
@@ -123,7 +129,7 @@ function setup(context: TestContext) {
 
 void test("one commit has one answer, whoever asks and with whatever base, and another rules version its own", async (context) => {
   const host = setup(context);
-  assert.deepEqual(await host.ask({ commit: commit("a") }), { state: "calculating", note });
+  assert.deepEqual(await host.ask({ commit: commit("a") }), { state: "calculating", ...off });
   await host.until(() => host.rows().length === 1);
   const again = await host.ask({ commit: commit("a"), base: "release" });
   assert.deepEqual([again.state, again.level, again.scoreVersion, again.rulesVersion, again.note], ["answered", "quick", 1, RISK_RULES.version, note]);
@@ -207,7 +213,7 @@ void test("a head that can't be read for a round without a commit writes one lin
 
 void test("an input that is no commit is named, and nothing is calculated", async (context) => {
   const host = setup(context);
-  assert.deepEqual(await host.ask({ commit: "main" }), { state: "could-not-decide", input: "no commit", note });
+  assert.deepEqual(await host.ask({ commit: "main" }), { state: "could-not-decide", input: "no commit", ...off });
   await host.record("head", { pr: undefined });
   await host.until(() => host.reports.includes("Risk answer: unread, no commit"));
   assert.deepEqual([host.github.asked.length, host.rows().length], [0, 0]);
@@ -472,4 +478,71 @@ void test("a report that failed retries nothing", async (context) => {
 
 void test("the kept counts are four trees and two hundred blobs", () => {
   assert.deepEqual(Object.entries(KEPT), [["trees", 4], ["blobs", 200]]);
+});
+
+void test("a capped comparison cannot use today's README-only pull request to approve a skip against an older base", async (context) => {
+  const host = setup(context, true, "README.md");
+  host.github.cappedComparison = true;
+  const question = { commit: commit("a"), baseCommit: mergeBase, pr: 1 };
+  await host.ask(question);
+  await host.until(() => host.rows().length === 1);
+  const answer = await host.ask(question);
+  const reply = await host.send({ name: "review_no_panel_record", operationId: "capped-skip",
+    arguments: { runId: "capped-skip", repository: "owner/repo", commit: question.commit, targetBranch: "main", mergeBase,
+      scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version } });
+  assert.ok(reply.outcome === "tool-result", JSON.stringify(reply));
+  const { code } = JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as { code?: string };
+  assert.deepEqual([answer.state, answer.mergeBase, code], ["could-not-decide", null, "PANEL_NEEDED"]);
+});
+
+void test("no panel is stored only with the switch on, and only for the text change, base and merge base the host judged", async (context) => {
+  const change = (more: object = {}) => ({ runId: "no-panel-1", repository: "owner/repo", commit: commit("a"), targetBranch: "main", mergeBase,
+    scoreVersion: 1, rulesVersion: RISK_RULES.version, ...more });
+  let sent = 0;
+  const store = async (host: ReturnType<typeof setup>, more: object = {}, operationId = `no-panel-${++sent}`) => {
+    const reply = await host.send({ name: "review_no_panel_record", operationId, arguments: change(more) });
+    assert.ok(reply.outcome === "tool-result", JSON.stringify(reply));
+    const { status, code, message } = JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as Record<string, string>;
+    return status ?? `${code}: ${message}`;
+  };
+  const answered = async (picks: boolean | undefined, file: string, pr?: number) => {
+    const host = setup(context, picks, file);
+    await host.ask({ commit: commit("a"), pr });
+    await host.until(() => host.rows().length === 1);
+    return host;
+  };
+  for (const picks of [undefined, false]) assert.match(await store(await answered(picks, "README.md", 1)), /^PANEL_NEEDED: The risk level picks no panel on this host/u);
+  const withoutPr = await answered(true, "README.md");
+  assert.equal((await withoutPr.ask({ commit: commit("a") })).pr, null);
+  assert.match(await store(withoutPr), /^PANEL_NEEDED: no pull request is known for the commit/u);
+  const text = await answered(true, "README.md", 1);
+  const said = await text.ask({ commit: commit("a") });
+  assert.deepEqual([said.picksPanel, said.level, said.mergeBase, said.quickSeats, said.pr], [true, "none", mergeBase, [...RISK_RULES.quickSeats], 1]);
+  for (const other of [{ commit: commit("b") }, { rulesVersion: RISK_RULES.version + 1 }]) assert.match(await store(text, other), /^PANEL_NEEDED: no answer is stored/u);
+  assert.match(await store(text, { mergeBase: commit("d") }), /^PANEL_NEEDED: the answer was read against another merge base/u);
+  const writer = text.opened(openReviewRoundWriter({ databasePath: text.databasePath, environment: {} }));
+  writer.recordRiskAnswer({ repository: "owner/repo", commit: commit("d"), scoreVersion: 1, rulesVersion: RISK_RULES.version, base: "main", mergeBase, pr: 1, cutOff: null,
+    askedBy: "recording", answeredAt: "2026-12-02T00:00:00.000Z", level: "none", answer: { reasons: ["very-low-score"], causes: [] } });
+  assert.match(await store(text, { commit: commit("d") }), /^PANEL_NEEDED: the stored level is not none for text/u, "code");
+  text.github.gone = commit("b");
+  await text.ask({ commit: commit("b"), pr: 1 });
+  await text.until(() => text.rows().length === 3);
+  assert.match(await store(text, { commit: commit("b") }), /^PANEL_NEEDED: the answer was read at another commit/u);
+  const readings = async () => Promise.all([
+    { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 1, head: commit("a") }], tickets: [] } },
+    { name: "review_run_read", arguments: { repository: "owner/repo", commit: commit("a") } }, { name: "review_query", arguments: { pr: 1 } },
+  ].map((operation) => text.send(operation as unknown as ReviewHistoryOperation)));
+  const before = await readings();
+  assert.match(JSON.stringify(before), /not-recorded/u);
+  assert.deepEqual([await store(text, {}, "same"), await store(text, {}, "same")], ["recorded", "recorded"]);
+  assert.deepEqual(await readings(), before, "no reader of reviews takes the row for one");
+  // Its printed result is no run and no round either.
+  const printed = { version: 11, panelStatus: "not-needed", headSha: commit("a"), ...change(), level: "none", reasons: said.reasons } as unknown as Record<string, string>;
+  for (const name of ["review_run_record", "review_record"] as const) {
+    assert.match(JSON.stringify(await text.send({ name, operationId: `printed-${name}`, arguments: printed })), /BAD_INPUT/u, name);
+  }
+  const reading = text.opened(new DatabaseSync(text.databasePath, { readOnly: true }));
+  const rows = reading.prepare("SELECT * FROM review_no_panel").all().map((row) => ({ ...row, recorded_at: "" }));
+  assert.deepEqual(rows, [{ node_id: "caller", run_id: "no-panel-1", repo: "owner/repo", pr: 1, commit_sha: commit("a"), target_branch: "main", merge_base: mergeBase,
+    level: "none", reasons_json: JSON.stringify(said.reasons), score_version: 1, rules_version: RISK_RULES.version, recorded_at: "" }]);
 });

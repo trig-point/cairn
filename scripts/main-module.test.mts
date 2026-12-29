@@ -33,7 +33,7 @@ void test("an entry path through a linked directory counts as the module, and an
 });
 
 // Files copied and run without the rest of scripts/ cannot import the helper, so they resolve both sides inline.
-const installedAlone = new Set(["scripts/host-deploy-runner.mts"]);
+const installedOutsideCheckout = new Set(["scripts/host-deploy-runner.mts"]);
 
 const comparisonOperators = new Set([
   ts.SyntaxKind.EqualsEqualsEqualsToken,
@@ -81,7 +81,7 @@ function mainModuleViolations(relativePath: string, sourceText: string): string[
   const resolvesSymlinks = (node: ts.Node): boolean =>
     (ts.isCallExpression(node) && /^(?:realpathSync|realpath)(?:\.native)?$/u.test(node.expression.getText(source)))
     || ts.forEachChild(node, (child) => resolvesSymlinks(child) || undefined) === true;
-  const mustUseHelper = !relativePath.startsWith("packages/") && !installedAlone.has(relativePath);
+  const mustUseHelper = !relativePath.startsWith("packages/") && !installedOutsideCheckout.has(relativePath);
   const violations: string[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isBinaryExpression(node) && comparisonOperators.has(node.operatorToken.kind)) {

@@ -1,11 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ReviewHistoryResult } from "@cairn/contract/fleet";
 import {
   easternDay, reportTimeZone, shiftDay, reviewLineStateSchema, reviewReportFiguresSchema, type ReviewLineState, type ReviewReportFigures,
 } from "@cairn/contract/review-report";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
-import { reviewStoreAnswer } from "./host-review-reads.ts";
+import { reviewStoreAnswer, type HostReviewResult } from "./host-review-reads.ts";
 import type { NoticeTarget, ReportPrompts } from "./router/report-prompts.ts";
 
 /** Also the start-up delay: machines need this long to reconnect after a restart, as for keel notices. */
@@ -22,7 +21,7 @@ const named = (day: string): string => shortDate.format(Date.parse(`${day}T12:00
 
 type DayAnswer = Readonly<{ date: string }> & (Readonly<{ report: ReviewReportFigures }> | Readonly<{ reason: string }>);
 
-function readAnswer(date: string, answer: ReviewHistoryResult): DayAnswer {
+function readAnswer(date: string, answer: HostReviewResult): DayAnswer {
   const stored = reviewStoreAnswer(answer);
   if ("reason" in stored) return { date, reason: stored.reason };
   const report = reviewReportFiguresSchema.safeParse(stored.body);
@@ -121,7 +120,7 @@ function reportMorning(at: number): Readonly<{ hour: number; morning: string }> 
 
 export type DailyReviewLineOptions = Readonly<{
   statePath: string;
-  read: (date: string) => Promise<ReviewHistoryResult>;
+  read: (date: string) => Promise<HostReviewResult>;
   /** The designated director's live pane, or undefined when there is none. */
   director: () => NoticeTarget | undefined;
   reports: Pick<ReportPrompts, "submitNotice">;

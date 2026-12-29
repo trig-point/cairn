@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import {tmpdir} from "node:os";
-import {readFile, rm, writeFile} from "node:fs/promises";
+import {rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -151,7 +151,7 @@ const result = (value: Record<string, unknown>) => ({type: "tracked-work.directo
 const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
 
 void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
-	const document: unknown = JSON.parse(await readFile(new URL("../../sidecar/test/fixtures/lane-model-settings.json", import.meta.url), "utf8"));
+	const document = DEFAULT_LANE_MODEL_SETTINGS;
 	const readAt = "2026-12-28T20:00:00.000Z";
 	const copy = {status: "fresh", document, revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "Operator"};
 	const answer = {...copy, notOffered: [{provider: "gemini", model: "gemini-helium"}]};

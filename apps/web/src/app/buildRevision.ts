@@ -61,6 +61,41 @@ export function createReconnectBuildCheck(
   };
 }
 
+/** Serializes build checks without losing a reconnect during an in-flight or failed read. */
+export function createBuildRevisionRunner(options: Readonly<{
+  check: () => Promise<BuildRevisionCheckResult>;
+  onReconnectUpdate: (revision: string) => boolean;
+  onResult: (result: BuildRevisionCheckResult) => void;
+}>): (reconnected?: boolean) => Promise<void> {
+  let running: Promise<void> | null = null;
+  let reloadPermitted = false, reconnectQueued = false;
+  const run = async (): Promise<void> => {
+    for (;;) {
+      const fromReconnect = reloadPermitted;
+      reconnectQueued = false;
+      const result = await options.check();
+      if (result.kind === "update") {
+        const allow = reloadPermitted;
+        reloadPermitted = false;
+        reconnectQueued = false;
+        if (allow && options.onReconnectUpdate(result.revision)) return;
+        options.onResult(result);
+        return;
+      }
+      if (result.kind === "match" && fromReconnect && !reconnectQueued) reloadPermitted = false;
+      options.onResult(result);
+      if (!reconnectQueued) return;
+    }
+  };
+  return (reconnected = false): Promise<void> => {
+    if (reconnected) reloadPermitted = true;
+    if (running !== null) { if (reconnected) reconnectQueued = true; return running; }
+    const next = run().finally(() => { if (running === next) running = null; });
+    running = next;
+    return next;
+  };
+}
+
 export function applyBuildRevisionResult(
   currentNotice: BuildRevisionNoticeState,
   result: BuildRevisionCheckResult,

@@ -15,3 +15,4 @@ export {
   DirectoryResolveStore,
 } from "./directory.ts";
 export { PastConversationsStore, type SessionListKind } from "./pastConversations.ts";
+export { effortOptionsForKind, knownModelsForKind } from "./launchOptions.ts";

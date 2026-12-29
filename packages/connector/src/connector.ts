@@ -1,8 +1,10 @@
+import type { LaneCopy } from "./lane-copies/store.ts";
+import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
-import type { LaneCopies } from "./lane-copies/lane-copies.ts";
+import { LANE_COPY_SWEEP_INTERVAL_MS, type LaneCopies } from "./lane-copies/lane-copies.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { PaidCodexPaneSessions } from "./paid-conversations.ts";
@@ -78,7 +80,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrAgentListResponse, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, isInsideRoot, monotonicNowMs, parseHerdrAgentListResponse, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -703,6 +705,9 @@ export class FleetConnector {
   private daemonGeneration: number | undefined;
   private readonly restoredWorkspaces: RestoredWorkspaces | undefined;
   private readonly restartSweep: RestartSweep | undefined;
+  private nextCopyObservation = 0;
+  private readonly nextCopyDiagnostic = new Map<string, number>();
+  private copySweep: AbortController | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
@@ -2495,6 +2500,7 @@ export class FleetConnector {
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
     this.restartSweep?.linkLost();
+    this.copySweep?.abort();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2688,6 +2694,83 @@ export class FleetConnector {
       () => !this.stopped && this.controlLink === link && this.daemonGeneration === generation);
   }
 
+  private cleanMergedCopies(link: OwnedSocket): Promise<void> | undefined {
+    const { laneCopies, daemonClient, agentIdentities } = this.options;
+    const attempts = this.startAttempts;
+    const generation = this.daemonGeneration;
+    if (laneCopies === undefined || daemonClient === undefined || agentIdentities === undefined || attempts === undefined
+      || generation === undefined || !this.herdrRun.decided(generation) || this.copySweep !== undefined) return;
+    const now = Date.now();
+    if (now < this.nextCopyObservation) return;
+    this.nextCopyObservation = now + 60_000;
+    const controller = new AbortController();
+    this.copySweep = controller;
+    const { signal } = controller;
+    const current = () => !signal.aborted && this.controlLink === link && this.daemonGeneration === generation;
+    const unread = (reason: string, error?: unknown) => {
+      const at = Date.now();
+      if (at >= (this.nextCopyDiagnostic.get(reason) ?? 0)) {
+        this.nextCopyDiagnostic.set(reason, at + LANE_COPY_SWEEP_INTERVAL_MS);
+        this.onDiagnostic(`Lane copy cleanup held: ${reason}`, error);
+      }
+      return reason;
+    };
+    const unresolvedStart = (copy: LaneCopy) =>
+      attempts.unconfirmedStartInCopy(copy.root) || this.actionExecutor?.hasStartInCopy(copy.root) === true;
+    const read = async () => {
+      await agentIdentities.hintWriter.idle();
+      const identities = await agentIdentities.port.read();
+      const panes = this.listedPanes;
+      const agents = this.latestAgentList?.agents;
+      if (!current()) return "The connection changed during the check.";
+      if (identities.kind !== "ok") return unread("Agent identities could not be read.");
+      if (panes === undefined || agents === undefined) return unread("The terminal or agent list could not be read.");
+      if (panes.some(pane => pane.restoreError !== undefined)) return unread("A terminal did not restore.");
+      if (agents.some(agent => !agent.cwd && !agent.foreground_cwd)) return unread("An agent's folder is unknown.");
+      const open = identities.records.filter(record => record.herdrSession === agentIdentities.port.herdrSession).flatMap(record => {
+        const home = record.switch?.state === "closed" ? undefined : record.switch?.home;
+        const missing = this.herdrRun.missing?.has(record.cairnAgentId) === true ? record.attached : undefined;
+        return [home?.cwd, home?.agentFolder, missing?.cwd, missing?.agentFolder];
+      }).filter((folder): folder is string => folder !== undefined);
+      const active = agents.flatMap(agent => [agent.cwd, agent.foreground_cwd])
+        .filter((folder): folder is string => typeof folder === "string" && folder !== "");
+      return { active, open };
+    };
+    return (async () => {
+      const observed = await read();
+      const within = (root: string, folders: readonly string[]) => folders.some(folder => isInsideRoot(root, folder));
+      laneCopies.recordAgentEnds(typeof observed === "string" ? [] : observed.active, now, copy => {
+        if (typeof observed === "string") return observed;
+        if (unresolvedStart(copy)) return "A start has not been confirmed.";
+        return within(copy.root, observed.open) ? "An agent has not returned or has an open permission switch." : undefined;
+      });
+      if (!laneCopies.claimSweep(now)) return;
+      await laneCopies.sweepAfterMerge({
+        move: moveCopy,
+        log: line => this.onDiagnostic(line),
+        inUse: async (copy, folder, check) => {
+          check.throwIfAborted();
+          const latest = await read();
+          if (typeof latest === "string") return latest;
+          if (unresolvedStart(copy)) return "A start has not been confirmed.";
+          if (within(copy.root, latest.open)) return "An agent has not returned or has an open permission switch.";
+          if (within(folder, latest.active)) return "An agent is still running there.";
+          const result = await daemonClient.request(this.options.credential.nodeId, "pane.list", {}, "pane_list",
+            { expectedGeneration: generation }).catch((error: unknown) => ({ panes: undefined, error }));
+          if (!Array.isArray(result.panes)) return unread("The connector could not read the terminals.", result.error);
+          const hold = await terminalInCopy(folder, result.panes, check);
+          if (hold !== undefined) return hold.kind === "unread" ? unread(hold.reason, hold.error) : hold.reason;
+          const outside = await outsideTerminal(folder, check).catch((error: unknown) => ({ error }));
+          if (typeof outside !== "boolean") return unread("External process folders could not be read.", outside.error);
+          if (outside) return "A process is still open there.";
+          if (unresolvedStart(copy)) return "A start has not been confirmed.";
+          return current() ? undefined : "The connection changed during the check.";
+        },
+      }, now, signal);
+    })().catch((error: unknown) => this.onDiagnostic("Could not check merged lane copies", error))
+      .finally(() => { this.copySweep = undefined; });
+  }
+
   private subscribeToFeedOrThrow(link: OwnedSocket): void {
     this.slashCommandsUnsubscribe = this.options.slashCommands?.subscribe((republished) => {
       if (this.controlLink === link) {
@@ -2720,7 +2803,10 @@ export class FleetConnector {
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
             this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
           }
-          if (event.event === "agent.list") this.cleanupRestoredWorkspaces(link);
+          if (event.event === "agent.list") {
+            this.cleanupRestoredWorkspaces(link);
+            void this.cleanMergedCopies(link);
+          }
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,
