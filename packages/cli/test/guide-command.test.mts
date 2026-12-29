@@ -13,7 +13,7 @@ import { LANE_START_USAGE, parseLaneStartArguments } from "../src/lane-start.ts"
 import { LANE_STOP_USAGE, parseLaneStopRequest } from "../src/lane-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { parseRepairOptions, REPAIR_USAGE } from "../src/review-panel/repair.ts";
-import { TRACKED_WORK_ITEMS_USAGE } from "../src/tracked-work-items.ts";
+import { parseTrackedWorkItemsCommand, TRACKED_WORK_ITEMS_USAGE } from "../src/tracked-work-items.ts";
 
 const PLACEHOLDER_VALUES = new Map<string, string>([
   ["<path of that file>", "/tmp/ask.json"],
@@ -108,6 +108,7 @@ async function parseGuideCommand(
   parsedState: {
     laneStarts: ReturnType<typeof parseLaneStartArguments>[];
     directorCommands: string[];
+    trackedWorkCommands: string[];
     setParentCount: number;
   },
 ): Promise<void> {
@@ -136,6 +137,12 @@ async function parseGuideCommand(
     });
     assert.equal(validated.success, true, command);
     parsedState.directorCommands.push(key);
+  } else if (key === "tracked-work list" || key === "tracked-work show" || key === "tracked-work may-start") {
+    const parsed = parseTrackedWorkItemsCommand(resolved.slice(1));
+    assert.ok(parsed !== undefined, command);
+    if (key === "tracked-work show") assert.equal(parsed.verb === "show" && parsed.itemId, "item-1", command);
+    if (key === "tracked-work may-start") assert.equal(parsed.verb === "may-start" && parsed.key, "ABC-123", command);
+    parsedState.trackedWorkCommands.push(key);
   } else if (key === "lane stop") {
     assert.ok(parseLaneStopRequest(resolved.slice(2)) !== undefined, command);
   } else if (key === "agent send") {
@@ -157,6 +164,7 @@ async function verifyGuideCommand(
   parsedState: {
     laneStarts: ReturnType<typeof parseLaneStartArguments>[];
     directorCommands: string[];
+    trackedWorkCommands: string[];
     setParentCount: number;
   },
 ): Promise<void> {
@@ -217,6 +225,7 @@ void test("every command and flag in every guide matches the real usage text and
   const parsedState = {
     laneStarts: [] as ReturnType<typeof parseLaneStartArguments>[],
     directorCommands: [] as string[],
+    trackedWorkCommands: [] as string[],
     setParentCount: 0,
   };
   const allUsage = [...USAGE_BY_COMMAND.values()].join("\n");
@@ -235,5 +244,6 @@ void test("every command and flag in every guide matches the real usage text and
     [["ABC-123", undefined], [undefined, undefined], [undefined, true]],
   );
   assert.deepEqual(parsedState.directorCommands, ["director read", "director ack"]);
+  assert.deepEqual(new Set(parsedState.trackedWorkCommands), new Set(["tracked-work list", "tracked-work show", "tracked-work may-start"]));
   assert.equal(parsedState.setParentCount, 1);
 });

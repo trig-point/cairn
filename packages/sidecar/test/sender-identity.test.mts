@@ -1395,3 +1395,135 @@ void test("director naming drops a stale notice with one diagnostic when naming 
   flushNext();
   assert.deepEqual(typed, ["session-second-dir", "session-third-dir"]);
 });
+
+void test("while a role guide notice is waiting, a repeat transition for the same agent and role queues nothing until the waiting notice settles", { timeout: ceiling }, async (context) => {
+  const [firstId, secondId, orchId] = [randomUUID(), randomUUID(), randomUUID()];
+  const roster = [
+    makeDirectorEntry("first-wait", firstId),
+    makeDirectorEntry("second-wait", secondId),
+    makeDirectorEntry("orch-wait", orchId),
+  ];
+  const cairnRef = (value: string) => ({ kind: "cairn" as const, node: "worker-a", value });
+  const queued: DirectorTestNotice[] = [];
+  const typed: string[] = [];
+  const harness = await directorTestHarness(context, {
+    roster: () => roster,
+    onSubmit: (notice) => { queued.push(notice); },
+  });
+  const settleNext = (deliver = true) => {
+    const next = queued.shift();
+    assert.ok(next !== undefined);
+    if (next.receipts?.wanted?.() === false) {
+      next.receipts.settled("not-written");
+      return;
+    }
+    if (!deliver) {
+      next.receipts?.settled("not-written");
+      return;
+    }
+    typed.push(next.target.sessionId);
+    next.receipts?.written();
+    next.receipts?.settled("written");
+  };
+
+  // Name A, then B, then A again while A's first notice is still waiting: A gets one line, B's stale line drops.
+  await harness.designate(cairnRef(firstId), "occ-first-wait");
+  await harness.designate(cairnRef(secondId), "occ-second-wait");
+  await harness.designate(cairnRef(firstId), "occ-first-wait");
+  assert.equal(queued.filter(notice => notice.target.sessionId === "session-first-wait").length, 1);
+  assert.equal(queued.length, 2);
+  settleNext(true);
+  settleNext(true);
+  assert.deepEqual(typed, ["session-first-wait"]);
+
+  // Once a waiting notice is dropped (settled not-written after naming moved away), a later naming queues again.
+  await harness.designate(cairnRef(secondId), "occ-second-wait");
+  await harness.designate(cairnRef(firstId), "occ-first-wait");
+  assert.equal(queued.length, 2);
+  settleNext(true);
+  settleNext(true);
+  assert.deepEqual(typed, ["session-first-wait", "session-first-wait"]);
+  await harness.designate(cairnRef(secondId), "occ-second-wait");
+  assert.equal(queued.length, 1);
+  // If the waiting notice fails while still valid, its waiting mark clears and re-naming retries.
+  settleNext(false);
+  await harness.designate(cairnRef(secondId), "occ-second-wait");
+  assert.equal(queued.length, 1);
+  settleNext(true);
+  assert.deepEqual(typed, ["session-first-wait", "session-first-wait", "session-second-wait"]);
+
+  // Same rule for orchestrator: Set role Orchestrator -> Lane -> Orchestrator while waiting queues only one notice.
+  await harness.setRole(cairnRef(orchId), "orchestrator");
+  await harness.setRole(cairnRef(orchId), "lane");
+  await harness.setRole(cairnRef(orchId), "orchestrator");
+  assert.equal(queued.length, 1);
+  settleNext(true);
+  assert.deepEqual(typed, ["session-first-wait", "session-first-wait", "session-second-wait", "session-orch-wait"]);
+});
+
+void test("a waiting director guide notice stays valid while the agent is either named director or has role Director saved, and drops only when neither holds", { timeout: ceiling }, async (context) => {
+  const [setFirstId, nameFirstId, neitherId, otherId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const roster = [
+    makeDirectorEntry("set-first-live", setFirstId),
+    makeDirectorEntry("name-first-live", nameFirstId),
+    makeDirectorEntry("neither-live", neitherId),
+    makeDirectorEntry("other-live", otherId),
+  ];
+  const cairnRef = (value: string) => ({ kind: "cairn" as const, node: "worker-a", value });
+  const queued: DirectorTestNotice[] = [];
+  const typed: string[] = [];
+  const harness = await directorTestHarness(context, {
+    roster: () => roster,
+    onSubmit: (notice) => { queued.push(notice); },
+  });
+  const settleOne = (sessionId: string, deliver: boolean) => {
+    const index = queued.findIndex(notice => notice.target.sessionId === sessionId);
+    assert.ok(index >= 0, `expected queued notice for ${sessionId}`);
+    const [notice] = queued.splice(index, 1);
+    if (notice!.receipts?.wanted?.() === false) {
+      notice!.receipts.settled("not-written");
+      return;
+    }
+    if (!deliver) {
+      notice!.receipts?.settled("not-written");
+      return;
+    }
+    typed.push(sessionId);
+    notice!.receipts?.written();
+    notice!.receipts?.settled("written");
+  };
+
+  // Order 1: Set role Director, then name the same agent while that line waits, then Set role Lane -> still arrives because named.
+  await harness.setRole(cairnRef(setFirstId), "director");
+  await harness.designate(cairnRef(setFirstId), "occ-set-first-live");
+  await harness.setRole(cairnRef(setFirstId), "lane");
+  assert.equal(queued.filter(notice => notice.target.sessionId === "session-set-first-live").length, 1);
+  // First verify failure in this state keeps retry armed (settled sees stillHasRole() === true), then deliver on retry.
+  settleOne("session-set-first-live", false);
+  await harness.designate(cairnRef(setFirstId), "occ-set-first-live");
+  assert.equal(queued.filter(notice => notice.target.sessionId === "session-set-first-live").length, 1);
+  settleOne("session-set-first-live", true);
+  assert.deepEqual(typed, ["session-set-first-live"]);
+
+  // Order 2: Name agent as director, then Set role Director while that line waits, then name another agent -> still arrives because role Director is saved.
+  await harness.designate(cairnRef(nameFirstId), "occ-name-first-live");
+  await harness.setRole(cairnRef(nameFirstId), "director");
+  await harness.designate(cairnRef(otherId), "occ-other-live");
+  assert.equal(queued.filter(notice => notice.target.sessionId === "session-name-first-live").length, 1);
+  settleOne("session-name-first-live", false);
+  await harness.setRole(cairnRef(nameFirstId), "director");
+  assert.equal(queued.filter(notice => notice.target.sessionId === "session-name-first-live").length, 1);
+  settleOne("session-name-first-live", true);
+  assert.deepEqual(typed, ["session-set-first-live", "session-name-first-live"]);
+
+  // Neither named director nor saved role Director: Set role Director, name agent, then Set role Lane and name another -> dropped with 1 diagnostic.
+  await harness.setRole(cairnRef(neitherId), "director");
+  await harness.designate(cairnRef(neitherId), "occ-neither-live");
+  await harness.setRole(cairnRef(neitherId), "lane");
+  await harness.designate(cairnRef(otherId), "occ-other-live");
+  const diagnosticsBefore = harness.diagnostics.length;
+  settleOne("session-neither-live", true);
+  assert.deepEqual(typed, ["session-set-first-live", "session-name-first-live"]);
+  assert.equal(harness.diagnostics.length, diagnosticsBefore + 1);
+  assert.match(harness.diagnostics[diagnosticsBefore]!, /moved on/u);
+});

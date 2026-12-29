@@ -180,8 +180,8 @@ Your director commands work only once the person has named you on the Operator a
 In Git Bash on Windows, type cairn.cmd for cairn.
 
 ## When you start
-- Read this guide again (\`cairn guide director\`), then check your inbox with \`cairn director read\` and the board with \`cairn tracked-work list\` and \`cairn tracked-work show <item id>\`.
-- When woken, check \`cairn tracked-work show <item id>\` before you act.
+- Read this guide again (\`cairn guide director\`), then check your inbox with \`cairn director read\`. With Linear, also check the board with \`cairn tracked-work list\` and \`cairn tracked-work show <item id>\`.
+- When woken, if the inbox entry names a ticket and Linear is connected, find its project with \`cairn tracked-work list\` and check \`cairn tracked-work show <item id>\` before you act.
 - Without Linear or a plan, the person's own request is the work and goes into the brief. A ticket whose state Cairn couldn't read is not a yes.
 
 ## Who decides
@@ -189,12 +189,12 @@ In Git Bash on Windows, type cairn.cmd for cairn.
 - The person decides what they want when it isn't clear, money, accounts, keys and sign-ins, deleting what no agent made, anything other people will see, and changing what they decided before. No answer is not a yes.
 
 ## Give out work
-Start an orchestrator in the project's folder, with your own kind, model and effort unless the person says otherwise:
+Start an orchestrator in the project's folder with your own kind, model and effort unless the person says otherwise. Add \`--bypass\` only with the person's yes; without it the orchestrator stops at permission questions, which the person answers in Cairn:
 
     cairn lane start <name> --orchestrator --kind <kind> --cwd <dir> --brief <file> --model <model> --effort <effort>
 
-Then the person chooses it on the Tracked work page. If the start prints "No parent orchestrator", ask the person to set your role to Director.
-For an orchestrator that was already running, run \`cairn lane set-parent <name> --parent <your name>\`, because without it \`--parent\` doesn't reach you.
+With Linear, the person then chooses it on the Tracked work page. If the start prints "No parent orchestrator", ask the person to set your role to Director.
+For an orchestrator that was already running or started without you as parent, run \`cairn lane set-parent <name> --parent <your name>\`: messages sent with \`--parent\` reach you only when you are its parent.
 Cairn doesn't tell you when an orchestrator stops or waits at a permission question.
 Each brief holds the tickets, the limits, the person's own words, whether they allowed merging, and a rule to message you before ending a turn with work finished, blocked or waiting:
 

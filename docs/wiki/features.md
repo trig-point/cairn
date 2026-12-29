@@ -163,9 +163,10 @@ When a running agent gets the saved role **Orchestrator** (from **Set role**, `c
 or `director_role_set`, or by being the one running agent with no saved role named as a project's
 orchestrator on Tracked work), or gets the role **Director** (from **Set role** or by being named on
 the **Operator asks** page), Cairn types one line into it with its role, name, machine and how to
-read its guide (`orchestrator` or `director`). If that notice does not arrive, choosing the role or
-naming the director again sends it again; naming a project after an agent with a saved **Lane** role
-keeps **Lane** and reports the role missing.
+read its guide (`orchestrator` or `director`). If that notice does not arrive while the host stays
+running, choosing the role or naming the director again sends it again; after a host restart that
+retry mark is gone, so repeating the same choice sends nothing. Naming a project after an agent with
+a saved **Lane** role keeps **Lane** and reports the role missing.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
