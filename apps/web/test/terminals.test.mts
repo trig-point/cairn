@@ -767,6 +767,16 @@ void test("at phone width an open or collapsed header shows one Stop in either v
     await page.locator("[data-agent-notices]").getByText("Not available on the host", { exact: true }).waitFor();
     assert.equal(await page.getByRole("checkbox", { name: "Fixed size" }).isVisible(), true);
     assert.equal(await page.locator("[data-agent-controls]").getByText("Not available on the host", { exact: true }).count(), 0);
+    await page.evaluate(() => window.terminalPage.agentFleet({ actionCapabilities: [] }));
+    await page.addStyleTag({ content: '[data-agent-top-bar] [data-view-tab] { font-family: Courier, monospace; font-size: 18px !important; }' });
+    const unavailableChat = page.getByRole("tab", { name: "Chat · unavailable" });
+    await unavailableChat.waitFor();
+    const fixedSize = page.locator("label").filter({ has: page.getByRole("checkbox", { name: "Fixed size" }) });
+    const lastTab = (await page.getByRole("tab", { name: "Terminal" }).boundingBox())!;
+    const fixed = (await fixedSize.boundingBox())!;
+    const stopBounds = (await page.locator('[data-agent-controls] [data-walk="agent-stop"]').boundingBox())!;
+    assert.ok(lastTab.x + lastTab.width <= fixed.x + 1, "the wide Terminal label stays within the tabs");
+    assert.ok(fixed.x + fixed.width <= stopBounds.x + 1, "Fixed size does not run underneath Stop");
   } finally {
     await page.close();
   }

@@ -37,7 +37,7 @@ export function AgentViewRow({
     <div className={cn("flex shrink-0 items-center gap-2 in-data-[agent-header-compact]:max-w-full in-data-[agent-header-compact]:flex-wrap",
       view === "terminal" && "in-data-[agent-surface-layout=phone]:min-w-0 in-data-[agent-surface-layout=phone]:shrink in-data-[agent-surface-layout=phone]:flex-nowrap!")} data-agent-view-row="">
       <Tabs
-        className={cn("in-data-[agent-header-compact]:max-w-full", view === "terminal" && "in-data-[agent-surface-layout=phone]:min-w-min")}
+        className={cn("in-data-[agent-header-compact]:max-w-full", view === "terminal" && "in-data-[agent-surface-layout=phone]:min-w-0")}
         onValueChange={(value) => {
           if (isAgentView(value)) onSelect(value);
         }}
