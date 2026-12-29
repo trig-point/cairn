@@ -27,6 +27,7 @@ import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../src/review-panel/repair.ts";
 import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import { ReviewStoreRefusal, type HistoryAsk, type PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
@@ -75,6 +76,9 @@ function approvalFixture(
   return { key: resolved.key, approval: { nodeId: "review-fixture", profile, measurement, measurementDigest }, evidence };
 }
 
+// On macOS /usr/bin/git only looks up and starts the real one, which doubles the cost of every Git call in this file.
+const gitFolders = process.platform === "darwin" ? [gitIn(tmpdir(), ["--exec-path"]).trim()] : [];
+
 function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
   const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME, codex: process.env.CODEX_HOME };
@@ -84,7 +88,7 @@ function requestSandbox(context: TestContext) {
   process.env.HOME = join(scratch, "signed-in-home");
   mkdirSync(join(process.env.HOME, ".claude"), { recursive: true });
   writeFileSync(join(process.env.HOME, ".claude", ".credentials.json"), "{}", { mode: 0o600 });
-  process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  process.env.PATH = [dirname(process.execPath), ...gitFolders, "/usr/bin", "/bin"].join(delimiter);
   delete process.env.CRITIC_BILLING;
   delete process.env.CODEX_HOME;
   context.after(() => {
@@ -395,6 +399,7 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const over = await run("patch-fit", far);
   assert.ok(over.sizes, "the refusal names both sizes");
   assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
+  assert.match(errors.join(""), /Its largest files, before and after together: "removed\.ts" \(\d+ bytes\)\.\nLeave generated files out with --leave-out <path>/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
   const printed: string[] = [];
   await runShipReviewCommand(["run", "--expected-head", gitIn(repo, ["rev-parse", "HEAD"]).trim(), "--request-id", "patch-ship-1", "--prompt-file", prompt,
@@ -2857,6 +2862,39 @@ void test("a pull request panel stores each answer for the exact commit without 
     [["codex-gpt-6.1-terra", "reviewed", true], ["codex-gpt-6.2-sol", "reviewed", true]]);
 });
 
+void test("a review without a brief gets the standard one, and an empty brief is refused instead", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const start = (id: string, ...brief: string[]) => runReviewPanelCommand([...brief, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+    "--include", "codex-gpt-6.2-sol"], () => {}, fixture.execution);
+  assert.equal(await start("standard-run"), 0);
+  const { brief, seats } = fixture.sent[0]!.arguments;
+  assert.equal(brief.text, STANDARD_REVIEW_BRIEF);
+  assert.ok(seats[0]!.text.includes(STANDARD_REVIEW_BRIEF.trim()), "the reviewer read it");
+  assert.match(seats[0]!.text, /Commit messages between base and head.*\nchange\n/u);
+  assert.equal(await start("own-brief-run", "--prompt-file", fixture.prompt), 0);
+  assert.doesNotMatch(fixture.sent[1]!.arguments.seats[0]!.text, /Commit messages between/u);
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "standard-run"));
+  assert.ok(manifest.kind === "ok" && !("promptFile" in manifest.manifest));
+  writeFileSync(fixture.prompt, " \n");
+  assert.equal(await start("empty-file", "--prompt-file", fixture.prompt), 2);
+  assert.equal(await start("empty-name", "--prompt-file", ""), 2);
+  assert.match(fixture.errors.join(""), /Review prompt is empty or too large\n[^]*--prompt-file is empty\n/u);
+  assert.equal(fixture.sent.length, 2);
+});
+
+void test("calibrate and ship refuse to start without a brief of the caller's own", async context => {
+  const args = ["--request-id", "no-brief-run", "--include", "codex-gpt-6.2-sol"];
+  assert.throws(() => calibrationPanelIdentity(args), /--prompt-file is required/u);
+  let opened = 0;
+  const printed: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { printed.push(line); return true; });
+  const exitCode = await runShipReviewCommand(["run", ...args, "--expected-head", "a".repeat(40)], line => printed.push(line),
+    { openAdmission: () => { opened += 1; return Promise.reject(new Error("opened")); } });
+  assert.notEqual(exitCode, 0);
+  assert.match(printed.join(""), /--prompt-file is required/u);
+  assert.equal(opened, 0);
+});
+
 void test("a run the host cannot be reached for keeps its result, and store sends the saved write whatever changed since", posix, async context => {
   const fixture = await storedRunFixture(context);
   fixture.answers({ kind: "unreached", why: "host down" });
@@ -3383,7 +3421,7 @@ void test("a repair's difference holds the author's work only, and what git cann
   const { repo, commit, push } = repairCheckout(scratch, "difference");
   const base = commit({ "app.ts": appLines("start"), "main.ts": "old\n", "logo.png": "\0old", "pnpm-lock.yaml": "old\n" });
   const reviewed = commit({ "app.ts": appLines("reviewed") });
-  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, 7, head,
+  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, "origin", 7, head,
     { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: [], ...from });
 
   const main = commit({ "main.ts": "main moved\n" }, base);
@@ -3441,6 +3479,36 @@ void test("a repair's difference holds the author's work only, and what git cann
   await assert.rejects(read(older, { mergeBase: main }), /older place/u);
   push(older, older);
   await assert.rejects(read(older), /already in main/u);
+});
+
+void test("a repair in a checkout of a fork is read through the remote of the pull request's repository", posix, async context => {
+  const { scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) =>
+    void response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, "REPAIR: PASS")));
+  const { repo, commit, push } = repairCheckout(scratch, "fork");
+  const fork = `git@${BACKUP_GITHUB_SSH_HOST}:Someone/Repo.git`;
+  gitIn(repo, ["remote", "rename", "origin", "upstream"]);
+  gitIn(repo, ["remote", "add", "origin", fork]);
+  gitIn(repo, ["config", `url.${join(scratch, "no-fork")}.insteadOf`, fork]);
+  gitIn(repo, ["remote", "add", "elsewhere", join(scratch, "elsewhere")]);
+  const base = commit({ "app.ts": appLines("start") });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const head = commit({ "app.ts": appLines("reviewed", "repaired") });
+  push(base, head);
+  const ask: RepairAsk = operation => Promise.resolve(operation.name === "review_repair_record" ? { receipt: { result: "pass" } }
+    : { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: ["gemini-4-neon"] });
+  const run = async (id: string, repository: string) => {
+    const printed: string[] = [];
+    await runReviewRepairCommand(["--pr", "7", "--pr-repo", repository, "--head", head, "--repo", repo, "--request-id", id, "--author", "claude-opus-5-6"],
+      text => printed.push(text), { openAdmission, ask });
+    return JSON.parse(printed[0]!) as { result: string; cause?: string };
+  };
+  const checked = await run("repair-of-fork", "owner/repo");
+  assert.equal(checked.result, "pass", checked.cause);
+  assert.match(JSON.stringify(gemini.requests[0]?.body.messages), /\+repaired/u);
+  const other = await run("repair-no-remote", "owner/other");
+  assert.deepEqual([other.result, other.cause], ["not-checked", "no remote of this checkout is owner/other: origin is someone/repo"]);
+  assert.equal(gemini.requests.length, 1, "a refused checkout asks no model");
 });
 
 void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {

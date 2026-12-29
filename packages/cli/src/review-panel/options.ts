@@ -5,7 +5,7 @@ import type { PanelEnvelope } from "./panel-envelope.ts";
 
 const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
 
-export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path> --request-id <id> [options]
+export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --request-id <id> [options]
        cairn review-panel --mode approach --help
        cairn review-panel activate
        cairn review-panel store <run-id>
@@ -16,14 +16,15 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
 First review, on macOS or Windows with Claude signed in:
 
   cairn review-panel activate
-  cairn review-panel --prompt-file brief.md --request-id my-first-review
+  cairn review-panel --request-id my-first-review
 
-Run activate once on each computer. End brief.md with this line:
-  End with one line, VERDICT: SHIP or VERDICT: HOLD.
+Run activate once on each computer. The reviewers get a standard brief.
 
   --request-id <id>                 Caller-chosen start ID: lowercase letters, digits, '.', '_' or '-',
                                     8 to 128 characters. A retry with the same ID returns that run.
 
+  --prompt-file <path>              Your own brief instead of the standard one. It must ask each reviewer to end
+                                    with one line, VERDICT: SHIP or VERDICT: HOLD.
   --repo <path>                     Checkout under review (default: cwd)
   --target-branch <name>            Base branch (default: main)
   --base-remote <name>              Base remote (default: origin)
@@ -49,7 +50,7 @@ Muse also runs on Windows when named: --include musewonder-1.0.
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
 enough reviewers answered, not that they approved. Each reviewer's verdict is in the result.
 A seat that isn't set up on this machine is marked notSetUp and isn't counted.
-The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.
+An answer without exactly one line VERDICT: SHIP or VERDICT: HOLD does not count.
 
 After the run, record what you decided about its findings:
   cairn review-panel record <run-id> --file decisions.json
@@ -90,7 +91,8 @@ function seatFilters(options: readonly string[] | undefined, name: "include" | "
 
 interface PanelOptions {
   readonly repo: string;
-  readonly promptFile: string;
+  /** Absent for the standard brief. */
+  readonly promptFile?: string;
   readonly requestId: string;
   readonly expectedHead?: string;
   readonly baseRemote: string;
@@ -121,6 +123,18 @@ export function reviewHeadOption(value: string | undefined): string {
 
 function optionalReviewHead(value: string | undefined): { expectedHead?: string } {
   return value === undefined ? {} : { expectedHead: reviewHeadOption(value) };
+}
+
+function promptFileOption(value: string | undefined): { promptFile?: string } {
+  if (value === undefined) return {};
+  if (!value.trim()) throw new Error("--prompt-file is empty");
+  return { promptFile: resolve(value) };
+}
+
+/** For the callers that must name their own brief. */
+export function requiredPromptFile({ promptFile }: PanelOptions): string {
+  if (promptFile === undefined) throw new Error("--prompt-file is required");
+  return promptFile;
 }
 
 function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<string>): ReviewPanelSeat[] {
@@ -159,8 +173,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   } });
   if (values.help) return "help";
   const leftOutPaths = leftOutOption(values["leave-out"]);
-  const promptFile = values["prompt-file"];
-  if (!promptFile?.trim()) throw new Error("--prompt-file is required");
+  const promptFile = promptFileOption(values["prompt-file"]);
   const requestId = requestIdOption(values["request-id"]);
   const include = seatFilters(values.include, "include");
   refusePausedSeats(include);
@@ -194,7 +207,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    promptFile: resolve(promptFile), requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
     ...secondSeatOptions(include, exclude),
     targetBranch, baseRemote,
     ...optionalReviewHead(values["expected-head"]),
