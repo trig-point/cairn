@@ -725,6 +725,7 @@ void test("add against ended or replaced entries follows the full rule table acr
       "after-end": new Date(endedMs + 3_600_000).toISOString(),
     } as const;
 
+    const mismatches: string[] = [];
     for (const { receipt, said, covers, different, wordsKind } of table) {
       const label = `${old} / receipt:${receipt} / said:${said} / covers:${covers} / different:${String(different)} / words:${wordsKind}`;
       const otherAll = different && receipt === "other" && covers === "other";
@@ -739,15 +740,18 @@ void test("add against ended or replaced entries follows the full rule table acr
         covers: covers === "same" ? MUSE.covers : otherCovers,
         different,
       });
-      assert.equal(result.kind, expected, `${label}: got ${JSON.stringify(result)}`);
+      if (result.kind !== expected) mismatches.push(`${label} (expected ${expected}, got ${result.kind})`);
       if (result.kind === "error") {
         const expectedPart = old === "replaced" ? endedRow.ended.replacedBy! : "ended on ";
-        assert.ok(result.detail.includes("For another decision, add it as different.") && result.detail.includes(expectedPart), `${label}: ${result.detail}`);
+        if (!result.detail.includes("For another decision, add it as different.") || !result.detail.includes(expectedPart)) {
+          mismatches.push(`${label} (unexpected detail: ${result.detail})`);
+        }
       } else if (result.kind === "saved") {
         database().prepare("DELETE FROM design_decisions WHERE id = ?").run(result.decision.id);
         database().prepare("DELETE FROM design_decision_checks WHERE id = ?").run(result.decision.id);
       }
     }
+    assert.deepEqual(mismatches, []);
 
     const live = await add({ words: baseWords, saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: true });
     const repeated = await ask({ ...MUSE, words: "Use the gateway", saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: false }, "same");
