@@ -1,7 +1,7 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { aheadIn, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, type ProgramRun } from "@cairn/contract/program-run";
+import { aheadIn, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, resolveProgramRunPath, saveProgramRun, showProgramRunAlive, turnProgramRunBack, type ProgramRun } from "@cairn/contract/program-run";
 
 /** One step of a run. A break can come at any moment, so each function must be safe to call again. */
 export type ProgramStep = Readonly<{
@@ -115,7 +115,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
       await recordFailure(index, "begun", failure);
       return "again";
     }
-    await save({ ...mark(index, "begun", text(failure), failure), direction: "back", reason: text(failure) });
+    journal = await turnProgramRunBack(journal.run, text(failure), mark(index, "begun", text(failure), failure).steps, environment, operations);
     return "back";
   }
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * The Windows host deploy runner (CAI-5655). Task Scheduler starts it by name as `Cairn-deploy-runner`, so the
- * only inputs are the go file the M5 published into the runner folder and the staged release. It imports
- * only Node built-ins because it is installed outside every release and must survive a deploy or rollback.
+ * only inputs are the go file the M5 published into the runner folder and the staged release. It and its journal module use
+ * Node built-ins because it is installed outside every release and must survive a deploy or rollback.
  * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, save of the host's state, install,
  * task start, receipt. The herdr track passes --restart-herdr and the cairn track checks that Herdr's process and panes
  * survive. A failure after the save puts the saved state back, starts the old release and writes
@@ -16,6 +16,9 @@ import { dirname, join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { RUN_JOURNAL_FILENAME } from "./run-journal.mts";
+
+export { RUN_JOURNAL_FILENAME };
 
 export const TASK_NAME = "Cairn-deploy-runner";
 export const RESUME_TASK_NAME = "Cairn-deploy-resume";
@@ -547,6 +550,21 @@ export function rollbackRelease(releases: string, stage: string, sha: string): s
   if (entry === undefined) return join(stage, `cairn-${sha}`);
   if (!entry.isDirectory()) throw new Refused(`rollback release is not a real folder: ${installed}`);
   return installed;
+}
+
+export function combineRunnerHashes(runner: unknown, journal: unknown): string | null {
+  if (typeof runner !== "string" || typeof journal !== "string"
+    || !/^[0-9a-f]{64}$/u.test(runner) || !/^[0-9a-f]{64}$/u.test(journal)) return null;
+  return sha256(Buffer.from(runner + journal, "ascii"));
+}
+
+export function runnerBundleHash(runner = fileURLToPath(import.meta.url), journal = runnerJournalSource()): string {
+  return combineRunnerHashes(sha256(readFileSync(runner)), sha256(readFileSync(journal)))!;
+}
+
+export function runnerJournalSource(): string {
+  const checkoutSource = fileURLToPath(new URL("../packages/contract/src/run-journal.ts", import.meta.url));
+  return existsSync(checkoutSource) ? checkoutSource : fileURLToPath(new URL(RUN_JOURNAL_FILENAME, import.meta.url));
 }
 
 export function sha256(bytes: Buffer): string {
@@ -1875,7 +1893,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   let before: HerdrSnapshot | undefined;
   let rollBack: (() => Promise<void>) | undefined;
   let recoverRefusal: StoreBackup["recoverRefusal"];
-  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: sha256(readFileSync(fileURLToPath(import.meta.url))), node: process.version },
+  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
     ...(track === undefined ? {} : { track }) };
   const { step, finish } = receiptWriter(paths, digest, mode, receipt);
   const finishFailure = async (error: unknown): Promise<number> => {
@@ -2047,20 +2065,24 @@ $task=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK
 $second=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME
 [pscustomobject]@{resume=$second.TaskName;resumeTriggers=@($second.Triggers | Where-Object { $_ }).Count;name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit;resumeLimit=$second.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
 
-/** Copies this file outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
+/** Copies the runner and its journal module outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
  * Interactive Node task opens a terminal the operator could close mid-install; conhost drops the exit code, so the
  * receipt is the result. */
 async function register(paths: Paths): Promise<void> {
   if (process.execPath.toLowerCase().startsWith(STAGE_ROOT.toLowerCase())) throw new Error("register with a Node outside the stage root");
   mkdirSync(paths.owned, { recursive: true });
-  copyFileSync(fileURLToPath(import.meta.url), paths.runner);
+  const journal = join(paths.root, RUN_JOURNAL_FILENAME);
+  const journalSource = runnerJournalSource();
+  if (win32.resolve(journalSource) !== win32.resolve(journal)) copyFileSync(journalSource, journal);
+  const runnerSource = fileURLToPath(import.meta.url);
+  if (win32.resolve(runnerSource) !== win32.resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
   await makePrivate(paths.owned);
   const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME,
     CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES), CAIRN_RUNNER_RESUME_MINUTES: String(RESUME_TASK_MINUTES) }, 60_000);
-  console.log(JSON.stringify({ ...result, runnerSha256: sha256(readFileSync(paths.runner)), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
+  console.log(JSON.stringify({ ...result, runnerSha256: runnerBundleHash(paths.runner, journal), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 
-/** register() installs this file alone, so it repeats scripts/main-module.mts inline instead of importing it. */
+/** register() installs the runner outside the checkout, so it repeats scripts/main-module.mts inline instead of importing it. */
 function isEntryPoint(): boolean {
   const entry = process.argv[1];
   if (entry === undefined || entry === "") return false;
