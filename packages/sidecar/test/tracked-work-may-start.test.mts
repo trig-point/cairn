@@ -149,7 +149,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     if (github.waitForAbort !== undefined) {
       const waiting = github.waitForAbort;
       await new Promise<never>((_resolve, reject) => {
-        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason as Error), { once: true });
         waiting();
       });
     }
