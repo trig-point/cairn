@@ -1788,7 +1788,6 @@ void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender dis
   let beforeSave: (() => void) | undefined;
   const { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler } = await startStopWorld(context, {
     read: () => { entered.resolve(); return gate.promise; },
-    liftsForJudge: () => [],
     onSave: (start, judgment) => { beforeSave?.(); beforeSave = undefined; starts.judged(start, judgment); },
   });
   lifts.setStartStops(true, "operator@cairn.invalid");
@@ -1847,11 +1846,25 @@ void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender dis
   assert.deepEqual(port.calls, []);
 
   // Lift lands after judge returned wouldRefuse=true and before refusal check: start proceeds.
-  beforeSave = () => { lifts.lift({ subject: { kind: "start", connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1", why: "approved", by: "operator@cairn.invalid", reasons: [blockerReason] }); };
+  let racedLiftId = "";
+  beforeSave = () => {
+    racedLiftId = lifts.lift({ subject: { kind: "start", connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1", why: "approved", by: "operator@cairn.invalid", reasons: [blockerReason] })!.id;
+  };
   const lifted = beginWait("raced-lift");
   await entered.promise;
   gate.resolve(heldFacts);
   assert.equal((await lifted).type, "agent.spawned");
+
+  // Two reasons where one was lifted at judgment time, then taken back before refusal: both are named.
+  const secondBlocker = { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-3", ticket: "CAI-3", holds: true } as const;
+  beforeSave = () => { lifts.takeBack(racedLiftId, "operator@cairn.invalid"); };
+  const takenBack = beginWait("taken-back-lift");
+  await entered.promise;
+  gate.resolve({ ...heldFacts, reasons: [blockerReason, secondBlocker] });
+  const takenBackReply = await takenBack;
+  assert.equal(takenBackReply.type, "error");
+  assert.equal(takenBackReply.code, "ticket-waits");
+  assert.ok(takenBackReply.message.includes("blocked by CAI-2") && takenBackReply.message.includes("blocked by CAI-3"), takenBackReply.message);
 
   // Lifts unreadable at the last look right before refusal: logs diagnostic, refuses nothing, and starts.
   beforeSave = () => {
@@ -1868,5 +1881,5 @@ void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender dis
   const database = new DatabaseSync(startsPath);
   const refusedRows = database.prepare("SELECT cause FROM refused_starts").all();
   database.close();
-  assert.equal(refusedRows.length, 1);
+  assert.equal(refusedRows.length, 2);
 });

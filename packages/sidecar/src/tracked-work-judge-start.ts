@@ -63,14 +63,14 @@ export function ticketWaitsText(ticket: string, reasons: readonly StartReason[])
       case "finished": return [];
     }
   });
-  return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`;
+  return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`.slice(0, 4000);
 }
 
-/** Unlifted holding reasons reconstructed from a saved judgment's plain records. */
+/** Every holding reason of a saved judgment (including ones lifted at judgment time, so the last look's lifts decide). */
 export function holdingReasons(reasons: readonly Readonly<Record<string, string>>[]): StartReason[] {
   return reasons
-    .filter((reason) => reason.kind !== "finished" && reason.liftId === undefined)
-    .map((reason) => ({ ...reason, holds: true }) as unknown as StartReason);
+    .filter((reason) => reason.kind !== "finished")
+    .map((reason) => ({ ...Object.fromEntries(Object.entries(reason).filter(([name]) => name !== "liftId" && name !== "liftedBy")), holds: true }) as unknown as StartReason);
 }
 
 /** Ends a read with the judgment's time, also one that ignores its signal. */

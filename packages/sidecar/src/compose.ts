@@ -3271,7 +3271,7 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   return starts;
 }
 
-/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+/** Each recorded start with a ticket is judged beside it; with the start switch on, the start waits for the answer. */
 function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
   attempts: LaneReservations | undefined, lifts: LiftedStopStore, diagnostics: (message: string) => void): void {
   const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));

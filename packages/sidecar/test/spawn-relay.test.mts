@@ -1891,20 +1891,24 @@ void test("relay forwards ticket-waits with ticket and not dispatched for manage
   const preview = await relay.relay("source", managedReq, new AbortController().signal);
   assert.ok(preview.outcome === "placement" && preview.offer !== undefined);
 
-  for (const [source, sent] of [
-    ["source", { ...managedReq, placement: { ...placement, confirmation: preview.offer } }],
-    ["other-machine", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }],
+  for (const [source, sent, facts] of [
+    ["source", { ...managedReq, placement: { ...placement, confirmation: preview.offer } }, heldFacts],
+    ["other-machine", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }, heldFacts],
+    ["long-reason", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }, {
+      ...heldFacts, reasons: [{ kind: "wait", where: "description", words: "x".repeat(5_000), holds: true }],
+    }],
   ] as const) {
     gate = Promise.withResolvers();
     entered = Promise.withResolvers();
     const pending = relay.relay(source, sent, new AbortController().signal);
     await entered.promise;
     timers.stepTo(timers.clock() + 9_900);
-    gate.resolve(heldFacts);
+    gate.resolve(facts);
     const reply = parseSpawnRelayReply(JSON.stringify(await pending));
     assert.equal(reply.outcome, "refused", source);
     assert.deepEqual([reply.code, reply.ticket], ["ticket-waits", "CAI-1"], source);
-    assert.ok(reply.message?.includes("(not dispatched)"), reply.message);
+    assert.ok(reply.message?.endsWith("(not dispatched)"), reply.message);
+    assert.ok((reply.message?.length ?? 0) <= 4_000 + " (not dispatched)".length, `${source}: ${String(reply.message?.length)}`);
   }
   assert.deepEqual(world.dispatcher.actions, []);
 });

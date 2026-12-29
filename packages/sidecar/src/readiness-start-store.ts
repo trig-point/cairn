@@ -155,8 +155,9 @@ type StoreOptions = Readonly<{
 }>;
 
 /**
- * Records every agent start. A start only puts a job in memory here, so nothing about this store can hold it up: the
- * file is written afterwards, and a file that cannot be opened or written is tried again later.
+ * Records every agent start. A start only puts a job in memory here, so writing the file never holds it up when the
+ * start switch is off; with the switch on, a start can wait for its judgment up to the start-stop limit, and a file
+ * that cannot be opened or written releases the wait and is tried again later.
  */
 export class ReadinessStartStore {
   readonly #options: StoreOptions;
@@ -283,11 +284,25 @@ export class ReadinessStartStore {
 
   /** For each ticket whose newest judged start since `sinceMs` waits, returns the holds, their lifts and whether a source was unread. */
   public waitingTickets(sinceMs: number): Readonly<{ state: "read" | "not-read"; rows: readonly WaitingTicket[] }> {
-    const rows = this.#query((database) => database.prepare(`SELECT s.ticket, s.answer, s.outcome, s.reasons, s.unread_causes,
-        EXISTS(SELECT 1 FROM refused_starts r WHERE r.start_id = s.start_id AND r.attempt_id = coalesce(s.attempt_id, '')) AS refused,
-        max(s.started_ms) AS newest
-      FROM readiness_starts s WHERE s.ticket IS NOT NULL AND s.answer IN ('clear', 'waits') AND s.started_ms >= ? GROUP BY s.ticket
-      ORDER BY newest DESC`).all(sinceMs).filter(({ answer }) => answer === "waits").map(waitingOf));
+    const rows = this.#query((database) => database.prepare(`WITH judged AS (
+        SELECT rowid, start_id, attempt_id, started_ms, ticket, answer, outcome, reasons, unread_causes,
+          ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS judged_rank
+        FROM readiness_starts
+        WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ?1
+      ), latest_any AS (
+        SELECT ticket, start_id, attempt_id,
+          ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS any_rank
+        FROM readiness_starts
+        WHERE ticket IS NOT NULL AND started_ms >= ?1
+      )
+      SELECT j.ticket, j.answer, j.outcome, j.reasons, j.unread_causes,
+        (j.start_id = a.start_id
+          AND coalesce(j.attempt_id, '') = coalesce(a.attempt_id, '')
+          AND EXISTS(SELECT 1 FROM refused_starts r WHERE r.start_id = j.start_id AND r.attempt_id = coalesce(j.attempt_id, ''))) AS refused
+      FROM judged j
+      JOIN latest_any a ON a.ticket = j.ticket AND a.any_rank = 1
+      WHERE j.judged_rank = 1 AND j.answer = 'waits'
+      ORDER BY j.started_ms DESC, j.rowid DESC`).all(sinceMs).map(waitingOf));
     return rows === undefined ? { state: "not-read", rows: [] } : { state: "read", rows };
   }
 

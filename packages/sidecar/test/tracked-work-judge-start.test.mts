@@ -336,4 +336,5 @@ void test("concurrent judgments share one in-flight plan read and format all hol
     { kind: "plan-task", repository: "acme/app", change: "change", task: "3.2", holds: true },
     { kind: "wait", where: "description", words: "the release", holds: true },
   ]), "CAI-1 can't start yet: blocked by CAI-2; waits for task 3.2 of its plan; waits for the release. The operator can let it start under Stops on Operator asks.");
+  assert.equal(ticketWaitsText("CAI-1", [{ kind: "wait", where: "description", words: "x".repeat(5_000), holds: true }]).length, 4_000);
 });
