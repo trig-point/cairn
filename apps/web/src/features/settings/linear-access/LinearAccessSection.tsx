@@ -1,3 +1,4 @@
+import { isPersonContext, personNeeded, useOptionalAuth } from "../../../app/auth.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, type FormEvent } from "react";
 import {
@@ -7,7 +8,7 @@ import {
 import { formatEastern } from "../../../shared/easternTime.ts";
 import { Button } from "../../../shared/ui/button.tsx";
 import {
-  ChangeNotice, CredentialSection, EditorButtons, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
+  ChangeNotice, CredentialSection, EditorButtons, CredentialSignIn, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
 import { linearAccessKeys } from "./queries/queryKeys.ts";
 
@@ -21,7 +22,7 @@ const settingsErrors = new Set([
   "Linear workspace already connected", "Linear connection limit reached", "A connection name cannot contain a key",
   "This name tracks projects in another workspace", "Linear refused this key", "This key is for another Linear workspace",
   "Linear did not confirm this key", "Enter a Linear connection name, workspace and key",
-  "Set sidecar.webhooks.port first", "Set tunnel.webhookHostname first", "Linear webhooks are still loading", "Linear webhook credential store unreadable",
+  "Needs a web address", "Set sidecar.webhooks.port first", "Set tunnel.webhookHostname first", "Linear webhooks are still loading", "Linear webhook credential store unreadable",
   "Linear webhook credential store unavailable", "Linear webhook Keychain store unavailable", "Linear key file unreadable", "Linear request limit reached",
   "Linear did not answer", "Use a Linear admin's key", "This webhook is set in the host config", "Webhook address is not reachable",
   "Linear did not delete the old webhook", "Linear webhook limit reached", "Linear webhook save unconfirmed", "Linear did not confirm the webhook", "Linear did not create the webhook",
@@ -40,12 +41,14 @@ function connectionState(row: LinearConnectionRow): string {
 }
 
 /** Whether Linear sends updates for this connection, with Set up while there is no webhook or its status is unknown. */
-export function LinearUpdates({ row, locked, onSetUp }: Readonly<{ row: LinearConnectionRow; locked: boolean; onSetUp: (() => void) | undefined }>): React.JSX.Element | null {
+export function LinearUpdates({ row, locked, onSetUp, needsWebAddress = false }: Readonly<{ row: LinearConnectionRow; locked: boolean; onSetUp: (() => void) | undefined; needsWebAddress?: boolean }>): React.JSX.Element | null {
   if (row.webhook === null) return null;
   return (
     <>
       <p className="m-0 text-step--1 text-ink-2">{webhookText[row.webhook]}</p>
-      {onSetUp === undefined || row.webhook === "on" || row.webhook === "paused" ? null : (
+      {onSetUp === undefined || row.webhook === "on" || row.webhook === "paused" ? null : needsWebAddress ? (
+        <p className="m-0 text-step--1 text-ink-2">Needs a web address</p>
+      ) : (
         <Button type="button" variant="outline" className="mt-2" disabled={locked} aria-label={`Set up Linear updates for ${row.name}`} onClick={onSetUp}>Set up</Button>
       )}
     </>
@@ -58,18 +61,18 @@ async function readConnections(response: Response): Promise<LinearConnectionsRes
   return linearConnectionsResponseSchema.parse(await response.json());
 }
 
-export function LinearAccessSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  return window.location.protocol === "https:" ? <LinearAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id={LINEAR_ACCESS_SECTION_ID} title="Linear access" />;
+export function LinearAccessSection(): React.JSX.Element {
+  const auth = useOptionalAuth();
+  return isPersonContext(auth) ? <LinearAccessEditor /> : <CredentialSignIn id={LINEAR_ACCESS_SECTION_ID} title="Linear access" notice={personNeeded(auth)} />;
 }
 
-function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  const headers = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
+function LinearAccessEditor(): React.JSX.Element {
   const queryKey = linearAccessKeys.connections();
   const queryClient = useQueryClient();
   const access = useQuery({
     queryKey,
     queryFn: async ({ signal }) => readConnections(await fetch(LINEAR_CONNECTIONS_PATH, {
-      ...(headers === undefined ? {} : { headers }), cache: "no-store", mode: "same-origin", redirect: "error", signal,
+      cache: "no-store", mode: "same-origin", redirect: "error", signal,
     })),
     retry: false,
     gcTime: 0,
@@ -78,10 +81,10 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
   const { editor, setEditor, removing, setRemoving, pending, locked, notice: saveNotice, setNotice, save: saveChange, reloadListing } = useCredentialChanges<
     LinearConnectionsResponse, { name?: string }, string
   >({ queryKey, known: shownErrors, fallback: "Could not save Linear connection", reload: "Reload Linear connections", outcomes: saveOutcomes });
-  // A failed reload hides the rows it no longer vouches for, and its error outranks an earlier save notice.
-  const notice = access.isError
+  // A failed reload hides the rows it no longer vouches for.
+  const listNotice = access.isError
     ? loadErrors.has(access.error.message) ? access.error.message : "Could not load Linear connections"
-    : saveNotice;
+    : undefined;
   const rows = access.isError ? undefined : view?.rows;
   const configNames = new Set(rows?.filter(row => row.source === "config").map(row => row.name));
   const writable = !access.isError && view?.writable === true;
@@ -89,15 +92,14 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
     if (!access.isError) return;
     setEditor(undefined);
     setRemoving(undefined);
-    setNotice(undefined);
-  }, [access.isError, setEditor, setRemoving, setNotice]);
+  }, [access.isError, setEditor, setRemoving]);
 
   async function save(change: LinearConnectionChange, onFailure?: (error: unknown) => void): Promise<void> {
     let outcome: LinearConnectionsResponse["notice"];
     await saveChange(change.operation === "remove", async () => {
       try {
         const saved = await readConnections(await fetch(LINEAR_CONNECTIONS_PATH, {
-          method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(change), cache: "no-store", mode: "same-origin", redirect: "error",
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(change), cache: "no-store", mode: "same-origin", redirect: "error",
         }));
         // The kept team list may name a workspace that just changed.
         void queryClient.resetQueries({ queryKey: linearAccessKeys.teamKeys() });
@@ -147,7 +149,7 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
               <p className="m-0 text-step--1 text-ink-2">{row.workspace ?? "Workspace not set"}</p>
               <p className="m-0 text-step--1 text-ink-2">{connectionState(row)}</p>
               {row.source === "config" ? <p className="m-0 text-step--1 text-ink-2">Set in host config</p> : null}
-              <LinearUpdates row={row} locked={locked} onSetUp={writable ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
+              <LinearUpdates row={row} locked={locked} needsWebAddress={window.location.protocol !== "https:"} onSetUp={writable ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
             </div>
             {row.source === "config" || !writable ? null : (
               <RowActions
@@ -179,7 +181,7 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
           <EditorButtons pending={pending} onCancel={() => setEditor(undefined)} />
         </form>
       )}
-      <ChangeNotice notice={notice} pending={pending} onReload={() => { void reloadListing(() => access.refetch()); }} />
+      <ChangeNotice notice={saveNotice} listNotice={listNotice} pending={pending} onReload={() => { void reloadListing(() => access.refetch()); }} />
     </CredentialSection>
   );
 }

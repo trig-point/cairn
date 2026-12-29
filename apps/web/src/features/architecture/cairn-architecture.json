@@ -1722,7 +1722,7 @@
       "pointers": [
         {
           "path": "packages/sidecar/src/github-app.ts",
-          "symbol": "await this.#inVault(kind, () => this.#stores[kind].vault.write("
+          "symbol": "await this.#stores[kind].vault.write(JSON.stringify(rows))"
         }
       ]
     },

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdir, rename, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
+import { LINEAR_ACCESS_SECTION_ID, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
 import { test } from "../support/fixtures.mts";
 
@@ -21,6 +21,10 @@ void test("journey 10: a signed-out browser signs in with a code and reaches the
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL((location) => location.pathname === "/");
   await page.getByRole("button", { name: "Menu", exact: true }).waitFor();
+  if (process.platform === "linux") {
+    await page.goto(`${url}/settings`);
+    await page.locator(`#${LINEAR_ACCESS_SECTION_ID}`).getByText("Read-only on this host", { exact: true }).waitFor();
+  }
   // Reload without the code to exercise the saved sign-in.
   await page.goto(`${url}/agents/new`);
   await page.locator(`#spawn-machine option[value=${JSON.stringify(harness.plane!.members[0]!)}]`).waitFor({ state: "attached" });
