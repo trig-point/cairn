@@ -189,7 +189,7 @@ void test("only a live local sign-in can list and end another sign-in, and the o
   assert.ok(operatorPage.hello.peerCapabilities.includes(LOCAL_SIGN_IN_LIST_CAPABILITY));
   const nextMessage = new Promise<string>(resolve => operatorPage.socket.once("message", data => resolve(Buffer.isBuffer(data) ? data.toString("utf8") : "")));
   const target = (await world.redeem((await world.mint()).body.code!, world.local,
-    "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0.0.0 Safari/537.36")).body.signIn!;
+    "Mozilla/5 (Windows NT 10) Chrome/140 Safari/537")).body.signIn!;
   assert.deepEqual(JSON.parse(await withTestDeadline(nextMessage, "the list changes on the open page")), { type: "local-sign-ins-changed" });
   const targetPage = await openPage(world.handle, target);
   context.after(() => { targetPage.socket.terminate(); });
