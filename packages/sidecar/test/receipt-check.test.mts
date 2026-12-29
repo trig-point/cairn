@@ -33,8 +33,7 @@ async function fixture(context: TestContext) {
   const send = (deliveryId: string, operatorText?: string, sender: Parameters<SenderIdentityStore["recordDelivery"]>[0]["sender"] = OPERATOR) => {
     assert.equal(identities.recordDelivery({ deliveryId, nodeId: "m1", sessionId: "session", sender, operatorText }), "recorded");
   };
-  const answered = (answer: string, answeredOption?: string | null) => {
-    const askId = randomUUID();
+  const answered = (answer: string, answeredOption?: string | null, askId: string = randomUUID()) => {
     db.prepare("INSERT INTO asks (id, position, record) VALUES (?, (SELECT COUNT(*) FROM asks), ?)")
       .run(askId, JSON.stringify({ title: "Ship it?", body: "The gateway change", status: "answered", answer, answeredOption }));
     return askId;
@@ -94,11 +93,11 @@ void test("an answer's clicked option is chosen, its typed part said, and an old
   };
   const clicked = answered("Ship it today (Recommended)", "Ship it today (Recommended)");
   const both = answered("Yes: but only on m1", "Yes");
-  const typed = answered("Hold it", null);
+  const typed = answered("Hold it", null, "abcdef00-0000-4000-8000-000000000001");
   const old = answered("Yes: but only on m1");
   assert.deepEqual([how("Ship it today", clicked), how("Ship it today (Recommended)", clicked), how("Yes", both), how("only on m1", both),
-    how("Yes but only on m1", both), how("Hold it", typed), how("Yes: but only on m1", both), how("only on m1", old), how("on m5", old)],
-  ["found chosen", "found chosen", "found chosen", "found said", "not-in-words", "found said", "found chosen", "found not-known", "not-in-words"]);
+    how("Yes but only on m1", both), how("Hold it", typed), how("Hold it", typed.toUpperCase()), how("Yes: but only on m1", both), how("only on m1", old), how("on m5", old)],
+  ["found chosen", "found chosen", "found chosen", "found said", "not-in-words", "found said", "found said", "found chosen", "found not-known", "not-in-words"]);
   assert.partialDeepStrictEqual(ask("Yes", both), { question: "Ship it?\n\nThe gateway change", text: "Yes: but only on m1" });
 });
 

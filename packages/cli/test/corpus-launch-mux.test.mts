@@ -134,6 +134,7 @@ for (const wait of [false, true]) {
     const fixture = await launchFixture();
     let client: McpStdioClient | undefined;
     let retiring: ReturnType<typeof spawn> | undefined;
+    let retiringStdinError: NodeJS.ErrnoException | undefined;
     let daemonPid: number | undefined;
     let definition: Awaited<ReturnType<typeof deriveCorpusLaunch>> | undefined;
     const cleanupSignal = AbortSignal.timeout(BACKUP_TEST_HANG_CEILING_MILLISECONDS);
@@ -178,6 +179,10 @@ for (const wait of [false, true]) {
       if (client !== undefined) await client.close();
       if (retiring !== undefined && retiring.exitCode === null) {
         const closed = once(retiring, "close");
+        // The peer already exits after replying to fast_ping, so cleanup may write after its stdin closes.
+        retiring.stdin!.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EPIPE") retiringStdinError ??= error;
+        });
         retiring.stdin!.end("retire\n");
         await closed;
       }
@@ -189,5 +194,6 @@ for (const wait of [false, true]) {
       if (definition !== undefined && retiring?.pid !== undefined) await waitForCorpusDaemonExit(retiring.pid, cleanupSignal, definition.namespace);
       await fixture.cleanup();
     }
+    if (retiringStdinError !== undefined) throw retiringStdinError;
   });
 }

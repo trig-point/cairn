@@ -239,7 +239,7 @@ const longMap = (last: "waiting" | "done"): MapInput => {
   return { criticalPath: last === "done" ? [] : ["1.8"], tasks: [...tasks, ...more] };
 };
 
-void test("the finished box opens on a click and folds again, the keyboard following, and a refresh that finishes the work keeps the box in view", async () => {
+void test("the finished box opens on a click and folds again, the keyboard following, and a refresh fits again when the finished box is outside the viewport", async () => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -259,10 +259,12 @@ void test("the finished box opens on a click and folds again, the keyboard follo
       harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as MapInput);
     }, [sharedWebTestServerUrl(), JSON.stringify(longMap("done"))]);
     await page.getByText("All 8 tasks done").waitFor();
+    await page.locator(".react-flow__node").filter({ hasText: "8 done" }).waitFor();
     await page.waitForFunction((selector) => {
       const box = document.querySelector(selector)?.getBoundingClientRect();
       const canvas = document.querySelector(".tracked-map__canvas")?.getBoundingClientRect();
-      return box !== undefined && canvas !== undefined && box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
+      return box !== undefined && canvas !== undefined && box.left >= canvas.left && box.right <= canvas.right
+        && box.top >= canvas.top && box.bottom <= canvas.bottom;
     }, finishedCard);
   } finally {
     await context.close();

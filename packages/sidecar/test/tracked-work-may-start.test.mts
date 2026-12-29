@@ -1,3 +1,4 @@
+import type { Lift, StopReason } from "@cairn/contract/lifted-stops";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -44,8 +45,10 @@ type World = {
   storedOther?: readonly string[];
   /** The other project once had this plan address, read later than the one it has now, naming no ticket. */
   formerOther?: string;
+  lifts?: readonly Lift[] | "broken";
+  blockersRateLimited?: boolean;
 };
-type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean }>;
+type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
 const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
   nodes: blockers.map(([key, type]) => ({ type: "blocks", issue: { id: `uuid-${key}`, identifier: key, state: { name: type, type } } })),
   pageInfo: { hasNextPage: morePages, endCursor: morePages ? "next" : null } } });
@@ -127,20 +130,29 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
         externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? boardLinkOf(world) : `${LINK}/${ticket.project}-plan` }] } };
       return { data: { issue: { identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, ...holdFields(world.holds?.[String(variables.id)]), project } } };
     }
+    if (name === "IssueBlockers") return { data: { issue: { inverseRelations: holdFields({ blockers: world.holds?.[String(variables.id).replace("uuid-", "")]?.later ?? [] }).inverseRelations } } };
     if (name === "ProjectLinks") return projectLinks(world, variables);
     if (name !== "IssueTickets") return undefined;
+    if (world.blockersRateLimited) return new Response(null, { status: 429 });
     const asked = Object.entries(variables).map(([alias, key]) => [alias.replace("id", "issue"), String(key), ticketOf(key)] as const);
     const gone = asked.find(([, , ticket]) => ticket === undefined);
     if (gone !== undefined) return { errors: [notFound(gone[0])], data: null };
     return { data: Object.fromEntries(asked.map(([alias, key, ticket]) => [alias, { id: `uuid-${key}`, identifier: key, url: `https://localhost/${key}`, trashed: null, state: { name: ticket!.type, type: ticket!.type }, ...holdFields(world.holds?.[key]) }])) };
   } });
   const plansAsked: string[][] = [];
-  const github = { wait: undefined as Promise<void> | undefined };
+  const github: { wait?: Promise<void> | undefined; waitForAbort?: () => void } = {};
   const reported: unknown[] = [];
   const fetchPlans = (async (_url: string, init: RequestInit) => {
     const { variables } = JSON.parse(init.body as string) as { variables: Record<string, string> };
     const changes = Object.entries(variables).filter(([name]) => name.startsWith("expression")).map(([, expression]) => /^main:openspec\/changes\/([^/]+)\/tasks\.md$/u.exec(expression)![1]!);
     plansAsked.push(changes);
+    if (github.waitForAbort !== undefined) {
+      const waiting = github.waitForAbort;
+      await new Promise<never>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason as Error), { once: true });
+        waiting();
+      });
+    }
     await github.wait;
     const plans = changes.map((change, index) => {
       const plan = world.plans[change];
@@ -158,10 +170,15 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => reported.push(message),
     choose: (teamKey) => chooseTicketConnection([["work", driver]], true, teamKeys, teamKey),
     github: new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "fixture", generation: "one" }), refreshIntervalMs: 900_000, fetchRequest: fetchPlans, now }),
+    lifts: { list: () => {
+      if (world.lifts === "broken") throw new Error("the file is locked");
+      return world.lifts ?? [];
+    } },
     schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
   });
   const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
   return { store, driver, github, reported, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
+    fireShortest: () => [...timers].at(-1)!(),
     ask: async (key: string) => { await ready; return mayStart(key, (work) => work()); } };
 }
 
@@ -352,4 +369,106 @@ void test("a slow read ends as not read at the limit and frees its slot, and a q
   // The four reads have still not ended: the slots come free with their answers.
   assert.deepEqual(await run.ask("CAI-3"), notRead("Linear has no such ticket"));
   never.resolve();
+});
+
+const liftOf = (ticket: string, ...reasons: StopReason[]): Lift => ({ id: "lift-1", by: "operator", subject: { kind: "start", connectionId: "work", issueId: `uuid-${ticket}` },
+  ticket, why: "x", at: NOW.toISOString(), reasons: reasons.map((reason) => ({ reason, text: "" })) });
+const ownBlocker = liftOf("CAI-2", { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-8" });
+const lifted = { kind: "ready", lifted: { id: "lift-1", by: "operator" } };
+
+void test("may-start counts a lifted reason as done and still judges every other plan", async (context) => {
+  const tickets = { "CAI-1": "unstarted", "CAI-2": "unstarted", "CAI-7": "unstarted" };
+  const own: Rows = [{ task: "1.1", ticket: "CAI-2" }];
+  const holds = { "CAI-2": blocked };
+  const task = liftOf("CAI-2", { kind: "plan-task", repository: "acme/app", change: "board-plan", task: "1.1", ticket: "CAI-1" });
+  const rows: readonly (readonly [string, World, unknown])[] = [
+    ["the blocker lifted", { tickets, plans: { "board-plan": own }, holds, lifts: [ownBlocker] }, lifted],
+    ["another plan still holds", { tickets, plans: { "board-plan": own, "other-plan": [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }] }, holds, lifts: [ownBlocker] }, waitsFor("CAI-7", "7.1")],
+    ["another plan unread", { tickets, plans: { "board-plan": own, "other-plan": "# Tasks\n" }, holds, storedOther: ["CAI-2"], lifts: [ownBlocker] }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
+    ["its own plan task lifted", { tickets, plans: { "board-plan": planned }, lifts: [task] }, lifted],
+    ["a description wait lifted", { tickets, plans: { "board-plan": own }, holds: { "CAI-2": waiting }, lifts: [liftOf("CAI-2", { kind: "wait", where: "description", words: "the signed form" })] }, lifted],
+    ["a plan wait lifted", { tickets, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] }, lifts: [liftOf("CAI-2", { kind: "wait", where: "plan", repository: "acme/app", change: "board-plan", task: "1.1", words: "a key" })] }, lifted],
+    ["the lifts can't be read", { tickets, plans: { "board-plan": own }, holds, lifts: "broken" }, waitsForBlocker],
+  ];
+  for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
+});
+
+void test("may-start reads a ticket's reasons again only for a lift of that ticket", async (context) => {
+  const world: World = { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds: { "CAI-2": blocked } };
+  const reads = async (lifts: readonly Lift[]) => {
+    const run = setup(context, { ...world, lifts });
+    await run.ask("CAI-2");
+    return run.linearCalls.filter(({ name }) => name === "TicketByKey").length;
+  };
+  assert.deepEqual([await reads([]), await reads([liftOf("CAI-3", ...ownBlocker.reasons.map(({ reason }) => reason))]), await reads([ownBlocker])], [1, 1, 2]);
+});
+
+void test("a lifted blocker on the first page never hides an open one on a later page", async (context) => {
+  const holds = { "CAI-2": { ...blocked, morePages: true, later: [["CAI-5", "started"] as const] } };
+  const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds, lifts: [ownBlocker] });
+  assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-blocker", blockers: ["CAI-5"] });
+});
+
+void test("a slow read of the lifted ticket's reasons leaves time to name the blocker that was not lifted", async (context) => {
+  const holds = { "CAI-2": { blockers: [["CAI-8", "started"], ["CAI-5", "started"]] as const } };
+  const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }] }, holds, lifts: [ownBlocker] });
+  const never = Promise.withResolvers<void>();
+  run.github.wait = never.promise;
+  const asked = run.ask("CAI-2");
+  while (run.plansAsked.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(run.delays, [10_000, 5_000]);
+  run.fireShortest();
+  // Turns of the event loop, so the read of the lifted reasons returns before the whole answer's time ends.
+  for (let turn = 0; turn < 100; turn++) await new Promise((resolve) => setImmediate(resolve));
+  run.fireTimers();
+  assert.deepEqual(await asked, { kind: "waits-for-blocker", blockers: ["CAI-5"] });
+  never.resolve();
+});
+
+const planWait = { kind: "wait", where: "plan", repository: "acme/app", change: "board-plan", task: "1.1", words: "a key" } as const;
+
+void test("a triage ticket with a lifted plan wait still names a new blocker", async (context) => {
+  const world: World = { tickets: { "CAI-2": "triage" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] },
+    holds: { "CAI-2": blocked } };
+  assert.equal((await setup(context, world).ask("CAI-2") as MayStartAnswer).kind, "waits-for-event");
+  assert.deepEqual(await setup(context, { ...world, lifts: [liftOf("CAI-2", planWait)] }).ask("CAI-2"), notRead("Blocked by CAI-8"));
+});
+
+void test("a lift does not hide a wait in the ticket's own project off the board", async (context) => {
+  const world: World = { tickets: { "CAI-2": { type: "triage", project: "elsewhere" } },
+    plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2" }], "elsewhere-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] },
+    holds: { "CAI-2": waiting } };
+  const lift = liftOf("CAI-2", { kind: "wait", where: "description", words: "the signed form" });
+  assert.deepEqual(await setup(context, world).ask("CAI-2"), { kind: "ready" });
+  assert.deepEqual(await setup(context, { ...world, lifts: [lift] }).ask("CAI-2"), notRead("Waits for: a key"));
+});
+
+void test("may-start cannot verify a lift when the full blocker read is rate limited", async (context) => {
+  const run = setup(context, { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [] },
+    holds: { "CAI-2": blocked }, lifts: [ownBlocker], blockersRateLimited: true });
+  assert.deepEqual(await run.ask("CAI-2"), notRead("What was lifted could not be checked"));
+});
+
+void test("may-start cannot verify a plan lift when its fresh plan read runs out of time", async (context) => {
+  const world: World = { tickets: { "CAI-2": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "CAI-2", waitsFor: "a key" }] } };
+  const run = setup(context, world);
+  assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-event", event: "a key", heldBy: "plan" });
+  world.lifts = [liftOf("CAI-2", planWait)];
+  const blockersRead = Promise.withResolvers<void>();
+  const readTickets = run.driver.readTickets.bind(run.driver);
+  context.mock.method(run.driver, "readTickets", async (...args: Parameters<typeof readTickets>) => {
+    const answer = await readTickets(...args);
+    blockersRead.resolve();
+    return answer;
+  });
+  const reading = Promise.withResolvers<void>();
+  run.github.waitForAbort = () => {
+    delete run.github.waitForAbort;
+    reading.resolve();
+  };
+  const asked = run.ask("CAI-2");
+  await Promise.all([reading.promise, blockersRead.promise]);
+  await new Promise((resolve) => setImmediate(resolve));
+  run.fireShortest();
+  assert.deepEqual(await asked, notRead("What was lifted could not be checked"));
 });

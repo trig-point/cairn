@@ -1,5 +1,5 @@
 import { quoteStandsIn, type ReceiptCheck } from "@cairn/contract";
-import { holdsKey } from "./holds-key.ts";
+import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 
 /** The page sends the clicked option and the typed part as "option: typed". */
 export function typedPart(answer: string, option: string): string {

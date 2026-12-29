@@ -12,7 +12,7 @@ import {
 import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
-import { holdsKey } from "./holds-key.ts";
+import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -149,9 +149,9 @@ function openDatabase(path: string): DatabaseSync {
   }
 }
 
-export { holdsKey };
-
 const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
+
+export { holdsKey };
 
 /** The three text columns of a new row. A web page row that arrives without words was not confirmed as the operator's. */
 function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {

@@ -10,9 +10,11 @@ import { GitHubAppRoutes } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
+import { createMergedPullRequestsRead } from "./merged-pull-requests.ts";
 import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
+import { agentKindForSnapshot } from "./feed/mapping.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
 import type { LaunchTarget } from "./spawn/launches.ts";
 import { readRecentLaneHistory } from "./recent-lanes.ts";
@@ -38,6 +40,8 @@ import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { createHostMoveRoute } from "./host-move.ts";
 import { createMovePipe } from "./move-pipe.ts";
+import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "./lifted-stops-route.ts";
+import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -295,6 +299,7 @@ export type ComposeSidecarOptions = Readonly<{
   fenceReadinessTimer?: FenceReadinessTimer | undefined;
   fenceReadinessClock?: MonotonicClock | undefined;
   joinClock?: JoinClock;
+  seenAgentsClock?: () => number;
   /** A local Access key set, so a smoke can sign an operator session; production fetches Cloudflare's. */
   accessKeySet?: StartSidecarOptions["accessKeySet"];
   profileSeparation?: () => Promise<"isolated" | "accepted-gap">;
@@ -865,6 +870,28 @@ function setupHostAuthenticator(hostNodeId: string, admissionGate: StartupAdmiss
   };
 }
 
+function readSavedAttempts(reservations: LaneReservations | undefined, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined, after: number) {
+  if (reservations === undefined) return { kind: "store-unavailable" as const };
+  let issue: Error | undefined;
+  const page = reservations.readSavedAttempts(after, error => { issue = error; });
+  seenAgents?.reportRead(issue);
+  return page;
+}
+
+function subscribeSeenAgents(consumer: FeedConsumer, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined): void {
+  if (seenAgents === undefined) return;
+  consumer.onRosterComplete(nodeId => {
+    const listed = consumer.listedAgents(nodeId)?.flatMap(({ message, snapshot }) => {
+      const kind = agentKindForSnapshot(snapshot) ?? snapshot.agent?.trim();
+      return kind ? [{ terminalId: snapshot.terminal_id, kind, message }] : [];
+    });
+    seenAgents.observe(nodeId, listed);
+  });
+  consumer.subscribe(({ nodeId, message }) => {
+    if (message.type === "agent.feed.status" && message.status === "feed-unavailable") seenAgents.resetAbsences(nodeId);
+  });
+}
+
 /**
  * Where the fleet rows come from. `sidecar.fleet.machines` is the registry; a config that carries
  * only the older connector credential is served as a one-row registry so a machine already in the
@@ -1417,6 +1444,7 @@ async function composeStartedSidecar(
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
+  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`);
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1477,6 +1505,7 @@ async function composeStartedSidecar(
     corpusApprovalEpochFor: (nodeId) => nodeId === config.corpus.canonicalNodeId
       ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId: string) => uplink?.clearLineFor(nodeId) === true,
@@ -1518,6 +1547,8 @@ async function composeStartedSidecar(
       paneReadLines: config.question.paneReadLines,
     },
   });
+  const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
+  subscribeSeenAgents(consumer, seenAgents);
   uplink?.useFeedConsumer(consumer);
   composedConsumer.current = consumer;
   consumer.useLaneReservations(reservations);
@@ -1665,6 +1696,7 @@ async function composeStartedSidecar(
       consumer.close();
       turnCheckpoint.close();
       starts.close();
+      liftedStops.close();
       sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
@@ -1908,8 +1940,9 @@ async function composeStartedSidecar(
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
   });
   uplink?.useSpawnRelay(spawnRelay);
+  uplink?.useMergedPullRequests(createMergedPullRequestsRead(github));
   const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
-  uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after) ?? { kind: "store-unavailable" });
+  uplink?.useLaneAttempts(after => readSavedAttempts(reservations, seenAgents, after));
   const directoryListingPort = createDirectoryListingPort({
     uplink,
     machineAuthority,
@@ -2103,7 +2136,8 @@ async function composeStartedSidecar(
   });
   askRuns.resume();
   updates.resume();
-  const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
+  const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
+  const rulings = operatorRulingDisposition(statePath, uplink !== undefined, receiptChecks);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer,
@@ -2138,7 +2172,7 @@ async function composeStartedSidecar(
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ lifts: liftedStops, readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2151,7 +2185,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
-  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, diagnostics);
+  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
@@ -2183,7 +2217,7 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
-      "receipt-check.request": receiptCheckDisposition({ database: asks.openDatabase, identities: senderIdentity, onError: error => diagnostics(error) }),
+      "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,
@@ -2221,6 +2255,8 @@ async function composeStartedSidecar(
         repositoryNames: () => storedRepositoryNames(trackedWork.access?.store()) }),
       "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory, changed: () => trackedWork.access?.readRepositoryNames?.(),
         stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
+      "tracked-work.lifted-stops.get": liftedStopsDisposition({ store: liftedStops, starts, onError: error => diagnostics(error),
+        mayRead: (context, paneId) => mayReadLiftedStops(context, paneId, { feed: consumer, identities: senderIdentity, asks }) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
@@ -2409,6 +2445,9 @@ async function composeStartedSidecar(
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      liftedStops: createLiftedStopsRoute({
+        origin: askOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
+      }),
       workflowChanges: composeWorkflowChanges({
         origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics,
         asks, machine: config.daemon.nodeId, stateDirectory: cairnStateDirectory, githubAccess,
@@ -2436,7 +2475,8 @@ async function composeStartedSidecar(
       readFleetOccupancy: readOccupancy,
       readLaneCounts: () => countLiveLanes(consumer.laneCountInventory()),
       readRecentLanes: () => (
-        reservations === undefined ? { lanes: [] } : readRecentLaneHistory(reservations.closedLaneCandidates(), consumer)
+        reservations === undefined ? { lanes: [] }
+          : readRecentLaneHistory([...reservations.closedLaneCandidates(), ...seenAgents?.candidates() ?? []], consumer)
       ),
       readTeamKeys: trackedWork.teamKeys,
       readRepositories: async () => await repositoryMaps?.list() ?? { kind: "unavailable" },
@@ -2481,6 +2521,7 @@ async function composeStartedSidecar(
     consumer.close();
     turnCheckpoint.close();
     starts.close();
+    liftedStops.close();
     sessionTickets.close();
     throw error;
   }
@@ -2595,6 +2636,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           starts.close();
+          liftedStops.close();
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
@@ -3143,10 +3185,11 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
 
 /** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
 function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
-  attempts: LaneReservations | undefined, diagnostics: (message: string) => void): void {
+  attempts: LaneReservations | undefined, lifts: LiftedStopStore, diagnostics: (message: string) => void): void {
   const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
   starts.judgeWith(createStartJudge({
     reasons: () => tracked()?.startReasons,
+    lifts: (issue) => lifts.list({ kind: "start", ...issue }),
     earlier: {
       attempts: attempts ?? { workedOn: () => "unread" },
       sessions,

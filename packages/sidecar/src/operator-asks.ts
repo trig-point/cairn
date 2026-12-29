@@ -12,7 +12,7 @@ import {
 import { machineRoleSchema, roleFaultCaseSchema, TERMINAL_RUN_COMMAND_CHARACTERS, type RoleReport } from "@cairn/contract/fleet";
 import { openAskOutputs, removeOutput } from "./ask-output.ts";
 import { typedPart } from "./answer-words.ts";
-import { holdsKey } from "./holds-key.ts";
+import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import { applyPivotAnswer, DESIGN_DECISION_PIVOTS_SCHEMA, listDesignDecisionSummaries, pivotAnswerProblem } from "./design-decision-pivot-store.ts";
 import { DESIGN_DECISIONS_SCHEMA } from "./design-decision-store.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";

@@ -215,6 +215,19 @@ void test("an update running inside its window is quiet, and one past it is not"
   assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn update has not finished after 20 min"]);
 });
 
+void test("during a judge wait Cairn is judged as always, and the update's clock leaves the wait out", async (context) => {
+  const { world, cycle } = await setup(context, installing);
+  const at = (minutes: number) => Date.parse(startedAt) + minutes * 60_000;
+  const wait = { waitedMs: 0, rounds: ["round-1"], since: new Date(at(1)).toISOString(), until: new Date(at(61)).toISOString() };
+  const running = { claimed: true, taskState: "Running", receipt: null };
+  const incidents = async (minutes: number, host: HostReading) => { world.now = at(minutes); world.host = host; return (await cycle()).incidents; };
+  assert.deepEqual(await incidents(30, { served: previous, health: "ok", ...running, wait }), []);
+  assert.deepEqual(await incidents(34, { health: "unanswered", ...running, wait }), ["Cairn does not answer on the host"]);
+  const over = { waitedMs: 40 * 60_000 };
+  assert.deepEqual(await incidents(50, { health: "unanswered", ...running, wait: over }), [], "quiet from the stop on");
+  assert.ok((await incidents(60, { served: release, health: "ok", ...running, wait: over })).includes("Cairn update has not finished after 20 min"));
+});
+
 void test("a good host after a good update is quiet and records the finished cycle", async (context) => {
   const { machine, world, cycle } = await setup(context, live);
   world.host = { served: release, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "DONE" } };

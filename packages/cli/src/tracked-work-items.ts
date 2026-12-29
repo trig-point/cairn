@@ -218,6 +218,10 @@ function startsFilter(rest: readonly string[]): { startId?: string; ticket?: str
 
 /** What holds a start, in the fewest words. */
 function reasonText(reason: ReadinessStart["reasons"][number]): string {
+  return reason.liftedBy === undefined ? holdText(reason) : `${holdText(reason)}, lifted by ${reason.liftedBy} (lift ${reason.liftId})`;
+}
+
+function holdText(reason: ReadinessStart["reasons"][number]): string {
   if (reason.kind === "plan-task") return `waits for task ${reason.task}${reason.ticket === undefined ? "" : ` (${reason.ticket})`}`;
   if (reason.kind === "wait") return `waits for: ${reason.words}`;
   return reason.kind === "blocker" ? `blocked by ${reason.ticket}` : reason.kind;
@@ -284,7 +288,10 @@ async function readMayStart({ environment, warn }: ItemsContext, key: string, cl
 
 function mayStartText(answer: MayStartAnswer): string {
   switch (answer.kind) {
-    case "ready": return answer.first === undefined ? "ready" : `ready, but ${answer.first.ticket} comes first (${answer.first.title})`;
+    case "ready": {
+      const ready = answer.lifted === undefined ? "ready" : `ready, lifted by ${answer.lifted.by} (lift ${answer.lifted.id})`;
+      return answer.first === undefined ? ready : `${ready}, but ${answer.first.ticket} comes first (${answer.first.title})`;
+    }
     case "waits-for-task": return `waits for ${answer.ticket ?? `task ${answer.task}`} (${answer.title})`;
     case "waits-for-event": return `waits for: ${answer.event}`;
     case "waits-for-blocker": return `waits for ${answer.blockers.join(", ")}`;

@@ -21,6 +21,7 @@ import { AskCommand } from "./AskCommand.tsx";
 import { listOrchestrators } from "../../features/parent/state.ts";
 import { orchestratorNames } from "../../features/tracked-work/index.ts";
 import { AskStopLane } from "./AskStopLane.tsx";
+import { Stops } from "../../features/lifted-stops/index.tsx";
 import { DesignDecisionList } from "./DesignDecisionList.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
@@ -366,6 +367,7 @@ export function OperatorAsksPage(): React.JSX.Element {
       {offset > 0 && <Button variant="outline" onClick={() => setOffset(0)}>Back to first page</Button>}
       {list.data?.nextOffset != null && <Button variant="outline" onClick={() => setOffset(list.data?.nextOffset ?? 0)}>Next page</Button>}
     </div>
+    <Stops />
     {connection !== 0 && client !== undefined && <DesignDecisionList client={client} connection={connection} />}
   </AskPage>;
 }

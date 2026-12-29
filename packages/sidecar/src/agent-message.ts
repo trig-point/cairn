@@ -37,9 +37,7 @@ type AgentMessageOptions = Fleet & Readonly<{
 }>;
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
-const conflictingId = (sameSender: boolean): Answer => sameSender
-  ? { outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT }
-  : { ...refused("this ID was used for something else"), unsearched: [] };
+const CONFLICTING_ID: Answer = { outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT };
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the host can't tell now who is under whom; try again";
 const YOURSELF = "you can't send to yourself";
@@ -236,7 +234,7 @@ async function deliver(send: Send, target: MessageAgent, to: number | undefined)
       : { outcome: "not-confirmed", reason: "the host failed while sending" };
   }
   const named = { target: { name: target.name!, machine: target.node }, unsearched };
-  if (outcome.state === "differs") return conflictingId(outcome.sameSender);
+  if (outcome.state === "differs") return CONFLICTING_ID;
   if (outcome.state === "given-up") return { ...refused(outcome.reason!), ...named };
   return { outcome: outcome.state === "unconfirmed" ? "not-confirmed" : outcome.state,
     ...(outcome.reason === undefined ? {} : { reason: outcome.reason }), ...named };
@@ -258,7 +256,7 @@ function inboxAnswer(options: AgentMessageOptions, request: AgentMessageRequest,
   try {
     const saved = options.inbox.findMessage(request.id, sender, inboxText(request), request.question);
     if (saved === undefined) return undefined;
-    return saved === "same" && request.written === "--parent" ? { outcome: "delivered" } : conflictingId(true);
+    return saved === "same" && request.written === "--parent" ? { outcome: "delivered" } : CONFLICTING_ID;
   } catch (error: unknown) {
     options.diagnostics(error);
     return undefined;
@@ -277,7 +275,7 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
     ...(isOrchestrator(agents, from) || listed === undefined || listed.message.sessionId === null ? {} : { report: {
       sender: { nodeId: own.nodeId, sessionId: sender.sessionId!, occurrenceId: own.message.occurrenceId },
       target: { nodeId: listed.nodeId, sessionId: listed.message.sessionId, occurrenceId: listed.message.occurrenceId } } }) });
-  if (result.kind === "error") return result.code === "conflict" ? conflictingId(true) : refused(result.detail ?? "the director's inbox did not take it");
+  if (result.kind === "error") return result.code === "conflict" ? CONFLICTING_ID : refused(result.detail ?? "the director's inbox did not take it");
   const target = { name, machine: director.ref.node };
   try {
     options.messages!.store.posted({ ...request, targetKey: `director:${director.ref.node}`, sender: senderOf(send, undefined),
@@ -352,7 +350,7 @@ async function byName(send: Send, name: string): Promise<Answer> {
 function answeredBefore(store: AgentMessageStore, request: AgentMessageRequest): Answer | undefined {
   const known = store.hear(request);
   if (known === undefined) return undefined;
-  if (known.kind === "differs") return conflictingId(known.sameSender);
+  if (known.kind === "differs") return CONFLICTING_ID;
   const saved = store.targetOf(request.id) as unknown as MessageAgent;
   const target = saved.name === undefined ? {} : { target: { name: saved.name, machine: saved.node } };
   if (known.state === "given-up") return { ...refused(known.reason!), ...target };
