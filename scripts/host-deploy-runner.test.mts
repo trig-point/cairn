@@ -2401,7 +2401,7 @@ void test("when --check names tunnel and relay unchanged, the runner leaves them
   const fake = fakeIo();
   wire(steps, releaseDir, fake.io);
   assert.equal(await runGo(paths, steps), 0);
-  assert.deepEqual(fake.events, ["stop cairn.sidecar,cairn.connector", "host-state save", "install --role", "start cairn.sidecar,cairn.connector"]);
+  assert.deepEqual(fake.events, ["stop cairn.sidecar,cairn.connector", "host-state save", "install --role", `start ${cairnOnly}`]);
   assert.deepEqual(fake.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", "--expect-host-state", snapshotFile]);
   assert.deepEqual(fake.required(), goFields().expectedTasks, "every expected task including tunnel and relay must still be Running");
   const stoppedRecord = JSON.parse(readFileSync(join(paths.owned, `${digest}.stopped.json`), "utf8")) as { tasks: string[] };
@@ -2423,7 +2423,7 @@ void test("way back stops and restarts tunnel and relay too when they were kept 
   assert.equal(await runGo(paths, steps), 1);
   assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
   assert.deepEqual(fake.events, [
-    "stop cairn.sidecar,cairn.connector", "host-state save", "install --role", "start cairn.sidecar,cairn.connector",
+    "stop cairn.sidecar,cairn.connector", "host-state save", "install --role", `start ${cairnOnly}`,
     "model-gateway close", `stop ${cairnOnly}`, "host-state restore", `start ${cairnOnly}`,
   ]);
 
@@ -2605,4 +2605,46 @@ void test("recheck after a judge wait refreshes keepRunning, and a failed store 
   assert.equal(await runGo(stopPaths, stopSteps), EXIT_CODES.REFUSED);
   assert.equal(receiptOf(stopPaths).outcome, "REFUSED");
   assert.equal(pauses, 0, "kept tasks skipped by START_TASKS_SCRIPT do not trigger the 60s partialStop wait");
+});
+
+void test("a kept task that died during install is started by deploy and the update ends DONE", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  steps.unpack = () => {
+    mkdirSync(releaseDir, { recursive: true });
+    return Promise.resolve({ releaseDir, bin: "bin.js", keepRunning: [...keptPair] });
+  };
+  let tunnelAlive = true;
+  let now = issued;
+  const startedNames: string[] = [];
+  const fake = fakeIo({ code: 0 }, {
+    child: (args) => {
+      if (args[1] === "install") tunnelAlive = false;
+      return undefined;
+    },
+  });
+  const baseShell = fake.io.powershell;
+  const io: DeployIo = {
+    ...fake.io,
+    now: () => now,
+    pause: (milliseconds) => { now += milliseconds; return Promise.resolve(); },
+    powershell: (script, env, timeout) => {
+      if (env.CAIRN_RUNNER_START !== undefined) {
+        const names = env.CAIRN_RUNNER_START.split(",");
+        startedNames.push(...names);
+        if (names.includes(tunnelTask)) tunnelAlive = true;
+        return Promise.resolve({ skipped: names.filter((name) => name === relayTask) });
+      }
+      if (env.CAIRN_RUNNER_TASKS !== undefined) {
+        return Promise.resolve({
+          tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, name === tunnelTask && !tunnelAlive ? "Ready" : "Running"])),
+        });
+      }
+      return baseShell(script, env, timeout);
+    },
+  };
+  wire(steps, releaseDir, io);
+  assert.equal(await runGo(paths, steps), 0);
+  assert.equal(receiptOf(paths).outcome, "DONE");
+  assert.ok(startedNames.includes(tunnelTask), `deploy must include dead kept task ${tunnelTask}, got ${startedNames.join(",")}`);
+  assert.equal(tunnelAlive, true, "dead kept task is started after install");
 });

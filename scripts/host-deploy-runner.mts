@@ -1264,7 +1264,7 @@ class InstallRefused extends Error {
 }
 
 /** Install, start the Cairn tasks and check readiness. */
-export async function deploy({ go, paths, digest, receipt, left, step, keepRunning, hostStateFile }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
+export async function deploy({ go, paths, digest, receipt, left, step, hostStateFile }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
   const plan = trackPlan(go);
   step("install");
   const log = win32.join(paths.owned, `${digest}.install.log`);
@@ -1298,7 +1298,7 @@ export async function deploy({ go, paths, digest, receipt, left, step, keepRunni
     throw new InstallRefused(`${refusal.line}; install exited ${String(install.code)}; a release that changes Herdr needs --track herdr`, freeTarget);
   }
   step("start-tasks");
-  const started = await startAndCheck(io, go, checked, tasksToStop(go, keepRunning), go.target.sha, left(120_000));
+  const started = await startAndCheck(io, go, checked, cairnTasks(go), go.target.sha, left(120_000));
   receipt.tasks = started.tasks;
   receipt.served = started.served;
   if (started.problem !== undefined) throw new Error(started.problem);
