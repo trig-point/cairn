@@ -40,6 +40,10 @@
       "types": "./dist/pull-request-agent-client.d.ts",
       "import": "./dist/pull-request-agent-client.js"
     },
+    "./move-pipe-client": {
+      "types": "./dist/move-pipe-client.d.ts",
+      "import": "./dist/move-pipe-client.js"
+    },
     "./plane-client": {
       "types": "./dist/plane-client.d.ts",
       "import": "./dist/plane-client.js"

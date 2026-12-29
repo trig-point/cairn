@@ -48,6 +48,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   // Anybody may ask; it only reads.
   "receipt-check.request",
   // Anybody may read; the host works out from the pane who may name whom.
+  "pull-request-agent.find",
   "pull-request-agent.request",
   // Their handlers accept only the director named on the Operator asks page.
   "director.startup-asks.request",

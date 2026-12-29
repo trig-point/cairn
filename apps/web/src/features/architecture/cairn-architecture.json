@@ -677,12 +677,16 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
+      "details": "Only an open move's two machines get its record question, and a pipe between them that stores nothing here but sees what passes. Connectors dial this server on its own port. A connector needs a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, time-limited; pane states, spawn requests and replies come back. Registry and revocations are saved. While gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
+        },
+        {
+          "path": "packages/sidecar/src/move-pipe.ts",
+          "symbol": "export function createMovePipe("
         },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
@@ -2230,7 +2234,7 @@
         },
         {
           "path": "packages/host-service/src/plane-client.ts",
-          "symbol": "new URL(LANE_UPLINK_PATH, uplink.url)"
+          "symbol": "new URL(target, uplink.url)"
         }
       ]
     },
@@ -2522,6 +2526,23 @@
         {
           "path": "packages/cli/src/model-gateway-install.ts",
           "symbol": "const result = await runner(\"docker\", argumentsList"
+        }
+      ]
+    },
+    {
+      "id": "cli-asks-who-works",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Review panel: who works on the pull request?",
+      "pointers": [
+        {
+          "path": "packages/host-service/src/pull-request-agent-client.ts",
+          "symbol": "export async function findPullRequestAgentByHead("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-head.ts",
+          "symbol": "export function pullRequestFindDisposition("
         }
       ]
     },

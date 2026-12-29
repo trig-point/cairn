@@ -89,6 +89,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ruling.request",
   "director.inbox.request",
   "workflow-change.request",
+  "pull-request-agent.find",
   "design-decision.request",
   "receipt-check.request",
   "pull-request-agent.request",
