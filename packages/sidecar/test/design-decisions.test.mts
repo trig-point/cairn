@@ -724,56 +724,60 @@ function rowMismatch(label: string, expected: "saved" | "error", expectedPart: s
   return ok ? undefined : `${label} (unexpected detail: ${result.detail})`;
 }
 
-void test("add against ended or replaced entries follows the full rule table across receipt, date, covers, different and wording", { timeout }, async (context) => {
+async function checkEndedTable(context: TestContext, old: "ended" | "replaced"): Promise<void> {
   const otherMessage = "b".repeat(32);
   const oldSaidMs = Date.now() - 10 * 86_400_000;
   const oldSaidAt = new Date(oldSaidMs).toISOString();
   const baseWords = "Use the gateway.";
   const otherCovers = "How Muse reviews reach their model";
+  const { add, ask, answer, browser, database, identities } = await fixture(context);
+  identities.recordDelivery({ deliveryId: otherMessage, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
+  const first = await add({ words: baseWords, saidAt: oldSaidAt });
+  const pivotFields: Partial<Request> = old === "ended" ? { covers: undefined, proof: undefined, end: true } : {};
+  const { askId } = await ask(pivotOfId(first.id, pivotFields), "asked");
+  const choice = old === "ended" ? "End it" : "Change it";
+  const typed = old === "ended" ? "" : "Use direct instead.";
+  assert.equal(await answer(askId, choice, typed), undefined);
+  const endedRow = (await summaries(browser)).find((row) => row.id === first.id);
+  assert.ok(endedRow?.ended !== undefined);
+  const endedMs = Date.parse(endedRow.ended.at);
+  const expectedPart = old === "replaced" ? endedRow.ended.replacedBy! : "ended on ";
+  const dates = {
+    "same-day": new Date(oldSaidMs + 3_600_000).toISOString(),
+    "days-later": new Date(oldSaidMs + 5 * 86_400_000).toISOString(),
+    "after-end": new Date(endedMs + 3_600_000).toISOString(),
+  } as const;
 
-  for (const old of ["ended", "replaced"] as const) {
-    const { add, ask, answer, browser, database, identities } = await fixture(context);
-    identities.recordDelivery({ deliveryId: otherMessage, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
-    const first = await add({ words: baseWords, saidAt: oldSaidAt });
-    const pivotFields: Partial<Request> = old === "ended" ? { covers: undefined, proof: undefined, end: true } : {};
-    const { askId } = await ask(pivotOfId(first.id, pivotFields), "asked");
-    assert.equal(await answer(askId, old === "ended" ? "End it" : "Change it", old === "ended" ? "" : "Use direct instead."), undefined);
-    const endedRow = (await summaries(browser)).find((row) => row.id === first.id);
-    assert.ok(endedRow?.ended !== undefined);
-    const endedMs = Date.parse(endedRow.ended.at);
-    const expectedPart = old === "replaced" ? endedRow.ended.replacedBy! : "ended on ";
-    const dates = {
-      "same-day": new Date(oldSaidMs + 3_600_000).toISOString(),
-      "days-later": new Date(oldSaidMs + 5 * 86_400_000).toISOString(),
-      "after-end": new Date(endedMs + 3_600_000).toISOString(),
-    } as const;
-
-    const mismatches: string[] = [];
-    for (const row of ENDED_TABLE) {
-      const label = `${old} / receipt:${row.receipt} / said:${row.said} / covers:${row.covers} / different:${String(row.different)} / words:${row.wordsKind}`;
-      const result = await ask({
-        ...MUSE,
-        words: row.wordsKind === "exact" ? baseWords : "Use the gateway",
-        saidAt: dates[row.said],
-        message: row.receipt === "same" ? MUSE.message : otherMessage,
-        covers: row.covers === "same" ? MUSE.covers : otherCovers,
-        different: row.different,
-      });
-      const problem = rowMismatch(label, expectedEndedOutcome(old, row), expectedPart, result);
-      if (problem !== undefined) mismatches.push(problem);
-      if (result.kind === "saved") {
-        database().prepare("DELETE FROM design_decisions WHERE id = ?").run(result.decision.id);
-        database().prepare("DELETE FROM design_decision_checks WHERE id = ?").run(result.decision.id);
-      }
+  const mismatches: string[] = [];
+  for (const row of ENDED_TABLE) {
+    const label = `${old} / receipt:${row.receipt} / said:${row.said} / covers:${row.covers} / different:${String(row.different)} / words:${row.wordsKind}`;
+    const result = await ask({
+      ...MUSE,
+      words: row.wordsKind === "exact" ? baseWords : "Use the gateway",
+      saidAt: dates[row.said],
+      message: row.receipt === "same" ? MUSE.message : otherMessage,
+      covers: row.covers === "same" ? MUSE.covers : otherCovers,
+      different: row.different,
+    });
+    const problem = rowMismatch(label, expectedEndedOutcome(old, row), expectedPart, result);
+    if (problem !== undefined) mismatches.push(problem);
+    if (result.kind === "saved") {
+      database().prepare("DELETE FROM design_decisions WHERE id = ?").run(result.decision.id);
+      database().prepare("DELETE FROM design_decision_checks WHERE id = ?").run(result.decision.id);
     }
-    assert.deepEqual(mismatches, []);
-
-    const live = await add({ words: baseWords, saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: true });
-    const repeated = await ask({ ...MUSE, words: "Use the gateway", saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: false }, "same");
-    assert.equal(repeated.decision.id, live.id, `${old}: entry in force must go before ended entry`);
-    const unrelated = await ask({ ...MUSE, words: "Keep logs in SQLite", saidAt: dates["same-day"], message: MUSE.message, covers: MUSE.covers, different: false }, "saved");
-    assert.equal(unrelated.decision.words, "Keep logs in SQLite", `${old}: unrelated words must be saved`);
   }
+  assert.deepEqual(mismatches, []);
+
+  const live = await add({ words: baseWords, saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: true });
+  const repeated = await ask({ ...MUSE, words: "Use the gateway", saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: false }, "same");
+  assert.equal(repeated.decision.id, live.id, `${old}: entry in force must go before ended entry`);
+  const unrelated = await ask({ ...MUSE, words: "Keep logs in SQLite", saidAt: dates["same-day"], message: MUSE.message, covers: MUSE.covers, different: false }, "saved");
+  assert.equal(unrelated.decision.words, "Keep logs in SQLite", `${old}: unrelated words must be saved`);
+}
+
+void test("add against ended or replaced entries follows the full rule table across receipt, date, covers, different and wording", { timeout }, async (context) => {
+  await checkEndedTable(context, "ended");
+  await checkEndedTable(context, "replaced");
 });
 
 void test("a pivot answer whose typed part holds a key is refused for every option, leaves the question open, and can be answered without the key", { timeout }, async (context) => {
