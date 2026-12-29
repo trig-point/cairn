@@ -673,7 +673,8 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 **Settings** has these sections, in order:
 
 - **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
-  a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
+  a macOS, Linux or Windows host. If you set up Cairn without a domain, sign in with a local code
+  to change the switch. With it off, the section counts any documents still waiting. If Cairn
   can't confirm the setting, documents keep waiting and the section says why.
 - **Starts that have to wait**: the switch that refuses new agent starts and resumes into a new pane
   when the ticket still has to wait. It shows who switched it last and when, the condition for turning

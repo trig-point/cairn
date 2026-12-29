@@ -1,3 +1,4 @@
+import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
@@ -242,7 +243,7 @@ import { RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
-import { CorpusApprovalHandler } from "./corpus-approval/index.ts";
+import { CorpusApprovalHandler, type LocalCorpusApproval } from "./corpus-approval/index.ts";
 import { CorpusInboxHandler } from "./corpus-inbox/index.ts";
 import {
   UnavailablePaneSourceProvider,
@@ -1546,6 +1547,8 @@ async function composeStartedSidecar(
     }
     return roles;
   };
+  const { corpusApprovalEpochFor, localApproval } = composedCorpusApproval(config, hostNodeId, sidecarIncarnation,
+    uplink, options.stateEnvironment ?? process.env, diagnostics);
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
     roleForRef: (ref) => {
       try {
@@ -1560,8 +1563,7 @@ async function composeStartedSidecar(
     launchRecords,
     turnCheckpoint,
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
-    corpusApprovalEpochFor: (nodeId) => nodeId === config.corpus.canonicalNodeId
-      ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
+    corpusApprovalEpochFor,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
@@ -1951,6 +1953,8 @@ async function composeStartedSidecar(
   });
   const corpusHandlers = composedCorpusHandlers({
     config,
+    corpusApprovalEpochFor,
+    localApproval,
     diagnostics,
     uplink,
     machineAuthority,
@@ -2887,9 +2891,34 @@ function composedPaneSizing(options: Readonly<{
   };
 }
 
+function composedCorpusApproval(config: CairnConfig, hostNodeId: string, sidecarIncarnation: string,
+  uplink: ConnectorUplinkServer | undefined, environment: NodeJS.ProcessEnv, diagnostics: (error: unknown) => void) {
+  const hostWritesApproval = config.sidecar.access === undefined && config.corpus.canonicalNodeId === hostNodeId;
+  const corpusApprovalEpochFor = (nodeId: string) => {
+    if (nodeId !== config.corpus.canonicalNodeId) return undefined;
+    if (config.sidecar.access === undefined) return hostWritesApproval ? sidecarIncarnation : undefined;
+    return uplink?.corpusApprovalEpochFor(nodeId);
+  };
+  const localApproval = hostWritesApproval ? {
+    writer: createCorpusApprovalWriter({
+      environment,
+      logPrefix: "[cairn-sidecar]",
+      stillAllowed(current) {
+        if (current.sidecar.access !== undefined || current.corpus.canonicalNodeId !== hostNodeId) {
+          throw new Error("Host is no longer the canonical approval writer");
+        }
+      },
+    }),
+    onDiagnostic: diagnostics,
+  } : undefined;
+  return { corpusApprovalEpochFor, localApproval };
+}
+
 /** Both corpus routes exist only when the config names a canonical machine; otherwise the router answers no-corpus. */
 function composedCorpusHandlers(options: Readonly<{
   config: CairnConfig;
+  corpusApprovalEpochFor: (nodeId: string) => string | undefined;
+  localApproval: LocalCorpusApproval | undefined;
   diagnostics: (error: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
@@ -2919,7 +2948,7 @@ function composedCorpusHandlers(options: Readonly<{
   return {
     corpusInboxHandler: new CorpusInboxHandler(routing),
     corpusApprovalHandler: new CorpusApprovalHandler({
-      ...routing, epochFor: (nodeId) => options.uplink?.corpusApprovalEpochFor(nodeId), onRefusal: options.diagnostics,
+      ...routing, epochFor: options.corpusApprovalEpochFor, local: options.localApproval, onRefusal: options.diagnostics,
     }),
   };
 }

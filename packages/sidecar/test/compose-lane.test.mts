@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
 import { inspect, isDeepStrictEqual } from "node:util";
@@ -15,7 +15,7 @@ import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
-import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, resolveConfigFilePath, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { roleGuideLine } from "@cairn/contract/guides";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -405,6 +405,74 @@ async function openBrowser(world: World, accessAssertion?: string, programProtoc
   });
   return { socket, messages, hello };
 }
+
+void test("the composed host writes approval only while it is canonical and Access is absent",
+  { skip: process.platform === "win32", timeout: TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-compose-")));
+    context.after(() => rm(root, { recursive: true, force: true }));
+    const socketPath = daemonSocketPath(root);
+    const daemon = new CompositionFeedServer(socketPath, { agents: [] });
+    await daemon.ready();
+    context.after(() => daemon.close());
+    const corpus = join(root, "corpus");
+    const environment = { HOME: root, XDG_STATE_HOME: join(root, "state"), AIDB_CORPUS_CONFIG: join(root, "publisher.json") };
+    const managed = resolveConfigFilePath(environment);
+    await mkdir(dirname(managed), { recursive: true });
+    await mkdir(corpus);
+    await writeFile(environment.AIDB_CORPUS_CONFIG, JSON.stringify({
+      corpusHome: join(root, "snapshots"), canonical: { host: shortHostname(), authoringRoot: corpus },
+      fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+    }), { mode: 0o600 });
+    const base = laneConfig(socketPath, join(root, "fleet.json"), join(root, "lane.json"), join(root, "other.json"));
+    const nodeId = base.daemon.nodeId;
+    const token = randomUUID();
+    const configFor = (canonicalNodeId: string) => ({
+      ...base, corpus: { ...base.corpus, canonicalNodeId, authoringRoot: corpus },
+      sidecar: { ...base.sidecar, fleet: undefined, authToken: token },
+    });
+    const start = async (canonicalNodeId: string) => {
+      const input = configFor(canonicalNodeId);
+      await writeFile(managed, JSON.stringify(input), { mode: 0o600 });
+      const sidecar = await composeSidecar(configSchema.parse(input), { stateEnvironment: environment, onDiagnostic: () => undefined });
+      context.after(() => sidecar.close());
+      const socket = await openLocalPage(sidecar.address.port, token);
+      context.after(() => socket.terminate());
+      const messages: ServerMessage[] = [];
+      socket.on("message", (data: RawData) => messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage));
+      await runClientHello(socket, { requestId: "approval-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+        capabilities: [], timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS });
+      socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "approval-feed" }));
+      return { socket, messages };
+    };
+    const request = async (browser: Awaited<ReturnType<typeof start>>, message: Extract<ClientMessage, { type: "corpus.approval" }>) => {
+      const reply = () => browser.messages.find((frame) => frame.type === "corpus.approval.result" && frame.requestId === message.requestId);
+      browser.socket.send(JSON.stringify(message));
+      await waitFor(() => reply() !== undefined, message.requestId);
+      const received = reply();
+      assert.ok(received?.type === "corpus.approval.result");
+      return received.result;
+    };
+    const remote = await start(OTHER_NODE_ID);
+    assert.deepEqual(await request(remote, { type: "corpus.approval", requestId: "remote-approval",
+      nodeId: OTHER_NODE_ID, controlEpoch: randomUUID(), request: { op: "read" } }), { outcome: "operator-session-required" });
+    const local = await start(nodeId);
+    const status = () => local.messages.find((frame) => frame.type === "agent.feed.status" && frame.nodeId === nodeId && frame.status === "feed-available");
+    await waitFor(() => status() !== undefined, "host feed");
+    const hostStatus = status();
+    assert.ok(hostStatus !== undefined && "corpusApprovalEpoch" in hostStatus);
+    const controlEpoch = hostStatus.corpusApprovalEpoch;
+    assert.ok(typeof controlEpoch === "string" && controlEpoch.length > 0);
+    const read = await request(local, { type: "corpus.approval", requestId: "local-approval", nodeId, controlEpoch, request: { op: "read" } });
+    assert.equal(read.outcome, "state");
+    const input = configFor(nodeId);
+    const withAccess = { ...input, sidecar: { ...input.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG } } };
+    for (const [requestId, changed] of [["access-added", withAccess], ["canonical-moved", configFor(OTHER_NODE_ID)]] as const) {
+      await writeFile(managed, JSON.stringify(changed), { mode: 0o600 });
+      assert.deepEqual(await request(local, { type: "corpus.approval", requestId, nodeId, controlEpoch,
+        request: { op: "save", saveId: randomUUID(), rootId: read.rootId, approvalRequired: false } }),
+        { outcome: "refused", reason: "Host is no longer the canonical approval writer" });
+    }
+  });
 
 void test("a host naming a gateway machine secures the model-gateway folder under its injected state home, not the process one", async (context) => {
   const processStateHome = await mkdtemp(join(tmpdir(), "cairn-compose-process-state-"));
