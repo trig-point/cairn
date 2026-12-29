@@ -1,3 +1,4 @@
+import { LocalSignInsSection } from "../LocalSignIns.js";
 import { useEffect, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-router";
 
@@ -283,6 +284,7 @@ export function SettingsPageContent({
         <TextSizeSettings />
         {providers}
         {models}
+        <LocalSignInsSection />
         {githubAccess}
         {githubApps}
         {linearAccess}

@@ -322,6 +322,7 @@ export interface FleetSnapshot {
   feeds: MachineFeed[];
   departures: DepartedAgent[];
   transport: FleetTransport;
+  localSignInRevision?: number;
   joinRequests?: FleetJoinRequestsState;
   joinAnswers?: { sending: string[]; notices: { joinRequestId: string; text: string }[] };
 }

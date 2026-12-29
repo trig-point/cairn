@@ -4,8 +4,8 @@ import { createServer, type RequestListener } from "node:http";
 import { extname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
-import { chromium, type Page } from "playwright";
+import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_LIST_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type LocalSignInRow, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
+import { chromium, type Page, type Route, type WebSocketRoute } from "playwright";
 import { signOut } from "../src/app/signOut.ts";
 import { signedInAs, startSignIn } from "../src/app/startSignIn.ts";
 import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
@@ -50,6 +50,22 @@ void test("a code is traded once; a refused one, a silent host and a browser tha
   const full = { ...memory(), setItem: () => { throw new DOMException("full", "QuotaExceededError"); } };
   assert.deepEqual(await redeemSignInCode("unspent", send, full), { problem: "This browser can't keep the sign-in" });
   assert.equal(asked.length, 3, "a browser that keeps nothing uses up no code");
+});
+
+void test("a new code stores its sign-in before ending the previous one", async () => {
+  const storage = memory(SIGN_IN);
+  const replacement = "new-sign-in";
+  let ended = false;
+  const send: typeof fetch = (input, init) => {
+    if (input === LOCAL_SIGN_IN_PATH) return Promise.resolve(Response.json({ signIn: replacement }));
+    assert.equal(new Headers(init?.headers).get(LOCAL_SIGN_IN_HEADER), SIGN_IN);
+    assert.equal(readLocalSignIn(storage), replacement);
+    ended = true;
+    return Promise.resolve(Response.json({}));
+  };
+  assert.deepEqual(await redeemSignInCode("new-code", send, storage), { signIn: replacement });
+  assert.equal(readLocalSignIn(storage), replacement);
+  assert.ok(ended);
 });
 
 void test("the sign-in goes to the page's own address only, and never beside the passphrase", async () => {
@@ -307,8 +323,21 @@ void test("the architecture map shows how the page signs in and where it keeps s
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"]]);
 
+function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | undefined): Promise<void> | undefined {
+  if (at === `POST ${LOCAL_SIGN_IN_LIST_PATH}`) {
+    return list === undefined ? route.fulfill({ status: 404, json: {} })
+      : route.fulfill({ json: { currentOwnerId: "own", signIns: list } });
+  }
+  if (at !== `POST ${LOCAL_SIGN_IN_END_OTHER_PATH}` || list === undefined) return undefined;
+  const { ownerId } = route.request().postDataJSON() as { ownerId: string };
+  const index = list.findIndex(row => row.ownerId === ownerId);
+  if (index === -1) return route.fulfill({ status: 404, json: {} });
+  list[index] = { ...list[index]!, endedAt: 3_000 };
+  return route.fulfill({ json: {} });
+}
+
 /** The built page in one browser, with a played host that signs browsers in itself. */
-async function browserAtHost(context: TestContext) {
+async function browserAtHost(context: TestContext, options: { list?: LocalSignInRow[]; replacement?: string } = {}) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const session = await browser.newContext();
@@ -321,7 +350,33 @@ async function browserAtHost(context: TestContext) {
   let heldReading: { seen: () => void; release: Promise<void> } | undefined;
   const requests: { path: string; signIn: string | undefined; authorization: string | undefined }[] = [];
   const sockets: string[][] = [];
-  await session.routeWebSocket(/./u, (socket) => { sockets.push(socket.protocols()); });
+  let activeSocket: WebSocketRoute | undefined;
+  await session.routeWebSocket(/./u, (socket) => {
+    sockets.push(socket.protocols());
+    if (options.list === undefined) return;
+    socket.onMessage((frame) => {
+      if (typeof frame !== "string") return;
+      const hello = JSON.parse(frame) as { type: string; requestId: string };
+      if (hello.type !== "hello") return;
+      socket.send(JSON.stringify({
+        type: "hello.ack", requestId: hello.requestId, protocolVersion: PROTOCOL_VERSION_MAX,
+        protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+        capabilities: [LOCAL_SIGN_IN_LIST_CAPABILITY], ownerId: "own",
+      }));
+      activeSocket = socket;
+    });
+  });
+  async function readPlayedSignIn(route: Route, signIn: string | undefined): Promise<void> {
+    if (heldReading !== undefined && signIn === SIGN_IN) {
+      const held = heldReading;
+      heldReading = undefined;
+      held.seen();
+      await held.release;
+      return route.fulfill({ status: 401, json: { error: "Signed out" } });
+    }
+    if (mode === "unreadable") return route.fulfill({ status: 503, json: { error: "Unreadable" } });
+    return route.fulfill({ json: { mode, person: mode === "local" && signIn !== undefined } });
+  }
   await session.route(`${ORIGIN}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -333,23 +388,16 @@ async function browserAtHost(context: TestContext) {
     const at = `${request.method()} ${path}`;
     requests.push({ path: at, signIn, authorization: headers.authorization });
     if (at === `POST ${LOCAL_SIGN_IN_PATH}`) {
-      if (!codes.delete((request.postDataJSON() as { code: string }).code)) return route.fulfill({ status: 401, json: { error: USED } });
+      const { code } = request.postDataJSON() as { code: string };
+      if (!codes.delete(code)) return route.fulfill({ status: 401, json: { error: USED } });
       live = true;
-      return route.fulfill({ json: { signIn: SIGN_IN } });
+      return route.fulfill({ json: { signIn: code === "second" ? options.replacement ?? SIGN_IN : SIGN_IN } });
     }
     if (signIn !== undefined && !live) return route.fulfill({ status: 401, json: { error: "Signed out" } });
-    if (at === `GET ${LOCAL_SIGN_IN_PATH}`) {
-      if (heldReading !== undefined && signIn === SIGN_IN) {
-        const held = heldReading;
-        heldReading = undefined;
-        held.seen();
-        await held.release;
-        return route.fulfill({ status: 401, json: { error: "Signed out" } });
-      }
-      if (mode === "unreadable") return route.fulfill({ status: 503, json: { error: "Unreadable" } });
-      return route.fulfill({ json: { mode, person: mode === "local" && signIn !== undefined } });
-    }
-    if (at === `POST ${LOCAL_SIGN_IN_END_PATH}`) live = false;
+    if (at === `GET ${LOCAL_SIGN_IN_PATH}`) return readPlayedSignIn(route, signIn);
+    const managed = managePlayedSignIns(route, at, options.list);
+    if (managed !== undefined) return managed;
+    if (at === `POST ${LOCAL_SIGN_IN_END_PATH}` && options.replacement === undefined) live = false;
     if (path === SIDECAR_HEALTHZ_PATH) return versionHeld ? undefined : route.fulfill({ json: { version: "1.2.3" } });
     return route.fulfill({ json: {} });
   });
@@ -364,7 +412,10 @@ async function browserAtHost(context: TestContext) {
     heldReading = { seen: seen.resolve, release: released.promise };
     return { seen: seen.promise, release: released.resolve };
   };
-  return { tab: () => session.newPage(), change, holdReading, setMode: (next: typeof mode) => { mode = next; }, holdVersion: () => { versionHeld = true; }, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
+  return { tab: () => session.newPage(), listChanged: () => {
+    assert.ok(activeSocket, "the fleet socket completed its hello");
+    activeSocket.send(JSON.stringify({ type: "local-sign-ins-changed" }));
+  }, change, holdReading, setMode: (next: typeof mode) => { mode = next; }, holdVersion: () => { versionHeld = true; }, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
 }
 /** A refused socket: a played one can't send the error event that the browser sends then. */
 const REFUSED_SOCKET = { content: `window.WebSocket = class {
@@ -382,6 +433,53 @@ async function advanceUntil(tab: Page, observed: () => boolean | Promise<boolean
   }
   assert.ok(await observed(), failure);
 }
+
+void test("an open page shows a newer local sign-in and keeps an ended row in Settings", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const list: LocalSignInRow[] = [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }];
+  const played = await browserAtHost(context, { list });
+  const tab = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).click();
+  await tab.getByRole("menuitem", { name: "Settings" }).click();
+  const section = tab.getByRole("region", { name: "Local sign-ins" });
+  await section.getByText("This browser").waitFor();
+  const notice = tab.getByRole("complementary", { name: "New local sign-ins" });
+  assert.equal(await notice.count(), 0);
+  list.push({ ownerId: "other", browser: "Chrome on Windows", createdAt: 2_000, usedAt: 2_000 });
+  played.listChanged();
+  await notice.getByText("New sign-in · Chrome on Windows").waitFor();
+  await tab.reload();
+  await notice.getByText("New sign-in · Chrome on Windows").waitFor();
+  await notice.getByRole("button", { name: "End it" }).click();
+  await section.getByText(/^Ended /u).waitFor();
+  await tab.reload();
+  await section.getByText(/^Ended /u).waitFor();
+  assert.equal(await notice.count(), 0);
+  list.push({ ownerId: "third", browser: "Firefox on Linux", createdAt: 4_000, usedAt: 4_000 });
+  await tab.reload();
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await tab.reload();
+  await section.getByText("Firefox on Linux").waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
+void test("a second cairn open replaces the sign-in across tabs without signing them out", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const played = await browserAtHost(context, { replacement: "replacement-sign-in" });
+  const tab = await played.tab();
+  const other = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  await other.goto(ORIGIN);
+  await menu(other).waitFor();
+  const followed = other.waitForRequest(async (request) => request.method() === "GET"
+    && new URL(request.url()).pathname === LOCAL_SIGN_IN_PATH && await request.headerValue(LOCAL_SIGN_IN_HEADER) === "replacement-sign-in");
+  const ended = tab.waitForRequest(`**${LOCAL_SIGN_IN_END_PATH}`);
+  await tab.goto(`${ORIGIN}/signin#code=second`);
+  assert.equal(await (await ended).headerValue(LOCAL_SIGN_IN_HEADER), SIGN_IN);
+  await followed;
+  assert.equal(await menu(other).isVisible(), true);
+  assert.equal(await signedOut(other).count(), 0);
+});
 
 void test("a sign-out resumes after a reload and sends the old sign-in only to end it", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab: newTab, change, requests } = await browserAtHost(context);

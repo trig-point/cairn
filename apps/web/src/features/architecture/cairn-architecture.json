@@ -1138,7 +1138,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Checks, starts, reports use and ends local sign-ins",
+      "label": "Checks, starts, lists, reports use and ends local sign-ins",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1159,6 +1159,10 @@
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
           "symbol": "async function confirmSignOut("
+        },
+        {
+          "path": "apps/web/src/app/LocalSignIns.tsx",
+          "symbol": "function request("
         }
       ]
     },
