@@ -1497,7 +1497,7 @@ async function composeStartedSidecar(
     path: `${statePath}.readiness.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
-  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`);
+  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1954,6 +1954,7 @@ async function composeStartedSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
+    startStops: liftedStops,
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -3306,7 +3307,7 @@ function composeReadinessOpenPulls(
   });
 }
 
-/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+/** Each recorded start with a ticket is judged beside it; with the start switch on, the start waits for the answer. */
 function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
   attempts: LaneReservations | undefined, lifts: LiftedStopStore, diagnostics: (message: string) => void): void {
   const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
@@ -3330,6 +3331,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
 
 function composedSpawnHandler(options: Readonly<{
   starts: ReadinessStartStore;
+  startStops: LiftedStopStore;
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
@@ -3388,6 +3390,7 @@ function composedSpawnHandler(options: Readonly<{
   });
   const handler = new SpawnHandler({
     starts: options.starts,
+    startStops: options.startStops,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

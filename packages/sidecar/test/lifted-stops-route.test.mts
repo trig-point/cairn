@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { before, type TestContext } from "node:test";
-import { LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, TAKE_BACK_LIFT_API_PATH, liftedStopsSchema, ticketStopsSchema, type StartReason } from "@cairn/contract/lifted-stops";
+import {
+  LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
+  liftedStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema, type StartReason,
+} from "@cairn/contract/lifted-stops";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { stopText } from "../src/tracked-work-judge-start.ts";
-import { createLiftedStopsRoute, mayReadLiftedStops } from "../src/lifted-stops-route.ts";
+import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "../src/lifted-stops-route.ts";
 import type { StartReasons } from "../src/tracked-work-judge-start.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
@@ -29,19 +33,26 @@ before(async () => {
   };
 });
 
-type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; whileReading?: () => Promise<void> | void };
+type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; whileReading?: () => Promise<void> | void; blockFile?: true };
 
 async function host(context: TestContext, world: World) {
   const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
-  const store = new LiftedStopStore(join(root, "lifts.sqlite"));
+  const filePath = join(root, "lifts.sqlite");
+  if (world.blockFile) await mkdir(filePath);
+  const diagnostics: string[] = [];
+  const timers: (() => void)[] = [];
+  const store = new LiftedStopStore(filePath, Date.now, {
+    onDiagnostic: (message) => diagnostics.push(message), schedule: (callback) => { timers.push(callback); return () => undefined; },
+  });
   const read = async (ticket: string): Promise<StartReasons> => {
     const reasons = world.reasons[ticket] ?? [];
     await world.whileReading?.();
     return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }] };
   };
+  const startsStub = { waitingTickets: () => ({ state: "read" as const, rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started" as const, holding: world.holding, unread: world.judgmentUnread === true, refused: false }] }), liftsStarted: () => new Map<string, true | null>() };
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
-  const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read,
-      starts: { waitingTickets: () => ({ state: "read", rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started", holding: world.holding, unread: world.judgmentUnread === true }] }), liftsStarted: () => new Map() }, onDiagnostic: () => undefined });
+  const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read, starts: startsStub, onDiagnostic: (message) => diagnostics.push(message) });
+  const disposition = liftedStopsDisposition({ store, starts: startsStub, mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
@@ -60,10 +71,15 @@ async function host(context: TestContext, world: World) {
     const { subject, digest } = await look(ticket);
     return send(LIFT_STOP_API_PATH, { ticket, subject, digest, why }, headers);
   };
+  const readViaMcp = async () => {
+    const replies: unknown[] = [];
+    if (disposition.kind === "handler") await disposition.handle({ type: "tracked-work.lifted-stops.get", requestId: "req-1", paneId: "pane-1" }, { send: (message) => replies.push(message) } as Parameters<typeof disposition.handle>[1]);
+    return liftedStopsSchema.parse(JSON.parse((replies[0] as { result: { kind: "list"; json: string } }).result.json));
+  };
   const list = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).lifts;
   const waitingLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting;
   const waiting = async () => (await waitingLines()).map(({ liftedSince }) => liftedSince);
-  return { store, send, look, lift, list, waiting, waitingLines };
+  return { filePath, store, diagnostics, timers, send, look, lift, list, waiting, waitingLines, readViaMcp };
 }
 
 void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
@@ -200,4 +216,56 @@ void test("a waiting start with an unread source is never shown as lifted", asyn
   const machine = await host(context, { reasons: { "CAI-1": [A] }, holding: [A], judgmentUnread: true });
   assert.equal((await machine.lift("CAI-1")).status, 200);
   assert.deepEqual(await machine.waiting(), [false]);
+});
+
+void test("the start switch retries an unreadable file, updates on operator change, rejects agent sessions, and shows when lifts fail", async (context) => {
+  const { filePath, store, diagnostics, timers, send, readViaMcp } = await host(context, { reasons: {}, blockFile: true });
+  assert.deepEqual([store.startStops().state, diagnostics.length], ["not-read", 1]);
+  const unreadHttp = liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body);
+  assert.deepEqual([unreadHttp.startStops.state, unreadHttp.liftsState, (await readViaMcp()).startStops.state], ["not-read", "not-read", "not-read"]);
+
+  await rm(filePath, { recursive: true });
+  timers.pop()!();
+  assert.deepEqual(store.startStops(), { state: "off", by: null, at: null });
+
+  const operator = await signIn();
+  for (const [label, headers] of [
+    ["lane credential", { authorization: "Bearer lane-token", "cf-access-jwt-assertion": operator }],
+    ["host token", { authorization: `Bearer ${VALID_TOKEN}` }],
+    ["expired session", { "cf-access-jwt-assertion": await signIn(-60) }],
+    ["wrong origin", { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": operator }],
+    ["passphrase host", { "x-passphrase-host": "1", "cf-access-jwt-assertion": operator }],
+  ] as const) assert.equal((await send(START_STOPS_SWITCH_API_PATH, { enabled: true }, headers)).status, 403, label);
+
+  const turnedOn = await send(START_STOPS_SWITCH_API_PATH, { enabled: true });
+  const onState = startStopsSwitchSchema.parse((turnedOn.body as { startStops: unknown }).startStops);
+  assert.deepEqual([turnedOn.status, onState.state, onState.by, (await readViaMcp()).startStops.state], [200, "on", OPERATOR, "on"]);
+  const reopened = new LiftedStopStore(filePath);
+  assert.equal(reopened.startStops().state, "on");
+  reopened.close();
+
+  const legacyPath = join(dirname(filePath), "legacy-lifts.sqlite");
+  const legacyLift = {
+    id: "legacy-lift-1", subject: { kind: "start" as const, connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1",
+    reasons: [{ reason: { kind: "blocker" as const, connectionId: "work", issueId: "uuid-CAI-8" }, text: "Blocked by CAI-8" }],
+    why: "before switch", by: OPERATOR, at: "2027-01-15T18:30:00.000Z",
+  };
+  const legacyDb = new DatabaseSync(legacyPath);
+  try {
+    legacyDb.exec("CREATE TABLE lifts (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT; CREATE INDEX lifts_subject ON lifts (subject);");
+    legacyDb.prepare("INSERT INTO lifts VALUES (?, ?, ?)").run(legacyLift.id, stopSubjectKey(legacyLift.subject), JSON.stringify(legacyLift));
+  } finally { legacyDb.close(); }
+  const migrated = new LiftedStopStore(legacyPath);
+  try {
+    assert.deepEqual([migrated.startStops().state, migrated.setStartStops(true, OPERATOR).state, migrated.list(legacyLift.subject).map(({ id }) => id)],
+      ["off", "on", [legacyLift.id]]);
+  } finally { migrated.close(); }
+
+  const tamper = new DatabaseSync(filePath);
+  tamper.exec("DROP TABLE lifts");
+  tamper.close();
+  const brokenHttp = liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body);
+  const brokenMcp = await readViaMcp();
+  assert.deepEqual([brokenHttp.liftsState, brokenHttp.lifts, brokenHttp.startStops.state], ["not-read", [], "on"]);
+  assert.deepEqual([brokenMcp.liftsState, brokenMcp.lifts, brokenMcp.startStops.state], ["not-read", [], "on"]);
 });
