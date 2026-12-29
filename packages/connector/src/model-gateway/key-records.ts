@@ -156,15 +156,14 @@ function parseRecords(value: unknown): readonly GatewayKeyRecord[] {
   if (typeof value !== "object" || value === null) throw new Error();
   const document = value as Record<string, unknown>;
   if (document["version"] !== 1 || !Array.isArray(document["keys"]) || Object.keys(document).length !== 2) throw new Error();
-  const identities = new Set<string>();
+  const fingerprints = new Set<string>();
   return (document["keys"] as unknown[]).map((value) => {
     if (typeof value !== "object" || value === null) throw new Error();
     const record = value as Record<string, unknown>;
     const { nodeId, fingerprint, key, issuedAt, confirmed, generation, confirmedAt } = record;
     if (typeof nodeId !== "string" || !isGatewayKeyNodeId(nodeId) || !isGatewayKeyFingerprint(fingerprint)) throw new Error();
-    const identity = `${nodeId}:${fingerprint}`;
-    if (identities.has(identity)) throw new Error();
-    identities.add(identity);
+    if (fingerprints.has(fingerprint)) throw new Error();
+    fingerprints.add(fingerprint);
     if (key !== undefined) {
       if (Object.keys(record).length !== (issuedAt === undefined ? 3 : 4) || typeof key !== "string" || !/^[\x21-\x7e]{16,1024}$/u.test(key)
         || createHash("sha256").update(key).digest("hex") !== fingerprint) throw new Error();

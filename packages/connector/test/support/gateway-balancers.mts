@@ -118,7 +118,7 @@ export class FakeBalancers {
     if (input["op"] === "list") {
       return reply({ entries: this.codexRows.filter((row) => certified(row.name, row.key)).map((row) => ({
         name: row.name, fingerprint: fingerprintOf(row.key), accepted: this.codexAuth && row.active,
-      })) });
+      })), ...(input["others"] ? { ...handMade(this.codexRows), keyless: !this.codexAuth } : {}) });
     }
     if (input["op"] === "add") {
       const name = String(input["name"]);
@@ -142,7 +142,8 @@ export class FakeBalancers {
     if (input["op"] === "retain") return reply({ entries: this.teamClaude.filter((entry) => certified(entry.name, entry.key)) });
     if (input["op"] === "list") {
       if (this.teamClaudeDown) return reply({ unavailable: true });
-      return reply({ entries: this.teamClaude.filter((entry) => certified(entry.name, entry.key)).map((entry) => ({ name: entry.name, fingerprint: fingerprintOf(entry.key) })) });
+      return reply({ entries: this.teamClaude.filter((entry) => certified(entry.name, entry.key)).map((entry) => ({ name: entry.name, fingerprint: fingerprintOf(entry.key) })),
+        ...(input["others"] ? handMade(this.teamClaude.filter((entry) => !entry.name.startsWith(String(input["placeholderPrefix"])))) : {}) });
     }
     if (input["op"] === "add") {
       const name = String(input["name"]);
@@ -162,6 +163,10 @@ export class FakeBalancers {
     }
     return this.teamClaudeDown ? reply({ refused: "gateway-container-unreachable" }) : reply({ done: true });
   }
+}
+
+function handMade(entries: readonly Readonly<{ name: string; key: string }>[]) {
+  return { others: entries.filter((entry) => !certified(entry.name, entry.key)).map((entry) => entry.name), unnamed: 0 };
 }
 
 function certified(name: string, key: string): boolean {
