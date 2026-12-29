@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { junit, type TestEvent } from "node:test/reporters";
@@ -18,7 +19,7 @@ export function withTestReport(options: readonly string[], terminal = process.st
   return [...options, ...own, ...destination, ...TEST_REPORT_OPTIONS];
 }
 
-/** Test Engine tells tests apart by title alone, so each title carries its file and the groups above it. */
+/** Node has no JUnit classname for a test file, so include the file and groups in the title. */
 async function* named(source: AsyncIterable<TestEvent>): AsyncGenerator<TestEvent, void> {
   const above: string[] = [];
   for await (const event of source) {
@@ -36,7 +37,7 @@ function writeReport(runnerTemp: string, text: string): string {
   try {
     const directory = join(runnerTemp, TEST_REPORTS_DIRECTORY);
     mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, `node-${String(process.pid)}.xml`), text);
+    writeFileSync(join(directory, `node-${randomUUID()}.xml`), text);
     return "";
   } catch (error) {
     return `TEST_REPORT_UNAVAILABLE ${error instanceof Error ? error.message : String(error)}\n`;

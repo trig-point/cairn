@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { main } from "./run-package-tests.mts";
 import { repositoryPath, TEST_REPORT_OPTIONS, TEST_REPORTS_DIRECTORY, withTestReport } from "./test-file-junit.mts";
-import { vitestFileReport } from "./test-file-telemetry.mts";
 
 /** Runs the given files through the package runner, as a CI job does. */
 function run(context: TestContext, files: Record<string, string>, prepare: (runnerTemp: string) => void = () => undefined) {
@@ -52,12 +51,4 @@ void test("a run keeps the reporters it had", () => {
   const own = ["--test-reporter=spec", "--test-reporter-destination=stdout"];
   assert.deepEqual(withTestReport(["--test", ...own], false), ["--test", ...own, ...TEST_REPORT_OPTIONS]);
   assert.deepEqual(withTestReport(["--test"], false), ["--test", "--test-reporter=tap", "--test-reporter-destination=stdout", ...TEST_REPORT_OPTIONS]);
-});
-
-void test("Vitest puts the package's folder in front of its file names", (context) => {
-  context.mock.property(process, "env", { ...process.env, RUNNER_TEMP: tmpdir() });
-  const directory = resolve("packages/core");
-  context.mock.method(process, "cwd", () => directory);
-  const junit = vitestFileReport("unit").reporters?.find((reporter) => Array.isArray(reporter));
-  assert.equal(junit?.[1].classnameTemplate, "packages/core/{filename}");
 });

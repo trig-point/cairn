@@ -87,7 +87,7 @@ function checkTouchedNightlyStep(job: string, step: GuardrailStep): void {
 function isTestStep(step: GuardrailStep): boolean {
   const testSteps = new Set(["Test and typecheck selected packages", "Web package tests", "PR browser checks with mocked networking", "Story tests", "Root script tests", "Test by package", "Web boundary red proofs", "Config guard red proof"]);
   const testCommand = /\b(?:pnpm|npm)\s+(?:(?:--filter(?:=|\s+)\S+|-F\s+\S+|-r|--recursive|--[^\s]+)\s+)*(?:run\s+)?test(?::[\w-]+)?(?:\s|$)|\bturbo\s+(?![^\n]*--dry)(?:run\s+)?(?:[\w:-]+\s+)*test\b|\bvitest\b|\bplaywright\s+test\b|\bnode\b[^\n]*--test(?:\s|=|$)|scripts\/ci-test-selection\.mts\s+--run|scripts\/package-task-report\.mts[^\n]*--task\s+test\b|scripts\/check-web-boundary-fixtures\.mts|scripts\/check-config-guard\.mts[^\n]*--prove-red/u;
-  return step.run === QUICK_TEST_COMMAND || testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "");
+  return step.id === "touched_nightly" || step.run === QUICK_TEST_COMMAND || testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "");
 }
 
 export function checkTestTimeouts(source: string, targetsSource: string): void {
@@ -205,14 +205,32 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets, 
   if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > target!) throw new Error("coverage timeout must fit its PR time target");
 }
 
-/** The upload to Test Engine may not decide a result, and only its job, which runs no test code, may ask for an identity token. */
+const TEST_RESULTS_ACTIONS = new Set(["actions/download-artifact@v4", "Mergifyio/setup-cli@09c0dfea9eb887ea5c3fb36f0c13d42332828598"]);
+
+function grantsIdentity(permissions: unknown): boolean {
+  return permissions === "write-all" || (typeof permissions === "object" && permissions !== null && "id-token" in permissions);
+}
+
+function checkUploadJob(job: WorkflowJob): void {
+  if ("uses" in job || "container" in job || "services" in job) throw new Error("test-results may not call a workflow or use containers or services");
+  for (const step of job.steps ?? []) {
+    if (isTestStep(step)) throw new Error("test-results may not run tests");
+    if (step.uses !== undefined && (!TEST_RESULTS_ACTIONS.has(step.uses) || step.run !== undefined)) throw new Error("test-results has an unapproved action");
+    if (step.run !== undefined && /\b(?:node|pnpm|npm|npx)\b|(?:scripts|packages)[/\\]/u.test(step.run)) throw new Error("test-results may not run repository code");
+  }
+}
+
 function checkTestResults(workflow: { permissions?: unknown; jobs: Record<string, WorkflowJob> }): void {
-  if ((workflow.permissions === "write-all" || (typeof workflow.permissions === "object" && workflow.permissions !== null && "id-token" in workflow.permissions))) throw new Error("CI may not give every job an identity token");
+  if (grantsIdentity(workflow.permissions)) throw new Error("CI may not give every job an identity token");
   for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (name !== "test-results" && (job.permissions === "write-all" || (typeof job.permissions === "object" && "id-token" in job.permissions))) throw new Error(`${name} runs code of the pull request and may not ask for an identity token`);
-    const steps = job.steps ?? [];
-    if (job["continue-on-error"] !== undefined && steps.some(isTestStep)) throw new Error(`${name}: a test job may not continue on error`);
-    if (name === "test-results" ? steps.some(isTestStep) : steps.some((step) => isTestStep(step) && "continue-on-error" in step)) throw new Error(`${name}: ${name === "test-results" ? "the upload job may not run tests" : "a test step decides its job's result, so it may not continue on error"}`);
+    if (name === "test-results") {
+      checkUploadJob(job);
+      continue;
+    }
+    if (grantsIdentity(job.permissions)) throw new Error(`${name} runs code of the pull request and may not ask for an identity token`);
+    const tests = (job.steps ?? []).filter(isTestStep);
+    if (job["continue-on-error"] !== undefined && tests.length > 0) throw new Error(`${name}: a test job may not continue on error`);
+    if (tests.some(step => "continue-on-error" in step)) throw new Error(`${name}: a test step may not continue on error`);
   }
 }
 

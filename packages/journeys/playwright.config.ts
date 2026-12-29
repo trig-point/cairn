@@ -1,3 +1,4 @@
+import { TEST_REPORTS_DIRECTORY } from "../../scripts/test-file-junit.mts";
 import { defineConfig } from "@playwright/test";
 import { SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import { HANG_CEILING_MS } from "./support/processes.mts";
@@ -12,7 +13,7 @@ const jsonOutput = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
 const jsonReporter: [string, { outputFile: string }][] = jsonOutput ? [["json", { outputFile: jsonOutput }]] : [];
 // CI saves this folder for Mergify's Test Engine, as scripts/test-file-junit.mts does for Node's tests.
 const runnerTemp = process.env.RUNNER_TEMP;
-const junitReporter: [string, { outputFile: string }][] = pr && runnerTemp ? [["junit", { outputFile: `${runnerTemp}/test-reports/playwright.xml` }]] : [];
+const junitReporter: [string, { outputFile: string }][] = pr && runnerTemp ? [["junit", { outputFile: `${runnerTemp}/${TEST_REPORTS_DIRECTORY}/playwright.xml` }]] : [];
 if (installed && !installedOutput) throw new Error("Installed journeys require private output");
 
 export default defineConfig({

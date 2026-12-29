@@ -19,7 +19,7 @@ type Rows = { rows: TestFileDuration[]; unreadable: number };
 /**
  * Vitest options that add its built-in junit report in CI, written where the send step reads it. Junit's
  * per-file time is the one vitest prints; suiteName carries the root its file names are relative to, and
- * the class name puts the package in front, so equal files of two packages stay two tests in Test Engine.
+ * Mergify CLI 2026.12.31 displays JUnit names as classname.name, so qualify the class with the package.
  * Vitest adds its github-actions reporter only when no reporters are configured, so it is listed here.
  */
 export function vitestFileReport(suite: string): { reporters?: (string | [string, { suiteName: string; classnameTemplate: string }])[]; outputFile?: { junit: string } } {
