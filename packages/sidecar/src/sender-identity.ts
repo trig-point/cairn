@@ -916,7 +916,7 @@ export function resumeRolesLookup(store: SenderIdentityStore, diagnostics: (mess
 }
 
 /** Orders refs as the fleet reads them: Cairn ID first, then session. */
-export function fleetOrderRefs(ref: AgentRoleRef, otherRef?: AgentRoleRef): readonly [AgentRoleRef, ...AgentRoleRef[]] {
+function fleetOrderRefs(ref: AgentRoleRef, otherRef?: AgentRoleRef): readonly [AgentRoleRef, ...AgentRoleRef[]] {
   if (otherRef === undefined) return [ref];
   return otherRef.kind === "cairn" && ref.kind !== "cairn" ? [otherRef, ref] : [ref, otherRef];
 }
