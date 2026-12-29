@@ -123,12 +123,38 @@ const providerStateSchema = zod.discriminatedUnion("status", [
   zod.strictObject({ status: zod.literal("unconfigured") }),
 ]).refine((state) => fitsJsonBudget(JSON.stringify(state), MAX_PROVIDER_USAGE_BYTES));
 
+export const RESET_NEWS_SOURCES = {
+  si: { name: "SI Resets", url: "https://si-resets.com/" },
+  when: { name: "WhenAIReset", url: "https://whenaireset.com/" },
+};
+export const RESET_PROVIDER_NAMES: Record<ResetProvider, string> = {
+  claude: "Claude", codex: "Codex", gemini: "Gemini", musecode: "Muse Code",
+};
+const resetProviderSchema = zod.enum(["claude", "codex", "gemini", "musecode"]);
+export type ResetProvider = zod.infer<typeof resetProviderSchema>;
+const resetNewsSchema = zod.strictObject({
+  si: zod.enum(["read", "unread"]),
+  when: zod.enum(["read", "unread", "not-applicable"]),
+  announced: zod.array(resetProviderSchema).max(4),
+});
+export type ResetNewsStatus = zod.infer<typeof resetNewsSchema>;
+
+export function resetNewsText(news: ResetNewsStatus): string {
+  if (news.si === "unread" && news.when !== "read") return "Reset news not read";
+  const headline = news.announced.length === 0 ? "Reset news read"
+    : `${news.announced.map(provider => RESET_PROVIDER_NAMES[provider]).join(", ")} reset announced`;
+  if (news.si === "unread") return `${headline} · SI Resets not read`;
+  if (news.when === "unread") return `${headline} · WhenAIReset not read`;
+  return headline;
+}
+
 const usageSnapshotSchema = zod.strictObject({
   version: zod.literal(PROVIDER_USAGE_VERSION),
   evaluatedAt: timestampSchema,
   nextFreshnessInMs: zod.int().min(0).max(MAX_USAGE_FRESHNESS_MS).transform(positiveZero).nullable(),
   providers: zod.strictObject({ claude: providerStateSchema, codex: providerStateSchema }),
   gemini: geminiUsageSchema.optional(),
+  resetNews: resetNewsSchema.optional(),
 }).refine(({ providers: { claude, codex }, nextFreshnessInMs }) => {
   const claudeFresh = claude.status === "fresh";
   const codexFresh = codex.status === "fresh";

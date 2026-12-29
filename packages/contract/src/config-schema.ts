@@ -483,6 +483,7 @@ export const configSchemaForHome = (home?: string) => zod
     sidecar: zod
       .object({
         providerUsage: providerUsageSourcesSchema.optional(),
+        resetNews: zod.boolean().optional(),
         // Retired: accepted so an older config file still loads, and never read.
         laneAutoClose: zod.unknown().optional(),
         bindHost: zod.string().min(1),

@@ -482,3 +482,119 @@ void test("the installed balancers and their machines come from the gateway and 
       nameFor: (nodeId) => names.get(nodeId) }), expected, label);
   }
 });
+
+void test("Reset news joins two reports and survives a restart with independent source failures", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  let now = Date.parse(observedAt);
+  const hour = 3_600_000;
+  let enabled = true;
+  let providers: import("@cairn/contract/fleet").ResetProvider[] = [];
+  let reads = 0;
+  let event = "123";
+  let watch = false;
+  let throttled = false;
+  let malformed = false;
+  const notices = new Map<string, string>();
+  const errors: unknown[] = [];
+  const create = () => new ResetNews({
+    path: join(directory, "news.sqlite"), now: () => now, enabled: () => enabled, providers: () => providers,
+    weeks: () => [{ label: "Plan", used: 60, measuredAt: now, refreshAt: now + 48 * hour, stable: true }],
+    fetch: async (url, init) => {
+      reads++;
+      assert.equal(new Headers(init?.headers).get("User-Agent"), "limit-reset-reader");
+      const link = `https://x.com/provider/status/${event}`;
+      if (String(url).includes("si-resets.com")) {
+        if (throttled) return new Response(null, { status: 429, headers: { "Retry-After": "7200" } });
+        if (malformed) return Response.json({ data: "invalid" });
+        return Response.json({ data: [{
+          id: "codex", scheduled_reset: null,
+          active_watch: watch ? { tweet_id: "789", tweet_url: "https://x.com/provider/status/789",
+            reset_type: "full", text: "Reset tomorrow" } : null,
+          latest_reset: { id: event, kind: "reset", reset_type: "full", announced: true,
+            announced_at: observedAt, source: { url: link } },
+        }] });
+      }
+      return Response.json({ providers: { openai: {
+        latest_event: { provider: "openai", type: "regular", occurred_at: observedAt, source_url: link },
+      } } });
+    },
+    post: (key, text) => { if (!notices.has(key)) notices.set(key, text); return true; },
+    onError: error => { errors.push(error); },
+  });
+  let news = create();
+  context.after(() => {
+    news.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await news.poll();
+  assert.equal(reads, 0);
+  providers = ["codex"];
+  enabled = false;
+  await news.poll();
+  assert.equal(reads, 0);
+  enabled = true;
+  await news.poll();
+  assert.equal(notices.size, 0);
+  now += hour;
+  event = "456";
+  watch = true;
+  await news.poll();
+  assert.equal(notices.size, 2);
+  assert.match([...notices.values()][0]!, /Codex reset announced.*\nReset tomorrow\nhttps:\/\/x.com\/provider\/status\/789\nPlan: 40% left/u);
+  assert.match([...notices.values()][1]!, /Codex reset reported.*\nhttps:\/\/x.com\/provider\/status\/456\nOur accounts have not confirmed the reset.\nData from SI Resets:.*\nData from WhenAIReset:/u);
+  news.close();
+  news = create();
+  await news.poll();
+  assert.equal(reads, 4);
+  now += hour;
+  throttled = true;
+  await news.poll();
+  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: [] });
+  now += hour;
+  await news.poll();
+  assert.equal(reads, 7);
+  throttled = false;
+  malformed = true;
+  now += hour;
+  await news.poll();
+  assert.equal(reads, 9);
+  assert.equal(errors.length, 2);
+  assert.equal(notices.size, 2);
+});
+
+void test("A banked reset has a claim deadline and an early weekly drop can be reported separately", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  let now = Date.parse(observedAt);
+  let used = 50;
+  const notices = new Map<string, string>();
+  const news = new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now, providers: () => ["claude"],
+    weeks: () => [{ label: "Plan", used, measuredAt: now, refreshAt: Date.parse(observedAt) + 48 * hour, stable: true }],
+    fetch: async url => String(url).includes("si-resets.com") ? Response.json({ data: [{
+      id: "claude", active_watch: null, scheduled_reset: null, latest_reset: { id: "claimable", kind: "reset",
+        reset_type: "banked", announced: true, usable_until: "2026-11-23T18:00:00.000Z",
+        source: { url: "https://example.com/claimable" } },
+    }] }) : Response.json({ providers: { anthropic: { latest_event: null } } }),
+    post: (key, text) => { if (!notices.has(key)) notices.set(key, text); return true; },
+    onError: error => assert.fail(String(error)),
+  });
+  context.after(() => {
+    news.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await news.poll();
+  assert.match([...notices.values()][0]!, /^Claim the Claude reset in Settings before Nov 23, 1:00 PM ET\./u);
+  now += hour;
+  used = 3;
+  await news.poll();
+  assert.match([...notices.values()][1]!, /^Claude looks like a reset, no site reports it\.\nPlan: 50% to 3% weekly use\./u);
+});

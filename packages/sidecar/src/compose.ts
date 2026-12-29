@@ -48,6 +48,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
+import { ResetNews, RESET_NEWS_CHECK_INTERVAL_MS } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -56,7 +57,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
+import { PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2221,6 +2222,70 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),
   });
+  const readGeminiUsage = createGeminiUsage({
+    onDiagnostic: diagnostics,
+    gateway: () => {
+      const relay = config.modelRelay;
+      return relay?.balancers.includes("gemini") === true
+        ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
+    },
+    dispatch: async (request) => {
+      const gatewayNodeId = config.modelRelay!.gatewayNodeId;
+      const outcome = machineAuthority.dispatch(
+        gatewayNodeId,
+        { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
+        "balancer.accounts",
+        request,
+        // No reply waits for this; a slow read lands in the cache.
+        { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+      );
+      if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
+      const { settlement } = await outcome.settled;
+      if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
+      return settlement.result;
+    },
+  });
+  const resetProviders = () => {
+    const providers: import("@cairn/contract/fleet").ResetProvider[] = [];
+    const usage = providerUsage.read().providers;
+    for (const provider of ["claude", "codex"] as const) {
+      const state = usage[provider];
+      if (state.status === "fresh" && state.accounts.length > 0) providers.push(provider);
+    }
+    const gemini = readGeminiUsage();
+    if (gemini.status === "available" && gemini.accounts.status === "read" && gemini.accounts.rows.length > 0) providers.push("gemini");
+    if ([...(uplink?.controlNodeIds() ?? [])].some(node => uplink?.launchRoutesFor(node)?.muse?.route === "configured")) {
+      providers.push("musecode");
+    }
+    return providers;
+  };
+  const resetNews = new ResetNews({
+    path: `${statePath}${RESET_NEWS_SUFFIX}`,
+    enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
+    providers: resetProviders,
+    weeks: provider => {
+      if (provider === "musecode") return [];
+      const gemini = provider === "gemini" ? readGeminiUsage({ limits: true }) : undefined;
+      const shared = provider === "gemini" ? undefined : providerUsage.read().providers[provider];
+      const rows = gemini?.status === "available" && gemini.accounts.status === "read"
+        ? gemini.accounts.rows : shared?.status === "fresh" ? shared.accounts : [];
+      return rows.flatMap((account, index) => {
+        const weekly = account.weekly;
+        if (weekly?.status !== "available" || weekly.stale || weekly.measuredAt === null || weekly.resetAt === null) return [];
+        const label = "displayLabel" in account ? account.displayLabel : null;
+        return [{ label: label ?? `Account ${index + 1}`, used: weekly.percentUsed,
+          measuredAt: Date.parse(weekly.measuredAt), refreshAt: Date.parse(weekly.resetAt),
+          stable: label !== null && rows.filter(row => "displayLabel" in row && row.displayLabel === label).length === 1 }];
+      });
+    },
+    post: (key, text) => inbox.postResetNotice(key, config.daemon.nodeId, text),
+    onError: error => diagnostics(error),
+  });
+  const readUsageSnapshot = (): UsageSnapshot => {
+    const snapshot = providerUsage.read();
+    const news = resetNews.read();
+    return news === undefined ? snapshot : { ...snapshot, resetNews: news };
+  };
   const workflowChanges = workflowChangeDisposition({
     path: `${statePath}.workflow-changes.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
@@ -2421,31 +2486,9 @@ async function composeStartedSidecar(
       }),
     },
     acceptingUsage: () => acceptingUsage,
-    readUsageSnapshot: () => providerUsage.read(),
+    readUsageSnapshot,
     readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
-    readGeminiUsage: createGeminiUsage({
-      onDiagnostic: diagnostics,
-      gateway: () => {
-        const relay = config.modelRelay;
-        return relay?.balancers.includes("gemini") === true
-          ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
-      },
-      dispatch: async (request) => {
-        const gatewayNodeId = config.modelRelay!.gatewayNodeId;
-        const outcome = machineAuthority.dispatch(
-          gatewayNodeId,
-          { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
-          "balancer.accounts",
-          request,
-          // No reply waits for this; a slow read lands in the cache.
-          { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
-        );
-        if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
-        const { settlement } = await outcome.settled;
-        if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
-        return settlement.result;
-      },
-    }),
+    readGeminiUsage,
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,
@@ -2671,6 +2714,8 @@ async function composeStartedSidecar(
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
   });
+  const resetNewsTimer = setInterval(() => { void resetNews.poll(); }, RESET_NEWS_CHECK_INTERVAL_MS).unref();
+  void resetNews.poll();
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2680,7 +2725,7 @@ async function composeStartedSidecar(
     reloadFleet,
     invalidateLaneAdmissionConfig,
     readFleetOccupancy: readOccupancy,
-    readUsageSnapshot: () => providerUsage.read(),
+    readUsageSnapshot,
     close(): Promise<void> {
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
@@ -2702,6 +2747,8 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        clearInterval(resetNewsTimer);
+        resetNews.close();
         retries.current?.close();
         compactPresses.close();
         agentMessages?.close();

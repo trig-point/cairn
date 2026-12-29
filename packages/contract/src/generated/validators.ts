@@ -1681,6 +1681,7 @@ export const usageGetSchema = zod.object({
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "version": zod.number().int().min(1).max(2147483647),
   "limits": zod.literal(true).optional(),
+  "resetNews": zod.literal(true).optional(),
 }).strip();
 export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),

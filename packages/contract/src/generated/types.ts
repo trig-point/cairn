@@ -1518,6 +1518,7 @@ export type UsageGetMessage = {
   requestId: string;
   version: number;
   limits?: true | undefined;
+  resetNews?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
