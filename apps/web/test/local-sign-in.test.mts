@@ -513,6 +513,31 @@ void test("Corpus shows one local sign-in notice within the phone viewport", { t
   assert.ok(bounds !== null && bounds.y > 0 && bounds.y + bounds.height <= tab.viewportSize()!.height + 1);
 });
 
+void test("Corpus and an empty fleet fill the viewport without a sign-in notice", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const played = await browserAtHost(context, {
+    list: [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }],
+  });
+  const tab = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  const checkHeight = async (path: string, selector: string, height: number): Promise<void> => {
+    await tab.goto(ORIGIN + path);
+    const page = tab.locator(selector).first();
+    await page.waitFor();
+    assert.equal(await tab.getByRole("complementary", { name: "New local sign-ins" }).count(), 0);
+    const bounds = await page.boundingBox();
+    assert.ok(bounds !== null && Math.abs(bounds.height - height) <= 1,
+      `${path} at viewport height ${height} has height ${bounds?.height ?? "unreadable"}`);
+  };
+  const checkPages = async (viewport: { width: number; height: number }): Promise<void> => {
+    await tab.setViewportSize(viewport);
+    await checkHeight("/corpus", ".corpus-desktop", viewport.height);
+    await checkHeight("/", "[data-layout-range]", viewport.height);
+  };
+  await checkPages({ width: 390, height: 844 });
+  await checkPages({ width: 1280, height: 900 });
+});
+
 void test("a signed-out socket close sends the page to sign-in", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
   const list: LocalSignInRow[] = [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }];
   const played = await browserAtHost(context, { list });

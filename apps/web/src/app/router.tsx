@@ -320,7 +320,7 @@ function AuthenticatedLayout(): React.JSX.Element {
     <CorpusSessionProvider>
       <div className="grid h-dvh grid-rows-[auto_minmax(0,1fr)]">
         <LocalSignInNotice />
-        <div className="min-h-0 overflow-auto [--cairn-page-height:100%]">
+        <div className="row-start-2 min-h-0 overflow-auto [--cairn-page-height:100%]">
           <Outlet />
         </div>
       </div>
