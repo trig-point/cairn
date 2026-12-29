@@ -6,13 +6,14 @@ export const LANE_MODEL_SETTINGS_PATH = "/api/lanes/model-settings";
 export const LANE_MODEL_SETTINGS_FILE_NAME = "lane-model-settings.json";
 export const LANE_MODEL_SETTINGS_CACHE_PREFIX = "lane-model-settings-";
 export const LANE_MODEL_SETTINGS_UNSET = "unset";
+export const LANE_MODEL_SETTINGS_MAX_STEPS = 32;
 
 const provider = z.enum(SUPPORTED_AGENT_KINDS);
 const model = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/iu);
 const step = z.strictObject({ model, effort: z.string(), neverByItself: z.literal(true).optional() });
 const pointer = z.number().int().nonnegative();
 const line = z.strictObject({
-  steps: z.array(step).min(1).max(32),
+  steps: z.array(step).min(1).max(LANE_MODEL_SETTINGS_MAX_STEPS),
   starts: z.strictObject({ helper: pointer, normal: pointer, hard: pointer, orchestrator: pointer }),
   // Automatic retries skip any neverByItself step before this ceiling.
   workerRetryThrough: pointer,

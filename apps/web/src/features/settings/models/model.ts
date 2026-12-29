@@ -1,15 +1,16 @@
 import {
-  GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName, laneModelSettingsSchema,
+  GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, LANE_MODEL_SETTINGS_MAX_STEPS, SUPPORTED_AGENT_KINDS,
+  geminiEffortsInModelName, laneModelSettingsSchema,
   type AgentEffortLevel, type LaneModelProviderLine, type LaneModelSettings, type LaneModelStartRole,
   type LaneModelStep, type SupportedAgentKind,
 } from "@cairn/contract";
 import type { MachineFeed } from "../../../shared/fleet/model.ts";
 import { effortOptionsForKind, knownModelsForKind } from "../../spawn/index.ts";
 
-export const PROVIDER_ORDER: readonly SupportedAgentKind[] = ["claude", "codex", "gemini", "muse"];
-export const START_ROLES: readonly LaneModelStartRole[] = ["helper", "normal", "hard", "orchestrator"];
+export const PROVIDER_ORDER: readonly SupportedAgentKind[] = SUPPORTED_AGENT_KINDS;
 export const PROVIDER_LABELS: Readonly<Record<SupportedAgentKind, string>> = { claude: "Claude", codex: "Codex", gemini: "Gemini", muse: "Muse" };
 export const START_ROLE_LABELS: Readonly<Record<LaneModelStartRole, string>> = { helper: "Helper", normal: "Normal", hard: "Hard", orchestrator: "Crew leader" };
+export const START_ROLES = Object.keys(START_ROLE_LABELS) as readonly LaneModelStartRole[];
 export const AUTO_CEILING_LABEL = "Goes up to here by itself";
 export const MANUAL_ONLY_LABEL = "Only by hand";
 export const NOT_OFFERED_LABEL = "Not offered now";
@@ -29,12 +30,13 @@ export const canRemoveStep = (line: LaneModelProviderLine, index: number): boole
   line.steps.length > 1 && line.steps[index] !== undefined
     && line.steps.some((step, candidate) => candidate !== index && step.neverByItself !== true);
 
-/** Prefers the nearer cheaper neighbour on ties so removing a row does not raise spend. */
-function nearestAllowedIndex(steps: readonly LaneModelStep[], removedIndex: number, maxIndex: number): number {
-  for (let offset = 1; offset <= steps.length; offset += 1) {
-    for (const candidate of [removedIndex - offset, removedIndex + offset - 1]) {
-      if (candidate >= 0 && candidate <= maxIndex && steps[candidate]?.neverByItself !== true) return candidate;
-    }
+/** Hands a removed row's marks to the next cheaper allowed row, or the next pricier one if none exists. */
+function fallbackAllowedIndex(steps: readonly LaneModelStep[], removedIndex: number, maxIndex: number): number {
+  for (let candidate = Math.min(removedIndex - 1, maxIndex); candidate >= 0; candidate -= 1) {
+    if (steps[candidate]?.neverByItself !== true) return candidate;
+  }
+  for (let candidate = removedIndex; candidate <= maxIndex; candidate += 1) {
+    if (steps[candidate]?.neverByItself !== true) return candidate;
   }
   return 0;
 }
@@ -42,18 +44,19 @@ function nearestAllowedIndex(steps: readonly LaneModelStep[], removedIndex: numb
 export function moveProviderStep(settings: LaneModelSettings, provider: SupportedAgentKind, index: number, direction: -1 | 1): LaneModelSettings | null {
   const line = settings.providers[provider];
   const target = index + direction;
-  if (line.steps[index] === undefined || line.steps[target] === undefined) return null;
+  const moved = line.steps[index];
+  const swapped = line.steps[target];
+  if (moved === undefined || swapped === undefined) return null;
   const steps = [...line.steps];
-  [steps[index], steps[target]] = [steps[target]!, steps[index]!];
+  steps[index] = swapped;
+  steps[target] = moved;
   const remap = (pointer: number): number => pointer === index ? target : pointer === target ? index : pointer;
-  let ceiling = remap(line.workerRetryThrough);
-  const starts = { helper: remap(line.starts.helper), normal: remap(line.starts.normal), hard: remap(line.starts.hard), orchestrator: remap(line.starts.orchestrator) };
-  // Non-leader starts cannot sit past the automatic ceiling.
-  if (line.workerRetryThrough === index && direction === -1) {
-    starts.helper = Math.min(starts.helper, ceiling);
-    starts.normal = Math.min(starts.normal, ceiling);
-    starts.hard = Math.min(starts.hard, ceiling);
-  } else ceiling = Math.max(ceiling, starts.helper, starts.normal, starts.hard);
+  const starts: Record<LaneModelStartRole, number> = {
+    helper: remap(line.starts.helper), normal: remap(line.starts.normal),
+    hard: remap(line.starts.hard), orchestrator: remap(line.starts.orchestrator),
+  };
+  // Every start stays on its row; the ceiling rises if a non-leader start moved past it.
+  const ceiling = Math.max(remap(line.workerRetryThrough), starts.helper, starts.normal, starts.hard);
   return withLine(settings, provider, { steps, starts, workerRetryThrough: ceiling });
 }
 
@@ -62,23 +65,25 @@ export function removeProviderStep(settings: LaneModelSettings, provider: Suppor
   if (!canRemoveStep(line, index)) return null;
   const steps = line.steps.filter((_step, candidate) => candidate !== index);
   const shift = (pointer: number, maxIndex: number): number =>
-    pointer === index ? nearestAllowedIndex(steps, index, maxIndex) : pointer > index ? pointer - 1 : pointer;
+    pointer === index ? fallbackAllowedIndex(steps, index, maxIndex) : pointer > index ? pointer - 1 : pointer;
   const ceiling = shift(line.workerRetryThrough, steps.length - 1);
   const clamp = (pointer: number): number => Math.min(shift(pointer, ceiling), ceiling);
-  return withLine(settings, provider, {
-    steps, workerRetryThrough: ceiling,
-    starts: { helper: clamp(line.starts.helper), normal: clamp(line.starts.normal), hard: clamp(line.starts.hard), orchestrator: shift(line.starts.orchestrator, steps.length - 1) },
-  });
+  const starts: Record<LaneModelStartRole, number> = {
+    helper: clamp(line.starts.helper), normal: clamp(line.starts.normal),
+    hard: clamp(line.starts.hard), orchestrator: shift(line.starts.orchestrator, steps.length - 1),
+  };
+  return withLine(settings, provider, { steps, workerRetryThrough: ceiling, starts });
 }
 
 export function setProviderMark(settings: LaneModelSettings, provider: SupportedAgentKind, mark: LaneModelStartRole | "ceiling", index: number): LaneModelSettings | null {
   const line = settings.providers[provider];
   if (line.steps[index] === undefined || line.steps[index].neverByItself === true) return null;
   if (mark === "ceiling") {
-    return withLine(settings, provider, {
-      ...line, workerRetryThrough: index,
-      starts: { helper: Math.min(line.starts.helper, index), normal: Math.min(line.starts.normal, index), hard: Math.min(line.starts.hard, index), orchestrator: line.starts.orchestrator },
-    });
+    const starts: Record<LaneModelStartRole, number> = {
+      helper: Math.min(line.starts.helper, index), normal: Math.min(line.starts.normal, index),
+      hard: Math.min(line.starts.hard, index), orchestrator: line.starts.orchestrator,
+    };
+    return withLine(settings, provider, { ...line, workerRetryThrough: index, starts });
   }
   const ceiling = mark === "orchestrator" ? line.workerRetryThrough : Math.max(line.workerRetryThrough, index);
   return withLine(settings, provider, { ...line, starts: { ...line.starts, [mark]: index }, workerRetryThrough: ceiling });
@@ -102,7 +107,7 @@ function validateCandidate(candidate: LaneModelSettings): StepEditResult {
 
 export function addProviderStep(settings: LaneModelSettings, provider: SupportedAgentKind, rawModel: string, effort: string): StepEditResult {
   const line = settings.providers[provider];
-  if (line.steps.length >= 32) return { ok: false, error: "Too many rows" };
+  if (line.steps.length >= LANE_MODEL_SETTINGS_MAX_STEPS) return { ok: false, error: "Too many rows" };
   return validateCandidate(withLine(settings, provider, { ...line, steps: [...line.steps, { model: rawModel.trim(), effort }] }));
 }
 

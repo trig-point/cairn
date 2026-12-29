@@ -1,12 +1,13 @@
 import {
   DEFAULT_LANE_MODEL_SETTINGS, LANE_MODEL_SETTINGS_PATH, LANE_MODEL_SETTINGS_UNSET, laneModelSettingsAnswerSchema,
-  type LaneModelSettings, type LaneModelSettingsAnswer, type LaneModelSettingsWrite,
+  laneModelSettingsSchema, type LaneModelSettings, type LaneModelSettingsAnswer, type LaneModelSettingsWrite,
 } from "@cairn/contract";
-import { NOT_SAVED, RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
+import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome } from "../saveOutcome.ts";
 import type { NotOfferedEntry } from "./model.ts";
 
+const REQUEST_TIMEOUT_MILLISECONDS = 20_000;
 const MODEL_SAVE_ERRORS = { refused: "Could not save model settings", unconfirmed: "Model settings change unconfirmed" };
-const KNOWN_ERRORS = new Set(["Operator sign-in required", "Model settings change refused", "Model settings unavailable"]);
+const KNOWN_ERRORS = new Set(["Operator sign-in required", "Model settings change refused", "Model settings unavailable", "Method not allowed"]);
 
 export type LaneModelSettingsSaveResult =
   | Readonly<{ kind: "saved"; answer: LaneModelSettingsAnswer }> | Readonly<{ kind: "conflict" }>
@@ -34,16 +35,20 @@ const errorField = (body: unknown): string | undefined =>
   typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" ? body.error : undefined;
 const knownRefusal = (text: string | undefined): string | undefined =>
   text !== undefined && (KNOWN_ERRORS.has(text) || text.startsWith("Invalid field: ")) ? text : undefined;
+const logRequestError = (error: unknown): void => { console.warn("Model settings request failed", error); };
 
 export function createHttpLaneModelSettingsTransport(
-  accessToken?: string, onError?: (error: unknown) => void, fetchImpl: typeof fetch = fetch,
+  accessToken?: string, onError: (error: unknown) => void = logRequestError, fetchImpl: typeof fetch = fetch,
+  timeoutMs = REQUEST_TIMEOUT_MILLISECONDS,
 ): LaneModelSettingsTransport {
   const authHeaders = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
   const baseInit = { cache: "no-store" as const, mode: "same-origin" as const, redirect: "error" as const };
   return {
     async read(): Promise<LaneModelSettingsAnswer> {
       try {
-        const response = await fetchImpl(LANE_MODEL_SETTINGS_PATH, { ...baseInit, ...(authHeaders === undefined ? {} : { headers: authHeaders }) });
+        const response = await fetchImpl(LANE_MODEL_SETTINGS_PATH, {
+          ...baseInit, signal: AbortSignal.timeout(timeoutMs), ...(authHeaders === undefined ? {} : { headers: authHeaders }),
+        });
         const body = await readJsonBody(response);
         if (body.ok) {
           const parsed = laneModelSettingsAnswerSchema.safeParse(body.value);
@@ -52,12 +57,12 @@ export function createHttpLaneModelSettingsTransport(
           if (refusal !== undefined) return { status: "unreadable", error: refusal };
         }
         return { status: "unreadable", error: "Could not load model settings" };
-      } catch (error) { onError?.(error); return { status: "unreadable", error: "Could not load model settings" }; }
+      } catch (error) { onError(error); return { status: "unreadable", error: "Could not load model settings" }; }
     },
     async write(change: LaneModelSettingsWrite): Promise<LaneModelSettingsSaveResult> {
       try {
         const response = await fetchImpl(LANE_MODEL_SETTINGS_PATH, {
-          ...baseInit, method: change.document === null ? "DELETE" : "PUT",
+          ...baseInit, method: change.document === null ? "DELETE" : "PUT", signal: AbortSignal.timeout(timeoutMs),
           headers: { ...authHeaders, "content-type": "application/json" }, body: JSON.stringify(change),
         });
         if (response.status === 409) return { kind: "conflict" };
@@ -72,8 +77,11 @@ export function createHttpLaneModelSettingsTransport(
         }
         const message = body.ok ? errorField(body.value) : undefined;
         const outcome = message === undefined ? undefined : saveOutcome(message, MODEL_SAVE_ERRORS);
-        return outcome === SAVE_UNCONFIRMED ? { kind: "unconfirmed" } : { kind: "failed", error: outcome ?? knownRefusal(message) ?? NOT_SAVED };
-      } catch (error) { onError?.(error); return { kind: "unconfirmed" }; }
+        if (outcome === SAVE_UNCONFIRMED) return { kind: "unconfirmed" };
+        const refusal = outcome ?? knownRefusal(message);
+        // Only a readable refusal proves the host kept the old file; proxy pages count as unconfirmed.
+        return refusal === undefined ? { kind: "unconfirmed" } : { kind: "failed", error: refusal };
+      } catch (error) { onError(error); return { kind: "unconfirmed" }; }
     },
   };
 }
@@ -91,6 +99,11 @@ function unwrapAnswer(answer: LaneModelSettingsAnswer): ReadyPayload | Readonly<
   return { kind: "unreadable", error: answer.error };
 }
 
+function sameSavedDocument(actual: LaneModelSettings | null, expected: LaneModelSettings | null): boolean {
+  if (actual === null || expected === null) return actual === expected;
+  return JSON.stringify(laneModelSettingsSchema.parse(actual)) === JSON.stringify(laneModelSettingsSchema.parse(expected));
+}
+
 export function createLaneModelSettingsController(transport: LaneModelSettingsTransport) {
   let state: LaneModelSettingsState = {
     phase: "loading", saved: null, displayed: null, revision: LANE_MODEL_SETTINGS_UNSET,
@@ -98,7 +111,6 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
   };
   let undoTarget: LaneModelSettings | null | undefined;
   let lastOwnRevision: string | undefined;
-  let queuedDocument: LaneModelSettings | undefined;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<LaneModelSettingsState>): void => { state = { ...state, ...patch, canUndo: undoTarget !== undefined }; for (const listener of listeners) listener(); };
   const applyReady = (ready: ReadyPayload, extra: Partial<LaneModelSettingsState> = {}): void => update({
@@ -106,11 +118,11 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
     revision: ready.revision, notOffered: ready.notOffered, saving: false, error: undefined, conflict: undefined, ...extra,
   });
   const enterUnreadable = (error: string): void => {
-    undoTarget = undefined; queuedDocument = undefined;
+    undoTarget = undefined;
     update({ phase: "unreadable", saved: null, displayed: null, saving: false, error, notice: undefined, conflict: undefined });
   };
   async function load(): Promise<void> {
-    if (state.saving) return;
+    if (state.saving || state.conflict !== undefined) return;
     if (state.phase !== "ready") update({ phase: "loading", error: undefined });
     const parsed = unwrapAnswer(await transport.read());
     if (parsed.kind === "unreadable") return enterUnreadable(parsed.error);
@@ -118,39 +130,45 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
     if (lastOwnRevision !== undefined && parsed.revision !== lastOwnRevision) undoTarget = undefined;
     applyReady(parsed, { notice: parsed.saved === null ? "Not saved yet" : undefined });
   }
+  const finishSaved = (ready: ReadyPayload, beforeSave: LaneModelSettings | null, isUndo: boolean): void => {
+    lastOwnRevision = ready.revision;
+    undoTarget = isUndo ? undefined : beforeSave;
+    applyReady(ready, { notice: isUndo && ready.saved === null ? "Not saved yet" : "Saved" });
+  };
+  async function handleUnconfirmed(target: LaneModelSettings | null, beforeSave: LaneModelSettings | null, isUndo: boolean): Promise<void> {
+    const reread = unwrapAnswer(await transport.read());
+    if (reread.kind === "unreadable") return enterUnreadable(`${SAVE_UNCONFIRMED}. ${RELOAD_BEFORE_SAVING}`);
+    if (sameSavedDocument(reread.saved, target)) return finishSaved(reread, beforeSave, isUndo);
+    undoTarget = undefined;
+    applyReady(reread, { notice: SAVE_UNCONFIRMED });
+  }
   async function runWrite(target: LaneModelSettings | null, isUndo: boolean): Promise<void> {
     const beforeSave = state.saved;
     update({ saving: true, notice: undefined, error: undefined });
     const result = await transport.write({ revision: state.revision, document: target });
     if (result.kind === "saved") {
       const parsed = unwrapAnswer(result.answer);
-      if (parsed.kind === "unreadable") return enterUnreadable(parsed.error);
-      lastOwnRevision = parsed.revision;
-      undoTarget = isUndo ? undefined : beforeSave;
-      const nextQueued = queuedDocument; queuedDocument = undefined;
-      if (nextQueued !== undefined) { applyReady(parsed, { displayed: nextQueued, saving: true }); return await runWrite(nextQueued, false); }
-      return applyReady(parsed, { notice: parsed.saved === null ? "Not saved yet" : "Saved" });
+      return parsed.kind === "unreadable" ? enterUnreadable(parsed.error) : finishSaved(parsed, beforeSave, isUndo);
     }
-    if (result.kind === "conflict" || result.kind === "unconfirmed") {
-      const mine = queuedDocument ?? target;
-      queuedDocument = undefined; undoTarget = undefined;
+    if (result.kind === "conflict") {
+      undoTarget = undefined;
       const reread = unwrapAnswer(await transport.read());
-      if (reread.kind === "unreadable") return enterUnreadable(result.kind === "unconfirmed" ? `${SAVE_UNCONFIRMED}. ${RELOAD_BEFORE_SAVING}` : reread.error);
-      return applyReady(reread, result.kind === "conflict"
-        ? { notice: "Model settings changed", conflict: { mine, theirs: reread.saved, theirsSavedBy: reread.savedBy, revision: reread.revision } }
-        : { notice: SAVE_UNCONFIRMED });
+      if (reread.kind === "unreadable") return enterUnreadable(reread.error);
+      return applyReady(reread, {
+        notice: "Model settings changed",
+        conflict: { mine: target, theirs: reread.saved, theirsSavedBy: reread.savedBy, revision: reread.revision },
+      });
     }
-    queuedDocument = undefined;
+    if (result.kind === "unconfirmed") return await handleUnconfirmed(target, beforeSave, isUndo);
     update({ displayed: state.saved ?? DEFAULT_LANE_MODEL_SETTINGS, saving: false, notice: result.error });
   }
   function save(nextDocument: LaneModelSettings): Promise<void> {
-    if (state.phase !== "ready" || state.conflict !== undefined) return Promise.resolve();
+    if (state.phase !== "ready" || state.saving || state.conflict !== undefined) return Promise.resolve();
     update({ displayed: nextDocument, notice: undefined, error: undefined });
-    if (state.saving) { queuedDocument = nextDocument; return Promise.resolve(); }
     return runWrite(nextDocument, false);
   }
   function undo(): Promise<void> {
-    if (state.phase !== "ready" || state.conflict !== undefined || state.saving || undoTarget === undefined) return Promise.resolve();
+    if (state.phase !== "ready" || state.saving || state.conflict !== undefined || undoTarget === undefined) return Promise.resolve();
     const target = undoTarget;
     update({ displayed: target ?? DEFAULT_LANE_MODEL_SETTINGS, notice: undefined });
     return runWrite(target, true);
@@ -165,11 +183,12 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
       return Promise.resolve();
     }
     update({ displayed: active.mine ?? DEFAULT_LANE_MODEL_SETTINGS, notice: undefined });
-    return runWrite(active.mine, active.mine === null);
+    // "Use mine" is a normal save even for a reset, so Undo can restore theirs.
+    return runWrite(active.mine, false);
   }
   return {
     getSnapshot: (): LaneModelSettingsState => state,
     subscribe: (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    load, save, undo, resolveConflict, setLocalNotice: (notice: string): void => update({ notice }),
+    load, save, undo, resolveConflict, setLocalNotice: (notice: string): void => { if (!state.saving) update({ notice }); },
   };
 }
