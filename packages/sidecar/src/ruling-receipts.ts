@@ -36,6 +36,7 @@ export function keptReceipt(
     return { source, ...NOT_CHECKED };
   }
   const { result, how, reason } = answer;
+  if (result === "not-checked") notes.push(`${label}: not checked. The host could not read the source`);
   return { source, result, ...(how === undefined ? {} : { how }), ...(reason === undefined ? {} : { reason }) };
 }
 

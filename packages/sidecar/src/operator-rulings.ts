@@ -313,8 +313,8 @@ function editedReceipts(
     if (ended?.source === undefined) notes.push("The words that end it: not stored, they hold a key");
     return { ...receipts, ended: kept };
   }
-  const confirmed = keptReceipt(check, operation.source, operation.confirmed?.words, "The yes to the card", notes);
   if (entry.legacy) return receipts;
+  const confirmed = keptReceipt(check, operation.source, operation.confirmed?.words, "The yes to the card", notes);
   const earlier = (entry.earlierScopes ?? []).map((_, index) => receipts.earlier?.[index] ?? NOT_CHECKED);
   const { confirmed: before, ...rest } = receipts;
   return { ...rest, ...(confirmed === undefined ? {} : { confirmed }), earlier: [...earlier, before ?? NOT_CHECKED] };

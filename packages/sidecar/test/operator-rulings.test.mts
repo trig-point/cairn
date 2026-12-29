@@ -398,18 +398,22 @@ const MESSAGE = "5107de0a5286403ceab58c3f143e1296";
 // Built at run time, so no key stands in the file.
 const KEY = ["ghp", "a".repeat(36)].join("_");
 const source = { kind: "message", id: MESSAGE, machine: "jetragon" } as const;
+const confirmationSource = { ...source, id: "25".repeat(16) };
+const confirmationMessage = "I need more time";
 const unchecked = { result: "not-checked" } as const;
 const found = { result: "found", how: "said" } as const;
 
-/** A store whose check reads one kept message. */
 async function sourced(context: TestContext, message = "yes, keep it") {
   const { openOperatorRulings } = await import("../src/operator-rulings.ts");
   const { checkReceipt } = await import("../src/receipt-check.ts");
   const directory = mkdtempSync(join(tmpdir(), "ruling-sources-"));
   let text = message;
   const options = { database: () => undefined, onError: () => undefined,
-    identities: { keptWords: (asked: string) => asked === MESSAGE
-      ? { text, source: "sent" as const, recordedAt: 0, sender: { kind: "operator", via: "web" } as const } : undefined } };
+    identities: { keptWords: (asked: string) => {
+      const kept = asked === MESSAGE ? text : asked === confirmationSource.id ? confirmationMessage : undefined;
+      return kept === undefined ? undefined
+        : { text: kept, source: "sent" as const, recordedAt: 0, sender: { kind: "operator", via: "web" } as const };
+    } } };
   const path = join(directory, "state");
   const stores: Array<ReturnType<typeof openOperatorRulings>> = [];
   const open = (check: Parameters<typeof openOperatorRulings>[1]) => {
@@ -431,13 +435,18 @@ const retired = (words: string) => ({ words, at: later, session: "session" });
 
 void test("a source is stored beside its text with the host's result, for add, retire, scope and clear", async context => {
   const { store } = await sourced(context);
-  const added = resultKind(store.mutate({ action: "add", entry: ruling("found"), ...both }, creator), "entry");
-  assert.deepEqual(added.receipts, { raw: found, confirmed: found, earlier: [] });
+  const added = resultKind(store.mutate({ action: "add", entry: ruling("found"), rawSource: source, confirmedSource: confirmationSource }, creator), "entry");
+  const absent = { result: "not-in-words" };
+  assert.deepEqual(added.receipts, { raw: found, confirmed: absent, earlier: [] });
+  const listedAdd = resultKind(store.list(true, later, undefined, true), "list").entries[0]?.receipts;
+  assert.deepEqual(listedAdd, {
+    raw: { ...found, text: "yes, keep it" }, confirmed: { ...absent, text: confirmationMessage }, earlier: [],
+  });
   assert.equal(added.notes, undefined);
   const scoped = { ...ruling("found", { scope: ["crew"] }), raw: added.entry.raw };
   const confirmed = { ...scoped.confirmed, words: "keep it" };
   const moved = resultKind(store.mutate({ action: "scope", id: "found", scope: ["crew"], confirmed, source }, closer), "entry");
-  assert.deepEqual(moved.receipts, { raw: found, confirmed: found, earlier: [found] });
+  assert.deepEqual(moved.receipts, { raw: found, confirmed: found, earlier: [absent] });
   const ended = resultKind(store.mutate({ action: "retire", id: "found", retired: retired("keep it"), source }, closer), "entry");
   assert.deepEqual(ended.receipts?.ended, found);
   const temporary = ruling("temporary", { kind: "temporary", until });
@@ -465,6 +474,33 @@ void test("wrong words, a refused source and no source at all never stop a rulin
   const bare = resultKind(store.mutate({ action: "retire", id: "wrong", retired: retired("done") }, closer), "entry");
   assert.deepEqual(bare.receipts?.ended, unchecked);
   assert.equal(bare.notes, undefined);
+});
+
+void test("an unavailable message or question store leaves one note and saves the ruling", async context => {
+  const { open } = await sourced(context);
+  const { checkReceipt } = await import("../src/receipt-check.ts");
+  const store = open((receipt, words) => checkReceipt({
+    database: () => undefined, onError: () => undefined,
+    identities: { keptWords: () => { throw new Error("private store failure"); } },
+  }, receipt, words));
+  const questionSource = { kind: "ask", id: "00000000-0000-4000-8000-000000000001" } as const;
+  for (const [id, rawSource] of [["message", source], ["question", questionSource]] as const) {
+    const saved = resultKind(store.mutate({ action: "add", entry: ruling(id), rawSource }, creator), "entry");
+    assert.deepEqual(saved.notes, ["The words behind the rule: not checked. The host could not read the source"], id);
+  }
+  const listed = resultKind(store.list(true, later), "list");
+  assert.deepEqual(listed.entries.map(({ entry, receipts }) => [entry.id, receipts?.raw]).sort(), [
+    ["message", unchecked], ["question", unchecked],
+  ]);
+});
+
+void test("a legacy scope change with a source has no confirmation note", async context => {
+  const { store } = await sourced(context);
+  const entry = legacy("legacy");
+  resultKind(store.mutate({ action: "import", entries: [entry] }, creator), "import");
+  const updated = resultKind(store.mutate({ action: "scope", id: entry.id, scope: ["crew"], source }, closer), "entry");
+  assert.deepEqual(updated.entry.scope, ["crew"]);
+  assert.equal(updated.notes, undefined);
 });
 
 void test("a key in a clear's words or in the reason for no message ID is neither stored nor repeated", async context => {
