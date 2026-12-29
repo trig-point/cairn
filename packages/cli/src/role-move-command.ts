@@ -402,8 +402,10 @@ async function acquireEndLock(environment: ConfigEnvironment, warn: (line: strin
   return { lock: attempt.lock, lockPath };
 }
 
-async function removeMoveServiceForEnd(context: Context): Promise<Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false }>> {
-  if (!hasServiceManager(context)) return { ok: true, removed: false };
+async function removeMoveServiceForEnd(
+  context: Context,
+  manager: ServiceManager,
+): Promise<Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false }>> {
   const target = moveTarget(context);
   const launchersDir = target.kind === "windows-task"
     ? (context.launchersDirectory ?? join(resolveHostInstallPaths(context.environment, "").cairnState, "launchers"))
@@ -413,7 +415,7 @@ async function removeMoveServiceForEnd(context: Context): Promise<Readonly<{ ok:
     waitContext,
     "removing the move service",
     context.progressClock ?? installProgressClock,
-    () => removeOwnedMoveJob(serviceManagerFor(context), target, launchersDir),
+    () => removeOwnedMoveJob(manager, target, launchersDir),
     (result) => result.ok,
   );
   if (!removal.ok) {
@@ -438,7 +440,9 @@ async function endMove(context: Context, giveUp?: string): Promise<number> {
       for (const line of refusal) warn(line);
       return 1;
     }
-    const serviceRemoval = await removeMoveServiceForEnd(context);
+    const serviceRemoval = hasServiceManager(context)
+      ? await removeMoveServiceForEnd(context, serviceManagerFor(context))
+      : { ok: true as const, removed: false };
     if (!serviceRemoval.ok) return 1;
     const removedJob = serviceRemoval.removed;
     const own = run === undefined ? undefined : ownEntry(run, entries);
