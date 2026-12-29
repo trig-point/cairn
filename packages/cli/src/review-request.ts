@@ -383,7 +383,7 @@ export async function companiesAnswer(name: string, ask: () => Promise<LocalRevi
   try {
     // Setup waits under its own progress line.
     const progress = name === "review_set_up_record" ? undefined : bindInstallProgress();
-    const reply = await waitForHistory(name, () => { signal.throwIfAborted(); return ask(); }, progress, clock, signal);
+    const reply = await waitForHistory(name, ask, progress, clock, signal);
     if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError) return { state: "not-read" };
     const body = reply.result.result.content[0]?.text;
     const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };

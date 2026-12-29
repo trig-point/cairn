@@ -868,7 +868,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
 function addReviewerHere(): AddReviewer {
   try { return addReviewerFrom(loadConfigSync()); }
   catch (error) {
-    // Without a readable config the line names Settings in words.
+    // Without a readable config no gateway is known.
     console.error(`The web address could not be read: ${error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable"}`);
     return { gateway: false };
   }
