@@ -11,8 +11,9 @@ import { pathToFileURL } from "node:url";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
+import { HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
 import { HOST_STATE_CHANGED_EXIT_CODE } from "../packages/contract/src/config-values.ts";
-import { HOST_CHECK_PLAN_PREFIX, HOST_STATE_CHANGED_CODE } from "../packages/cli/src/host-state-snapshot.ts";
+import { HOST_CHECK_PLAN_PREFIX, hostKeepRunningAllowed, HOST_STATE_CHANGED_CODE, HOST_STATE_UNVERIFIED_CODE } from "../packages/cli/src/host-state-snapshot.ts";
 import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
@@ -273,8 +274,8 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   mkdirSync(existing, { recursive: true });
   writeFileSync(join(existing, "stale"), "the release this host deployed before");
   writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
-  const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check]";
-  const help = "usage:\n  cairn install --role host [--restart-herdr]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
+  const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check] [--write-host-state <absolute path>]";
+  const help = "usage:\n  cairn install --role host [--restart-herdr] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
   const checks: string[] = [];
   const calls: string[] = [];
   const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
@@ -2087,7 +2088,7 @@ void test("the update program waits for a first answer as long as the installer 
 
 void test("a first answer may be slow, and one that is no use is refused with what happened and its times", async (context) => {
   const version = { code: 0, stdout: `cairn ${target}\n`, seconds: 40 };
-  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n${canaryHelp}`, seconds: 100 };
+  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check] [--write-host-state <absolute path>] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n${canaryHelp}`, seconds: 100 };
   const crash = { code: 1, stdout: "", stderr: "file.js:1\n\nError: Cannot find module 'x'\n", seconds: 40 };
   const all = ["target --version", "target --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
   const cases: [string, Partial<Record<string, typeof crash | typeof version>>, string | undefined, string[]][] = [
@@ -2139,7 +2140,7 @@ void test("unpack refuses a target without the consent flag or the store backup 
     ["no flag in --help", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
     ["only consent in --help", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],
     ["canary help without a deadline", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores.replace(" [--deadline-at <unix-ms>]", "")}`, "target lacks canary deadline"],
-    ["no store backup in --help", "usage:\n  cairn install --role host [--restart-herdr]\n  cairn host-state restore <saved folder>\n", "target cannot save and restore the host's state"]] as const) {
+    ["no store backup in --help", `usage:\n  cairn install --role host [--restart-herdr]\n  cairn host-state restore <saved folder>\n`, "target cannot save and restore the host's state"]] as const) {
     const root = scratch(context), releases = join(root, "releases"), owned = join(root, "private");
     mkdirSync(owned);
     const calls: string[][] = [];
@@ -2363,10 +2364,12 @@ void test("the update notice goes out before the last judge look and is removed 
 const [, relayTask, sidecarTask, , tunnelTask] = goFields().expectedTasks as [string, string, string, string, string];
 const keptPair = [relayTask, tunnelTask];
 
-void test("runner check-plan parser accepts only tunnel and relay from one readable line and matches CLI constants", () => {
+void test("runner check-plan parser accepts only tunnel and relay from one readable line and matches CLI constants", async (context) => {
   assert.equal(runner.HOST_STATE_CHANGED_EXIT_CODE, HOST_STATE_CHANGED_EXIT_CODE);
   assert.equal(runner.HOST_CHECK_PLAN_PREFIX, HOST_CHECK_PLAN_PREFIX);
+  assert.deepEqual([...runner.KEEP_RUNNING_ALLOWED], [...hostKeepRunningAllowed({ platform: "win32", servicePrefix: HOST_INSTALL_SERVICE_PREFIX })]);
   assert.equal(runner.hostStateChangedRefusal(`${HOST_STATE_CHANGED_CODE} (config,keys): cairn: changed`)?.inputs.join(","), "config,keys");
+  assert.equal(runner.hostStateUnverifiedRefusal(`${HOST_STATE_UNVERIFIED_CODE}: cairn: unreadable`)?.code, HOST_STATE_UNVERIFIED_CODE);
   const valid = `${HOST_CHECK_PLAN_PREFIX}${JSON.stringify({ keepRunning: keptPair })}\nHost install check passed\n`;
   assert.deepEqual(runner.parseHostCheckPlan(valid), keptPair);
   assert.deepEqual(runner.parseHostCheckPlan("Host install check passed\n"), [], "missing plan stops everything");
@@ -2376,13 +2379,21 @@ void test("runner check-plan parser accepts only tunnel and relay from one reada
   assert.deepEqual(runner.parseHostCheckPlan(`${HOST_CHECK_PLAN_PREFIX}${JSON.stringify({ keepRunning: [tunnelTask], extra: 1 })}\n`), [], "extra keys stop everything");
   assert.deepEqual(runner.parseHostCheckPlan(`${HOST_CHECK_PLAN_PREFIX}${JSON.stringify({ keepRunning: [tunnelTask, sidecarTask] })}\n`), [], "unexpected service stops everything");
   assert.deepEqual(runner.parseHostCheckPlan(`${HOST_CHECK_PLAN_PREFIX}${JSON.stringify({ keepRunning: [tunnelTask, tunnelTask] })}\n`), [], "duplicate entry stops everything");
+  const doubled = stagedRun(context, "dry", {
+    checkOutput: { result: { code: 0, stdout: `${valid}${HOST_CHECK_PLAN_PREFIX}${oneTunnel}\n` } },
+  });
+  assert.equal(await runGo(doubled.paths, doubled.steps), 0);
+  const checks = (receiptsIn(doubled.paths.receipts.dry)[0] as { installChecks?: { target: string; planWarning?: string } }).installChecks;
+  assert.deepEqual(checks, { target: "passed", planWarning: "multiple host check plan lines" });
 });
 
 void test("when --check names tunnel and relay unchanged, the runner leaves them running and keeps full tasks for rollback", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
   const digest = sha256(readFileSync(paths.go));
   const snapshotFile = join(paths.owned, `${digest}.host-state.json`);
+  const orphanSnapshot = join(paths.owned, `${"c".repeat(64)}.host-state.json`);
   writeFileSync(snapshotFile, JSON.stringify({ version: 1, inputs: { config: "f".repeat(64) } }));
+  writeFileSync(orphanSnapshot, JSON.stringify({ version: 1, inputs: { config: "0".repeat(64) } }));
   steps.unpack = () => {
     mkdirSync(releaseDir, { recursive: true });
     return Promise.resolve({ releaseDir, bin: "bin.js", keepRunning: [...keptPair], hostStateFile: snapshotFile });
@@ -2396,6 +2407,7 @@ void test("when --check names tunnel and relay unchanged, the runner leaves them
   const stoppedRecord = JSON.parse(readFileSync(join(paths.owned, `${digest}.stopped.json`), "utf8")) as { tasks: string[] };
   assert.deepEqual(stoppedRecord.tasks, ["cairn.relay", "cairn.sidecar", "cairn.connector", "cairn.tunnel"], "stopped list keeps tunnel and relay for resumeRestore");
   assert.equal(existsSync(snapshotFile), false, "private snapshot file is removed after finish");
+  assert.equal(existsSync(orphanSnapshot), false, "orphaned snapshot from an earlier killed run is removed by name");
   assert.equal(JSON.stringify(receiptOf(paths)).includes("f".repeat(64)), false, "snapshot hashes never enter the receipt");
 });
 
@@ -2437,11 +2449,13 @@ void test("way back stops and restarts tunnel and relay too when they were kept 
   assert.deepEqual(after.events, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`]);
 });
 
-void test("exit 6 host-state drift restarts only stopped tasks on both tracks when unchanged, and any fallback rolls back stopping tunnel and relay too", async (context) => {
-  const driftLine = `${HOST_STATE_CHANGED_CODE} (config,keys): cairn: Host state changed since --check (config, keys); nothing was written.\n`;
+void test("exit 6 host-state drift restarts all Cairn tasks on both tracks when unchanged, and any fallback rolls back stopping tunnel and relay too", async (context) => {
+  const driftLine = `${HOST_STATE_CHANGED_CODE} (config,keys): cairn: Host state changed since --check (config, keys); Cairn's files and tasks are unchanged.\n`;
+  const unverifiedLine = `${HOST_STATE_UNVERIFIED_CODE}: cairn: Cannot verify expected host state: snapshot unreadable; Cairn's files and tasks are unchanged.\n`;
   for (const [label, track, mode] of [
     ["cairn track exit 6 zero-write", "cairn", "exit6-clean"],
     ["herdr track exit 6 zero-write", "herdr", "exit6-clean"],
+    ["herdr track exit 6 unverified zero-write", "herdr", "exit6-unverified"],
     ["herdr track exit 6 with runner fingerprint drift rolls back", "herdr", "exit6-mutated"],
     ["herdr track non-exit-6 InstallRefused still rolls back", "herdr", "herdr-refusal"],
   ] as const) {
@@ -2467,6 +2481,7 @@ void test("exit 6 host-state drift restarts only stopped tasks on both tracks wh
         if (args[1] !== "install") return undefined;
         if (mode === "exit6-mutated") writeFileSync(configPath, '{"mutated":true}');
         if (mode === "herdr-refusal") return { code: 1, stdout: "", timedOut: false, stderr: `${coded}\n` };
+        if (mode === "exit6-unverified") return { code: HOST_STATE_CHANGED_EXIT_CODE, stdout: "", timedOut: false, stderr: unverifiedLine };
         return { code: HOST_STATE_CHANGED_EXIT_CODE, stdout: "", timedOut: false, stderr: driftLine };
       },
     });
@@ -2481,12 +2496,13 @@ void test("exit 6 host-state drift restarts only stopped tasks on both tracks wh
     };
     wire(steps, releaseDir, io);
     const exit = await runGo(paths, steps);
-    const receipt = receiptOf(paths) as Receipt & { hostStateChanged?: string[] };
-    if (mode === "exit6-clean") {
+    const receipt = receiptOf(paths) as Receipt & { hostStateChanged?: string[]; hostStateUnverified?: string };
+    if (mode === "exit6-clean" || mode === "exit6-unverified") {
       assert.equal(exit, EXIT_CODES.REFUSED, label);
       assert.equal(receipt.outcome, "REFUSED", label);
-      assert.deepEqual(receipt.hostStateChanged, ["config", "keys"], label);
-      assert.deepEqual(fake.events, ["stop cairn.sidecar,cairn.connector", "host-state save", "install --role", "start cairn.sidecar,cairn.connector"], label);
+      if (mode === "exit6-clean") assert.deepEqual(receipt.hostStateChanged, ["config", "keys"], label);
+      else assert.match(receipt.hostStateUnverified ?? "", new RegExp(`^${HOST_STATE_UNVERIFIED_CODE}: `, "u"), label);
+      assert.deepEqual(fake.events, ["stop cairn.sidecar,cairn.connector", "host-state save", "install --role", `start ${cairnOnly}`], label);
       assert.equal(existsSync(releaseDir), false, label);
       assert.equal(JSON.stringify(receipt).includes("e".repeat(64)), false, label);
     } else {
@@ -2498,4 +2514,95 @@ void test("exit 6 host-state drift restarts only stopped tasks on both tracks wh
       ], `${label}: way back stops and restarts tunnel and relay too`);
     }
   }
+});
+
+void test("recheck after a judge wait refreshes keepRunning, and a failed store save with kept tasks restarts a dead kept task without waiting on still-running ones", async (context) => {
+  // 1. After a judge wait causes saveStores to return undefined, steps.recheck refreshes keepRunning and snapshot path.
+  const { paths: waitPaths, steps: waitSteps, releaseDir: waitRelease } = harness(context, trackGo("cairn"));
+  const firstSnapshot = join(waitPaths.owned, "first-snapshot.json");
+  const refreshedSnapshot = join(waitPaths.owned, "refreshed-snapshot.json");
+  waitSteps.unpack = () => {
+    mkdirSync(waitRelease, { recursive: true });
+    return Promise.resolve({ releaseDir: waitRelease, bin: "bin.js", keepRunning: [...keptPair], hostStateFile: firstSnapshot });
+  };
+  let recheckCalls = 0;
+  waitSteps.recheck = () => {
+    recheckCalls += 1;
+    return Promise.resolve({ keepRunning: [], hostStateFile: refreshedSnapshot });
+  };
+  let saveCalls = 0;
+  const fakeWait = fakeIo();
+  waitSteps.saveStores = (run, checked, bin, releaseDir) => {
+    saveCalls += 1;
+    if (saveCalls === 1) return Promise.resolve(undefined);
+    return saveStores(run, checked, bin, releaseDir, fakeWait.io);
+  };
+  waitSteps.deploy = (run, checked, bin, releaseDir) => deploy(run, checked, bin, releaseDir, fakeWait.io);
+  assert.equal(await runGo(waitPaths, waitSteps), 0);
+  assert.equal(recheckCalls, 1, "recheck runs once after a judge wait");
+  assert.deepEqual(fakeWait.events, [`stop ${cairnOnly}`, "host-state save", "install --role", `start ${cairnOnly}`]);
+  assert.deepEqual(fakeWait.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", "--expect-host-state", refreshedSnapshot]);
+
+  // 2a. Failed store save with kept tasks where a kept task died on its own during the stop: restart passes all cairnTasks so it is restarted.
+  const { paths: savePaths, steps: saveSteps, releaseDir: saveRelease } = harness(context, trackGo("cairn"));
+  saveSteps.unpack = () => {
+    mkdirSync(saveRelease, { recursive: true });
+    return Promise.resolve({ releaseDir: saveRelease, bin: "bin.js", keepRunning: [...keptPair] });
+  };
+  let tunnelAlive = false;
+  const startedNames: string[] = [];
+  const fakeSave = fakeIo({ code: 0 }, {
+    child: (args) => args[2] === "save" ? { code: 1, stdout: "", timedOut: false, stderr: "save failed\n" } : undefined,
+  });
+  const baseSaveShell = fakeSave.io.powershell;
+  const saveIo: DeployIo = {
+    ...fakeSave.io,
+    powershell: (script, env, timeout) => {
+      if (env.CAIRN_RUNNER_START !== undefined) {
+        const names = env.CAIRN_RUNNER_START.split(",");
+        startedNames.push(...names);
+        if (names.includes(tunnelTask)) tunnelAlive = true;
+        return Promise.resolve({ skipped: names.filter((name) => name === relayTask) });
+      }
+      if (env.CAIRN_RUNNER_TASKS !== undefined) {
+        return Promise.resolve({
+          tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, name === tunnelTask && !tunnelAlive ? "Ready" : "Running"])),
+        });
+      }
+      return baseSaveShell(script, env, timeout);
+    },
+  };
+  wire(saveSteps, saveRelease, saveIo);
+  assert.equal(await runGo(savePaths, saveSteps), EXIT_CODES.REFUSED);
+  assert.equal(receiptOf(savePaths).outcome, "REFUSED");
+  assert.ok(startedNames.includes(tunnelTask), `restart must include dead kept task ${tunnelTask}, got ${startedNames.join(",")}`);
+  assert.equal(tunnelAlive, true, "dead kept task is started again");
+
+  // 2b. Failed stopTasks (partialStop=true) with kept tasks staying Running: skipped kept tasks must not delay restart.
+  const { paths: stopPaths, steps: stopSteps, releaseDir: stopRelease } = harness(context, trackGo("cairn"));
+  stopSteps.unpack = () => {
+    mkdirSync(stopRelease, { recursive: true });
+    return Promise.resolve({ releaseDir: stopRelease, bin: "bin.js", keepRunning: [...keptPair] });
+  };
+  let pauses = 0;
+  let now = issued;
+  const fakeStop = fakeIo();
+  const baseStopShell = fakeStop.io.powershell;
+  const stopIo: DeployIo = {
+    ...fakeStop.io,
+    now: () => now,
+    pause: (milliseconds) => { pauses += 1; now += milliseconds; return Promise.resolve(); },
+    powershell: (script, env, timeout) => {
+      if (env.CAIRN_RUNNER_STOP !== undefined) return Promise.reject(new Error("stop timed out"));
+      if (env.CAIRN_RUNNER_START !== undefined) {
+        const names = env.CAIRN_RUNNER_START.split(",");
+        return Promise.resolve({ skipped: names.filter((name) => keptPair.includes(name)) });
+      }
+      return baseStopShell(script, env, timeout);
+    },
+  };
+  wire(stopSteps, stopRelease, stopIo);
+  assert.equal(await runGo(stopPaths, stopSteps), EXIT_CODES.REFUSED);
+  assert.equal(receiptOf(stopPaths).outcome, "REFUSED");
+  assert.equal(pauses, 0, "kept tasks skipped by START_TASKS_SCRIPT do not trigger the 60s partialStop wait");
 });

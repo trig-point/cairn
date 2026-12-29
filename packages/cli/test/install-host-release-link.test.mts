@@ -25,10 +25,11 @@ import { preflightCorpusBootstrapInputs } from "../src/corpus-preflight.ts";
 import { runHostInstall, type HostInstallRequest, type InstallContext } from "./support/isolated-install-commands.mts";
 import { requireIsolatedInstallHome } from "./support/installation-home-guard.mts";
 import { HOST_STATE_CHANGED_EXIT_CODE } from "@cairn/contract/config-values";
-import { HOST_CHECK_PLAN_PREFIX, HOST_STATE_CHANGED_CODE } from "../src/host-state-snapshot.ts";
+import { HOST_CHECK_PLAN_PREFIX, HOST_STATE_CHANGED_CODE, HOST_STATE_UNVERIFIED_CODE } from "../src/host-state-snapshot.ts";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import { runInstallCommand } from "../src/install.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
+import { installPhases } from "../src/install-progress.ts";
 import { prepareHostFixture } from "./host-install-fixture.mts";
 import { createSetupHostRuntime } from "../src/setup-host-runtime.ts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
@@ -974,8 +975,13 @@ void test("unchanged connector stopped before install plans replace, while kept 
   sidecarDigest = "sidecar-digest-b";
   const snapshotPath = join(fixture.root, "host-state.json");
   const candidate = await fixture.from("b", { ...digests, ...nothingRuns });
-  const parsedCheck = parseInstallArguments(["install", "--role", "host", "--check", "--overwrite", "--write-host-state", snapshotPath], request.nodeId);
   requireIsolatedInstallHome(candidate.environment);
+  // Plain --check without --write-host-state emits no plan line and leaves CheckedHostInstall minimal.
+  const plainCheck = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--check", "--overwrite"], request.nodeId), candidate);
+  assert.deepEqual(plainCheck, { status: "checked" });
+  assert.equal(installCommandResult(plainCheck, { stdoutIsTerminal: false }).stdout, "Host install check passed\n");
+
+  const parsedCheck = parseInstallArguments(["install", "--role", "host", "--check", "--overwrite", "--write-host-state", snapshotPath], request.nodeId);
   const checkOutcome = await runInstallCommand(parsedCheck, candidate);
   assert.equal(checkOutcome.status, "checked");
   assert.deepEqual(checkOutcome.keepRunning, [relayName, tunnelName]);
@@ -991,9 +997,13 @@ void test("unchanged connector stopped before install plans replace, while kept 
   scheduler.stopped.add(sidecarName);
   scheduler.stopped.add(connectorName);
   const opsBefore = scheduler.operations.length;
+  const timedLines: string[] = [];
+  const phases = installPhases("install", (line) => { timedLines.push(line); });
   const parsedApply = parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", snapshotPath], request.nodeId);
-  const applied = await runInstallCommand(parsedApply, candidate);
+  const applied = await runInstallCommand(parsedApply, { ...candidate, phases });
+  phases.end("0");
   assert.equal(applied.status, "written", applied.status === "refused" ? applied.reason : "");
+  assert.ok(timedLines.some((line) => line.includes("checking host state before writing")), `expected wait timing for comparison, got ${timedLines.join(" | ")}`);
   const newOps = scheduler.operations.slice(opsBefore);
   assert.ok(newOps.includes(`replace ${connectorName}`), `unchanged stopped connector must be replaced, got ${newOps.join(", ")}`);
   assert.equal(scheduler.stopped.has(connectorName), false, "connector is running again after install");
@@ -1059,11 +1069,69 @@ void test("host input drift between --check and install exits 6 with zero writes
   const outcome = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", snapshotPath], request.nodeId), candidate);
   const result = installCommandResult(outcome, { stdoutIsTerminal: false });
   assert.equal(result.exitCode, HOST_STATE_CHANGED_EXIT_CODE);
-  assert.match(result.stderr, new RegExp(`^${HOST_STATE_CHANGED_CODE} \\(config\\): cairn: `, "u"));
+  assert.match(result.stderr, new RegExp(`^${HOST_STATE_CHANGED_CODE} \\(config\\): cairn: .*Cairn's files and tasks are unchanged\\.`, "u"));
+  assert.equal(result.stderr.includes("nothing was written"), false, "exit 6 does not claim nothing was written after taking the lock");
   assert.equal(/[0-9a-f]{64}/u.test(result.stderr), false, "stderr never leaks snapshot hashes");
   assert.equal(target(fixture), fixture.release("a"), "release link untouched");
   assert.equal(await readFile(fixture.paths.recordPath, "utf8"), recordBefore, "install record untouched");
   assert.deepEqual(fixture.scheduler!.operations, opsBefore, "no service operations ran");
+
+  // A refusal before the lock keeps its own reason and exit 1, never converting into exit 6.
+  const preLockOutcome = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", snapshotPath], request.nodeId), {
+    ...candidate,
+    host: { ...candidate.host, privatePublication: () => Promise.reject(new Error("acl refused before lock")) },
+  });
+  const preLockResult = installCommandResult(preLockOutcome, { stdoutIsTerminal: false });
+  assert.equal(preLockResult.exitCode, 1);
+  assert.match(preLockResult.stderr, /acl refused before lock/u);
+  assert.equal(preLockResult.stderr.includes(HOST_STATE_CHANGED_CODE), false);
+
+  // When the comparison itself cannot run (missing snapshot), install still exits 6 with Cairn files unchanged.
+  const missingOutcome = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", join(fixture.root, "missing-snapshot.json")], request.nodeId), candidate);
+  const missingResult = installCommandResult(missingOutcome, { stdoutIsTerminal: false });
+  assert.equal(missingResult.exitCode, HOST_STATE_CHANGED_EXIT_CODE);
+  assert.match(missingResult.stderr, new RegExp(`^${HOST_STATE_UNVERIFIED_CODE}: cairn: .*Cairn's files and tasks are unchanged\\.`, "u"));
+  assert.equal(target(fixture), fixture.release("a"), "release link still untouched");
+  assert.deepEqual(fixture.scheduler!.operations, opsBefore, "still no service operations ran");
+}));
+
+void test("an update whose plan changes the tunnel section passes host-state verification without keys drift", windowsOnly, () => linked(async (fixture) => {
+  const credA = join(fixture.root, "tunnel-cred-a.json");
+  const credB = join(fixture.root, "tunnel-cred-b.json");
+  await writeFile(credA, JSON.stringify({ TunnelSecret: "token-a" }));
+  await writeFile(credB, JSON.stringify({ TunnelSecret: "token-b" }));
+  const initialRequest: HostInstallRequest = { ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credA };
+  await installed(initialRequest, await fixture.from("a"));
+  const saved = await fixture.record();
+  const sidecarName = serviceNamed(saved, ".sidecar");
+  const connectorName = serviceNamed(saved, ".connector");
+  const tunnelName = serviceNamed(saved, ".tunnel");
+
+  // First: request changes the tunnel ingress without naming --tunnel-credentials-file.
+  const candidate = await fixture.from("b");
+  const snapshot1 = join(fixture.root, "snapshot-ingress.json");
+  const ingressFlags = ["install", "--role", "host", "--overwrite", "--uplink-hostname", `updated-uplink.${DOMAIN}`];
+  const check1 = await runInstallCommand(parseInstallArguments([...ingressFlags, "--check", "--write-host-state", snapshot1], request.nodeId), candidate);
+  assert.equal(check1.status, "checked");
+  assert.deepEqual(check1.keepRunning, []);
+  const scheduler = fixture.scheduler!;
+  scheduler.stopped.add(sidecarName);
+  scheduler.stopped.add(connectorName);
+  scheduler.stopped.add(tunnelName);
+  const apply1 = await runInstallCommand(parseInstallArguments([...ingressFlags, "--expect-host-state", snapshot1], request.nodeId), candidate);
+  assert.equal(apply1.status, "written", apply1.status === "refused" ? apply1.reason : "");
+
+  // Second: request switches to a new tunnel id and credentials file.
+  const snapshot2 = join(fixture.root, "snapshot-rotate.json");
+  const rotateFlags = ["install", "--role", "host", "--overwrite", "--tunnel-id", randomUUID(), "--tunnel-credentials-file", credB];
+  const check2 = await runInstallCommand(parseInstallArguments([...rotateFlags, "--check", "--write-host-state", snapshot2], request.nodeId), candidate);
+  assert.equal(check2.status, "checked");
+  assert.deepEqual(check2.keepRunning, []);
+  scheduler.stopped.add(sidecarName);
+  scheduler.stopped.add(connectorName);
+  scheduler.stopped.add(tunnelName);
+  const apply2 = await runInstallCommand(parseInstallArguments([...rotateFlags, "--expect-host-state", snapshot2], request.nodeId), candidate);
+  assert.equal(apply2.status, "written", apply2.status === "refused" ? apply2.reason : "");
 }));
 
 void test("after the installs, every home and state variable still points into a temporary folder", () => {

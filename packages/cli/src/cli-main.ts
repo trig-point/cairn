@@ -67,7 +67,7 @@ import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
 const USAGE = [
   "usage:",
-  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr]",
+  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -178,6 +178,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
+    requireNoHostStateOptions(values);
     requireTakeOverForCheck(values);
     if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "model-gateway-kinds", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
       throw new UsageError("host options cannot be given to a member; a member runs no tunnel");
@@ -203,6 +204,11 @@ function validateHostStateOptions(values: Readonly<Record<string, string | boole
     if (values.check === true) throw new UsageError("--expect-host-state cannot be used with --check");
     if (!isAbsolute(expectPath)) throw new UsageError("--expect-host-state must be absolute");
   }
+}
+
+function requireNoHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["write-host-state"] !== undefined) throw new UsageError("--write-host-state requires --role host");
+  if (values["expect-host-state"] !== undefined) throw new UsageError("--expect-host-state requires --role host");
 }
 
 function requireTakeOverForCheck(values: Readonly<Record<string, string | boolean | undefined>>): void {

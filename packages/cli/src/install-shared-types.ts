@@ -198,7 +198,7 @@ export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true; ke
 export type InstallOutcome = (
   | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly SetupAgent[]; modelRegistry?: "installed" | "skipped" }>
   | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending";
-      reasonCode?: InstallReasonCode; hostStateChanged?: readonly string[]; publicationOutcome?: ConfigPublicationError["outcome"] }>
+      reasonCode?: InstallReasonCode; hostStateChanged?: readonly string[]; hostStateUnverified?: true; publicationOutcome?: ConfigPublicationError["outcome"] }>
 ) & Readonly<{
   notificationRetry?: Readonly<{ operation: "application" | "retirement"; recordPath: string }>;
   herdrResume?: readonly HerdrResumeIssue[];

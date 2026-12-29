@@ -7,10 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { HOST_STATE_CHANGED_EXIT_CODE } from "@cairn/contract/config-values";
 import type { ServiceDefinition, ServiceInspection, ServiceManager, ServiceTarget } from "@cairn/host-service";
 import { serviceName } from "@cairn/host-service";
+import { parseInstallArguments } from "../src/cli-main.ts";
+import { installCommandResult } from "../src/install-command-result.ts";
 import {
-  compareHostStateSnapshots, HOST_STATE_INPUTS, readHostStateSnapshot, readSavedHostStateSnapshot, writeHostStateSnapshot,
+  compareHostStateSnapshots, HOST_STATE_INPUTS, HOST_STATE_UNVERIFIED_CODE, readHostStateSnapshot, readSavedHostStateSnapshot, verifyExpectedHostStateSnapshot, writeHostStateSnapshot,
   type HostStateInput,
 } from "../src/host-state-snapshot.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
@@ -185,5 +188,30 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
     assert.equal(error.message.includes(SAMPLE_VALUE), false);
     return /invalid/u.test(error.message);
   });
+
+  // Unreadable install record reports host-state-unverified (exit 6), never host-state-changed.
+  const savedRecord = await readFile(paths.recordPath, "utf8");
+  await writeFile(paths.recordPath, "{not valid json");
+  try {
+    const verified = await verifyExpectedHostStateSnapshot(file, { paths, context: snapshotContext, manager });
+    assert.ok(verified !== undefined && "refusal" in verified);
+    assert.equal(verified.refusal.hostStateUnverified, true);
+    assert.equal(verified.refusal.hostStateChanged, undefined);
+    const outcome = installCommandResult(verified.refusal, { stdoutIsTerminal: false });
+    assert.equal(outcome.exitCode, HOST_STATE_CHANGED_EXIT_CODE);
+    assert.match(outcome.stderr, new RegExp(`^${HOST_STATE_UNVERIFIED_CODE}: cairn: .*Cairn's files and tasks are unchanged\\.`, "u"));
+  } finally {
+    await writeFile(paths.recordPath, savedRecord);
+  }
+
+  // Host-state snapshot options are refused on member installs and take-over checks.
+  for (const args of [
+    ["install", "--role", "member", "--write-host-state", file],
+    ["install", "--role", "member", "--expect-host-state", file],
+    ["install", "--role", "member", "--take-over-herdr", "--check", "--write-host-state", file],
+    ["install", "--role", "member", "--take-over-herdr", "--expect-host-state", file],
+  ]) {
+    assert.throws(() => parseInstallArguments(args, "member-a"), /requires --role host/u, args.join(" "));
+  }
   for (const variable of isolatedHome.variables) assert.ok(isolatedHome.inside(process.env[variable] ?? ""));
 });

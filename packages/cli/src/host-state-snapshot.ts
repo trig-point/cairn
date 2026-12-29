@@ -3,10 +3,13 @@ import { readdir, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { enabledTaskDefinitions, serviceName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
+import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { definitionRoot } from "./definition-root.ts";
 import type { HostPaths } from "./host-install-config.ts";
+import { readInstallRecord, type InstallRecord, type ServicePlan } from "./host-install-record.ts";
 import { hostServiceTarget } from "./host-install-services.ts";
-import type { HostInstallContext, InstallRecord } from "./install-shared-types.ts";
+import { installWait, type InstallPhases, type InstallProgress } from "./install-progress.ts";
+import type { HostInstallContext, HostInstallRequest, InstallOutcome } from "./install-shared-types.ts";
 import { readReleaseLink } from "./release-link.ts";
 import { bootstrapPaths } from "./uninstall-layout.ts";
 
@@ -25,6 +28,8 @@ export type HostStateInput = (typeof HOST_STATE_INPUTS)[number];
 
 /** Code at the start of stderr when a host input changed between `--check` and the switch. */
 export const HOST_STATE_CHANGED_CODE = "host-state-changed";
+/** Code at the start of stderr when the host-state comparison itself could not be completed. */
+export const HOST_STATE_UNVERIFIED_CODE = "host-state-unverified";
 /** Single-line machine-readable plan emitted on piped stdout by `cairn install --role host --check`. */
 export const HOST_CHECK_PLAN_PREFIX = "[host-check-plan] ";
 
@@ -74,7 +79,12 @@ async function tunnelCredentialsFromConfig(configPath: string): Promise<string |
 }
 
 function releaseLinkDigest(context: SnapshotContext): string {
-  const link = definitionRoot(context).link;
+  const link = definitionRoot({
+    environment: context.environment,
+    platform: context.platform,
+    repositoryRoot: context.repositoryRoot,
+    ...(context.checkStagedRelease === undefined ? {} : { checkStagedRelease: context.checkStagedRelease }),
+  }).link;
   if (link === undefined) return sha256("none");
   const reading = readReleaseLink(link.releases);
   return sha256(JSON.stringify(reading.kind === "link"
@@ -117,7 +127,9 @@ async function hashCliLaunchers(context: SnapshotContext, home: string): Promise
   return Object.fromEntries(await Promise.all(files.map(async ([label, path]) => [label, await hashOptionalFile(path)] as const)));
 }
 
-type SnapshotContext = Pick<HostInstallContext, "environment" | "platform" | "repositoryRoot" | "servicePrefix" | "checkStagedRelease">;
+type SnapshotContext = Pick<HostInstallContext, "environment" | "platform" | "repositoryRoot" | "servicePrefix"> & {
+  readonly checkStagedRelease?: boolean | undefined;
+};
 
 export type HostStateSnapshotOptions = Readonly<{
   paths: HostPaths;
@@ -140,14 +152,16 @@ export async function readHostStateSnapshot(options: HostStateSnapshotOptions): 
     hashOptionalFile(paths.tunnelConfigPath),
     hashOptionalFile(paths.recordPath),
   ]);
-  const tunnelCredPath = options.tunnelCredentialsFile ?? await tunnelCredentialsFromConfig(paths.configPath);
-  const [credential, deployKey, deployPublicKey, tunnelCredentials] = await Promise.all([
+  const configuredTunnelCredPath = await tunnelCredentialsFromConfig(paths.configPath);
+  const requestedTunnelCredPath = options.tunnelCredentialsFile;
+  const [credential, deployKey, deployPublicKey, configuredTunnelCredentials, requestedTunnelCredentials] = await Promise.all([
     hashOptionalFile(paths.credentialPath),
     hashOptionalFile(paths.keyPath),
     hashOptionalFile(`${paths.keyPath}.pub`),
-    tunnelCredPath === undefined ? Promise.resolve("none") : hashOptionalFile(tunnelCredPath),
+    configuredTunnelCredPath === undefined ? Promise.resolve("none") : hashOptionalFile(configuredTunnelCredPath),
+    requestedTunnelCredPath === undefined ? Promise.resolve("none") : hashOptionalFile(requestedTunnelCredPath),
   ]);
-  const keys = sha256(JSON.stringify({ credential, deployKey, deployPublicKey, tunnelCredentials }));
+  const keys = sha256(JSON.stringify({ credential, deployKey, deployPublicKey, configuredTunnelCredentials, requestedTunnelCredentials }));
   const releaseLink = releaseLinkDigest(context);
 
   const targetsByName = new Map<string, ServiceTarget>();
@@ -233,4 +247,85 @@ export async function readSavedHostStateSnapshot(path: string): Promise<HostStat
     throw new Error("Host state snapshot is invalid");
   }
   return { version: 1, inputs: fields as Record<HostStateInput, string> };
+}
+
+type HostInstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
+
+export function hostStateFlagProblem(stage: "check" | "configuration" | "services", request: Pick<HostInstallRequest, "expectHostStateFile" | "writeHostStateFile">): HostInstallRefusal | undefined {
+  if (stage === "check" && request.expectHostStateFile !== undefined) return { status: "refused", reason: "--expect-host-state cannot be used with --check", usage: true };
+  if (stage !== "check" && request.writeHostStateFile !== undefined) return { status: "refused", reason: "--write-host-state requires --check", usage: true };
+  return undefined;
+}
+
+export async function saveCheckHostState(path: string | undefined, options: HostStateSnapshotOptions,
+  operations?: ConfigWriteOperations): Promise<HostInstallRefusal | undefined> {
+  if (path === undefined) return undefined;
+  try {
+    const { snapshot } = await readHostStateSnapshot(options);
+    await writeHostStateSnapshot(path, snapshot, operations);
+    return undefined;
+  } catch (error) {
+    return { status: "refused", reason: `Cannot save host state snapshot: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+export function hostKeepRunningAllowed(context: Pick<HostInstallContext, "platform" | "servicePrefix">): readonly string[] {
+  return [serviceName(hostServiceTarget(context, "tunnel")), serviceName(hostServiceTarget(context, "relay"))];
+}
+
+export function keepRunningServices(plans: readonly ServicePlan[], context: Pick<HostInstallContext, "platform" | "servicePrefix">): readonly string[] {
+  const allowed = new Set(hostKeepRunningAllowed(context));
+  return plans.filter((plan) => plan.operation === "skip" && allowed.has(serviceName(plan.spec.target)))
+    .map((plan) => serviceName(plan.spec.target)).sort();
+}
+
+export type HostStateWaitOptions = Readonly<{
+  progress?: InstallProgress | undefined;
+  phases?: InstallPhases | undefined;
+  clock?: AdmissionClock | undefined;
+}>;
+
+export async function verifyExpectedHostStateSnapshot(
+  snapshotPath: string | undefined,
+  options: Omit<HostStateSnapshotOptions, "record"> & { record?: InstallRecord; wait?: HostStateWaitOptions },
+): Promise<
+  | Readonly<{ inspections: Map<string, ServiceInspection> }>
+  | Readonly<{ refusal: HostInstallRefusal }>
+  | undefined
+> {
+  if (snapshotPath === undefined) return undefined;
+  const check = async (): Promise<Readonly<{ inspections: Map<string, ServiceInspection> }> | Readonly<{ refusal: HostInstallRefusal }>> => {
+    try {
+      const recordProblems: string[] = [];
+      const record = options.record ?? await readInstallRecord(options.paths.recordPath, recordProblems);
+      if (recordProblems.length > 0) throw new Error(recordProblems.join("; "));
+      const expected = await readSavedHostStateSnapshot(snapshotPath);
+      const { snapshot: actual, inspections } = await readHostStateSnapshot({ ...options, record });
+      const changed = compareHostStateSnapshots(expected, actual);
+      if (changed.length > 0) {
+        return {
+          refusal: {
+            status: "refused",
+            reason: `Host state changed since --check (${changed.join(", ")}); Cairn's files and tasks are unchanged.`,
+            hostStateChanged: changed,
+          },
+        };
+      }
+      return { inspections };
+    } catch (error) {
+      return {
+        refusal: {
+          status: "refused",
+          reason: `Cannot verify expected host state: ${error instanceof Error ? error.message : String(error)}; Cairn's files and tasks are unchanged.`,
+          hostStateUnverified: true,
+        },
+      };
+    }
+  };
+  if (options.wait === undefined) return check();
+  const waitContext = {
+    ...(options.wait.progress === undefined ? {} : { progress: options.wait.progress }),
+    ...(options.wait.phases === undefined ? {} : { phases: options.wait.phases }),
+  };
+  return installWait(waitContext, "checking host state before writing", options.wait.clock ?? admissionClock, check, result => !("refusal" in result));
 }
