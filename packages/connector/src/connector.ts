@@ -552,7 +552,8 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
   return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
-    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader };
+    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader,
+    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -1195,6 +1196,7 @@ export class FleetConnector {
       rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
+      readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
