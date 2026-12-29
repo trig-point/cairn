@@ -91,21 +91,43 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
   let sealed = false;
   const verifier: MachineCredentialVerifier = { availability: () => sealed ? "unavailable" : registry.availability(), resolve: (secret) => registry.resolve(secret), resolveHash: (hash) => registry.resolveHash(hash) };
   const diagnostics: string[] = [];
-  await withBoundedUplinkFixture(
-    async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier, onDiagnostic: (message) => { diagnostics.push(message); },
-      movePipe: createMovePipe(seenByHost, (line) => lines.push(line), clock) }),
-    async (server) => {
-      const hungUp = new AbortController();
-      const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
-      const logged = (pattern: RegExp) => waitForUplinkCondition(() => lines.some((line) => pattern.test(line)), String(pattern));
-      const both = async () => {
-        const sender = await dial("old"), receiver = await dial("new");
-        await logged(/are connected/u);
-        return { sender, receiver };
-      };
-      try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
-    },
-  );
+  const seenLines = () => (lines.length === 0 ? "(none)" : lines.join("\n"));
+  let waitingForLog: RegExp | undefined;
+  try {
+    await withBoundedUplinkFixture(
+      async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier, onDiagnostic: (message) => { diagnostics.push(message); },
+        movePipe: createMovePipe(seenByHost, (line) => lines.push(line), clock) }),
+      async (server) => {
+        const hungUp = new AbortController();
+        const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
+        const logged = async (pattern: RegExp) => {
+          waitingForLog = pattern;
+          try {
+            await waitForUplinkCondition(() => lines.some((line) => pattern.test(line)), String(pattern));
+          } catch (error) {
+            throw new Error(`Expected log ${String(pattern)} did not arrive. Lines seen:\n${seenLines()}`, { cause: error });
+          } finally {
+            waitingForLog = undefined;
+          }
+        };
+        const both = async () => {
+          const sender = await dial("old"), receiver = await dial("new");
+          await logged(/are connected/u);
+          return { sender, receiver };
+        };
+        try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
+      },
+    );
+  } catch (error) {
+    // Attach arrived log lines when a wait or outer fixture deadline rejects before `logged` throws its own error.
+    if (error instanceof Error && !(error instanceof assert.AssertionError) && !error.message.includes("Lines seen:")) {
+      const detail = waitingForLog === undefined
+        ? `${error.message}. Lines seen:\n${seenLines()}`
+        : `Expected log ${String(waitingForLog)} did not arrive (${error.message}). Lines seen:\n${seenLines()}`;
+      throw new Error(detail, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** Everything until the pipe ends, and how it ended. */
@@ -205,8 +227,9 @@ void test("a sender that is gone reaches the receiver as a cut, whether it broke
   await withPipe(context, async ({ both, logged }) => {
     const { sender, receiver } = await both();
     await sender.send(Buffer.from("half"));
+    // Wait until the bytes pass through the host: close terminates immediately, and Windows can drop unread bytes.
+    assert.equal((await take(receiver, 4)).toString(), "half");
     const got = drain(receiver);
-    await logged(/are connected/u);
     sender.close();
     assert.equal((await got).error, "The pipe was cut.");
     await logged(/the connection of old ended; .*old sent 4 bytes/u);
