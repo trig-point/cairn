@@ -66,6 +66,7 @@
 - 2026-12-28 | 8.11 | added | split | Recording what an agent decided is a pull request of its own, before the instructions that name it.
 - 2026-12-28 | 8.4 | dependency | split | Its instructions name the command of 8.11.
 - 2026-12-28 | 1.6 | dependency | split | The scripts send their decisions through the operation of 8.11.
+- 2026-12-28 | 8.4 | out-of-order | other | The code of 8.3, 8.5 and 8.7 is merged; only their boxes are not ticked yet.
 - 2026-12-28 | 9.2 | dependency | split | Its stop needs a way to lift it (6.1) and the question of CAI-7584.
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.

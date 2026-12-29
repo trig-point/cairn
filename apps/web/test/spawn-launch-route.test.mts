@@ -88,12 +88,14 @@ for (const present of ["claude", "codex"]) void test(`spawn offers only the repo
   assert.equal(submitDisabled(renderForm(snapshot, missing)), true);
 });
 
-void test("spawn picker offers gemini and muse only on an explicit machine, never under Automatic", () => {
+// Test contract corrected because: CAI-7316 lets the Automatic choice place Gemini and Muse starts.
+void test("spawn picker offers gemini and muse on an explicit machine and under Automatic", () => {
   const snapshot = snapshotWith({ agentCliPresence: { codex: "present", muse: "present", gemini: "present" } });
-  const explicit = renderForm(snapshot, "gemini", "mac");
-  assert.match(explicit, /<option[^>]*value="gemini"[^>]*>gemini<\/option>/u);
-  assert.match(explicit, /<option[^>]*value="muse"[^>]*>muse<\/option>/u);
-  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="(?:gemini|muse)"/u);
+  for (const machine of ["mac", ""]) {
+    const markup = renderForm(snapshot, "gemini", machine);
+    assert.match(markup, /<option[^>]*value="gemini"[^>]*>gemini<\/option>/u);
+    assert.match(markup, /<option[^>]*value="muse"[^>]*>muse<\/option>/u);
+  }
 });
 
 void test("muse without a gateway route says why and cannot start", () => {
@@ -103,30 +105,6 @@ void test("muse without a gateway route says why and cannot start", () => {
   assert.equal(view?.refusal, MUSE_GATEWAY_REFUSALS["route-missing"]);
   assert.deepEqual(lineValues(view), { route: `Unusable: ${MUSE_GATEWAY_REFUSALS["route-missing"]}`, billing: "None", apiKey: undefined });
   assert.equal(submitDisabled(renderForm(snapshot, "muse")), true);
-});
-
-void test("Automatic machine shows the gemini note only when a live machine reports gemini present", () => {
-  const withGemini = snapshotWith({ agentCliPresence: { codex: "present", gemini: "present" } });
-  assert.match(renderForm(withGemini, "", ""), /Choose a machine for gemini\./u);
-  assert.doesNotMatch(renderForm(withGemini, "", "mac"), /Choose a machine for gemini\./u);
-  const withoutGemini = snapshotWith({ agentCliPresence: { claude: "present", codex: "present" } });
-  assert.doesNotMatch(renderForm(withoutGemini, "", ""), /Choose a machine for gemini\./u);
-  assert.match(renderForm(snapshotWith({ agentCliPresence: { muse: "present" } }), "", ""), /Choose a machine for muse\./u);
-  assert.match(renderForm(snapshotWith({ agentCliPresence: { gemini: "present", muse: "present" } }), "", ""), /Choose a machine for gemini or muse\./u);
-  const offline = reduceFleetMessage(withGemini, parseServerMessage({
-    type: "agent.feed.status", nodeId: "mac", status: "feed-unavailable", reason: "offline", unavailable: "offline",
-  }) as FleetFeedMessage, OBSERVED_AT);
-  assert.doesNotMatch(renderForm(offline, "", ""), /Choose a machine for gemini\./u);
-});
-
-void test("Automatic machine hides the gemini note when the only gemini machine is disabled in the picker", () => {
-  const disabledGemini = snapshotWith({
-    actionCapabilities: [],
-    agentCliPresence: { codex: "present", gemini: "present" },
-  });
-  const markup = renderForm(disabledGemini, "", "");
-  assert.match(markup, /data-machine="mac"[^>]*disabled=""/u);
-  assert.doesNotMatch(markup, /Choose a machine for gemini\./u);
 });
 
 function lineValues(view: LaunchRouteView | null): Record<string, string | undefined> {
@@ -368,6 +346,8 @@ for (const [kind, label] of [["muse", "Muse gateway"], ["gemini", "Gemini gatewa
   void test(`an offered ${kind} gateway route keeps the billing the machine reported`, () => {
     const feed = macFeed(snapshotWith({ launchRoutes: { [kind]: { route: "configured", label } } }));
     const offer = { nodeId: "mac", startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", kind, route: { label, revision: "a".repeat(64) } };
-    assert.deepEqual(offeredLaunchRoute(offer, feed), launchRouteView(kind, feed));
+    const preview = launchRouteView(kind, feed);
+    assert.ok(preview);
+    assert.deepEqual(offeredLaunchRoute(offer, feed), { ...preview, route: { ...preview.route, value: label } });
   });
 }

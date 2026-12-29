@@ -6,9 +6,9 @@ import { parseArgs } from "node:util";
 import { assertRunLockHeld, type RunLock } from "@cairn/host-service";
 import { deriveInstalledCorpus, readInstalledCorpus, type McpInstallContext } from "./mcp-install.ts";
 import { muxInstallLockPath, pinnedMuxPath, takeMuxInstallLock, type MuxContext } from "./mcp-mux-runtime.ts";
-import { runCorpusCanary } from "./corpus-restart-canary.ts";
+import { corpusRestartReport, runCorpusCanary } from "./corpus-restart-canary.ts";
 import { parseCorpusCensus } from "./corpus-restart-census.ts";
-import { OBSERVATION_MILLISECONDS, reconcileCorpusRestart, runCorpusRestart, type CorpusRestartRun } from "./corpus-restart-run.ts";
+import { OBSERVATION_MILLISECONDS, reconcileCorpusRestart, runCorpusRestart, type CanaryResult, type CorpusRestartRun } from "./corpus-restart-run.ts";
 import type { RestartClock } from "./corpus-restart-clock.ts";
 import { openCorpusControl, systemRestartClock } from "./corpus-restart-control.ts";
 import { captureCorpusPublication } from "./corpus-restart-publication.ts";
@@ -61,6 +61,7 @@ export async function runRestartCorpus(argumentsList: readonly string[], context
     if (prior !== undefined && !prior.ok) throw new RestartRefusal("Prior corpus receipt is unreadable", 1);
     const control = await installWait(progressContext, "Opening corpus control", context.progressClock ?? admissionClock, () => openCorpusControl(definition, definition.environment.HOME!, clock, OBSERVATION_MILLISECONDS));
     const canaries: Promise<unknown>[] = [];
+    let refusal: string | undefined;
     try {
       const run: CorpusRestartRun = {
         identity: { installIdentity: definition.installIdentity, configPath: installed.paths.configPath, launchDigest: definition.launchDigest,
@@ -68,7 +69,7 @@ export async function runRestartCorpus(argumentsList: readonly string[], context
         launch: { command: definition.registration.args.at(-2)!, args: [definition.registration.args.at(-1)!] }, clock, control,
         publication: { initial: await installWait(progressContext, "Reading corpus publication", context.progressClock ?? admissionClock, () => captureCorpusPublication(repository)), capture: () => captureCorpusPublication(repository), lockHeld: () => { try { assertRunLockHeld(lock, muxInstallLockPath(context)); return true; } catch { return false; } } },
         canary: (daemon, limits) => {
-          const running = runCorpusCanary({ ...limits, definition, clock, expectedBundle, allowance: OBSERVATION_MILLISECONDS, stop: control.stop,
+          const running: Promise<CanaryResult> = runCorpusCanary({ ...limits, definition, clock, expectedBundle, allowance: OBSERVATION_MILLISECONDS, stop: control.stop,
             census: async () => {
               try {
                 const { status, list } = await control.snapshot();
@@ -76,15 +77,16 @@ export async function runRestartCorpus(argumentsList: readonly string[], context
                 return census.ok && census.value.pid === daemon.pid && census.value.daemonGeneration === daemon.generation ? census.value : null;
               } catch { return null; }
             } });
-          canaries.push(running);
-          return running;
+          const noted = running.then(result => { refusal = result.refusal; return result; });
+          canaries.push(noted);
+          return noted;
         },
         ...(timeout === undefined ? {} : { timeoutMilliseconds: timeout }),
       };
       const receipt = await installWait(progressContext, prior?.ok ? "Reconciling corpus restart" : "Restarting corpus", context.progressClock ?? admissionClock,
         () => prior?.ok ? reconcileCorpusRestart(prior.value, run) : runCorpusRestart(run), result => result.exitCode === 0);
       if (receiptPath !== undefined) await installWait(progressContext, "Saving corpus restart receipt", context.progressClock ?? admissionClock, () => saveReceipt(receiptPath, receipt));
-      print(values.json === true ? JSON.stringify(receipt) : receipt.message);
+      print(values.json === true ? JSON.stringify(receipt) : corpusRestartReport(receipt, refusal));
       return receipt.exitCode;
     } finally {
       // A canary the run stopped waiting for still holds a child and an owner; it ends before the control and the lock go.

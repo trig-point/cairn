@@ -56,7 +56,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 8.1 CAI-7472: where only one company is set up, a second model of that company reviews: Claude Opus, a second Codex model or a second Gemini model. The operator said yes on Dec 27 (review-service-orch). Setup with Gemini alone is CAI-7192 and CAI-7194, in the project for setup
 - [ ] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
 - [ ] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
-- [ ] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4
+- [x] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4
 - [ ] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
 - [ ] 8.6 CAI-7532: one plain line says that only one company reviews and what to add, at the end of setup, at a review's result and beside the ledger's answer, until a second company is set up
 - [ ] 8.7 CAI-7550: setup brings short instructions for each kind of agent, and the first one says how to ask the person a question (review-service-orch). Split from 8.4, which adds its own text to them

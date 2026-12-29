@@ -1,10 +1,20 @@
 import type { EvidenceAcquisitionResult, EvidenceCheck, EvidenceRecord } from "./judge-evidence.ts";
 
-import { BLOCKER_BAR } from "./core/prompts.ts";
 import { RULESET_VERSION } from "./judge-identity.ts";
 import { hashJudgeIdentity } from "./judge-identity-node.ts";
 
 export { RULESET_VERSION };
+
+const BLOCKER_BAR = `BLOCKER BAR (ruling guards-realistic-fixed-list): a finding blocks only when you name what produces its input or state today, with a citation. Accepted producers:
+
+1. Code in this PR or on main that writes it (file:line).
+2. A file, store or machine state where it exists now (path, or the count you found).
+3. A user or operator action in the product, including a documented runbook or rollback step (name the step).
+4. The product's own processes acting during the operation: a scheduler, the sidecar, a retry.
+5. A named outside system doing it: a model reply, a library version, an OS or SDK behaviour, a service or machine being down.
+6. If the code under review is error handling or recovery, the error it exists to handle.
+
+These are not producers: a control you built, an injected failure, a stepped clock aimed at a boundary, a crash inside a sub-second gap, hand-made malformed input, and two writers on this single-user system. Report those as non-blocking notes, with one line on where telemetry would catch them. A machine that has not taken a Cairn update yet is never a producer (ruling upgrade-members-not-compat): report no finding that rests only on its old version, not even a missing message asking for the update. Data already on a machine (config, rulings, history, stores) must survive an update, also one that fails or is rolled back. A finding that an update loses such data blocks like any other when it names an accepted producer. Low-severity test, doc and convention findings are queued, not blocking.`;
 
 export interface JudgeFinding {
   readonly id: string;
