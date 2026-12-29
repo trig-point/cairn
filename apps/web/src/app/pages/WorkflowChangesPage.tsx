@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 
-import { ChangeDetails, UnprovenAccess } from "../../features/workflow-changes/change.tsx";
+import { ChangeDetails, SendingUnavailable, UnprovenAccess } from "../../features/workflow-changes/change.tsx";
 import { ExactText } from "../../features/workflow-changes/exact-text.tsx";
 import { WorkflowChangeRows } from "../../features/workflow-changes/list.tsx";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../features/workflow-changes/requests.ts";
 import { AgentActionConfirmation } from "../../shared/components/AgentActionConfirmation.tsx";
 import { Button } from "../../shared/ui/button.tsx";
-import { useOptionalAuth } from "../auth.ts";
+import { isPersonContext, personNeeded, useOptionalAuth } from "../auth.ts";
 import { AskPage } from "./OperatorAsksPage.tsx";
 
 const LIST_POLL_MILLISECONDS = 10_000;
@@ -20,16 +20,19 @@ const RUNNING_POLL_MILLISECONDS = 5_000;
 
 const problemLine = (error: unknown) => error instanceof WorkflowProblem ? error.message : "The host didn't answer";
 
-/** The host answers only an Access sign-in, which only the public address has. */
+/** The host answers only the person, never the passphrase alone. */
 function Operator({ title, children }: Readonly<{ title: string; children: ReactNode }>): React.JSX.Element {
-  const signedIn = useOptionalAuth()?.accessSession === true;
-  return <AskPage title={title}>{signedIn ? children : <p role="status">Open this page at its public address</p>}</AskPage>;
+  const auth = useOptionalAuth();
+  return <AskPage title={title}>{isPersonContext(auth) ? children : <p role="status">{personNeeded(auth)}</p>}</AskPage>;
 }
+
+/** GitHub's way back carries no local sign-in, so the host refuses to start an approval from such a page. */
+const useSendingWorks = (): boolean => useOptionalAuth()?.localSignIn === undefined;
 
 function useChangeList() {
   return useQuery({
     queryKey: workflowChangeKeys.list(), queryFn: ({ signal }) => readWorkflowChanges(signal), networkMode: "always",
-    enabled: useOptionalAuth()?.accessSession === true, retry: false, refetchInterval: LIST_POLL_MILLISECONDS,
+    enabled: isPersonContext(useOptionalAuth()), retry: false, refetchInterval: LIST_POLL_MILLISECONDS,
   });
 }
 
@@ -59,11 +62,13 @@ function AccessProblem({ access }: Readonly<{ access: ReturnType<typeof useAcces
 
 function ChangeList(): React.JSX.Element {
   const list = useChangeList();
+  const sendingWorks = useSendingWorks();
   const access = useAccessClearing(() => void list.refetch());
   return <>
     {list.data?.unproven !== undefined && <section aria-label="Access at GitHub">
       <p className="m-0">Handing back access isn&apos;t proven.</p>
-      <UnprovenAccess unproven={list.data.unproven} busy={access.busy} onHandBack={access.handBack} onRemoved={access.remove} />
+      <UnprovenAccess unproven={list.data.unproven} busy={access.busy} onHandBack={sendingWorks ? access.handBack : undefined} onRemoved={access.remove} />
+      {!sendingWorks && <SendingUnavailable />}
     </section>}
     <AccessProblem access={access} />
     {list.isError && <p role="alert">{problemLine(list.error)}</p>}
@@ -84,6 +89,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
 }>): React.JSX.Element {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const sendingWorks = useSendingWorks();
   const [discarding, setDiscarding] = useState(false);
   // A load only reads: a press starts only from its button.
   const read = useQuery({
@@ -119,7 +125,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
     {read.isError && <p role="alert">{problemLine(read.error)}</p>}
     {read.data === undefined ? !read.isError && <p role="status">Reading from GitHub</p>
       : read.data.outcome === "view" && <ChangeDetails view={read.data.view} sending={read.data.sending} lastPress={read.data.lastPress}
-        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={access.remove} onHandBack={access.handBack}>{discardButton}</ChangeDetails>}
+        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={sendingWorks ? press.mutate : undefined} onRemoved={access.remove} onHandBack={sendingWorks ? access.handBack : undefined}>{discardButton}</ChangeDetails>}
     {read.data?.outcome === "refused" && <p role="alert"><ExactText text={read.data.reason} /></p>}
     {read.data?.outcome !== "view" && <div>{discardButton}</div>}
     {press.data?.outcome === "refused" && <p role="alert"><ExactText text={press.data.reason} /></p>}

@@ -21,7 +21,8 @@ import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, Wi
 import { admissionClock, checkAdmission, preflightAdmission, probeAdmission, type AdmissionResult, type AdmissionProbeInputs, type AdmissionUnconfirmedReason } from "./admission-probe.ts";
 import { planMemberConfig, preflightMemberPrograms, validMemberId, MemberFirstRunUsageError, MemberEndpointError, type MemberConfigPlan } from "./member-install-config.ts";
 import { checkMemberPaths, inspectMemberMaterials, memberFinalFiles, publishMemberMaterials, type MemberMaterials, type MemberPaths } from "./member-install-materials.ts";
-import { judgeKeyDescriptor, readWindowsKeyDescriptor } from "./backup/key-acl.ts";
+import { judgeKeyDescriptor } from "./backup/key-acl.ts";
+import { readWindowsFileDescriptor } from "@cairn/host-service";
 import { INTERRUPTED_TAKE_OVER, captureMemberServiceTimeouts, checkMemberReadiness, externalMemberHerdrRunning, memberServiceTarget, planMemberServices, checkPreviousMemberServices, memberSnapshotServiceName, removePreviousMemberServices } from "./member-install-services.ts";
 import { reconcileYoAdapter, yoAdapterServiceName } from "./member-yo-adapter.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
@@ -457,7 +458,7 @@ async function inspectCheckedMaterials(paths: MemberPaths, nodeId: string, conte
 
 /** Existing final files must be regular files, and the credential must have an owner-only ACL. */
 async function checkWindowsFinalFiles(paths: MemberPaths, context: ResolvedMemberContext, problems: string[]): Promise<void> {
-  const read = context.windows?.readDescriptor ?? readWindowsKeyDescriptor;
+  const read = context.windows?.readDescriptor ?? readWindowsFileDescriptor;
   for (const path of memberFinalFiles(paths)) {
     if (!(await exists(path))) continue;
     const reading = await read(path);

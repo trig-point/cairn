@@ -36,6 +36,8 @@ export type SwitchStartOptions = Readonly<{
   shellPrompt(processInfo: unknown): Promise<PromptState>;
   /** The mode the session recorded since this process started; Claude records none before its first prompt. */
   readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
+  /** The mode a Codex session's newest record says; undefined where none is read. */
+  readCodexMode(sessionId: string): Promise<string | undefined>;
   /** Whether the settings these arguments and this folder give Claude start it in bypass. */
   settingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass>;
 }>;
@@ -273,8 +275,7 @@ export class SwitchStarts {
     }
     const argv = harnessArgv(info);
     if (argv === undefined) return await this.stop(saved, "mode-unread");
-    const bypass = record.agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
-    if ((bypass ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
+    if (otherArgvMode(record.agentKind, argv, saved.permissionMode)) return await this.close(saved, "other-mode");
     if (saved.launch !== undefined) {
       const runs = geminiPair(geminiLaunch(argv));
       if (runs === undefined || !sameGeminiPair(runs, saved.launch.to)) return await this.close(saved, "other-model");
@@ -285,8 +286,7 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    // agy has no other record of its mode than the arguments just read.
-    if (record.agentKind === "claude" && !await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
+    if (!await this.recordsWantedMode(record.agentKind, saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
@@ -323,6 +323,28 @@ export class SwitchStarts {
     return !other;
   }
 
+  /** agy has no other record of its mode than the arguments just read. */
+  private async recordsWantedMode(agentKind: string, saved: SavedSwitch, progress: Progress, info: unknown, argv: readonly string[],
+    startedAtMs: number): Promise<boolean> {
+    if (agentKind === "codex") return await this.codexRunsInWantedMode(saved, progress);
+    return agentKind !== "claude" || await this.runsInWantedMode(saved, progress, info, argv, startedAtMs);
+  }
+
+  /** Codex brings its own mode back, so its record says which one that is. */
+  private async codexRunsInWantedMode(saved: SavedSwitch, progress: Progress): Promise<boolean> {
+    const mode = await this.sweep.switches.readCodexMode(saved.sessionId).catch((error: unknown) => {
+      this.sweep.log(`switch ${saved.id}: Codex mode unread`, error);
+      return undefined;
+    });
+    if (mode !== "default" && mode !== "bypass") {
+      progress.look = { reason: "mode-unread" };
+      return false;
+    }
+    const other = mode !== saved.permissionMode;
+    if (other) await this.close(saved, "other-mode");
+    return !other;
+  }
+
   private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
     epoch: number): Promise<void> {
     const { paneId, terminalId } = pane;
@@ -334,8 +356,9 @@ export class SwitchStarts {
     const claude = record.agentKind === "claude";
     try {
       // A Gemini start takes its route from the conversation's own record.
+      // A Codex start takes the machine's own route, as after a Herdr restart.
       const way = !claude ? {} : saved.expectedRoute === undefined ? { ownLogin: true as const } : { expectedRoute: saved.expectedRoute };
-      await this.sweep.resume({ type: "session.resume", kind: claude ? "claude" : "gemini", unasked: true, switchId: saved.id,
+      await this.sweep.resume({ type: "session.resume", kind: resumeKind(record.agentKind), unasked: true, switchId: saved.id,
         name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
@@ -364,17 +387,17 @@ export class SwitchStarts {
         this.pause(progress);
         return await this.takeBack(saved, held);
       }
-      await this.refusedStart(saved, progress, error, held, claude);
+      await this.refusedStart(saved, progress, error, held, record.agentKind === "gemini");
     }
   }
 
   private async refusedStart(saved: SavedSwitch, progress: Progress, error: unknown, held: string | undefined,
-    claude: boolean): Promise<void> {
+    gemini: boolean): Promise<void> {
     // Anything that may have reached the pane is looked for, never typed again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
     progress.failures = (progress.failures ?? 0) + 1;
     // A Gemini refusal that passes by itself is judged as for a restart.
-    const verdict = claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause);
+    const verdict = !gemini ? undefined : geminiRefusalVerdict(error.code, error.refusalCause);
     const passes = verdict?.retry ?? this.sweep.passes(error);
     if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
       return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? verdict?.reason ?? this.sweep.refusalWords(error));
@@ -463,6 +486,16 @@ export class SwitchStarts {
   private pause(progress: Progress): void {
     progress.until = this.sweep.now() + FIRST_PAUSE_MS * 2 ** Math.min(progress.failures ?? 0, 5);
   }
+}
+
+function resumeKind(agentKind: string): LocalResume["kind"] {
+  return agentKind === "claude" || agentKind === "codex" ? agentKind : "gemini";
+}
+
+function otherArgvMode(agentKind: string, argv: readonly string[], wanted: SavedSwitch["permissionMode"]): boolean {
+  if (agentKind === "codex") return false;
+  const bypass = agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
+  return (bypass ? "bypass" : "default") !== wanted;
 }
 
 /** Why the pane is another agent's now, going by a list. */

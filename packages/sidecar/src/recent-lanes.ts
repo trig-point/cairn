@@ -1,3 +1,4 @@
+import { reopenAgentName } from "@cairn/connector";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   recentFolderKey, RECENT_FOLDERS_LIMIT, RECENT_LANES_LIMIT, type RecentLaneHistory, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
@@ -6,10 +7,10 @@ import {
 import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { verifySettingsOperator } from "./settings-http.ts";
-import type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+import type { ClosedLaneCandidate } from "./seen-agents.ts";
 import { readFleet } from "./tracked-work-owners.ts";
 
-export type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+export type { ClosedLaneCandidate } from "./seen-agents.ts";
 
 const text = (value: string | null | undefined): string | undefined => {
   const trimmed = value?.trim();
@@ -33,14 +34,14 @@ function toEntry(
   const rawModel = text(candidate.model), rawEffort = text(candidate.effort);
   const effort = rawEffort !== undefined && agentKindAcceptsEffort(kind, rawEffort) ? rawEffort as AgentEffortLevel : null;
   const lane: RecentClosedLane = {
-    name, machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
+    name: normalizedSession === undefined ? name : reopenAgentName({ name, machine, sessionId: normalizedSession }), machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
     workingDirectory: text(candidate.workingDirectory) ?? null,
     sessionId: rawSession ?? null,
     model: rawModel !== undefined && rawModel !== UNRECORDED_LAUNCH_VALUE ? rawModel : null,
     effort,
   };
   const key = normalizedSession === undefined ? `${machine}:${kind}:${name}:${candidate.order}` : `${machine}:${kind}:${normalizedSession}`;
-  return { key, sortMs: endedMs ?? -1, order: candidate.order, lane };
+  return { key, sortMs: endedMs ?? -1, order: candidate.order, lane, seen: candidate.seen === true };
 }
 
 export function selectRecentClosedLanes(
@@ -56,12 +57,16 @@ export function selectRecentClosedLanes(
       if (liveSession !== undefined) normalizedLive.add(liveSession);
     }
   }
-  const merged = new Map<string, { sortMs: number; order: number; lane: RecentClosedLane }>();
+  const merged = new Map<string, NonNullable<ReturnType<typeof toEntry>>>();
   for (const candidate of candidates) {
     const entry = toEntry(candidate, normalizedLive, freshMachines);
     if (entry === undefined) continue;
     const previous = merged.get(entry.key);
-    if (previous === undefined || entry.sortMs > previous.sortMs || (entry.sortMs === previous.sortMs && entry.order >= previous.order)) {
+    if (previous !== undefined && previous.seen !== entry.seen) {
+      // The attempt row says what the lane was; the newer of the two ends says when it ended.
+      const [row, other] = previous.seen ? [entry, previous] : [previous, entry];
+      merged.set(entry.key, other.sortMs <= row.sortMs ? row : { ...row, sortMs: other.sortMs, lane: { ...row.lane, endedAt: other.lane.endedAt } });
+    } else if (previous === undefined || entry.sortMs > previous.sortMs || (entry.sortMs === previous.sortMs && entry.order >= previous.order)) {
       merged.set(entry.key, entry);
     }
   }

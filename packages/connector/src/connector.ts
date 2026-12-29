@@ -27,7 +27,7 @@ import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
-import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { githubOwnerSchema, type GitHubTokenResult, type MergedPullRequestsReplyFrame, type MergedPullRequestsResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
@@ -552,7 +552,8 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
   return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
-    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader };
+    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader,
+    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -670,6 +671,7 @@ export class FleetConnector {
   private receiptAdmittedLink: OwnedSocket | undefined;
   private readonly spawnRelay: SpawnRelayRequester;
   private readonly startAttempts: StartAttempts | undefined;
+  private readonly mergedPullRequestsRequests = new Map<string, { link: OwnedSocket; resolve(result: MergedPullRequestsResult): void }>();
   private readonly githubTokenRequests = new Map<string, { link: OwnedSocket; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
   private readonly laneAttemptsRequests = new Map<string, { link: OwnedSocket; resolve(result: LaneAttemptsResult): void }>();
   private readonly corpusRelay: CorpusRelayRequester | undefined;
@@ -1082,6 +1084,7 @@ export class FleetConnector {
     budget.attempt(() => { if (control !== undefined) this.spawnRelay.linkGone(control); });
     for (const request of this.githubTokenRequests.values()) request.resolve({ kind: "unavailable" }, "stopped");
     for (const request of this.laneAttemptsRequests.values()) request.resolve({ kind: "sidecar-unreachable" });
+    for (const request of this.mergedPullRequestsRequests.values()) request.resolve({ kind: "unread" });
     const release = (judgeDrained: boolean) => {
       budget.attempt(() => control?.release("connector stopping"));
       budget.attempt(() => this.closeEveryLeg("connector stopping"));
@@ -1195,6 +1198,7 @@ export class FleetConnector {
       rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
+      readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
@@ -1417,6 +1421,36 @@ export class FleetConnector {
       try {
         if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId }))) finish(unavailable, "not-sent");
       } catch { finish(unavailable, "not-sent"); }
+    }
+    return promise;
+  }
+
+  private receiveMergedPullRequestsReply(frame: MergedPullRequestsReplyFrame, link: OwnedSocket): void {
+    const request = this.mergedPullRequestsRequests.get(frame.requestId);
+    if (request?.link === link && link === this.receiptAdmittedLink) request.resolve(frame.result);
+  }
+
+  public requestMergedPullRequests(repository: string, branches: readonly string[], signal: AbortSignal): Promise<MergedPullRequestsResult> {
+    const requestId = randomUUID();
+    const { promise, resolve } = Promise.withResolvers<MergedPullRequestsResult>();
+    const finish = (result: MergedPullRequestsResult): void => {
+      signal.removeEventListener("abort", abort);
+      this.mergedPullRequestsRequests.delete(requestId);
+      resolve(result);
+    };
+    const unread = { kind: "unread" } as const;
+    const abort = () => finish(unread);
+    const link = this.controlLink;
+    if (signal.aborted || link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link) finish(unread);
+    else {
+      signal.addEventListener("abort", abort, { once: true });
+      this.mergedPullRequestsRequests.set(requestId, { link, resolve: finish });
+      try {
+        if (!link.sendChecked(serializeFrame({ type: "connector.merged-pulls.request", requestId, repository, branches: [...branches] }))) finish(unread);
+      } catch (error) {
+        this.onDiagnostic("Merged pull requests could not be asked for.", error);
+        finish(unread);
+      }
     }
     return promise;
   }
@@ -1885,6 +1919,9 @@ export class FleetConnector {
       this.selfRevoke.linkGone(link); this.spawnRelay.linkGone(link);
       for (const request of this.githubTokenRequests.values()) {
         if (request.link === link) request.resolve({ kind: "unavailable" }, "link-closed");
+      }
+      for (const request of this.mergedPullRequestsRequests.values()) {
+        if (request.link === link) request.resolve({ kind: "unread" });
       }
       for (const request of this.laneAttemptsRequests.values()) {
         if (request.link === link) request.resolve({ kind: "sidecar-unreachable" });
@@ -2913,6 +2950,9 @@ export class FleetConnector {
         if (request?.link === originatingLink && originatingLink === this.receiptAdmittedLink) request.resolve(frame.result, frame.result.kind);
         return;
       }
+      case "connector.merged-pulls.reply":
+        this.receiveMergedPullRequestsReply(frame, originatingLink);
+        return;
       case "connector.agent-profile.reply":
         this.receiveAgentProfileReply(frame, originatingLink);
         return;
