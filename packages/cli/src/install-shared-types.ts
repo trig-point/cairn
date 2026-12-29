@@ -268,8 +268,6 @@ export type MemberInstallOptions = Readonly<{
   windows?: MemberWindowsOptions;
   /** Setup names the corpus repository and adds GitHub's host key and the deploy key itself, so the install reports them as status (CAI-3192). */
   guidedSetup?: boolean;
-  /** The interactive local setup owns the handoff of this permit to its browser. */
-  onFirstPersonSetup?: (permit: string) => void;
   /** Linux reads linger before any write, because a user unit registered without it dies at logout. */
   linux?: Readonly<{
     userName?: string;
