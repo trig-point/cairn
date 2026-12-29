@@ -3,8 +3,9 @@
 A review has a few AI models read a change and say whether to ship it. Your agent starts it, checks
 what the models found and records its decisions. Nothing is posted to the pull request.
 
-One login is enough: with one company set up, two of its models review. With more companies, each of
-them does.
+One login is enough: with one company set up, two of its models review.
+While only one company is set up, `cairn setup` and every review say so and name the step that adds another.
+With more companies, each of them does.
 
 ## Before the first review
 

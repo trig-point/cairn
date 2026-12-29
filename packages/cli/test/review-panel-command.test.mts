@@ -3100,16 +3100,61 @@ void test("a run whose command ends badly after its seats is not stored as compl
   assert.deepEqual([write.complete, write.stopCode, write.seats[0]!.status], [false, "results-not-written", "reviewed"]);
 });
 
+void test("a review's result says on stderr that one company reviews, and its JSON stays as it was", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const asked: string[] = [];
+  Object.assign(fixture.execution, { readCompanies: (runId: string) => {
+    asked.push(runId);
+    return Promise.resolve({ state: "one" as const, line: "Reduced: only Codex reviews." });
+  } });
+  const { exitCode, output } = await fixture.run("alone-run-1");
+  assert.equal(exitCode, 0);
+  assert.deepEqual(asked, ["alone-run-1"]);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reduced: only Codex reviews\.$/mu);
+  assert.ok(!output.join("").includes("Reduced:"), output.join(""));
+});
+
+void test("after a review the person hears about the companies, also on a replay and when the host is away", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  let asked = 0;
+  Object.assign(fixture.execution, { readCompanies: () => { asked += 1; return Promise.resolve({ state: "not-read" as const }); } });
+  await fixture.run("heard-run-1");
+  await fixture.run("heard-run-1");
+  assert.equal(asked, 2, "a replay sends nothing and still asks");
+  fixture.errors.length = 0;
+  fixture.answers({ kind: "unreached", why: "host down" });
+  await fixture.run("heard-run-2");
+  assert.equal(asked, 2);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
+});
+
+void test("a replay skips the companies read when the stored-run lookup fails", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  await fixture.run("replay-offline");
+  fixture.errors.length = 0;
+  let storedLookups = 0, companiesLookups = 0;
+  Object.assign(fixture.execution, {
+    isRunStored: () => { storedLookups++; return Promise.reject(new Error("host down")); },
+    readCompanies: () => { companiesLookups++; return Promise.resolve({ state: "several" as const }); },
+  });
+  assert.equal((await fixture.run("replay-offline")).exitCode, 0);
+  assert.deepEqual([fixture.sent.length, storedLookups, companiesLookups], [1, 1, 0]);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
+});
+
 void test("ship run prints its result before the saved run is sent", posix, async context => {
   const fixture = await storedRunFixture(context);
   const printed: string[] = [];
   const printedAtSend: string[][] = [];
+  let asked = 0;
   const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
     "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], line => printed.push(line),
-    { ...fixture.execution, sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
+    { ...fixture.execution, readCompanies: () => { asked += 1; return Promise.resolve({ state: "unknown" as const }); },
+      sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
   assert.equal(exitCode, 0);
   assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
   assert.deepEqual(printedAtSend, [printed]);
+  assert.equal(asked, 0, "an unreached host is not asked a second time");
 });
 
 void test("a round nobody works on starts no seat, and its request ID starts after an agent is named and keeps that first answer", posix, async context => {
