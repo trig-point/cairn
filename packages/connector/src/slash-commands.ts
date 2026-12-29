@@ -371,7 +371,7 @@ async function codexProjectFolders(cwd: string, scan: Scan): Promise<string[]> {
       return folders;
     } catch (error) {
       if (!missing(error)) {
-        scan.options.onDiagnostic("Slash commands: cannot check Codex project root");
+        scan.options.onDiagnostic(`Slash commands: cannot check Codex project root (${error instanceof Error ? error.name : typeof error})`);
         return [cwd];
       }
     }
