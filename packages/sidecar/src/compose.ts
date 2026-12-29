@@ -2231,6 +2231,9 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
+  const stopDirectorRoleGuide = asks.onDirectorChange((change) => {
+    roleGuideNotifier.current?.onDirectorChanged(change);
+  });
   startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
     feed: consumer, asks, reports: reportPrompts, timer: options.fenceReadinessTimer,
     readScreen: (nodeId, paneId, lines) => answerPort.readPane(nodeId, paneId, lines),
@@ -2605,6 +2608,7 @@ async function composeStartedSidecar(
     askRuns.close();
     updates.close();
     await transportReports.close();
+    stopDirectorRoleGuide();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2721,6 +2725,7 @@ async function composeStartedSidecar(
         askRuns.close();
         updates.close();
         await transportReports.close();
+        stopDirectorRoleGuide();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();

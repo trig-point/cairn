@@ -1322,11 +1322,19 @@
       "from": "sidecar-router",
       "to": "sidecar-input",
       "kind": "call",
-      "label": "session.input, session.prompt",
+      "label": "session.input, session.prompt, role and director notices",
       "pointers": [
         {
           "path": "packages/sidecar/src/compose.ts",
           "symbol": "const inputHandler = new SessionInputHandler("
+        },
+        {
+          "path": "packages/sidecar/src/sender-identity.ts",
+          "symbol": "export function createRoleGuideNotifier("
+        },
+        {
+          "path": "packages/sidecar/src/operator-asks.ts",
+          "symbol": "function handleDirector("
         }
       ]
     },
