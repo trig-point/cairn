@@ -39,8 +39,8 @@ void test("roleMoveServiceSpec configures a 60-second every service on macOS and
     role: "gateways",
     targetMachine: "gw-2",
     number: 5,
-    homeDirectory: "C:\\Users\\tester",
-    logPath: "C:\\Users\\tester\\.local\\state\\cairn\\logs\\role-move.log",
+    homeDirectory: "C:\\Cairn\\home",
+    logPath: "C:\\Cairn\\state\\cairn\\logs\\role-move.log",
     releaseLink: "C:\\Cairn\\current",
   });
   assert.deepEqual(win.target, { kind: "windows-task", taskName: "cairn.custom-move" });
@@ -74,7 +74,7 @@ void test("isRoleMoveServiceDefinition recognizes Cairn move definitions and rej
   assert.equal(foreign.status, "rendered");
   assert.equal(isRoleMoveServiceDefinition(foreign.definitions, "launchd"), false);
 
-  const launcherPath = "C:\\Users\\tester\\.local\\state\\cairn\\launchers\\cairn.role-move.ps1";
+  const launcherPath = "C:\\Cairn\\state\\cairn\\launchers\\cairn.role-move.ps1";
   const winArgs = ["C:\\Cairn\\cli.js", "role-move", "run", "--role", "host", "--to", "next", "--number", "2", "--service-name", ROLE_MOVE_SERVICE_NAME];
   const winTask = { path: `windows-task:\\${ROLE_MOVE_SERVICE_NAME}`, text: `Task/Actions/Exec/Command=${Buffer.from("powershell.exe").toString("base64")}\nTask/Actions/Exec/Arguments=${Buffer.from(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${launcherPath}"`).toString("base64")}` };
   const winLauncher = { path: launcherPath, text: ["$program = 'C:\\Cairn\\node.exe'", launcherArgumentsLine(winArgs), ""].join("\r\n") };
