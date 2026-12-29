@@ -13,6 +13,7 @@ import { LANE_CANARY_NAME } from "@cairn/connector";
 import { isHerdrService } from "./host-install-record.ts";
 import { sessionTable } from "./member-herdr-restore.ts";
 import { ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, storeChanges, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
+import { retiredTaskMayBeAbsent } from "./uninstall-legacy-corpus.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
 
 type Unread = Readonly<{ agent: string; reason: string }>;
@@ -167,11 +168,12 @@ function recordedTasks(paths: HostStatePaths): { name: string; made: boolean }[]
 const readVariables = async (system: HostSystem): Promise<Record<string, string | null>> =>
   Object.fromEntries(await Promise.all(VARIABLES.map(async (name) => [name, (await system.variable(name, { action: "read" })).value ?? null] as const)));
 
-async function readRecordedTasks(system: HostSystem, paths: HostStatePaths): Promise<Readonly<Record<string, string>>> {
+async function readRecordedTasks(system: HostSystem, paths: HostStatePaths): Promise<Readonly<{ tasks: Readonly<Record<string, string>>; retiredAbsent: readonly string[] }>> {
   const recorded = recordedTasks(paths), tasks = await system.readTasks(recorded.map(({ name }) => name));
   const gone = recorded.filter(({ name, made }) => made && tasks[name] === undefined);
-  if (gone.length > 0) throw new Error(`The install record names tasks that are not there: ${gone.map(({ name }) => name).join(", ")}.`);
-  return tasks;
+  const required = gone.filter(({ name }) => !retiredTaskMayBeAbsent(name));
+  if (required.length > 0) throw new Error(`The install record names tasks that are not there: ${required.map(({ name }) => name).join(", ")}.`);
+  return { tasks, retiredAbsent: gone.map(({ name }) => name) };
 }
 
 /** A set in there would be named as unlisted by the next save. The roster can be moved into any folder, so its own does not count. */
@@ -206,9 +208,10 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
       }
       const registered = await system?.registeredAgents() ?? { found: [], unread: [] };
       unreadLines(registered.unread).forEach(output.warn);
+      const { tasks, retiredAbsent } = system === undefined ? { tasks: {}, retiredAbsent: [] } : await readRecordedTasks(system, paths);
       const set: SavedSet = {
         version: 1, paths, machine, files: files.map(({ entry, live, saved }) => ({ live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)) })),
-        tasks: system === undefined ? {} : await readRecordedTasks(system, paths), variables: system === undefined ? {} : await readVariables(system),
+        tasks, variables: system === undefined ? {} : await readVariables(system),
         release: system?.readRelease() ?? null, absent: absent.map(({ name }) => name), registered: registered.found, unlisted: unlistedNow(paths),
       };
       writeFileSync(join(folder, SET_FILE), JSON.stringify(set), { flag: "wx", mode: 0o600 });
@@ -216,6 +219,7 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
       output.print(`Saved ${files.length} files, ${megabytes.toFixed(1)} MB.`);
       const stores = absent.filter(({ kind }) => kind === "sqlite").map(({ name }) => name);
       if (stores.length > 0) output.print(`Not there, not saved: ${stores.join(", ")}`);
+      if (retiredAbsent.length > 0) output.print(`Retired ${retiredAbsent.length === 1 ? "task" : "tasks"} not there, not saved: ${retiredAbsent.join(", ")}`);
       if (set.unlisted.length > 0) output.print(`Not on Cairn's list, not saved: ${set.unlisted.map(({ path }) => path).join(", ")}`);
       return 0;
     } catch (error) {
