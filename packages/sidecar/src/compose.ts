@@ -10,6 +10,7 @@ import { GitHubAppRoutes } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
+import { createMergedPullRequestsRead } from "./merged-pull-requests.ts";
 import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
@@ -1908,6 +1909,7 @@ async function composeStartedSidecar(
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
   });
   uplink?.useSpawnRelay(spawnRelay);
+  uplink?.useMergedPullRequests(createMergedPullRequestsRead(github));
   const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
   uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after) ?? { kind: "store-unavailable" });
   const directoryListingPort = createDirectoryListingPort({
