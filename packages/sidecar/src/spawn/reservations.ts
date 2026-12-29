@@ -25,6 +25,7 @@ export type ReservationPolicy = Readonly<{
 
 const UNKNOWN_LANES: FreeLanes = { kind: "unknown" };
 type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
+const MACHINE_AT_CAPACITY = "Machine at lane capacity";
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
@@ -790,13 +791,22 @@ export class LaneReservations {
       this.requireStorage();
       return;
     }
-    if (this.headroom(nodeId) < extra) throw new ReservationRefused("Machine at lane capacity");
+    if (this.headroom(nodeId) < extra) throw new ReservationRefused(MACHINE_AT_CAPACITY);
+  }
+
+  public capacityRefusal(nodeId: string): string {
+    const room = this.roomIn(this.occupancy().nodes, nodeId);
+    return room.kind === "spare" ? MACHINE_AT_CAPACITY : this.roomRefusal(room);
+  }
+
+  private roomRefusal(room: Exclude<Room, { kind: "spare" }>): string {
+    return room.kind === "load" ? "Machine load too high" : room.refusal;
   }
 
   private headroom(nodeId: string): number {
     const room = this.roomIn(this.occupancy().nodes, nodeId);
     if (room.kind === "spare") return room.lanes;
-    throw new ReservationRefused(room.kind === "load" ? "Machine load too high" : room.refusal);
+    throw new ReservationRefused(this.roomRefusal(room));
   }
 
   /** Signed headroom, so admission keeps refusing a machine already over its limit. Takes the caller's occupancy read and writes nothing. */

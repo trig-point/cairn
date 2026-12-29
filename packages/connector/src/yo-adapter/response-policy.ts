@@ -1,5 +1,6 @@
 // Pure decisions on what the review adapter may send back to the review client. The client
 // prints malformed data and upstream error text, so this module forwards only what it rebuilds.
+import { yoRefusalReason } from "@cairn/contract/review-panel";
 import { isMessage, MAX_TEXT_LENGTH } from "./request-body-policy.ts";
 
 export type ResponseLimits = Readonly<{ headerBytes: number; headerFields: number; totalBytes: number; eventBytes: number }>;
@@ -17,11 +18,19 @@ export type Pass = Readonly<{ kind: "pass"; status: 200; headers: Readonly<Recor
 export const SSE_HEADERS: Readonly<Record<string, string>> = { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" };
 
 const JSON_TYPE = "application/json; charset=utf-8";
-export const responseFailure = (code: FailureCode): Failure => {
-  const body = JSON.stringify({ error: { code } });
+export const responseFailure = (code: FailureCode, reason?: string): Failure => {
+  const body = JSON.stringify({ error: { code, reason } });
   return { kind: "fail", code, status: FAILURE_STATUS[code], headers: { "content-type": JSON_TYPE, "content-length": String(Buffer.byteLength(body)) }, body };
 };
 export const responseAbort = (code: FailureCode): Abort => ({ kind: "abort", code, event: `data: ${JSON.stringify({ error: { code } })}\n\n` });
+
+/** Yo's status with the first of its code or type that is a plain word; its message is dropped. */
+export function refusalReason(status: number, body: unknown): string {
+  const error = (body as { error?: { code?: unknown; type?: unknown } | null } | null | undefined)?.error;
+  const named = [error?.code, error?.type].filter((word) => typeof word === "string" && !/^(?:none|null|\d+)$/iu.test(word))
+    .map((word) => `${status}/${word as string}`).find((reason) => yoRefusalReason.test(reason));
+  return named ?? String(status);
+}
 
 const INVALID = new Error("invalid upstream response");
 const reject = (): never => { throw INVALID; };
