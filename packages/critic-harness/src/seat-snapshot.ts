@@ -190,14 +190,11 @@ export function snapshotGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
     GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
 }
 
-const SNAPSHOT_PREPARATION_MS = 30_000;
-
 export async function createReviewSnapshot(
   repo: string, scratch: string, head: string, baseRef: string, env: NodeJS.ProcessEnv, deadline: number, signal: AbortSignal, command: string,
   patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion, withCommitMessages = false, cache?: ReviewSnapshotCache,
 ): Promise<ReviewSnapshot> {
   signal.throwIfAborted();
-  deadline = Math.min(deadline, Date.now() + SNAPSHOT_PREPARATION_MS);
   const pinned = /^(?:[\da-f]{40}|[\da-f]{64})$/u;
   // Full commit IDs pin the snapshot to immutable Git objects.
   const key = cache !== undefined && pinned.test(head) && pinned.test(baseRef)
@@ -216,18 +213,10 @@ export async function createReviewSnapshot(
     return Object.freeze({ ...snapshot, howToFit });
   };
   const supervised = reviewPreparation(gate, signal);
-  const checkoutValue = async (args: string[]) => {
-    try {
-      return await checkoutGit(repo, deadline, args, env, command, supervised);
-    } catch (error) {
-      if (!signal.aborted && Date.now() >= deadline) throw new Error("Timed out reading the committed snapshot", { cause: error });
-      throw error;
-    }
-  };
-  const base = cached !== undefined && Date.now() < deadline ? baseRef : await checkoutValue(["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]);
+  const base = cached !== undefined && Date.now() < deadline ? baseRef : await checkoutGit(repo, deadline, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], env, command, supervised);
   if (!/^(?:[\da-f]{40}|[\da-f]{64})$/u.test(base)) throw new Error("Invalid review base");
   const openGit = async () => {
-    const objects = await checkoutValue(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+    const objects = await checkoutGit(repo, deadline, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], env, command, supervised);
     const isolated = join(scratch, "objects.git");
     const run = async (cwd: string, environment: NodeJS.ProcessEnv, argumentList: string[], maxBuffer: number, input?: string): Promise<Buffer> => {
       signal.throwIfAborted();
@@ -241,7 +230,6 @@ export async function createReviewSnapshot(
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOBUFS") throw new ReviewContextOverflow();
-        if (!signal.aborted && Date.now() >= deadline) throw new Error("Timed out reading the committed snapshot", { cause: error });
         throw error;
       }
     };
