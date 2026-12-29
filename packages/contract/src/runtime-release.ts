@@ -49,6 +49,12 @@ export function readSidecarRuntimeDigest(repositoryRoot: string, observe?: (read
   return readRuntimeDigest(repositoryRoot, sidecarClosure, observe);
 }
 
+export async function readSidecarRuntimeDigestParallel(repositoryRoot: string): Promise<string> {
+  const reader = new RuntimeReader(true);
+  try { return await digestClosureParallel(repositoryRoot, sidecarClosure, reader, readFile); }
+  finally { reader.release(); }
+}
+
 type ReleaseService = "sidecar" | "connector" | "modelRelay" | "notification";
 /** The digest of each service that runs release files. Asking for one in `unreadable` throws its read's error. */
 export type ReleaseDigests = Readonly<Record<ReleaseService, () => string>> & Readonly<{ unreadable: readonly ReleaseService[] }>;
