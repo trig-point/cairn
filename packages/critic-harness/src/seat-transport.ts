@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { bindPaidLaunch, paidLaunchBinding, recordNoLaunch, releaseReviewProcess, reviewProcessCommand, type SeatLaunchRecord, type SeatProcessGate } from "./seat-cli-process.ts";
 import { closeSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { yoRefusalReason } from "@cairn/contract/review-panel";
 import { parseRetryHintFromBody } from "./core/rate-limit-retry.ts";
 import { fileURLToPath } from "node:url";
 import {
@@ -112,10 +113,16 @@ export function providerEndpoint(route: CredentialProviderRoute): URL {
 }
 
 // Owned by trig-point/cairn packages/connector/src/yo-adapter: REFUSALS (request-policy.ts) and FailureCode (response-policy.ts).
-export const gatewayRefusalCodes: ReadonlySet<string> = new Set([
+const gatewayRefusalCodes: ReadonlySet<string> = new Set([
   "request-refused", "unauthorized", "request-timeout", "request-too-large", "yo-refused", "overloaded",
   "models-unavailable", "gateway-unavailable", "yo-login-required", "yo-timeout", "yo-response-invalid",
 ]);
+
+/** Whether response text is a refusal forwarded by this transport: a known code, plus yo's reason for yo's own refusals. */
+export function isGatewayRefusal(text: string): boolean {
+  const [code = "", reason, ...rest] = text.split(": ");
+  return gatewayRefusalCodes.has(code) && rest.length === 0 && (reason === undefined || (code === "yo-refused" && yoRefusalReason.test(reason)));
+}
 
 function gatewayRefusalCode(body: string): string | undefined {
   let answer: { error?: unknown } | null;
@@ -125,8 +132,10 @@ function gatewayRefusalCode(body: string): string | undefined {
     throw cause;
   }
   const error = answer?.error;
-  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : error;
-  return typeof code === "string" && gatewayRefusalCodes.has(code) ? code : undefined;
+  const { code, reason } = typeof error === "object" && error !== null ? error as { code?: unknown; reason?: unknown } : { code: error };
+  if (typeof code !== "string" || !gatewayRefusalCodes.has(code)) return undefined;
+  const explained = typeof reason === "string" ? `${code}: ${reason}` : code;
+  return isGatewayRefusal(explained) ? explained : code;
 }
 
 // An error body may echo request content, so only the gateway's exact codes and a retry hint survive.
