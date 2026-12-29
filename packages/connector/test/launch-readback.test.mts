@@ -559,7 +559,7 @@ void test("gemini LaunchReadback reads settings before the first answer and upda
 void test("Gemini reads the process start once per terminal and PID", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
   let pid = 200;
   let version = 0;
-  let startedAt: number | undefined;
+  let startKnown = false;
   const birthReads: number[] = [];
   const readback = new LaunchReadback({
     readProcessInfo: () => Promise.resolve({
@@ -569,7 +569,7 @@ void test("Gemini reads the process start once per terminal and PID", { timeout:
     readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-test-" + version }),
     readProcessStartedAt: (processId) => {
       birthReads.push(processId);
-      return Promise.resolve(startedAt);
+      return Promise.resolve(startKnown ? 1_000 : undefined);
     },
   });
   const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy",
@@ -580,7 +580,7 @@ void test("Gemini reads the process start once per terminal and PID", { timeout:
     while (agentsOf(readback.apply(list))[0]?.observed_launch?.model !== model) await settle();
   };
   await readNext();
-  startedAt = 1_000;
+  startKnown = true;
   await readNext();
   assert.deepEqual(birthReads, [200, 200]);
   birthReads.length = 0;
