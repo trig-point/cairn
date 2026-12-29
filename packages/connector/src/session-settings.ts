@@ -1,7 +1,8 @@
 import { agentKindAcceptsEffort, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { SessionSettings } from "./agent-identities.ts";
 import { museLaunchFold, resolveMuseHome, sessionFilePath } from "./muse-session-launch.ts";
-import { codexRolloutPath } from "./live-permission-mode.ts";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
 import { readClaudeSessionBackwards } from "./transcript/claude/file-reader.ts";
 import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type JsonlBackwardCursor,
@@ -36,7 +37,7 @@ export const SUCCESS = {
 
 /** Reads newest first; `take` returns true once nothing older can matter. */
 async function scanBackwards(read: (cursor?: JsonlBackwardCursor) => Promise<ReadJsonlBackwardsResult>,
-  signal: AbortSignal | undefined, take: (record: Record<string, unknown>) => boolean): Promise<void> {
+  signal: AbortSignal | undefined, take: (record: Record<string, unknown> | undefined) => boolean): Promise<void> {
   let cursor: JsonlBackwardCursor | undefined;
   for (;;) {
     signal?.throwIfAborted();
@@ -45,10 +46,9 @@ async function scanBackwards(read: (cursor?: JsonlBackwardCursor) => Promise<Rea
       let record: Record<string, unknown> | undefined;
       try { record = object(JSON.parse(raw)); }
       catch (error: unknown) {
-        if (error instanceof SyntaxError) continue;
-        throw error;
+        if (!(error instanceof SyntaxError)) throw error;
       }
-      if (record !== undefined && take(record)) return;
+      if (take(record)) return;
     }
     if (page.reachedStart) return;
     cursor = page.beforeCursor;
@@ -81,7 +81,7 @@ async function claudeSettings(claudeHome: string,
   const outputs = new Map<string, string>();
   await scanBackwards(async cursor => await readClaudeSessionBackwards({ claudeHome, sessionId, ...(cursor === undefined ? {} : { cursor }) }),
     signal, record => {
-      if (olderThan(record, sinceMs) || record.isSidechain === true) return false;
+      if (record === undefined || olderThan(record, sinceMs) || record.isSidechain === true) return false;
       const message = object(record.message);
       if (record.type === "assistant") {
         if (typeof message?.model === "string" && message.model !== "<synthetic>") laterModel = message.model;
@@ -114,6 +114,25 @@ async function claudeSettings(claudeHome: string,
   return found;
 }
 
+/** The thread's rollout file, only when it is this session's own file inside the Codex sessions folder. */
+export async function codexRolloutPath(server: CodexAppServerClient, codexHome: string, sessionId: string,
+  signal?: AbortSignal): Promise<string | undefined> {
+  const deadline = performance.now() + 5_000;
+  const limit = AbortSignal.timeout(5_000);
+  const reply = object(await server.call({
+    method: "thread/read",
+    params: { threadId: sessionId, includeTurns: false },
+    remainingMs: () => Math.max(0, deadline - performance.now()),
+    signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
+  }));
+  const thread = object(reply?.thread);
+  if (thread?.id !== sessionId || typeof thread.path !== "string") return undefined;
+  const root = await realpath(join(codexHome, "sessions"));
+  const path = await realpath(thread.path);
+  const within = relative(root, path);
+  if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
+  return path;
+}
 async function codexSettings(server: CodexAppServerClient, codexHome: string,
   target: SessionSettingsTarget): Promise<SessionSettings> {
   const path = await codexRolloutPath(server, codexHome, target.sessionId, target.signal);
@@ -125,13 +144,9 @@ async function codexSettings(server: CodexAppServerClient, codexHome: string,
 /** What the session's file last says it ran on; a paid model keeps its prefix here. */
 export async function codexRolloutSettings(path: string, codexHome: string,
   { sessionId, sinceMs, signal }: Pick<SessionSettingsTarget, "sessionId" | "sinceMs" | "signal">): Promise<SessionSettings> {
-  const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
   let found: SessionSettings = {};
-  await scanBackwards(async cursor => await readJsonlBackwards({ label: "Codex", homePath: codexHome, sessionId,
-    ...(cursor === undefined ? {} : { cursor }), makeError,
-    openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Codex", makeError) }),
-  signal, record => {
-    if (olderThan(record, sinceMs)) return false;
+  await scanCodexRollout(path, codexHome, sessionId, signal, record => {
+    if (record === undefined || olderThan(record, sinceMs)) return false;
     const payload = object(record.payload);
     const settings = record.type === "turn_context" ? payload
       : record.type === "event_msg" && payload?.type === "thread_settings_applied" ? object(payload.thread_settings) : undefined;
@@ -142,6 +157,14 @@ export async function codexRolloutSettings(path: string, codexHome: string,
     return true;
   });
   return found;
+}
+
+export async function scanCodexRollout(path: string, codexHome: string, sessionId: string, signal: AbortSignal | undefined,
+  take: (record: Record<string, unknown> | undefined) => boolean): Promise<void> {
+  const makeError = (code: ConstructorParameters<typeof JsonlFileReaderError>[0], message: string) => new JsonlFileReaderError(code, message);
+  await scanBackwards(async cursor => await readJsonlBackwards({ label: "Codex", homePath: codexHome, sessionId,
+    ...(cursor === undefined ? {} : { cursor }), makeError,
+    openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Codex", makeError) }), signal, take);
 }
 
 /** Muse's session file, read back as far as this launch; an effort no launch can carry reads as `auto`. */
@@ -158,6 +181,7 @@ async function museSettings(museHome: string, { sessionId, sinceMs, signal, onFo
     ...(cursor === undefined ? {} : { cursor }), makeError,
     openSessionFile: async fileSystem => await openRegularJsonlFile(path, fileSystem, "Muse", makeError) }),
   signal, record => {
+    if (record === undefined) return false;
     const done = fold.take(record);
     onFound?.(found());
     return done;

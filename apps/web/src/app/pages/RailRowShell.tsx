@@ -60,7 +60,6 @@ function RestartNote({ restart }: Readonly<{ restart: AgentRestartControl }>): R
   );
 }
 
-/** A button where a click can restart the agent; a Codex one cannot yet. */
 function RoleNote({ row, onRestart }: Readonly<{ row: AgentRow; onRestart: (() => void) | undefined }>): React.JSX.Element | null {
   if (!roleAwaitsRestart(row)) return null;
   return onRestart === undefined

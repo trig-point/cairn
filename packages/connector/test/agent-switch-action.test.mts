@@ -4,10 +4,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 
 import {
-  CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSidecarFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
+  AGENT_SWITCH_REFUSALS, CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSidecarFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
 import {
@@ -54,6 +53,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
     nowMs: () => 1_000,
     newAgentId: () => "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d",
     allowBypass: true,
+    readCodexMode: () => Promise.resolve(undefined),
     readMode: () => Promise.resolve("default"),
     geminiRoute: () => undefined,
     settingsBypass: () => Promise.resolve("none"),
@@ -867,6 +867,48 @@ void test("a restart for the role saves nothing where the mode is unread or is a
     const { path, deps } = await scratch(t, over);
     await assert.rejects(runAgentSwitch({ ...save, forRole: true, permissionMode: "default" }, deps), words);
     assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+  }
+});
+
+const codexAgent = { ...agent, agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "session-1" } } as unknown as RawAgentSnapshot;
+const codexRunning = (over: Partial<AgentSwitchDependencies> = {}): Partial<AgentSwitchDependencies> => ({
+  listAgents: () => Promise.resolve([codexAgent]),
+  // The arguments the process began with, which its record has since left behind.
+  processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
+    foreground_processes: [{ pid: 11, argv: ["codex", "--dangerously-bypass-approvals-and-sandbox"] }] }),
+  readMode: () => Promise.reject(new Error("Claude's reader is not Codex's")),
+  readCodexMode: () => Promise.resolve("default"),
+  ...over,
+});
+
+void test("a Codex restart for the role saves the mode its newest record says, never what its arguments say", async (t) => {
+  for (const mode of ["default", "bypass"] as const) {
+    const { path, deps } = await scratch(t, codexRunning({ readCodexMode: () => Promise.resolve(mode) }));
+    await runAgentSwitch({ ...save, forRole: true, agentRole: "orchestrator", permissionMode: "default" }, deps);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    const saved = read.records[0]?.switch;
+    assert.deepEqual([read.records[0]?.agentKind, saved?.permissionMode, saved?.agentRole, saved?.keptMode, saved?.expectedRoute],
+      ["codex", mode, "orchestrator", undefined, undefined]);
+  }
+});
+
+void test("a Codex switch saves nothing for a mode switch, an unread mode, a pinned profile or a disallowed bypass", async (t) => {
+  for (const [over, payload, words, pinned] of [
+    [{}, {}, /This connector saves no switch/u, false],
+    [{ readCodexMode: () => Promise.resolve(undefined) }, { forRole: true }, /can't read this agent's permission mode/u, false],
+    [{ readCodexMode: () => Promise.reject(new Error("unreadable")) }, { forRole: true }, /can't read this agent's permission mode/u, false],
+    [{ readCodexMode: () => Promise.resolve("bypass"), allowBypass: false }, { forRole: true }, /Bypass not allowed here/u, false],
+    [{}, { forRole: true }, new RegExp(AGENT_SWITCH_REFUSALS.codexProfile, "u"), true],
+  ] as const) {
+    const { path, deps } = await scratch(t, codexRunning(over));
+    if (pinned) {
+      await recordAgentIdentity(path, { cairnAgentId: "9b0c3c3e-6c1f-4f43-9a0e-2d8a1d2f7a10", herdrSession: "default", agentKind: "codex",
+        tuple: { agent: "codex", source: "herdr:codex", kind: "id", value: "session-1" }, codexProfileDigest: "a".repeat(64) }, []);
+    }
+    const before = await readAgentIdentities(path);
+    await assert.rejects(runAgentSwitch({ ...save, ...payload, permissionMode: "default" }, deps), words);
+    assert.deepEqual(await readAgentIdentities(path), before);
   }
 });
 

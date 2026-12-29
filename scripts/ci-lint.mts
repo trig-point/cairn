@@ -175,7 +175,7 @@ async function unitMain() {
 async function main() {
   if (process.argv[2] === "--unit") return unitMain();
   const root = process.cwd();
-  const selection = lintSelection(process.argv.includes("--full") ? null : changedPaths(root, process.env.GITHUB_EVENT_NAME), readPackages(root));
+  const selection = lintSelection(process.argv.includes("--full") ? null : changedPaths(root, process.env.GITHUB_EVENT_NAME, process.env.CI_DIFF_BASE), readPackages(root));
   process.exitCode = await runLint(selection, root);
 }
 if (isMainModule(process.argv[1], import.meta.url)) {

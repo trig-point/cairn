@@ -199,10 +199,6 @@
     "count": 1,
     "reason": "parseJob: catch without a binding."
   },
-  "packages/cli/src/backup/key-acl.ts": {
-    "count": 1,
-    "reason": "runDescriptorProcess: caught error not rethrown, returned or recorded."
-  },
   "packages/cli/src/backup/processes.ts": {
     "count": 1,
     "reason": "sendToParent: catch without a binding."
@@ -1225,7 +1221,7 @@
   },
   "packages/connector/src/yo-adapter/adapter.ts": {
     "count": 1,
-    "reason": "requiresYoLogin: catch without a binding."
+    "reason": "readErrorBody: catch without a binding."
   },
   "packages/connector/src/yo-adapter/login-alert.ts": {
     "count": 1,
@@ -1837,7 +1833,7 @@
   },
   "packages/sidecar/src/bin.ts": {
     "count": 2,
-    "reason": "main: catch without a binding; main: caught error not rethrown, returned or recorded."
+    "reason": "readRuntimeDigest: catch without a binding; main: caught error not rethrown, returned or recorded."
   },
   "packages/sidecar/src/browser-socket-keepalive.ts": {
     "count": 1,
