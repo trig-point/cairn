@@ -1,14 +1,14 @@
-import { checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
+import { AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
   stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type PromptSender } from "@cairn/contract";
 
 import { listedAgents, mayBeAgent, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
-import type { directorInboxDisposition } from "./director-inbox.ts";
+import { DIRECTOR_MESSAGE_QUESTION_PREFIX, type directorInboxDisposition } from "./director-inbox.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { isCurrentLane, type DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import type { AgentRoleRef } from "./sender-identity.ts";
+import { toGroupable, type AgentRoleRef } from "./sender-identity.ts";
 import type { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 
 type WireRef = ReturnType<typeof fleetParentRefToWire>;
@@ -32,11 +32,14 @@ export const hiddenPanes = (record: Pick<TerminalRecord, "rows">, protection: Pi
 type AgentMessageOptions = Fleet & Readonly<{
   /** Undefined when the host could not open its saved messages. */
   messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit"> }> | undefined;
-  inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage" | "holdsMessage">;
+  inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage" | "findMessage">;
   diagnostics: (error: unknown) => void;
 }>;
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
+const conflictingId = (sameSender: boolean): Answer => sameSender
+  ? { outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT }
+  : { ...refused("this ID was used for something else"), unsearched: [] };
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the host can't tell now who is under whom; try again";
 const YOURSELF = "you can't send to yourself";
@@ -45,8 +48,13 @@ const CANT_CHECK = "the host can't check that pane now";
 
 const nameOf = (agent: ListedAgent): string => agent.herdrName ?? agent.name;
 
-const unread = (fleet: Fleet, machine?: string): string[] =>
-  fleet.machines().filter((node) => (machine === undefined || node === machine) && !fleet.feed.absenceProvenFor(node));
+function unread(fleet: Fleet, machine?: string): string[] {
+  const unreadParents = new Set(fleet.feed.getRoster({ completedOnly: true })
+    .filter(({ nodeId, message }) => message.parentLinksUnavailable === true || fleet.feed.parentRosterUnread(nodeId, message.agentId))
+    .map(({ nodeId }) => nodeId));
+  return fleet.machines().filter(node => (machine === undefined || node === machine)
+    && (!fleet.feed.absenceProvenFor(node) || unreadParents.has(node)));
+}
 
 const withUnread = (reason: string, unsearched: readonly string[]): string =>
   unsearched.length === 0 ? reason : `${reason}; not searched: ${unsearched.join(", ")}`;
@@ -54,19 +62,39 @@ const withUnread = (reason: string, unsearched: readonly string[]): string =>
 const hiddenEntry = (fleet: Pick<Fleet, "hidden">, entry: ReturnType<FeedConsumer["getRoster"]>[number]): boolean | undefined =>
   fleet.hidden(entry.nodeId, entry.message.paneId, entry.message.agentId);
 
-type Row = ListedAgent & Readonly<{ roleUnread?: boolean }>;
+/** `nameless`: what a refusal says of a row that never had a Herdr name. No parent is read for it, so trying again can't help. */
+type Row = ListedAgent & Readonly<{ hidden: boolean | undefined; roleUnread?: boolean; nameless?: string | undefined }>;
+
+/** A lost name leaves the restored one behind, or an ID the connector couldn't settle. */
+function neverNamed(fleet: Fleet, { nodeId, message }: ReturnType<FeedConsumer["getRoster"]>[number]): boolean {
+  return message.agentName === undefined && message.restoredName === undefined && message.parentRef === undefined
+    && (message.cairnAgentIdStatus === "none" || message.cairnAgentIdStatus === "bound")
+    && message.parentLinksUnavailable !== true && !fleet.feed.parentRosterUnread(nodeId, message.agentId);
+}
 
 /** The rows as this command may trust them: what the feed doesn't know is marked here, not asked at each question. */
 function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void): Row[] {
-  // The connector reads no parent for a row that lost its name, so none there says nothing.
+  // The connector reads no parent for a row without a name, so none there says nothing.
   const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
-  return agents.map((row) => {
-    const agent = { ...row };
+  return agents.map((row, index) => {
+    const entry = roster[index]!;
+    const hidden = hiddenEntry(fleet, entry);
+    const agent: { -readonly [Key in keyof Row]: Row[Key] } = { ...row, hidden };
     delete agent.role;
+    if (hidden === true) {
+      delete agent.parentRef;
+      agent.linksUnreadable = false;
+      return agent;
+    }
+    if (hidden === false && neverNamed(fleet, entry)) {
+      agent.nameless = `the agent in pane ${entry.message.paneId} on ${entry.nodeId} has no name in Herdr`;
+    }
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
     try {
       const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && fleet.savedRole(ref)), undefined);
-      return role === undefined ? agent : { ...agent, role };
+      if (role !== undefined) return { ...agent, role };
+      const status = agent.cairnAgentIdStatus;
+      return status === "unproven" || status === "store-unreadable" ? { ...agent, roleUnread: true } : agent;
     } catch (error: unknown) {
       diagnostics(error);
       return { ...agent, roleUnread: true };
@@ -102,15 +130,42 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
   const up = parentWalk(agents, from);
   const down = parentWalk(agents, to);
   if (up.end === "circle" || down.end === "circle") return { refused: CIRCLE };
-  if (orchestrator ? down.chain.includes(from) || isOrchestrator(agents, to) : up.chain.includes(to)) return "yes";
-  // Without a saved role, an unreadable link may hide an agent under this one, which makes it an orchestrator.
-  const unreadable = agents.some((agent) => agent.linksUnreadable);
-  const unsure = (at: number) => agents[at]!.roleUnread === true || (agents[at]!.role === undefined && unreadable && !isOrchestrator(agents, at));
-  // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
-  const unknown = orchestrator ? down.end === "unknown" || unsure(to)
-    : up.end === "unknown" || agents[from]!.roleUnread === true || (unsure(from) && (down.end === "unknown" || isOrchestrator(agents, to)));
-  if (unknown) return "wait";
+  const senderRoleUnread = agents[from]!.roleUnread === true;
+  if (senderRoleUnread) return up.chain.includes(to) && agents[to]!.roleUnread !== true && isOrchestrator(agents, to) ? "yes" : "wait";
+  if (!orchestrator && up.chain.includes(to)) return "yes";
+  if (orchestrator) {
+    if (down.chain.includes(from)) return "yes";
+    if (agents[to]!.roleUnread === true) return "wait";
+    if (isOrchestrator(agents, to)) return "yes";
+  }
+  const why = uncertainPermission(agents, from, to, orchestrator, up, down);
+  if (why !== undefined) return why;
   return { refused: orchestrator ? "an orchestrator writes only down its chain and to other orchestrators" : "a lane writes only up its chain" };
+}
+
+function uncertainPermission(agents: readonly Row[], from: number, to: number, orchestrator: boolean,
+  up: ReturnType<typeof parentWalk>, down: ReturnType<typeof parentWalk>): MayWrite | undefined {
+  // Without a saved role, an unread link may hide an agent under this one, which makes it an orchestrator.
+  const unread = agents.filter((agent) => agent.linksUnreadable);
+  const unsure = (at: number) => agents[at]!.role === undefined && unread.length > 0 && !isOrchestrator(agents, at);
+  // Why the no can't be trusted as it stands: the row that stops the walk, or the unread ones that may be under `at`.
+  const target = `${nameOf(agents[to]!)} on ${agents[to]!.nodeId}`;
+  const doubt = (walk: ReturnType<typeof parentWalk>, at: number, stops: string, roles: string): MayWrite | undefined => {
+    if (walk.end === "unknown") {
+      const stopped = agents[walk.chain.at(-1)!]!.nameless;
+      return stopped === undefined ? "wait" : { refused: `${stops}: ${stopped}` };
+    }
+    if (!unsure(at)) return undefined;
+    if (unread.some((agent) => agent.nameless === undefined)) return "wait";
+    const others = unread.length - 1;
+    return { refused: `${roles}: ${unread[0]!.nameless!}${others === 0 ? "" : `, and ${String(others)} more ${others === 1 ? "has" : "have"} none`}` };
+  };
+  // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
+  return orchestrator
+    ? doubt(down, to, `Cairn can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and Cairn can't tell whether it is an orchestrator`)
+    : up.end === "unknown" || down.end === "unknown" || agents[to]!.roleUnread === true || isOrchestrator(agents, to)
+      ? doubt(up, from, `Cairn can't tell whether ${target} is above you`, `${target} isn't above you, and Cairn can't tell whether you are an orchestrator`)
+      : undefined;
 }
 
 const sameRef = (left: WireRef, right: WireRef): boolean =>
@@ -181,7 +236,7 @@ async function deliver(send: Send, target: MessageAgent, to: number | undefined)
       : { outcome: "not-confirmed", reason: "the host failed while sending" };
   }
   const named = { target: { name: target.name!, machine: target.node }, unsearched };
-  if (outcome.state === "differs") return refused("this ID was used for something else");
+  if (outcome.state === "differs") return conflictingId(outcome.sameSender);
   if (outcome.state === "given-up") return { ...refused(outcome.reason!), ...named };
   return { outcome: outcome.state === "unconfirmed" ? "not-confirmed" : outcome.state,
     ...(outcome.reason === undefined ? {} : { reason: outcome.reason }), ...named };
@@ -195,32 +250,34 @@ function unlistedParent(ref: WireRef): MessageAgent | undefined {
   return { node: ref.node, agentKind, sessionId, name: "your parent", byParent: true };
 }
 
-const inboxText = (message: AgentMessageRequestMessage, { text }: AgentMessageRequest): string =>
-  message.question ? `Answer needed.\n${text}` : text;
+const inboxText = ({ text, question }: AgentMessageRequest): string =>
+  question ? `${DIRECTOR_MESSAGE_QUESTION_PREFIX}${text}` : text;
 
 /** The inbox decides only what goes to it: one that can't be read holds back no message between agents. */
-function inboxTook(options: AgentMessageOptions, ...post: Parameters<AgentMessageOptions["inbox"]["holdsMessage"]>): boolean {
+function inboxAnswer(options: AgentMessageOptions, request: AgentMessageRequest, sender: AgentRoleRef | undefined): Answer | undefined {
   try {
-    return options.inbox.holdsMessage(...post);
+    const saved = options.inbox.findMessage(request.id, sender, inboxText(request), request.question);
+    if (saved === undefined) return undefined;
+    return saved === "same" && request.written === "--parent" ? { outcome: "delivered" } : conflictingId(true);
   } catch (error: unknown) {
     options.diagnostics(error);
-    return false;
+    return undefined;
   }
 }
 
 /** Into the named director's inbox; stored there is delivered. */
 function postToDirector(send: Send, director: DirectorDesignation, to: number): Answer {
-  const { options, message, request, roster, agents, from, unsearched } = send;
+  const { options, request, roster, agents, from, unsearched } = send;
   const sender = agents[from]!;
   const listed = roster[to];
   const name = listed === undefined ? director.label ?? "the director" : nameOf(agents[to]!);
   const own = roster[from]!;
   const result = options.inbox.postMessage({ id: request.id, sender: stableAgentRef(sender)!, name: nameOf(sender), machine: sender.nodeId,
-    text: inboxText(message, request),
+    text: inboxText(request), question: request.question,
     ...(isOrchestrator(agents, from) || listed === undefined || listed.message.sessionId === null ? {} : { report: {
       sender: { nodeId: own.nodeId, sessionId: sender.sessionId!, occurrenceId: own.message.occurrenceId },
       target: { nodeId: listed.nodeId, sessionId: listed.message.sessionId, occurrenceId: listed.message.occurrenceId } } }) });
-  if (result.kind === "error") return refused(result.detail ?? "the director's inbox did not take it");
+  if (result.kind === "error") return result.code === "conflict" ? conflictingId(true) : refused(result.detail ?? "the director's inbox did not take it");
   const target = { name, machine: director.ref.node };
   try {
     options.messages!.store.posted({ ...request, targetKey: `director:${director.ref.node}`, sender: senderOf(send, undefined),
@@ -234,8 +291,9 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
 
 async function toParent(send: Send): Promise<Answer> {
   const { options, agents, from } = send;
-  if (agents[from]!.linksUnreadable) return refused(UNREADABLE);
-  const ref = agents[from]!.parentRef;
+  const { nameless, linksUnreadable, parentRef: ref } = agents[from]!;
+  if (nameless !== undefined) return refused(`Cairn can't name your parent: ${nameless}`);
+  if (linksUnreadable) return refused(UNREADABLE);
   if (ref === undefined) return refused("you have no parent");
   const wire = fleetParentRefToWire(ref);
   const { chain, end } = parentWalk(agents, from);
@@ -243,7 +301,7 @@ async function toParent(send: Send): Promise<Answer> {
   const to = chain[1] ?? -1;
   const director = options.director();
   // The link names the director's own ID, and a listed row that may be it hasn't settled.
-  if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((_, at) => mayBeDirector(options, agents, at))) return refused(UNREADABLE);
+  if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((agent, at) => agent.hidden !== true && mayBeDirector(options, agents, at))) return refused(UNREADABLE);
   if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return postToDirector(send, director, to);
   if (to < 0) {
     const parent = unlistedParent(wire);
@@ -251,7 +309,7 @@ async function toParent(send: Send): Promise<Answer> {
   }
   if (mayBeDirector(options, agents, to)) return refused(UNREADABLE);
   const parent = agents[to]!;
-  const hidden = hiddenEntry(options, send.roster[to]!);
+  const { hidden } = parent;
   if (hidden !== false) return refused(hidden ? "your parent can't be reached" : CANT_CHECK);
   if (!parent.sessionId) return refused(`${nameOf(parent)} is still starting`);
   return await deliver(send, { node: parent.nodeId, agentKind: parent.agentKind!, sessionId: parent.sessionId, name: nameOf(parent), byParent: true,
@@ -263,12 +321,12 @@ async function byName(send: Send, name: string): Promise<Answer> {
   const director = options.director();
   const directorIndex = directorAt(options, agents);
   const searched = (node: string) => message.machine === undefined || node === message.machine;
-  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && hiddenEntry(options, send.roster[index]!) !== true ? [index] : []));
+  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && agent.hidden !== true ? [index] : []));
   const onlyDirector = found.length === 1 && found[0] === directorIndex;
   if (onlyDirector || (found.length === 0 && director !== null && director.label === name && searched(director.ref.node))) {
     return refused(`${name} is the named director; use cairn director post`);
   }
-  if (found.some((index) => hiddenEntry(options, send.roster[index]!) === undefined)) return refused(CANT_CHECK);
+  if (found.some((index) => agents[index]!.hidden === undefined)) return refused(CANT_CHECK);
   const [to, another] = found;
   if (to === undefined) {
     const missing = unsearched.length === 0 ? `no agent named ${name}${message.machine === undefined ? "" : ` on ${message.machine}`}` : `${name} was not found`;
@@ -277,13 +335,14 @@ async function byName(send: Send, name: string): Promise<Answer> {
   if (another !== undefined) {
     return refused(`more than one agent is named ${name}: ${found.map((index) => `${name} on ${agents[index]!.nodeId}`).join(", ")}`);
   }
-  if (mayBeDirector(options, agents, to)) return refused(UNREADABLE);
+  if (mayBeDirector(options, agents, to)) return { ...refused(UNREADABLE), unsearched: unread(options) };
   const target = agents[to]!;
   if (!target.sessionId || !target.agentKind) return refused(`${name} is still starting`);
   const may = mayWriteTo(options, agents, from, to);
   if (may !== "yes") {
     const reason = may === "wait" ? UNREADABLE : may.refused;
-    return refused(reason.includes("writes only") ? withUnread(reason, unsearched) : reason);
+    const unreadFleet = unread(options);
+    return { ...refused(reason.includes("writes only") ? withUnread(reason, unreadFleet) : reason), unsearched: unreadFleet };
   }
   return await deliver(send, { node: target.nodeId, agentKind: target.agentKind, sessionId: target.sessionId, name,
     ...(target.cairnAgentIdStatus === "bound" && target.cairnAgentId ? { cairnAgentId: target.cairnAgentId } : {}) }, to);
@@ -293,7 +352,7 @@ async function byName(send: Send, name: string): Promise<Answer> {
 function answeredBefore(store: AgentMessageStore, request: AgentMessageRequest): Answer | undefined {
   const known = store.hear(request);
   if (known === undefined) return undefined;
-  if (known.kind === "differs") return refused("this ID was used for something else");
+  if (known.kind === "differs") return conflictingId(known.sameSender);
   const saved = store.targetOf(request.id) as unknown as MessageAgent;
   const target = saved.name === undefined ? {} : { target: { name: saved.name, machine: saved.node } };
   if (known.state === "given-up") return { ...refused(known.reason!), ...target };
@@ -308,7 +367,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   if (parent === true ? agent !== undefined || machine !== undefined : agent === undefined) return refused("name one agent, or the parent");
   const checked = checkAgentMessageText(message.text);
   if (!checked.ok) return refused(checked.reason);
-  if (options.messages === undefined) return refused(NOT_KEPT);
+  if (options.messages === undefined) return { outcome: "not-confirmed", reason: NOT_KEPT };
   const request: AgentMessageRequest = { id: requestId, senderKey: JSON.stringify([node, senderRef.value]),
     written: parent === true ? "--parent" : JSON.stringify([agent, machine ?? null]), question, text: checked.text };
   const before = answeredBefore(options.messages.store, request);
@@ -316,16 +375,17 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   const roster = options.feed.getRoster({ completedOnly: true });
   const panes = roster.flatMap((entry, index) => (entry.nodeId === node && entry.message.paneId === senderRef.value ? [index] : []));
   const [from, another] = panes;
+  // The inbox can hold a post even when the message store missed its record.
+  const sender = from === undefined || another !== undefined ? undefined : stableAgentRef(toGroupable(roster[from]!));
+  const posted = inboxAnswer(options, request, sender);
+  if (posted !== undefined) return posted;
   if (from === undefined || another !== undefined) return refused("your pane does not hold exactly one agent");
   const agents = readRows(options, roster, options.diagnostics);
   if (!agents[from]!.sessionId || !agents[from]!.agentKind) return refused("you are still starting");
   if (machine !== undefined && !options.machines().includes(machine)) return refused(`no machine named ${machine}`);
   const unsearched = unread(options, machine);
   const send: Send = { options, message, request, agents, roster, from, unsearched };
-  // A post whose record failed is still in the inbox, wherever the sender stands now.
-  const ref = stableAgentRef(agents[from]!);
-  if (ref !== undefined && inboxTook(options, requestId, ref, inboxText(message, request))) return { outcome: "delivered", unsearched };
-  if (mayBeDirector(options, agents, from)) return refused(UNREADABLE);
+  if (mayBeDirector(options, agents, from)) return { ...refused(UNREADABLE), unsearched: unread(options) };
   return parent === true ? await toParent(send) : await byName(send, agent!);
 }
 
@@ -338,7 +398,7 @@ export function agentMessageDisposition(options: AgentMessageOptions): RouterDis
       options.diagnostics(error);
       answer = { outcome: "not-confirmed", reason: "the host failed while sending" };
     }
-    if (answer.outcome === "refused") answer = { ...answer, unsearched: unread(options, message.machine) };
+    if (answer.outcome === "refused" && answer.unsearched === undefined) answer = { ...answer, unsearched: unread(options, message.machine) };
     context.send({ type: "agent.message.result", requestId: message.requestId, ...answer } satisfies AgentMessageResultMessage);
   } };
 }
