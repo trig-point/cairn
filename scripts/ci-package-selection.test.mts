@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { changedPaths, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { assertQueueDiff, changedPaths, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -140,10 +140,12 @@ void test("a dispatched run on main selects every package", () => {
 void test("quick routing requires both switches and keeps control changes on full CI", () => {
   const pull = { eventName: "pull_request" };
   const paths = ["packages/cli/test/bin.test.mts"];
-  const on = () => '{"quickPullRequests":true}';
+  const settings = JSON.parse(readFileSync("ci/merge-queue.json", "utf8")) as object;
+  const current = JSON.stringify({ ...settings, quickPullRequests: false });
+  const on = () => JSON.stringify({ ...settings, quickPullRequests: true });
   assert.equal(selectCiForm(pull, "on", paths, on), "quick");
   for (const variable of [undefined, "", "off", "ON", "true"]) assert.equal(selectCiForm(pull, variable, paths, on), "full", variable);
-  for (const source of ['{"quickPullRequests":false}', '{"quickPullRequests":"true"}', "{}", "null", "{"]) {
+  for (const source of [current, '{"quickPullRequests":"true"}', "{}", "null", "{"]) {
     assert.equal(selectCiForm(pull, "on", paths, () => source), "full", source);
   }
   assert.equal(selectCiForm(pull, "on", paths, () => { throw new Error("ENOENT"); }), "full");
@@ -170,9 +172,21 @@ void test("quick tests select only existing touched tests and keep nightly-only 
   const normal = "packages/connector/test/client.test.mts", nightly = "packages/connector/test/nightly.test.mts";
   const removed = "packages/connector/test/removed.test.mts", unrelated = "packages/connector/src/client.ts";
   const entries = [{ file: nightly, prCheck: "check", platform: "win32" as const }];
-  const selected = touchedQuickFiles([normal, nightly, removed, unrelated], entries, packages, path => path !== removed);
-  assert.deepEqual(selected, { files: [normal], windows: [normal] });
-  assert.deepEqual(touchedQuickFiles([nightly], entries, packages, () => true), { files: [], windows: [] });
-  assert.deepEqual(touchedQuickFiles(["packages/core/test/unit.test.ts"], entries, readPackages(process.cwd()), () => true),
-    { files: ["packages/core/test/unit.test.ts"], windows: [] });
+  assert.deepEqual(touchedQuickFiles([normal, nightly, removed, unrelated], entries, packages, path => path !== removed), [normal]);
+  assert.deepEqual(touchedQuickFiles([nightly], entries, packages, () => true), []);
+  assert.deepEqual(touchedQuickFiles(["packages/core/test/unit.test.ts"], entries, readPackages(process.cwd()), () => true), ["packages/core/test/unit.test.ts"]);
+});
+
+void test("queue routing refuses missing comparisons and changes that must merge alone", () => {
+  const base = "1".repeat(40);
+  const policy = (sha: string) => {
+    assert.equal(sha, base);
+    return readFileSync("ci/merge-queue.json", "utf8");
+  };
+  assert.doesNotThrow(() => assertQueueDiff(process.cwd(), base, ["packages/cli/test/bin.test.mts"], policy));
+  for (const paths of [null, []]) assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /nonempty diff/u);
+  assert.throws(() => assertQueueDiff(process.cwd(), undefined, ["packages/cli/test/bin.test.mts"], policy), /nonempty diff/u);
+  for (const path of [".github/workflows/ci.yml", ".mergify.yml", "ci/merge-queue.json", "scripts/guardrails/ci-layout.mts", "scripts/ci-result.mts", "scripts/run-package-tests.mts", "scripts/package-task-report.mts", "scripts/macos-test-packages.mts"]) {
+    assert.throws(() => assertQueueDiff(process.cwd(), base, [path], policy), /direct merge/u, path);
+  }
 });

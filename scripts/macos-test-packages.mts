@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { changedPaths, ciEvent, isQueuePush, readPackages, selectPlatforms, type WorkspacePackage } from "./ci-package-selection.mts";
 
-function pullRequestPaths(environment: NodeJS.ProcessEnv): string[] | null {
+function platformPaths(environment: NodeJS.ProcessEnv): string[] | null {
   const base = environment.TURBO_SCM_BASE;
   if (base !== undefined) {
     if (!/^[0-9a-f]{40}$/u.test(base)) return null;
@@ -15,19 +15,22 @@ function pullRequestPaths(environment: NodeJS.ProcessEnv): string[] | null {
   return changedPaths(process.cwd(), environment.GITHUB_EVENT_NAME);
 }
 
-/** A macOS pull request has time only for the packages it changed, those holding a file that starts the job first. */
+/** The macOS diff selects changed packages and starts with those that triggered the job. */
 export function macosTestPackages(
   selected: readonly string[],
   task: string,
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-  readPaths: () => string[] | null = () => pullRequestPaths(environment),
+  readPaths: () => string[] | null = () => platformPaths(environment),
   readWorkspace: () => WorkspacePackage[] = () => readPackages(process.cwd()),
 ): readonly string[] {
   if (task !== "test" || platform !== "darwin" || (environment.GITHUB_EVENT_NAME !== "pull_request" && !isQueuePush(ciEvent(environment))) || environment.CAIRN_TEST_SELECTION !== "pr") return selected;
   if (environment.TURBO_SCM_BASE === "") return selected;
   const paths = readPaths();
-  if (paths === null) throw new Error("Cannot read the files this pull request or queue bundle changed, so macOS cannot choose which packages to test");
+  if (paths === null) {
+    const change = environment.GITHUB_EVENT_NAME === "pull_request" ? "this pull request" : "the queue bundle";
+    throw new Error(`Cannot read the files ${change} changed, so macOS cannot choose which packages to test`);
+  }
   const workspace = readWorkspace();
   const changed = selected.flatMap(name => {
     const directory = workspace.find(entry => entry.name === name)?.directory;

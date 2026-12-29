@@ -242,7 +242,7 @@ const pull = { eventName: "pull_request", ref: "refs/pull/10/merge", headRef: "a
 const bundle = { eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" };
 
 void test("a pull request can pass quick CI but cannot report a queue result", () => {
-  const needs = { ...passed(), "ci-result": { result: "success" }, windows: { result: "success" }, macos: { result: "success" } };
+  const needs = { ...passed(), "ci-result": { result: "success" }, "quick-tests": { result: "skipped" }, windows: { result: "success" }, macos: { result: "success" } };
   assert.equal(resultForm(pull, "quick"), "quick");
   assert.equal(resultForm(pull, "full"), "full");
   for (const form of ["queue", "quick", "full"]) {
@@ -269,12 +269,15 @@ void test("quick CI requires its jobs and explicit queue deferrals", () => {
   const reasons = ["cli_reason", "sidecar_reason", "build_reason", "web_reason", "windows_reason", "macos_reason", "storybook_reason", "coverage_reason"];
   const needs: Record<string, NeededJob | undefined> = {
     ...passed(), ...Object.fromEntries(jobs.map(job => [job, { result: "skipped" }])),
-    route: { result: "success", outputs: { ...passed().route.outputs, quick_windows: "true", ...Object.fromEntries(reasons.map(key => [key, "left-for-queue"])) } },
-    "quick-tests": { result: "success" }, "quick-tests-windows": { result: "success" },
+    route: { result: "success", outputs: {
+      ...passed().route.outputs, cli_test: "true", sidecar_test: "true", build_test: "true", web_tests: "true", windows: "true", macos: "true",
+      ...Object.fromEntries(reasons.map(key => [key, "left-for-queue"])),
+    } },
+    "quick-tests": { result: "success" },
   };
   assert.deepEqual(checkQuickResult(needs), []);
   assert.match(checkQuickResult(needs, true).join("\n"), /CI_PILOT/u);
-  for (const job of ["route", "checks", "quick-tests", "quick-tests-windows"]) {
+  for (const job of ["route", "checks", "quick-tests"]) {
     for (const result of ["failure", "cancelled", "skipped", "unknown", undefined]) {
       assert.match(checkQuickResult({ ...needs, [job]: result ? { result } : undefined }).join("\n"), new RegExp(job, "u"), `${job} ${result}`);
     }
@@ -284,22 +287,26 @@ void test("quick CI requires its jobs and explicit queue deferrals", () => {
       assert.match(checkQuickResult({ ...needs, [job]: result ? { result } : undefined }).join("\n"), new RegExp(job, "u"), `${job} ${result}`);
     }
     const outputs = { ...needs.route!.outputs, [reasons[index]!]: "not-affected" };
-    assert.match(checkQuickResult({ ...needs, route: { result: "success", outputs } }).join("\n"), /expected skipped \(left-for-queue\)/u);
+    assert.match(checkQuickResult({ ...needs, route: { result: "success", outputs } }).join("\n"), /invalid quick CI deferral/u);
   }
-  const route = { ...needs.route, result: "success", outputs: { ...needs.route!.outputs, quick_windows: "false" } };
-  assert.deepEqual(checkQuickResult({ ...needs, route, "quick-tests-windows": { result: "skipped" } }), []);
-  assert.match(checkQuickResult({ ...needs, route }).join("\n"), /quick-tests-windows/u);
+  const route = { ...needs.route, result: "success", outputs: {
+    ...needs.route!.outputs, cli_test: "false", cli_reason: "not-affected", web_tests: "false", web_reason: "docs-only", docs_only: "true",
+  } };
+  assert.deepEqual(checkQuickResult({ ...needs, route }), []);
+  assert.match(checkQuickResult({ ...needs, "unknown-job": { result: "success" } }).join("\n"), /unknown quick CI dependency/u);
+  assert.match(checkQuickResult({ ...needs, route: { ...route, outputs: { ...route.outputs, cli_test: "true" } } }).join("\n"), /invalid quick CI deferral/u);
 });
 
 void test("queue CI requires upstream results and accepts only confirmed unaffected platforms", () => {
   const outputs = { ...passed().route.outputs, form: "queue", nightly_touched: "[]", windows: "false", windows_reason: "platform-not-touched", macos: "true" };
-  const needs = { ...passed(), route: { result: "success", outputs }, "ci-result": { result: "success" }, windows: { result: "skipped" }, macos: { result: "success" } };
+  const needs = { ...passed(), route: { result: "success", outputs }, "ci-result": { result: "success" }, "quick-tests": { result: "skipped" }, windows: { result: "skipped" }, macos: { result: "success" } };
   assert.deepEqual(checkQueueResult(needs, bundle), []);
   for (const job of ["ci-result", "build-test-cli", "checks", "macos"]) {
     for (const result of ["failure", "cancelled", "skipped", "unknown", undefined]) {
       assert.match(checkQueueResult({ ...needs, [job]: result ? { result } : undefined }, bundle).join("\n"), new RegExp(job, "u"), `${job} ${result}`);
     }
   }
+  assert.match(checkQueueResult({ ...needs, windows: { result: "failure" } }, bundle).join("\n"), /windows: failure/u);
   for (const output of [{ windows_reason: "left-for-queue" }, { nightly_touched: '["packages/cli/test/nightly.test.mts"]' }, { nightly_touched: "" }]) {
     assert.notDeepEqual(checkQueueResult({ ...needs, route: { ...needs.route, outputs: { ...outputs, ...output } } }, bundle), []);
   }

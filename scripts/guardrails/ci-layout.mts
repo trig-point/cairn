@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "../main-module.mts";
 import { QUEUE_BRANCH_PREFIX, QUEUE_REF_PREFIX } from "../ci-package-selection.mts";
+import { QUICK_RESULT_JOB, QUICK_TESTS_JOB } from "../ci-result.mts";
 import { checkMergifyConfig, MERGIFY_CONFIG_PATH } from "./mergify-config.mts";
 
 type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number };
@@ -14,9 +15,13 @@ const targetsPath = "ci/targets.json";
 const QUEUE_GLOB = `${QUEUE_BRANCH_PREFIX}**`;
 const QUEUE_PUSH = `github.event_name == 'push' && startsWith(github.ref, '${QUEUE_REF_PREFIX}')`;
 const PR_CANCEL = "github.event_name == 'pull_request'";
-const QUEUE_JOBS = ["quick-tests", "quick-tests-windows", "queue-result"];
+const QUEUE_JOBS = [QUICK_TESTS_JOB, "queue-result"];
+const QUEUE_NEEDS_EXCEPTIONS = new Set(["queue-result", "platform-result", "storybook", "coverage"]);
+const QUEUE_CHECKOUT = ".queue-main";
+const BUNDLE_CHECKOUT = "bundle";
 const QUICK_TEST_COMMAND = "node scripts/quick-tests.mts";
-const QUEUE_RESULT_COMMAND = "node scripts/ci-result.mts --queue";
+const QUEUE_RESULT_COMMAND = `node ../${QUEUE_CHECKOUT}/scripts/ci-result.mts --queue`;
+const QUEUE_PUBLISH_COMMAND = `node ../${QUEUE_CHECKOUT}/scripts/queue-result.mts`;
 const NEEDS_JSON = "${{ toJSON(needs) }}";
 const QUICK_ONLY = "needs.route.outputs.form == 'quick'";
 const FULL_ONLY = "needs.route.outputs.form != 'quick'";
@@ -124,6 +129,8 @@ export const draftCondition = (event: MainCiEvent): string => `${MAIN_CI_FORMS[e
 // A dispatch on another branch reports under another name, so it cannot stand in for a pull request's required check.
 export const dispatchJobName = (job: string): string =>
   `\${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && '${job}-off-main' || '${job}' }}`;
+const routedResultName = "${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-result-off-main' || " +
+  "(needs.route.outputs.form == 'full' || needs.route.outputs.form == 'queue') && 'ci-result' || '" + QUICK_RESULT_JOB + "' }}";
 const RESULT_JOBS = ["ci-result", "platform-result"];
 
 function mainCiForm(on: Record<string, unknown>, queue: boolean): MainCiEvent {
@@ -144,12 +151,12 @@ function checkMainCiForm(event: MainCiEvent, jobs: Record<string, WorkflowJob>, 
     if (!queue && [job, ...(job.steps ?? [])].some((part) => part.if?.includes(other))) throw new Error(`${name} mixes the push and dispatch forms of CI`);
   }
   for (const name of RESULT_JOBS) {
-    const expected = event === "push" ? undefined : dispatchJobName(name);
+    const expected = queue && name === "ci-result" ? routedResultName : event === "push" ? undefined : dispatchJobName(name);
     if (jobs[name]?.name !== expected) throw new Error(`${name} must ${expected === undefined ? "have no name" : `be named ${expected}`}`);
   }
 }
 
-type WorkflowJob = { name?: string; steps?: (GuardrailStep & { if?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown })[]; "continue-on-error"?: unknown; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean | string }; strategy?: { matrix?: Record<string, unknown> } };
+type WorkflowJob = { name?: string; steps?: (GuardrailStep & { if?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown; "working-directory"?: string })[]; "continue-on-error"?: unknown; permissions?: Record<string, string>; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean | string }; strategy?: { matrix?: Record<string, unknown> } };
 
 const windowsGroup = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
 
@@ -203,30 +210,47 @@ function checkQuickChecks(jobs: Record<string, WorkflowJob>): void {
   }
 }
 
-function checkResultCommand(job: WorkflowJob | undefined, command: string): void {
-  const steps = job?.steps ?? [];
-  const verdict = steps.at(-1);
+function checkResultCommand(job: WorkflowJob | undefined, command: string, index = -1): void {
+  const verdict = job?.steps?.at(index);
   if (job?.["continue-on-error"] !== undefined || verdict?.run !== command || verdict.if !== undefined ||
     verdict["continue-on-error"] !== undefined || verdict.env?.CI_NEEDS !== NEEDS_JSON) throw new Error(`CI must run ${command} as its final verdict`);
 }
 
-function checkQueueJobs(jobs: Record<string, WorkflowJob>, ciNeeds: string[], platformNeeds: string[]): void {
+function checkQueuePublisher(result: WorkflowJob): void {
+  checkResultCommand(result, QUEUE_RESULT_COMMAND, -2);
+  const final = result.steps?.at(-1);
+  if (final?.run !== QUEUE_PUBLISH_COMMAND || final.if !== undefined || final["continue-on-error"] !== undefined ||
+    final["working-directory"] !== BUNDLE_CHECKOUT || result.steps?.at(-2)?.["working-directory"] !== BUNDLE_CHECKOUT ||
+    final.env?.CI_ACTIONS_TOKEN !== "${{ github.token }}" || final.env.CI_QUEUE_BASE !== "${{ needs.route.outputs.base }}") {
+    throw new Error("The queue must publish tested PR checks only after its verdict");
+  }
+  const checkouts = result.steps?.filter(step => step.uses === "actions/checkout@v4") ?? [];
+  if (!isDeepStrictEqual(checkouts.map(step => step.with), [
+    { path: BUNDLE_CHECKOUT, "fetch-depth": 0, "persist-credentials": false },
+    { ref: "refs/heads/main", path: QUEUE_CHECKOUT, "persist-credentials": false },
+  ])) throw new Error("The queue must read the full bundle history and use the publisher from main");
+}
+
+function checkQueueJobs(jobs: Record<string, WorkflowJob>): void {
   const result = jobs["queue-result"];
+  const required = Object.keys(jobs).filter(job => !QUEUE_NEEDS_EXCEPTIONS.has(job)).sort();
   if (result?.if !== "${{ !cancelled() && github.event_name == 'push' }}" ||
     result.name !== "${{ " + QUEUE_PUSH + " && 'queue-result' || 'queue-result-off-queue' }}" ||
-    !isDeepStrictEqual(result.needs, [...new Set([...ciNeeds, ...platformNeeds, "ci-result"])])) {
+    !Array.isArray(result.needs) || !isDeepStrictEqual(result.needs.toSorted(), required)) {
     throw new Error("queue-result must use its reserved name only on a queue push and need all of its result jobs");
   }
-  checkResultCommand(result, QUEUE_RESULT_COMMAND);
+  if (!isDeepStrictEqual(result.permissions, { contents: "read", checks: "write" }) ||
+    Object.entries(jobs).some(([job, definition]) => job !== "queue-result" && definition.permissions?.checks === "write")) {
+    throw new Error("Only queue-result can write check runs");
+  }
+  checkQueuePublisher(result);
   checkResultCommand(jobs["ci-result"], "node scripts/ci-result.mts --routed");
   checkResultCommand(jobs["platform-result"], "node scripts/ci-result.mts --platforms --routed");
-  for (const [job, runner, extra] of [["quick-tests", "ubuntu-latest", ""], ["quick-tests-windows", "windows-latest", " && needs.route.outputs.quick_windows == 'true'"]]) {
-    const quick = jobs[job!]!;
-    if (quick.needs !== "route" || quick["runs-on"] !== runner || quick["continue-on-error"] !== undefined ||
-      quick.if !== `\${{ !cancelled() && needs.route.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && ${QUICK_ONLY}${extra} }}` ||
-      !quick.steps?.some(step => step.run === QUICK_TEST_COMMAND && step.if === undefined && step["continue-on-error"] === undefined)) {
-      throw new Error(`${job} must run the touched tests only in quick CI`);
-    }
+  const quick = jobs[QUICK_TESTS_JOB];
+  if (quick?.needs !== "route" || quick["runs-on"] !== "ubuntu-latest" || quick["continue-on-error"] !== undefined ||
+    quick.if !== `\${{ !cancelled() && needs.route.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && ${QUICK_ONLY} }}` ||
+    !quick.steps?.some(step => step.run === QUICK_TEST_COMMAND && step.if === undefined && step["continue-on-error"] === undefined)) {
+    throw new Error("quick-tests must run the touched tests only in quick CI");
   }
   for (const name of ["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "windows", "macos", "storybook"]) {
     if (!jobs[name]?.if?.includes(` && ${FULL_ONLY} && `)) throw new Error(`${name} must defer to the queue in quick CI`);
@@ -255,8 +279,8 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   const ciNeeds = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"];
   const platformNeeds = ["route", "windows", "macos"];
   if (queue) {
-    ciNeeds.push("quick-tests", "quick-tests-windows");
-    checkQueueJobs(workflow.jobs, ciNeeds, platformNeeds);
+    ciNeeds.push(QUICK_TESTS_JOB);
+    checkQueueJobs(workflow.jobs);
     checkMergifyConfig(mergifySource ?? readFileSync(MERGIFY_CONFIG_PATH, "utf8"));
   }
   const draftSkipping = (status: string) => `\${{ ${status} && (${draftCondition(form)}) }}`;
@@ -310,6 +334,7 @@ if (isMainModule(process.argv[1], import.meta.url)) {
     }
     checkCiLayout(readFileSync(".github/workflows/ci.yml", "utf8"), readFileSync(".github/workflows/guardrails.yml", "utf8"), targetsSource);
     if (nightlyLegCheckApplies(event, changed)) checkNightlyLegLimits(readFileSync(nightlyPath, "utf8"));
+    process.stdout.write("CI layout and Guardrails triggers passed\n");
   } catch (error) { process.stderr.write(`${String(error)}\n`); process.exitCode = 1; }
   await emitHelperRun("ci-layout.mts", started, Number(process.exitCode ?? 0), process.env);
 }

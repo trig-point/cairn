@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { resolveCommandLaunch } from "./command-launch.mts";
@@ -68,15 +68,15 @@ function main(): void {
     const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8")) as { scripts: PackageScripts };
     return manifest.scripts;
   });
-  if (process.platform !== "win32") {
-    if (!CI_SELECTION) throw new Error("Missing quick typecheck package selection");
-    const selection = JSON.parse(CI_SELECTION) as { packages: string[] };
-    if (!Array.isArray(selection.packages) || selection.packages.some(name => !workspace.some(entry => entry.name === name))) throw new Error("Invalid quick typecheck package selection");
-    if (selection.packages.length > 0) run("pnpm", ["turbo", "run", "typecheck", ...selection.packages.map(name => `--filter=${name}`)], process.cwd());
-  }
+  if (!CI_SELECTION) throw new Error("Missing quick typecheck package selection");
+  const selection = JSON.parse(CI_SELECTION) as { packages: string[] };
+  if (!Array.isArray(selection.packages) || selection.packages.some(name => !workspace.some(entry => entry.name === name))) throw new Error("Invalid quick typecheck package selection");
+  if (selection.packages.length > 0) run("pnpm", ["turbo", "run", "typecheck", ...selection.packages.map(name => `--filter=${name}`)], process.cwd());
   const testPackages = new Set(launches.map(({ directory }) => workspace.find(entry => entry.directory === directory)!.name));
   if (testPackages.size > 0) run("pnpm", ["turbo", "run", "build", ...[...testPackages].map(name => `--filter=${name}${name === "@cairn/web" ? "^" : ""}...`)], process.cwd());
-  if (launches.length === 0) process.stdout.write("No touched package test files.\n");
+  const plan = files.length === 0 ? "No touched package test files." : [`Touched package tests on ${process.platform}`, ...files.map(file => `- ${file}`)].join("\n");
+  process.stdout.write(`${plan}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${plan}\n`);
   for (const { command, args, directory } of launches) run(command, args, resolve(directory));
 }
 

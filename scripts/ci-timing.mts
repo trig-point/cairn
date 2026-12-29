@@ -4,7 +4,7 @@ import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { ghApiJson, percentile, readPages } from "./ci-timing-report.mts";
 import { isMainModule } from "./main-module.mts";
-import { QUICK_TESTS_JOB } from "./ci-result.mts";
+import { QUICK_RESULT_JOB, QUICK_TESTS_JOB } from "./ci-result.mts";
 import { isMainCiRun } from "./main-ci-runs.mts";
 
 export type ActionRun = { id: number; run_attempt: number; created_at: string; run_started_at: string; updated_at: string;
@@ -95,7 +95,11 @@ function measure(evidence: RunEvidence) {
 function windowReport(evidence: RunEvidence[], limit: number, fullPullRequestsOnly = false) {
   if (!Array.isArray(evidence) || evidence.length === 0) throw new Error("Empty Actions run window");
   const candidates = evidence.slice(0, limit);
-  const samples = candidates.filter(run => !fullPullRequestsOnly || !latestJobs(run).some(job => job.name === QUICK_TESTS_JOB && job.conclusion !== "skipped")).map(measure);
+  const samples = candidates.filter(run => {
+    if (!fullPullRequestsOnly) return true;
+    latestJobs(run);
+    return !run.attempts.some(attempt => attempt.jobs.some(job => job.name === QUICK_RESULT_JOB || (job.name === QUICK_TESTS_JOB && job.conclusion !== "skipped")));
+  }).map(measure);
   const outcomes = [...new Set(["success", "failure", "cancelled", "skipped", "incomplete", "unavailable", ...samples.map((sample) => sample.outcome)])];
   const summary = Object.fromEntries(outcomes.map((outcome) => {
     const selected = samples.filter((sample) => sample.outcome === outcome);

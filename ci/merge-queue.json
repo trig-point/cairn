@@ -1,3 +1,23 @@
 {
-  "quickPullRequests": false
+  "quickPullRequests": false,
+  "mergeAlone": [
+    ".github/workflows/",
+    ".github/actions/",
+    "ci/",
+    ".mergify.yml",
+    "scripts/guardrails/",
+    "scripts/ci-",
+    "scripts/quick-tests.mts",
+    "scripts/queue-result.mts",
+    "scripts/run-package-tests.mts",
+    "scripts/package-task-report.mts",
+    "scripts/macos-test-packages.mts",
+    "scripts/command-launch.mts",
+    "scripts/main-module.mts",
+    "scripts/test-process-guard.mts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "turbo.json"
+  ]
 }

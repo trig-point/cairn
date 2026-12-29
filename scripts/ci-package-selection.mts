@@ -7,38 +7,61 @@ import { loadImportScanner, readNightlyEntries, touchedNightlyFiles, type Import
 import { isMainModule } from "./main-module.mts";
 export const QUEUE_BRANCH_PREFIX = "mergify/merge-queue/";
 export const QUEUE_REF_PREFIX = `refs/heads/${QUEUE_BRANCH_PREFIX}`;
+export const MERGE_QUEUE_SETTINGS_PATH = "ci/merge-queue.json";
 export const LEFT_FOR_QUEUE = "left-for-queue";
 export type CiForm = "full" | "quick" | "queue";
 export type CiEvent = { eventName?: string | undefined; ref?: string | undefined; headRef?: string | undefined };
-export const isQueuePush = ({ eventName, ref }: CiEvent): boolean => eventName === "push" && ref?.startsWith(QUEUE_REF_PREFIX) === true;
+export const isQueuePush = ({ eventName, ref }: CiEvent): boolean => eventName === "push" && !!ref?.startsWith(QUEUE_REF_PREFIX) && ref.length > QUEUE_REF_PREFIX.length;
 export const isQueuePullRequest = ({ eventName, headRef }: CiEvent): boolean => eventName === "pull_request" && headRef?.startsWith(QUEUE_BRANCH_PREFIX) === true;
 
 export function ciEvent(environment = process.env): CiEvent {
   return { eventName: environment.GITHUB_EVENT_NAME, ref: environment.GITHUB_REF, headRef: environment.GITHUB_HEAD_REF };
 }
 
-function quickPullRequestsEnabled(read: () => string): boolean {
-  try {
-    const settings: unknown = JSON.parse(read());
-    return typeof settings === "object" && settings !== null && "quickPullRequests" in settings && settings.quickPullRequests === true;
-  } catch (error) {
-    process.stderr.write(`Quick CI setting unavailable, using full CI: ${String(error)}\n`);
-    return false;
+export type MergeQueueSettings = { quickPullRequests: boolean; mergeAlone: string[] };
+
+export function parseMergeQueueSettings(source: string): MergeQueueSettings {
+  const settings: unknown = JSON.parse(source);
+  if (typeof settings !== "object" || settings === null || !("quickPullRequests" in settings) || typeof settings.quickPullRequests !== "boolean"
+    || !("mergeAlone" in settings) || !Array.isArray(settings.mergeAlone) || settings.mergeAlone.length === 0
+    || !settings.mergeAlone.every((path: unknown): path is string => typeof path === "string" && path.length > 0)) {
+    throw new Error("Merge queue settings require quickPullRequests and nonempty mergeAlone path prefixes");
   }
+  return { quickPullRequests: settings.quickPullRequests, mergeAlone: settings.mergeAlone };
 }
 
-function requiresFullCi(path: string): boolean {
-  return path.startsWith(".github/") || path.startsWith("ci/") ||
-    /^scripts\/(?:ci-(?:package-selection|nightly-selection|result|test-selection|lint)|quick-tests|run-package-tests|macos-test-packages)(?:\.|-)/u.test(path) ||
-    [".mergify.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "turbo.json"].includes(path);
+function directMergeChange(paths: string[], settings: MergeQueueSettings): boolean {
+  return paths.some(path => settings.mergeAlone.some(prefix => path.startsWith(prefix)));
 }
 
 export function selectCiForm(event: CiEvent, variable: string | undefined, paths: string[] | null, readSettings: () => string): CiForm {
   if (isQueuePush(event)) return "queue";
   if (event.eventName === "workflow_dispatch") return "full";
   if (event.eventName !== "pull_request" || isQueuePullRequest(event)) throw new Error("Unsupported CI event or queue pull request");
-  return variable === "on" && paths !== null && paths.length > 0 && !paths.some(requiresFullCi)
-    && quickPullRequestsEnabled(readSettings) ? "quick" : "full";
+  if (variable !== "on" || paths === null || paths.length === 0) return "full";
+  try {
+    const settings = parseMergeQueueSettings(readSettings());
+    return settings.quickPullRequests && !directMergeChange(paths, settings) ? "quick" : "full";
+  } catch (error) {
+    const detail = error instanceof SyntaxError ? "invalid JSON" : String(error);
+    process.stderr.write(`Quick CI setting unavailable, using full CI: ${detail}\n`);
+    return "full";
+  }
+}
+
+function readQueueSettingsAt(root: string, base: string): string {
+  if (!/^[0-9a-f]{40}$/u.test(base)) throw new Error("Queue CI needs a valid comparison SHA");
+  const policy = spawnSync("git", ["show", `${base}:${MERGE_QUEUE_SETTINGS_PATH}`], { cwd: root, encoding: "utf8", windowsHide: true });
+  if (policy.status !== 0) throw new Error("Cannot read the merge queue settings from the comparison base");
+  return policy.stdout;
+}
+
+/** Read the policy from main because the changes under test may include the policy itself. */
+export function assertQueueDiff(root: string, base: string | undefined, paths: string[] | null,
+  readPolicy = (sha: string) => readQueueSettingsAt(root, sha),
+): void {
+  if (!base || !paths?.length) throw new Error("Queue CI needs a nonempty diff against main");
+  if (directMergeChange(paths, parseMergeQueueSettings(readPolicy(base)))) throw new Error("Changes to CI or merge queue configuration require a full PR run and a direct merge");
 }
 
 export const IGNORED_ROOT_DATA_FILES = ["scripts/lane-allowlist.json"];
@@ -143,34 +166,39 @@ export async function selectNightlyTouched(eventName: string | undefined, paths:
 
 export function touchedQuickFiles(paths: string[], entries: NightlyEntry[], packages: WorkspacePackage[], exists: (path: string) => boolean) {
   const nightly = new Set(entries.map(({ file }) => file));
-  const files = paths.filter(path => /\.test\.(?:[cm]?[jt]s|[jt]sx)$/u.test(path)
+  return paths.filter(path => /\.test\.(?:[cm]?[jt]s|[jt]sx)$/u.test(path)
     && packages.some(({ directory }) => path.startsWith(`${directory}/`)) && !nightly.has(path) && exists(path));
-  const windows = selectPlatforms(paths).windows
-    ? files.filter(path => !path.startsWith("apps/web/") && !path.startsWith("packages/journeys/")) : [];
-  return { files, windows };
 }
 
 export async function routedSelection(root: string, environment = process.env): Promise<Record<string, string>> {
   const event = ciEvent(environment);
   const base = ciBase(root, event);
   const paths = changedPaths(root, undefined, base);
-  const form = selectCiForm(event, environment.MERGE_QUEUE, paths, () => readFileSync(resolve(root, "ci/merge-queue.json"), "utf8"));
+  const settings = () => {
+    const { quickPullRequests } = parseMergeQueueSettings(readFileSync(resolve(root, MERGE_QUEUE_SETTINGS_PATH), "utf8"));
+    if (!base) throw new Error("Cannot read the quick CI policy without a comparison base");
+    return JSON.stringify({ ...parseMergeQueueSettings(readQueueSettingsAt(root, base)), quickPullRequests });
+  };
+  const form = selectCiForm(event, environment.MERGE_QUEUE, paths, settings);
+  if (form === "queue") assertQueueDiff(root, base, paths);
   const compared = event.eventName === "pull_request" || form === "queue";
   const packages = readPackages(root);
   const entries = readNightlyEntries();
-  const diff = form === "queue" && paths?.length === 0 ? null : paths;
   const read = (file: string) => readFileSync(resolve(root, file), "utf8");
-  const nightly = !compared ? [] : diff === null ? entries.map(({ file }) => file)
-    : await selectNightlyTouched("pull_request", diff, entries, read, environment);
-  const selection = selectPackages(diff, packages);
-  const outputs = { ...selectionOutputs(diff, selection, nightly), form, base: diff === null ? "" : base ?? "" };
+  const nightly = compared ? await selectNightlyTouched("pull_request", paths, entries, read, environment) : [];
+  if (nightly === "skipped" && form === "queue") throw new Error("Queue CI requires the nightly-only test selection");
+  const selection = selectPackages(paths, packages);
+  const outputs: Record<string, string> = { ...selectionOutputs(paths, selection, nightly), form, base: base ?? "" };
   if (form !== "quick") return outputs;
-  const { files, windows } = touchedQuickFiles(paths!, entries, packages, path => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() === true);
+  const files = touchedQuickFiles(paths!, entries, packages, path => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() === true);
+  const deferredReason = (selected: string | undefined, reason?: string) => selected === "true" ? LEFT_FOR_QUEUE : reason || "not-affected";
   return {
     ...outputs, quick_selection: JSON.stringify(selection), quick_files: JSON.stringify(files),
-    quick_windows_files: JSON.stringify(windows), quick_windows: String(windows.length > 0),
-    cli_reason: LEFT_FOR_QUEUE, sidecar_reason: LEFT_FOR_QUEUE, build_reason: LEFT_FOR_QUEUE,
-    web_reason: LEFT_FOR_QUEUE, windows_reason: LEFT_FOR_QUEUE, macos_reason: LEFT_FOR_QUEUE,
+    cli_reason: deferredReason(outputs.cli_test, outputs.cli_reason),
+    sidecar_reason: deferredReason(outputs.sidecar_test, outputs.sidecar_reason),
+    build_reason: deferredReason(outputs.build_test, outputs.build_reason),
+    web_reason: deferredReason(outputs.web_tests, outputs.web_reason),
+    windows_reason: deferredReason(outputs.windows), macos_reason: deferredReason(outputs.macos),
     storybook_reason: LEFT_FOR_QUEUE, coverage_reason: LEFT_FOR_QUEUE,
   };
 }
