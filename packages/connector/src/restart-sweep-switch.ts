@@ -310,7 +310,10 @@ export class SwitchStarts {
 
   /** Codex brings its own mode back, so its record says which one that is. */
   private async codexRunsInWantedMode(saved: SavedSwitch, progress: Progress): Promise<boolean> {
-    const mode = await this.sweep.switches.readCodexMode(saved.sessionId);
+    const mode = await this.sweep.switches.readCodexMode(saved.sessionId).catch((error: unknown) => {
+      this.sweep.log(`switch ${saved.id}: Codex mode unread`, error);
+      return undefined;
+    });
     if (mode === undefined) {
       progress.look = { reason: "mode-unread" };
       return false;

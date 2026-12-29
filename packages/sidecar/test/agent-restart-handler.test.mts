@@ -156,6 +156,8 @@ class FakePort implements RestartPort, SavedSwitchPort {
     = { pid: 140, startedAtMs: 1_000, conversation: "own-login", permissionMode: "default" };
 
   /** As on a machine: a start that was taken runs a new process in the mode it named. */
+  readPaidModel?: NonNullable<RestartPort["readPaidModel"]>;
+
   public readProcess(): Promise<typeof this.process | undefined> {
     const started = this.calls.findLast((call) => call.write === "start");
     return Promise.resolve(started?.write !== "start" ? this.process
@@ -267,6 +269,7 @@ function world(options: Readonly<{
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
   gatewayStartRefusal?: RestartHandlerOptions["gatewayStartRefusal"];
   paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
+  readPaidModel?: NonNullable<RestartPort["readPaidModel"]>;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
   claimLease?: boolean;
@@ -280,6 +283,7 @@ function world(options: Readonly<{
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
   const port = new FakePort();
+  if (options.readPaidModel !== undefined) port.readPaidModel = options.readPaidModel;
   port.held = options.held ?? "held";
   port.status = () => feed.records.get(TERMINAL)?.snapshot.agent_status;
   if ((options.snapshot?.live_permission_mode ?? options.snapshot?.permission_mode) === "bypass") port.process.permissionMode = "bypass";
@@ -778,4 +782,23 @@ void test("a Codex agent restarts for its role only, and its permissions can't b
   const target = world({ snapshot: codex, storedRoleFor: orchestratorSet });
   const { saved } = await clicked(target, { forRole: true, permissionMode: "default" });
   assert.deepEqual(saved[0], { agentRole: "orchestrator", forRole: true, permissionMode: "default" });
+});
+
+void test("a paid Codex restart asks for its session model without consulting Claude accounts", async () => {
+  const asked: unknown[] = [];
+  const target = world({
+    snapshot: agent({ agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: SESSION_ID },
+      started_role: "lane", paid_key: "work" }),
+    storedRoleFor: orchestratorSet,
+    paidKeyRefusalFor: () => Promise.resolve("Paid key work is not in Settings."),
+    readPaidModel: (nodeId, payload) => {
+      asked.push([nodeId, payload]);
+      return Promise.resolve({ answer: "served", route: { label: "Paid route", revision: "e".repeat(64) } });
+    },
+  });
+  const message = restartMessage({ forRole: true, permissionMode: "default" });
+  const reply = await target.handler.handle(message, OPERATOR, "operator", operatorCurrent, () => true);
+  assert.equal(savedPayloads(target.port).length, 1, JSON.stringify(reply));
+  assert.ok(asked.length >= 2);
+  assert.deepEqual(asked, asked.map(() => [NODE_ID, { name: "work", sessionId: SESSION_ID }]));
 });

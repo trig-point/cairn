@@ -2014,7 +2014,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
-    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"),
+    shellPrompt: () => Promise.resolve("prompt"), readCodexMode: () => Promise.resolve(undefined), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
@@ -2526,6 +2526,7 @@ void test("a restart for the role is saved, read again from disk and started wit
       nowMs: () => 0,
       newAgentId: () => idOf(9),
       allowBypass: true,
+      readCodexMode: () => Promise.resolve(undefined),
       readMode: () => Promise.resolve(live),
       geminiRoute: () => undefined,
       settingsBypass: () => Promise.resolve("none"),

@@ -388,3 +388,19 @@ void test("a Codex permission change no turn has followed counts, and a granular
     assert.equal(permissionModeFromRecord("codex", record), mode, JSON.stringify(record));
   }
 });
+
+void test("Codex reads a mode record more than two MiB from the end", async context => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "permission-codex-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
+  const tail = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n";
+  await writeFile(path, tail);
+  assert.equal(await reader.codex(sessionId), undefined);
+  const records = await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url), "utf8");
+  await writeFile(path, records.trimEnd() + "\n" + tail);
+  assert.equal(await reader.codex(sessionId), "bypass");
+});

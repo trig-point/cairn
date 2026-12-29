@@ -53,6 +53,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
     nowMs: () => 1_000,
     newAgentId: () => "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d",
     allowBypass: true,
+    readCodexMode: () => Promise.resolve(undefined),
     readMode: () => Promise.resolve("default"),
     geminiRoute: () => undefined,
     settingsBypass: () => Promise.resolve("none"),

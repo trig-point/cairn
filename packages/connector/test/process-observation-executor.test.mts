@@ -287,7 +287,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
   agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[] };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
-  codex?: { box?: string; asking?: true; stays?: true };
+  codex?: { box?: string; asking?: true; stays?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -302,8 +302,9 @@ async function switchEndFixture(context: test.TestContext, options: {
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
     ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }),
     ...(options.codex === undefined ? {} : { agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }) };
+  const codexProgram = join(folder, "codex");
   const info = { shell_pid: 10, foreground_process_group_id: 11,
-    foreground_processes: [{ pid: 11, argv: [options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? "codex" : "claude.exe"] }] };
+    foreground_processes: [{ pid: 11, argv: [options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? codexProgram : "claude.exe"] }] };
   const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
   const link = { send: (text: string) => {
@@ -357,9 +358,23 @@ async function switchEndFixture(context: test.TestContext, options: {
       return Promise.resolve({ process_info: claudePid === 11 ? info
         : { ...info, foreground_process_group_id: claudePid, foreground_processes: [{ pid: claudePid, argv: ["claude.exe"] }] } });
     } },
-    identities: createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
+    identities: { ...createAgentIdentities({ path: join(folder, "identities.json"), herdrSession: "default",
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
+      codexHookTrust: (launch, args) => {
+        assert.equal(launch.executable, codexProgram);
+        assert.equal(launch.cwd, folder);
+        assert.equal(launch.environment.CODEX_HOME, folder);
+        assert.deepEqual(args, ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"]);
+        return Promise.resolve(options.codex?.refusal === "review"
+          ? { flags: [], message: "Codex hook trust: project hook needs review" }
+          : options.codex?.refusal === "unread" ? { flags: [], message: "Codex hook trust: listing unread", unread: true }
+            : { flags: [], message: "Codex hook trust: no hooks need review", reviewNotNeeded: true });
+      },
+    },
+    ...(options.codex?.refusal !== "gateway" ? {} : {
+      launchRoute: () => ({ accepted: false, code: "gateway-unreachable", gatewayFailure: "unavailable", reason: "model gateway unreachable" }),
+    }),
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
     seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
@@ -370,9 +385,13 @@ async function switchEndFixture(context: test.TestContext, options: {
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
+    ...(options.codex === undefined ? {} : {
+      environment: { USERPROFILE: folder, CODEX_HOME: folder },
+      readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`]),
+    }),
     codexPermissionMode: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
-      read: () => Promise.resolve(tableOk([row(10, 1, "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
+      read: () => Promise.resolve(tableOk([row(10, 1, options.codex?.refusal === "cmd" ? "cmd.exe" : "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
       calls.push(targets.map(({ pid }) => pid));
       if (options.answer !== undefined) return options.answer(targets, bounds);
@@ -406,7 +425,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   if (options.held === "before the save") await hold();
   const first = await ask(wish);
-  if (options.held !== "before the save") assert.equal(first.outcome, "ok");
+  if (options.held !== "before the save" && options.codex?.refusal === undefined) assert.equal(first.outcome, "ok");
   if (options.held === "after the save") await hold();
   if (options.replaced === true) claudePid = 14;
   const saved = async () => {
@@ -2480,3 +2499,17 @@ void test("a Codex with unsent text or an approval prompt is not ended, and is t
     assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
   }
 });
+
+for (const [refusal, cause] of [
+  ["review", AGENT_SWITCH_REFUSALS.codexHooksReview],
+  ["unread", AGENT_SWITCH_REFUSALS.codexHooksUnread],
+  ["gateway", AGENT_SWITCH_REFUSALS.signIn],
+  ["cmd", AGENT_SWITCH_REFUSALS.codexHooksUnread],
+] as const) {
+  void test(`a Codex restart leaves the pane untouched on ${refusal} refusal`, async context => {
+    const fixture = await switchEndFixture(context, { platform: refusal === "cmd" ? "win32" : "darwin", codex: { refusal } });
+    const reply = fixture.first.outcome === "ok" ? await fixture.end() : fixture.first;
+    assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
+    assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+  });
+}
