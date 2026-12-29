@@ -159,7 +159,7 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; ambiguousOrigin?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; allowedOrigins?: string[] },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -239,7 +239,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     config.corpus = { ...config.corpus, canonicalNodeId: config.daemon.nodeId, authoringRoot: corpus };
     config.sidecar = { ...config.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG,
       ...(profile?.omitOperatorEmail ? {} : { operatorEmail: OPERATOR_EMAIL }) },
-      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN, ...(profile?.ambiguousOrigin ? [`${ALLOWED_ORIGIN}:8443`] : [])] };
+      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: profile?.allowedOrigins ?? [ALLOWED_ORIGIN] };
     config.tunnel.browserHostname = new URL(ALLOWED_ORIGIN).hostname;
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
@@ -2413,7 +2413,7 @@ void test("profile review links require a configured Access operator", (context)
   }
 
   await context.test("profile confirmation names an ambiguous Access page address", async (ambiguous) => {
-    const other = await startWorld(ambiguous, { ambiguousOrigin: true, separation: () => Promise.resolve("accepted-gap") });
+    const other = await startWorld(ambiguous, { allowedOrigins: [ALLOWED_ORIGIN, `${ALLOWED_ORIGIN}:8443`], separation: () => Promise.resolve("accepted-gap") });
     const { call, propose } = await profileReview(other);
     const draft = await propose("Review configuration.");
     for (const action of ["review", "publish"]) {
