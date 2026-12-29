@@ -198,6 +198,22 @@ const crewRow = rawAgent("crew", { name: "own-orch", role: "orchestrator" });
 const targetRow = rawAgent("a", { name: "crew-leader", role: "orchestrator" });
 const childRow = rawAgent("child", { name: "live-lane", parent_agent_id: targetRow.terminal_id });
 
+function assertStopOutcome(fixture: RouterFixture, answer: ServerMessage | undefined, diagnostics: readonly unknown[],
+  options: { reason?: string | undefined; operator: boolean; lane: boolean; unknown: boolean; child: boolean }): void {
+  if (options.reason !== undefined) {
+    assert.deepEqual(answer, { type: "error", code: "unauthorized", requestId: "orchestrator-stop", message: options.reason });
+    assert.equal(fixture.port.writeCount, 0);
+    return;
+  }
+  assert.equal(answer?.type, "agent.kill.ack");
+  assert.equal(fixture.port.writeCount, 1);
+  if (!options.operator && !options.lane) {
+    assert.ok(diagnostics.some(value => String(value).includes(`"actor":"${namedDirector.label}"`)
+      && String(value).includes(`"daemonResult":"${options.unknown ? "unknown" : "accepted"}"`)));
+  }
+  if (options.child) assert.ok(fixture.consumer.lookupKillTarget(NODE_ID, childRow.terminal_id));
+}
+
 void test("the host limits orchestrator stops to the named director and its crews", async context => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-kill-router-"));
   const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
@@ -280,17 +296,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       fixture.controller.openConnection(connection);
       await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
         : { callerPaneId: options.pane, withLanesLeft: options.withLanesLeft, takeover: true });
-      const answer = messages.at(-1);
-      if (options.reason === undefined) {
-        assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(entry));
-        assert.equal(fixture.port.writeCount, 1);
-        if (!options.operator && !options.lane) assert.ok(diagnostics.some(value => String(value).includes(`"actor":"${namedDirector.label}"`)
-          && String(value).includes(`"daemonResult":"${options.unknown ? "unknown" : "accepted"}"`)));
-        if (options.child) assert.ok(fixture.consumer.lookupKillTarget(NODE_ID, childRow.terminal_id));
-      } else {
-        assert.deepEqual(answer, { type: "error", code: "unauthorized", requestId: "orchestrator-stop", message: options.reason });
-        assert.equal(fixture.port.writeCount, 0);
-      }
+      assertStopOutcome(fixture, messages.at(-1), diagnostics, options);
     } finally {
       fixture.close();
     }
