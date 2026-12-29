@@ -1444,6 +1444,19 @@
       ]
     },
     {
+      "id": "uplink-checks-receipts",
+      "from": "sidecar-uplink",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Receipt checks: reads kept messages, stores ruling results",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "const receiptChecks = "
+        }
+      ]
+    },
+    {
       "id": "input-types-messages",
       "from": "sidecar-input",
       "to": "fleet-state",
@@ -2448,6 +2461,19 @@
         {
           "path": "packages/cli/src/receipt-command.ts",
           "symbol": "const connection = await openPlaneConnection("
+        }
+      ]
+    },
+    {
+      "id": "cli-rulings",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn ruling: changes and lists rulings with their checks",
+      "pointers": [
+        {
+          "path": "packages/cli/src/ruling-command.ts",
+          "symbol": "const connection = await (io.open ?? openPlaneConnection)"
         }
       ]
     },
