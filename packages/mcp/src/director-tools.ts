@@ -93,7 +93,7 @@ import {
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, readPlaneUsageOnConnection, sendAndWait, USAGE_LIMITS_WAIT_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -104,7 +104,7 @@ type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
 type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
-interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn}
+interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
 
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
@@ -203,8 +203,8 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: string}>;
 
 /** The caller closes the connection it gets. A string names why there is none. */
-async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
-	const signal = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+async function connectHost({environment, clock, timeoutSignal}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
+	const signal = (timeoutSignal ?? AbortSignal.timeout)(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
 	let endpoint: PlaneEndpoint;
 	try { endpoint = await loadLanePlaneEndpoint(environment, signal, maxReplyBytes); }
 	catch (error) {
@@ -532,7 +532,7 @@ async function readHost(options: DirectorToolOptions, maxReplyBytes: number, rep
 }
 
 async function readUsage(options: DirectorToolOptions) {
-	const link = await connectHost(options, MAX_USAGE_REPLY_BYTES, USAGE_LIMITS_WAIT_MS);
+	const link = await connectHost(options, MAX_USAGE_REPLY_BYTES, USAGE_TOTAL_DEADLINE_MS);
 	if (typeof link === "string") return failure(link);
 	try {
 		const result = await readPlaneUsageOnConnection(link.connection, link.signal, {

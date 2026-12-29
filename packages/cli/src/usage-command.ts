@@ -1,10 +1,9 @@
-import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { usageSummary, type UsageSnapshot } from "@cairn/contract/fleet";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { readPlaneUsage, USAGE_LIMITS_WAIT_MS } from "@cairn/host-service/plane-client";
+import { readPlaneUsage, USAGE_TOTAL_DEADLINE_MS } from "@cairn/host-service/plane-client";
 
 export const USAGE_COMMAND_HELP = "  cairn usage [--json]";
 
@@ -26,7 +25,7 @@ export async function runUsageCommand(args: readonly string[], context: UsageCon
 async function usageResult(args: readonly string[], context: UsageContext): Promise<number> {
   if (args.length !== 0 && (args.length !== 1 || args[0] !== "--json")) return 64;
 
-  const deadline = AbortSignal.timeout(USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS);
+  const deadline = AbortSignal.timeout(USAGE_TOTAL_DEADLINE_MS);
   const signal = context.signal === undefined ? deadline : AbortSignal.any([context.signal, deadline]);
   let snapshot: UsageSnapshot;
   try {

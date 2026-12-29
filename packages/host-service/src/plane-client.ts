@@ -3,7 +3,7 @@ import { debuglog } from "node:util";
 import { readFile, stat } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import WebSocket from "ws";
-import { isLoopbackBind, MAX_USAGE_REPLY_BYTES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { isLoopbackBind, MAX_USAGE_REPLY_BYTES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS, USAGE_TOTAL_DEADLINE_MS, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
 import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeUsageSnapshot, isGeminiLimitsReading, LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential, PROVIDER_USAGE_VERSION, type UsageSnapshot } from "@cairn/contract/fleet";
@@ -235,7 +235,10 @@ export async function awaitFeedSnapshot(plane: PlaneConnection, { feedId, fenceI
   }, signal, fromIndex);
 }
 
-export { USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS };
+export { USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_TOTAL_DEADLINE_MS };
+
+const isTimeoutAbort = (reason: unknown): boolean =>
+  typeof reason === "object" && reason !== null && "name" in reason && reason.name === "TimeoutError";
 
 export type UsageReadOptions = Readonly<{
   limits?: boolean;
@@ -334,8 +337,10 @@ export async function readPlaneUsageOnConnection(
     if (pause === undefined) break;
     if (pause > 0) await clock.wait(pause, signal);
   }
+  if (lastGood !== undefined && (!signal.aborted || isTimeoutAbort(signal.reason))) {
+    return { ok: true, snapshot: lastGood };
+  }
   if (signal.aborted) return { ok: false, kind: "no-answer", error: asError(signal.reason) };
-  if (lastGood !== undefined) return { ok: true, snapshot: lastGood };
   return lastFailure ?? { ok: false, kind: "no-answer", error: new Error("Usage request timed out") };
 }
 

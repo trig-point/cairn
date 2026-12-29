@@ -543,6 +543,9 @@ export class MessageRouter {
       if (read !== undefined && base !== undefined) {
         const gemini = this.geminiUsage(request.data.limits === true);
         const parsedGemini = gemini === undefined ? undefined : geminiUsageSchema.safeParse(gemini);
+        if (parsedGemini !== undefined && !parsedGemini.success) {
+          this.diagnostics(`usage: the Gemini read failed (${parsedGemini.error.name})`);
+        }
         const snapshot = parsedGemini?.success === true ? encodeUsageSnapshot({ ...read, gemini: parsedGemini.data }) : base;
         if (snapshot === undefined || Buffer.byteLength(snapshot) > (this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES)) {
           return { type: "error", requestId: request.data.requestId, code: "reply-over-cap", message: "Usage reply too large" };

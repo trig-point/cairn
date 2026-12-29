@@ -128,6 +128,7 @@ function fakeUsagePlane(respond: (request: UsageGetMessage, attempt: number) => 
       if (closed !== undefined) return Promise.reject(closed);
       return new Promise((resolve, reject) => {
         const onAbort = (): void => { pending = undefined; pendingFail = undefined; reject(new Error(String(signal.reason))); };
+        if (signal.aborted) { onAbort(); return; }
         signal.addEventListener("abort", onAbort, { once: true });
         pending = (message) => {
           const hit = match(message);
@@ -193,4 +194,30 @@ void test("the shared usage loop defaults limits off, polls once a second up to 
     { limits: true, clock: steppedClock(), questionMs: 15, totalMs: 30, intervalMs: 10 });
   assert.equal(hungResult.ok, false);
   assert.equal(!hungResult.ok && hungResult.kind, "no-answer");
+
+  const outerTimeout = new AbortController();
+  const timedPlane = fakeUsagePlane((request, attempt) => {
+    if (attempt === 2) {
+      outerTimeout.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      return "hang";
+    }
+    return { type: "usage.snapshot", requestId: request.requestId, snapshot: JSON.stringify(reading) };
+  });
+  assert.deepEqual(
+    await readPlaneUsageOnConnection(timedPlane.plane, outerTimeout.signal, { limits: true, clock: steppedClock() }),
+    { ok: true, snapshot: reading },
+    "outer timeout still returns the last good snapshot",
+  );
+
+  const userAbort = new AbortController();
+  const cancelledPlane = fakeUsagePlane((request, attempt) => {
+    if (attempt === 2) {
+      userAbort.abort(new DOMException("The operation was aborted", "AbortError"));
+      return "hang";
+    }
+    return { type: "usage.snapshot", requestId: request.requestId, snapshot: JSON.stringify(reading) };
+  });
+  const cancelledResult = await readPlaneUsageOnConnection(cancelledPlane.plane, userAbort.signal, { limits: true, clock: steppedClock() });
+  assert.equal(cancelledResult.ok, false, "caller abort ends without an answer even when a prior snapshot existed");
+  assert.equal(!cancelledResult.ok && cancelledResult.kind, "no-answer");
 });

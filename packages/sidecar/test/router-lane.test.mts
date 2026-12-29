@@ -104,9 +104,9 @@ void test("usage checks authority and version before returning a strict bounded 
 });
 
 void test("a Gemini read that fails or answers wrongly leaves the Claude and Codex parts as they are", () => {
-  for (const [gemini, lines] of [
-    [(): never => { throw new Error("made-up"); }, 1],
-    [() => ({ status: "available", email: "made-up@example.invalid" }) as never, 0],
+  for (const [gemini, expectedName] of [
+    [(): never => { throw new Error("made-up"); }, "Error"],
+    [() => ({ status: "available", email: "made-up@example.invalid" }) as never, "ZodError"],
   ] as const) {
     const logged: unknown[] = [];
     const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
@@ -117,8 +117,8 @@ void test("a Gemini read that fails or answers wrongly leaves the Claude and Cod
     const reply = socket.sentFrames.at(-1);
     assert.deepEqual(reply?.type === "usage.snapshot" && JSON.parse(reply.snapshot), usage);
     assert.doesNotMatch(JSON.stringify(logged), /made-up/u);
-    assert.equal(logged.length, lines);
-    for (const line of logged) assert.match(JSON.stringify(line), /the Gemini read failed/u);
+    assert.equal(logged.length, 1);
+    assert.match(JSON.stringify(logged[0]), new RegExp(`the Gemini read failed \\(${expectedName}\\)`, "u"));
   }
 });
 

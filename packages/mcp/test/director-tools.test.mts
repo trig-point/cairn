@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -111,7 +111,7 @@ type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
 async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined),
-	stateRoot?: string) {
+	stateRoot?: string, timeoutSignal?: (milliseconds: number) => AbortSignal) {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
@@ -128,7 +128,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	const server = new McpServer({name: "director-tools-test", version: "1"});
 	let time = 0;
 	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
-	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane};
+	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane, ...(timeoutSignal === undefined ? {} : {timeoutSignal})};
 	registerDirectorTools(createToolRegistrar(server, environment), options);
 	const client = new Client({name: "director-tools-test", version: "1"});
 	const [near, far] = InMemoryTransport.createLinkedPair();
@@ -407,6 +407,44 @@ void test("account_usage_read waits on one connection while Gemini limits are be
 	assert.equal(capPolls, 20);
 	assert.match(timedOut.text, /Gemini: limits are being read/u);
 	assert.deepEqual(JSON.parse(timedOut.text.split("\n").at(-1)!), reading);
+});
+
+void test("account_usage_read returns the last good snapshot when its outer timeout ends, even after a slow connection, and no-answer when none arrived", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+	for (const [label, startingConnections] of [["fast connection", 0], ["slow connection", 2]] as const) {
+		const outer = new AbortController();
+		const budgets: number[] = [];
+		let polls = 0;
+		const sidecar = await host(context, () => {
+			polls += 1;
+			if (polls === 2) {
+				outer.abort(timeoutReason());
+				return undefined;
+			}
+			return usageReply(JSON.stringify(reading));
+		}, {startingConnections});
+		const caller = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, milliseconds => {
+			budgets.push(milliseconds);
+			return outer.signal;
+		});
+		const answer = await caller.call(USAGE);
+		assert.deepEqual(budgets, [CONNECT_RETRY_BUDGET_MILLISECONDS + USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS], label);
+		assert.equal(answer.isError, false, label);
+		assert.deepEqual(JSON.parse(answer.text.split("\n").at(-1)!), reading, label);
+	}
+
+	const silentOuter = new AbortController();
+	const silent = await host(context, () => {
+		silentOuter.abort(timeoutReason());
+		return undefined;
+	});
+	const silentCaller = await machine(context, silent.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, () => silentOuter.signal);
+	const none = await silentCaller.call(USAGE);
+	assert.equal(none.isError, true);
+	assert.match(none.text, /^\[no-answer\] [^\n]+\.$/u);
 });
 
 void test("a usage read with no readable snapshot fails by name and never says a change was made", async context => {
