@@ -236,7 +236,7 @@ export function renderMarkdown(report: RunReport): string {
 		"",
 		"## Speed",
 		"",
-		speedLine(latency),
+		speedLine(latency, report.kind === "rescore"),
 		"",
 		"## Metrics",
 		"",
@@ -264,12 +264,12 @@ function mcpCheckLines(checks: RunChecks): string[] {
 	];
 }
 
-function speedLine(latency: LatencyReport | InProcessLatencyReport): string {
+function speedLine(latency: LatencyReport | InProcessLatencyReport, saved: boolean): string {
 	if (latency.transport === "in-process") {
 		const build = latency.indexBuildMs === null ? "" : ` Building the index took ${latency.indexBuildMs.toFixed(1)} ms and is not sampled.`;
 		return `Not served through the MCP, so this is in-process ranking time, not end-to-end \`aidb_search\`: p50 ${latency.p50Ms.toFixed(1)} ms, p95 ${latency.p95Ms.toFixed(1)} ms, max ${latency.maxMs.toFixed(1)} ms over ${latency.samples} queries.${build}`;
 	}
-	return `End-to-end \`aidb_search\` through the spawned corpus MCP over stdio (\`${latency.server.command}\`, version ${latency.server.version}), search mode ${latency.searchMode}: p50 ${latency.p50Ms.toFixed(1)} ms, p95 ${latency.p95Ms.toFixed(1)} ms, max ${latency.maxMs.toFixed(1)} ms over ${latency.samples} calls (${latency.repeats} per query). The first call, which loads the corpus${latency.searchMode === "hybrid" ? " and the model and builds the dense index" : ""}, took ${latency.warmupMs.toFixed(1)} ms and is not sampled.`;
+	return `End-to-end \`aidb_search\` through the spawned corpus MCP over stdio (\`${latency.server.command}\`, version ${latency.server.version}), search mode ${latency.searchMode}: p50 ${latency.p50Ms.toFixed(1)} ms, p95 ${latency.p95Ms.toFixed(1)} ms, max ${latency.maxMs.toFixed(1)} ms over ${latency.samples} calls (${latency.repeats} per query). The first call, which loads the corpus${latency.searchMode === "hybrid" ? " and the model and builds the dense index" : ""}, took ${latency.warmupMs.toFixed(1)} ms and is not sampled.${saved ? "" : " The times include the comparison of the files, which this client gets on every read, as the reading process does."}`;
 }
 
 function fileStamp(createdAt: string): string {
