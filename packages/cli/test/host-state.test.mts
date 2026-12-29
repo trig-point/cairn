@@ -901,13 +901,13 @@ cases.push(suite.test("what a start writes by itself does not block the way back
 
 type Asked = (who: "lane" | "operator", operation: AskOperation) => Promise<void>;
 /** Runs the real sidecar on this host's files, with a second machine that lists `agents`, until `done`. */
-async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean, act?: (ask: Asked) => Promise<void>): Promise<void> {
+async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean, act: (ask: Asked) => Promise<void>, access?: { teamDomain: string; audienceTag: string; operatorEmail: string }): Promise<void> {
   const machines = [["host-a", "a"], ["member", "b"]].map(([nodeId, letter]) => ({ nodeId: nodeId!, secret: letter!.repeat(43), credentialPath: join(root, `${nodeId!}.json`) }));
   for (const { credentialPath, ...credential } of machines) writeFileSync(credentialPath, JSON.stringify(credential), { mode: 0o600 });
   const config = buildHostInstallConfig({ nodeId: "host-a", browserOrigin: "https://127.0.0.1", uplinkHostname: "localhost", tunnelName: "test", reviewResearchHostNodeId: "host-a",
     environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" });
   const fleet = config.sidecar.fleet!;
-  const sidecar = await composeSidecar(configSchema.parse({ ...config, sidecar: { ...config.sidecar, webBuildDirectory: undefined, port: 0, authToken: "a".repeat(43),
+  const sidecar = await composeSidecar(configSchema.parse({ ...config, sidecar: { ...config.sidecar, webBuildDirectory: undefined, port: 0, authToken: "a".repeat(43), access,
     fleet: { ...fleet, machines: machines.map(({ nodeId, credentialPath }) => ({ nodeId, credentialPath })), statePath: paths.fleetStatePath, uplink: { ...fleet.uplink!, port: 0 } } } }), { stateEnvironment: { XDG_STATE_HOME: join(root, "state") } });
   const machine = new WebSocket(`ws://127.0.0.1:${String(sidecar.connectorUplink!.address().port)}${CONNECTOR_UPLINK_PATH}`, [...machineSubprotocols(machines[1]!.secret)]);
   try {
@@ -969,7 +969,9 @@ cases.push(suite.test("a real start of the sidecar and an opened answer between 
   // The host's own registry and tables first, as on a host that has run before.
   rmSync(each.paths.fleetStatePath);
   const answer = randomUUID();
-  await runSidecar(each, [], () => true, (ask) => ask("lane", { action: "post-answer", id: answer, crew: "crew", title: "title", question: "question", body: "body" }));
+  // A member can post an answer only when the host can return a public link.
+  const access = { teamDomain: ["fixture", "cloudflareaccess", "com"].join("."), audienceTag: "a".repeat(64), operatorEmail: "operator@example.invalid" };
+  await runSidecar(each, [], () => true, (ask) => ask("lane", { action: "post-answer", id: answer, crew: "crew", title: "title", question: "question", body: "body" }), access);
   const add = (path: string, table: string, ...values: (string | number)[]): void => {
     const database = new DatabaseSync(path);
     try { database.prepare(`INSERT INTO ${table} VALUES (${values.map(() => "?").join(", ")})`).run(...values); } finally { database.close(); }
