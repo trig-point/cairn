@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -22,7 +22,7 @@ import {
   type ResumeIdentityRequest,
 } from "../src/launch-identity.ts";
 import { MuseSessionError, newMuseSessionId, openGeminiSession, openMuseSession, type MuseSessionServer } from "../src/muse-session.ts";
-import { findGeminiSession, findMuseSession, listGeminiSessions } from "../src/sessions/muse.ts";
+import { findGeminiSession, findMuseSession, listGeminiSessions, listMuseSessions } from "../src/sessions/muse.ts";
 import { SessionListRefusal } from "../src/sessions/types.ts";
 import { MuseServeClient, MuseServeError, type MuseServeChild } from "../src/transcript/muse/serve-client.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -543,6 +543,65 @@ void test("a Gemini list that cannot ask agy is refused, never empty", async () 
     await assert.rejects(listGeminiSessions(options), { name: "SessionListRefusal", message: "gemini conversations could not be read" });
   }
   assert.equal(stopped.count, 2);
+});
+
+const museList = async (museHome: string, reply: unknown) => await listMuseSessions({
+  ...findOptions(findServer(reply, { count: 0 })), museHome,
+});
+
+void test("a Muse list shows the folder's own conversations by title, else first words", async () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 9, 7, 0, minute)).toISOString();
+  const row = (sessionId: string, fields: Record<string, unknown>) => ({ sessionId, workspaceRoot: "/spawn/project", kind: "root", updatedAt: at(1), ...fields });
+  const result = await museList(join(tmpdir(), "cairn-no-muse-home"), { sessions: [
+    row("titled", { title: "Fix the list", firstUserPrompt: "please fix", lastActivityAt: at(9) }),
+    row("first-words", { firstUserPrompt: "  please\n fix  ", updatedAt: at(5) }),
+    row("unnamed-thread", {}),
+    row("helper", { kind: "subagent" }),
+    row("elsewhere", { workspaceRoot: "/spawn/other" }),
+    row("undated", { updatedAt: undefined }),
+  ], nextCursor: null });
+  assert.deepEqual(result, { entries: [
+    { sessionId: "titled", title: "Fix the list", lastActiveAt: at(9) },
+    { sessionId: "first-words", title: "please fix", lastActiveAt: at(5) },
+    { sessionId: "unnamed-thread", title: "unnamed-", lastActiveAt: at(1) },
+  ], olderCount: 0, complete: true, unreadable: 1 });
+
+  const captured: unknown = JSON.parse(readFileSync(new URL("./fixtures/muse-session-list.json", import.meta.url), "utf8"));
+  assert.deepEqual((await museList(join(tmpdir(), "cairn-no-muse-home"), captured)).entries, [
+    { sessionId: "01a2bed1-5d88-7b20-9525-b4d1f9ee3628", title: "Reply with the word ready", lastActiveAt: "2026-12-28T22:42:02.924Z" },
+  ]);
+});
+
+void test("a Muse folder or file that cannot be opened is reported, never listed as empty", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-muse-unread-"));
+  const day = join(home, "sessions", "2026", "10", "07");
+  const file = join(day, SESSION_ID, "session.jsonl");
+  await mkdir(join(day, SESSION_ID), { recursive: true });
+  await writeFile(file, "");
+  context.after(async () => {
+    await chmod(day, 0o700);
+    await rm(home, { recursive: true, force: true });
+  });
+  const empty = { sessions: [], nextCursor: null };
+  await chmod(file, 0);
+  assert.equal((await museList(home, empty)).unreadable, 1);
+  await chmod(day, 0);
+  await assert.rejects(museList(home, empty), { name: "SessionListRefusal", message: "muse conversations could not be read" });
+});
+
+void test("a Muse list stops its file check when the request is cancelled, before or during it", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-muse-cancel-"));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "sessions", "2026", "10", "07", SESSION_ID), { recursive: true });
+  const stopped = { count: 0 };
+  let looks = 0;
+  // The check looks once for each folder it enters, so the third look is in the middle of it.
+  const during = { get aborted() { looks += 1; return looks > 2; } } as AbortSignal;
+  for (const signal of [AbortSignal.abort(), during]) {
+    const options = { ...findOptions(findServer({ sessions: [], nextCursor: null }, stopped)), museHome: home, signal };
+    await assert.rejects(listMuseSessions(options), { name: "SessionListRefusal" });
+  }
+  assert.deepEqual([looks, stopped.count], [3, 0]);
 });
 
 void test("no Muse process Cairn runs inherits the person's Muse keys", { skip: process.platform === "win32" }, async (context) => {

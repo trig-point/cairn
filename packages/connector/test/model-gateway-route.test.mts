@@ -1146,7 +1146,7 @@ void test("Gemini gateway admits only an open ingress with verified restore and 
   const settings = join(dirname(paths.routeDirectory), "agy-gateway-settings.json");
   assert.deepEqual(launch.flags, ["--no-server", "--settings", settings]);
   const text = readFileSync(settings, "utf8");
-  assert.deepEqual(JSON.parse(text), { showFeedbackSurvey: false, modelProvider: "gemini" });
+  assertHeliumSettings(text);
   assert.equal(statSync(settings).mode & 0o777, 0o600);
   assert.equal(JSON.stringify([launch, text]).includes(KEY), false);
   assert.deepEqual(route.report("muse"), { route: "configured", label: "Muse gateway" });
@@ -2192,6 +2192,13 @@ void test("a paid Codex launch without a gateway route is refused, never sent to
   assert.deepEqual([outcome.accepted, outcome.accepted ? "" : outcome.reason], [false, "A paid Codex key needs this machine's Gemini gateway route."]);
 });
 
+function assertHeliumSettings(text: string): void {
+  const models = ["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium",
+    "gemini-helium-high", "gemini-helium-xhigh"];
+  const customModels = Object.fromEntries(models.map(model => [model, { modelName: model, label: model, apiProvider: "API_PROVIDER_GOOGLE_GEMINI" }]));
+  assert.deepEqual(JSON.parse(text), { showFeedbackSurvey: false, modelProvider: "gemini", customModelsConfig: { customModels } });
+}
+
 void test("on Windows the Gemini settings sit in the protected launch folder and must stay private", {
   skip: process.platform !== "win32",
 }, async context => {
@@ -2217,6 +2224,7 @@ void test("on Windows the Gemini settings sit in the protected launch folder and
   assert.ok(launch.accepted && launch.childEnv !== undefined, JSON.stringify(launch));
   const folder = join(dirname(paths.routeDirectory), "gemini-windows");
   assert.deepEqual(launch.flags, ["--no-server", "--settings", join(folder, "agy-gateway-settings.json")]);
+  assertHeliumSettings(readFileSync(launch.flags[2]!, "utf8"));
   assert.ok(protectedFolders.includes(folder));
   assert.equal(await launch.verify(), undefined);
   settingsArePrivate = false;

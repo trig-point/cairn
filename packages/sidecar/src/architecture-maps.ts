@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { architectureModelSchema, type RepositoryLayout, type RepositoryList, type RepositoryMapResponse, type RepositoryRow } from "@cairn/contract";
 import { architecturePointerPaths, checkArchitectureModel, judgeArchitectureModel, MAP_FILE_LIMITS, REPOSITORY_MAP_FILE, type OutdatedLink } from "@cairn/contract/architecture";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { CAIRN_SOURCE_REPOSITORY, isCairnSourceRepository } from "@cairn/contract/config-values";
 import { redactSecrets } from "@cairn/corpus-core/redact";
 import type { ArchitectureStore, StoredMap } from "./architecture-store.ts";
 import type { RepositoryNames } from "./repository-names.ts";
@@ -354,7 +354,7 @@ export class RepositoryMaps {
 
   /**
    * Reads the recorded renames and files everything under each repository's present name. Cairn's own keeps the
-   * bundled name, which is the one its page knows.
+   * bundled name, which is the one its page knows, at its next address too and before that rename is recorded.
    */
   #renames(): Renames {
     const names = this.#options.repositoryNames?.();
@@ -364,19 +364,19 @@ export class RepositoryMaps {
     }
     const bundled = this.#bundled();
     const own = bundled === undefined ? undefined : names?.linkOf(bundled);
+    const isOwnAddress = (name: string): boolean => bundled !== undefined && isCairnSourceRepository(bundled) && isCairnSourceRepository(name);
     const target = (name: string): string => {
+      if (isOwnAddress(name)) return bundled!;
       const link = names?.linkOf(name);
       if (link === undefined) return name;
       return link.githubId === own?.githubId ? bundled! : link.present.toLowerCase();
     };
     const linked = (name: string): boolean => names?.linkOf(name) !== undefined;
-    if (names !== undefined) {
-      const isFormer = (name: string): boolean => target(name) !== name;
-      this.#options.store.refile({ target, linked });
-      // Waiting times and failures of a former name must not reach whoever has it next.
-      for (const name of this.#looked.keys()) if (isFormer(name)) this.#looked.delete(name);
-      this.#starts?.forgetFailures(isFormer);
-    }
+    const isFormer = (name: string): boolean => target(name) !== name;
+    this.#options.store.refile({ target, linked });
+    // Waiting times and failures of a former name must not reach whoever has it next.
+    for (const name of this.#looked.keys()) if (isFormer(name)) this.#looked.delete(name);
+    this.#starts?.forgetFailures(isFormer);
     return {
       target,
       linked,

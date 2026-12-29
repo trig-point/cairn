@@ -570,7 +570,8 @@ function spawnSubmitDetails(record: SpawnRecord | undefined): { label: string; r
 }
 
 function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModels"> | undefined): SpawnDraft {
-  return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
+  return draft.kind === "gemini" && draft.effort !== "" && !effortOptionsForKind(draft.kind, draft.model.trim(), feed).some(effort => effort === draft.effort)
+    ? { ...draft, effort: "" } : draft;
 }
 
 /** A key may be typed in small letters; the host takes capitals only. */
@@ -920,7 +921,7 @@ export function SpawnForm({
   };
 
   const handleSelectRecentLane = (lane: RecentClosedLane): void => {
-    if (formLocked || lane.kind === "muse") return;
+    if (formLocked) return;
     skipStoredDraftWriteRef.current = false;
     setDraft((currentDraft) => withTicket(draftFromRecentLane(lane), currentDraft.ticket));
     setLocalError(null);

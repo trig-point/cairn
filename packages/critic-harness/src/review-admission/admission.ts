@@ -314,6 +314,17 @@ export class ReviewAdmission {
     if (version() === 2 && mode !== "read") this.locked(() => migrateReservations(database));
     if (version() !== 3 && !(mode === "read" && version() === 2)) throw new Error(unknownOwnership);
     database.prepare("SELECT * FROM requests LIMIT 0").all();
+    // No version step: an older build keeps opening a database that has this table.
+    if (mode === "normal") database.exec("CREATE TABLE IF NOT EXISTS request_notes (id TEXT NOT NULL, fingerprint TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (id, fingerprint)) STRICT");
+  }
+
+  /** What the first caller of a request learned before it queued; it outlives that caller. */
+  note(id: string, fingerprint: string): string | undefined {
+    return (this.database.prepare("SELECT note FROM request_notes WHERE id=? AND fingerprint=?").get(id, fingerprint) as { note: string } | undefined)?.note;
+  }
+
+  keepNote(id: string, fingerprint: string, note: string): void {
+    this.database.prepare("INSERT OR IGNORE INTO request_notes VALUES (?, ?, ?)").run(id, fingerprint, note);
   }
 
   static async runPaid<TResult>(service: ReviewAdmissionService, id: string, profile: string, window: PaidReviewWindow,

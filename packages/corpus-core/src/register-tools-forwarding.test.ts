@@ -272,7 +272,7 @@ describe("write tools and the host's forwarder", () => {
 		mkdirSync(join(root, "_global/personal/cairn"), {recursive: true});
 		writeFileSync(join(root, "_global/personal/cairn/notes.md"), "# Notes\n");
 		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
-		const {dev, ino} = statSync(root);
+		const {dev, ino} = statSync(root, {bigint: true});
 		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}),
 			admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -346,7 +346,7 @@ describe("write tools and the host's forwarder", () => {
 		mkdirSync(join(root, "_topics"), {recursive: true});
 		writeFileSync(join(root, "notes.md"), "# Notes\n");
 		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
-		const {dev, ino} = statSync(root);
+		const {dev, ino} = statSync(root, {bigint: true});
 		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}),
 			admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -383,7 +383,7 @@ describe("write tools and the host's forwarder", () => {
 			await Promise.all([server.connect(serverTransport), connected.connect(clientTransport)]);
 			return connected;
 		};
-		const {dev, ino} = statSync(root);
+		const {dev, ino} = statSync(root, {bigint: true});
 		const host = await connectTo({admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
 		const member = await connectTo({forwardRead: async (tool, args) =>
 			({outcome: "forward", result: await host.callTool({name: tool, arguments: {...args}}) as never})});
@@ -516,5 +516,26 @@ describe("write tools and the host's forwarder", () => {
 		expect(readCalls).not.toContain("cockpit_handoff");
 		expect(readCalls).toContain("knowledge_read");
 		expect(readCalls).not.toContain("knowledge_record");
+	});
+});
+
+describe("aidb_conventions while the corpus host cannot answer", () => {
+	it.each([
+		["its reading process is down", "[host-corpus-restarting] Corpus reader on host is restarting"],
+		["its connector is stopped", "[host-unreachable] Corpus host host is unreachable"],
+	])("lists the document kinds when %s", async (_state, refusal) => {
+		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
+		registerCorpusTools(server, {
+			buildHash: "test",
+			buildTime: "test",
+			resolveReadRoot: () => Promise.resolve({root: aidbRoot, source: "test"}),
+			forwardRead: () => Promise.resolve({outcome: "refuse", result: {isError: true, content: [{type: "text", text: refusal}]}}),
+		});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		client = new Client({name: "conventions-test", version: "1"});
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const listed = await client.callTool({name: "aidb_conventions", arguments: {}});
+		expect(listed.isError).not.toBe(true);
+		expect(getResponseText(listed)).toContain("orchestration-report");
 	});
 });

@@ -746,6 +746,7 @@ const actionCapabilitiesField = {
       "agent.settings.read",
       "agent.paid-model.read",
       "agent.command.proof",
+      "agent.compact.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
@@ -1707,6 +1708,18 @@ export const wireMessageTable = {
       },
     },
   },
+  "pull-request-agent.find": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.find" },
+      requestId: requestIdField,
+      repository: requiredIdentifier,
+      // For a caller that has a commit and no number.
+      headOid: requiredIdentifier,
+      baseBranch: requiredIdentifier,
+    },
+  },
   "pull-request-agent.result": {
     direction: "server-to-client",
     fields: {
@@ -1719,6 +1732,7 @@ export const wireMessageTable = {
           answer: {
             // As GitHub writes it, when the host knows that.
             repository: requiredIdentifier,
+            number: { kind: "integer", min: 1, max: 2_147_483_647, optional: true },
             state: { kind: "enum", values: ["worker", "orchestrator", "nobody", "not-open", "not-known"] },
             agents: { kind: "array", items: { kind: "object", fields: {
               name: requiredIdentifier, node: requiredIdentifier,
@@ -2581,7 +2595,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.list" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini", "muse"] },
       workingDirectory: nonEmptyStringField,
     },
   },
@@ -3876,7 +3890,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.listed" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini", "muse"] },
       workingDirectory: nonEmptyStringField,
       entries: {
         kind: "array",

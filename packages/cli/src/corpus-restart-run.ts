@@ -24,6 +24,7 @@ export type MuxControl = Readonly<{
 export type CanaryResult = Readonly<{
   passed: boolean; bundle: string | null; id: string | null; cleanup: "absent" | "failed";
   outcome: "passed" | "unavailable" | "identity" | "refused";
+  refusal?: string;
 }>;
 
 type Failure = CorpusRestartEvidence["failures"][number];

@@ -221,14 +221,27 @@ export type PanelStopCode = (typeof panelStopCodes)[number];
 
 /** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
 const storedSeat = z.object({
-  seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
+  seatId, askedModel: text, askedEffort: trimmedText.optional(), observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
   status: text, text: z.string(), startedAt: dateTime, durationMs: count,
   /** Runs stored by an older Cairn have none of these. The billing rules of a round's usage are left out: they must not cost the run. */
   reason: text.optional(), durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
   usage: usageFields.optional(),
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
+/** Who worked on the reviewed pull request when the round was asked for. */
+export const pullRequestAgentRecord = z.strictObject({
+  commit: z.string(), askedAt: z.string(),
+  state: z.enum(["worker", "orchestrator", "not-open", "not-known"]),
+  repository: z.string().optional(), number: z.number().int().positive().optional(),
+  agent: z.string().optional(), machine: z.string().optional(),
+  // The ticket through which the agent was found; without it the agent was named.
+  ticket: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
+
 export const panelRunInput = z.strictObject({
+  pullRequestAgent: pullRequestAgentRecord.optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),

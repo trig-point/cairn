@@ -138,6 +138,7 @@ import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
 import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
+import { MUSE_LIST_LAUNCH } from "./muse-launch-env.ts";
 import { machineDiskReader } from "./machine-disks.ts";
 import { updateNeedsPassword } from "./system-service.ts";
 import {
@@ -979,6 +980,7 @@ export async function buildConnector(
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
       startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
+      startMuseListServer: () => createMuseServeClient(homedir(), onDiagnostic, MUSE_LIST_LAUNCH),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
         onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
       startGeminiListServer: (directory, signal) => createGeminiAcpClient(directory, onDiagnostic, environment, undefined,
