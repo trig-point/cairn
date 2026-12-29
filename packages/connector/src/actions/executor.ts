@@ -1,3 +1,4 @@
+import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
@@ -5432,7 +5433,7 @@ export class ActionExecutor {
       { ...resume, workingDirectory: cwd, gatewayRoute: undefined }));
     if (!held) throw switchRefusal("conversationUnavailable");
     await this.switchCheck("signIn", () => this.checkAgentPresence(entry, "codex"));
-    const trust = await this.switchCheck("codexTrust", async () => await this.seedTrust?.({ kind: "codex", workingDirectory: cwd, readTrusted: true }));
+    const trust = await this.switchCheck("codexTrust", async () => await this.seedTrust?.({ kind: "codex", workingDirectory: cwd, checkOnly: true }));
     if (trust !== "already-trusted" && trust !== "seeded") throw switchRefusal("codexTrust");
     const account = this.switchPaidAccount(saved);
     const sinceMs = currentLaunchAtMs(undefined, owner);
@@ -5502,22 +5503,31 @@ export class ActionExecutor {
     const { process_info: info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: home.paneId },
       "pane_process_info", undefined, { readOnly: true });
     if (agentProcessId(info) !== target.pid) return undefined;
-    const argv = harnessArgv(info);
-    const program = argv?.[0];
-    if (program === undefined) return undefined;
-    const executable = programName(program) === "node" ? argv?.[1] : program;
-    if (executable === undefined || !isAbsolute(executable)) return undefined;
-    const binary = programName(program) === "node" ? await nativeLaunchTarget(executable, true) : { kind: "native", executable };
-    if (binary?.kind !== "native") return undefined;
     const environment = this.platform === "win32"
       ? await this.codexSwitchWindowsEnvironment(entry, info)
       : await this.codexSwitchPosixEnvironment(entry, target.pid);
     const userHome = environment?.HOME ?? environment?.USERPROFILE;
     if (environment === undefined || userHome === undefined) return undefined;
+    const executable = await this.codexSwitchExecutable(harnessArgv(info), environment, cwd);
+    if (executable === undefined) return undefined;
     const codexHome = resolveCodexHome(undefined, environment, userHome).path;
     if (!isAbsolute(codexHome)) return undefined;
     if (this.platform === "win32" && await this.codexSessionRoute?.(sessionId, entry.abort.signal, codexHome) === "unreadable") return undefined;
-    return { executable: binary.executable, cwd, environment: { ...environment, CODEX_HOME: codexHome } };
+    return { executable, cwd, environment: { ...environment, CODEX_HOME: codexHome } };
+  }
+
+  private async codexSwitchExecutable(argv: readonly string[] | undefined, environment: NodeJS.ProcessEnv, cwd: string): Promise<string | undefined> {
+    const program = argv?.[0];
+    if (program === undefined) return undefined;
+    const node = programName(program) === "node";
+    const executable = node ? argv?.[1] : program;
+    if (executable === undefined) return undefined;
+    if (isAbsolute(executable) && !node) return executable;
+    const lookup = executable === "codex" && this.platform !== "win32"
+      ? inspectAgentEnvironment({ environment, workingDirectory: cwd }).codex : undefined;
+    const path = lookup?.status === "found" ? lookup.path : executable;
+    const target = await nativeLaunchTarget(path, true);
+    return target?.kind === "native" ? target.executable : undefined;
   }
 
   private async codexSwitchWindowsEnvironment(entry: PendingAction, info: unknown): Promise<NodeJS.ProcessEnv | undefined> {

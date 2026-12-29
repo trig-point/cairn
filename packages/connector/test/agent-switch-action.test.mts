@@ -4,7 +4,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 
 import {
   AGENT_SWITCH_REFUSALS, CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSidecarFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,

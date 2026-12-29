@@ -6,10 +6,10 @@ import { SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
-import { link, chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { link, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { syncBuiltinESMExports } from "node:module";
 import { promises as fsPromises } from "node:fs";
@@ -46,6 +46,7 @@ import { geminiChildEnvironment, type GeminiChildEnvironment } from "../src/gemi
 import type { LaunchMarker } from "../src/managed-pane-launch.ts";
 import type { ProcessTableRead, ProcessTableRow } from "../src/process-table.ts";
 import { readWindowsProcessStatuses, type WindowsStatusRead } from "../src/windows-process-end.ts";
+import { seedCodexTrust } from "../src/trust/codex-trust.ts";
 import { ManualTimer } from "./support/manual-timer.mts";
 import { expectedGetterRows, statusScriptWithUncertainGetters } from "./support/windows-status-fixture.mts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
@@ -296,7 +297,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
     model?: string; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
-  codex?: { box?: string; asking?: true; stays?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
+  codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -313,8 +314,17 @@ async function switchEndFixture(context: test.TestContext, options: {
     ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }),
     ...(options.codex === undefined ? {} : { agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }) };
   const codexProgram = join(folder, "codex");
-  const info = { shell_pid: 10, foreground_process_group_id: 11,
-    foreground_processes: [{ pid: 11, argv: [options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? codexProgram : "claude.exe"] }] };
+  if (options.codex?.bareProgram === true) await symlink(process.execPath, codexProgram);
+  const codexHome = join(folder, ".codex");
+  const config = join(codexHome, "config.toml");
+  const contents = "# untouched\n";
+  if (options.codex?.realTrust === true) {
+    await mkdir(codexHome);
+    await writeFile(config, contents);
+  }
+  const program = options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? codexProgram : "claude.exe";
+  const argv = options.codex?.bareProgram === true ? ["codex", "resume", sessionId] : [program];
+  const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv }] };
   const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
   const link = { send: (text: string) => {
@@ -373,7 +383,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       timer: new ManualTimer(), onDiagnostic: () => undefined, startCodexThreadServer: () => assert.fail("no Codex"),
       startMuseSessionServer: () => assert.fail("no Muse") }).port,
       codexHookTrust: (launch, args) => {
-        assert.equal(launch.executable, codexProgram);
+        assert.equal(launch.executable, options.codex?.bareProgram === true ? realpathSync(process.execPath) : codexProgram);
         assert.equal(launch.cwd, folder);
         assert.equal(launch.environment.CODEX_HOME, folder);
         assert.deepEqual(args, ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"]);
@@ -388,7 +398,9 @@ async function switchEndFixture(context: test.TestContext, options: {
     }),
     startProcessReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(info), readStartedAtMs: () => Promise.resolve(11_000) }),
     switchClaudeSessions: () => Promise.resolve(new Map(options.sessionsUnread === true ? [] : [[11, sessionId]])),
-    seedTrust: () => Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
+    seedTrust: request => options.codex?.realTrust === true
+      ? seedCodexTrust({ ...request, spawnRoot: dirname(folder), homeDirectory: folder })
+      : Promise.resolve(options.agy?.stopsUntrusted === true ? "outside-spawn-root" : "already-trusted"),
     switchGeminiConversation: () => Promise.resolve(options.agy?.unlocked === true ? undefined : sessionId),
     agyProcesses: () => Promise.resolve((options.agy?.others ?? []).map((line, index) => ({ pid: 900 + index, line }))),
     ...(options.agy?.gateway === true ? { startAttempts: { geminiConversationRoute: () => "gateway", close: () => undefined } as never,
@@ -401,7 +413,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
     ...(options.codex === undefined ? {} : {
       environment: { USERPROFILE: folder, CODEX_HOME: folder },
-      readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`]),
+      readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`, `PATH=${folder}`]),
     }),
     codexPermissionMode: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
@@ -450,7 +462,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   return { executor, saved, first, end: () => ask({ step: "end", switchId: wish.switchId }),
     cancel: () => ask({ step: "cancel", switchId: wish.switchId }), saveAgain: () => ask({ ...wish, switchId: "switch-two" }),
-    calls, diagnostics, reads, keys, sent, clock };
+    calls, diagnostics, reads, keys, sent, clock, config, contents };
 }
 
 // From the first key on the answer is never a refusal, and the mark keeps Cancel off until the process has had its time.
@@ -2553,3 +2565,19 @@ for (const [refusal, cause] of [
     assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
   });
 }
+
+void test("a Codex restart finds the native program in the running process PATH",
+  { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
+    const fixture = await switchEndFixture(context, { platform: process.platform, codex: { bareProgram: true } });
+    assert.equal((await fixture.end()).outcome, "ok");
+    assert.deepEqual([fixture.sent, fixture.keys], [["/exit"], ["enter"]]);
+  });
+
+void test("a later Codex restart refusal leaves workspace trust unchanged", async context => {
+  const fixture = await switchEndFixture(context, { platform: "darwin", codex: { refusal: "gateway", realTrust: true } });
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.signIn });
+  assert.deepEqual(await readFile(fixture.config), Buffer.from(fixture.contents));
+  assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
+});

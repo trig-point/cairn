@@ -196,7 +196,7 @@ export function createTrustSeeder(
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
       : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
     // A missing end marker only shows this write's run as unfinished, so it is reported rather than failing the seed.
-    if (outcome === "seeded") {
+    if (outcome === "seeded" && request.checkOnly !== true) {
       await receipt.end()
         .catch((error: unknown) => { writeDiagnostic("could not end the connector's install receipt run", error); });
     }
