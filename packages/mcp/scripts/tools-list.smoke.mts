@@ -7,10 +7,11 @@ import assert from "node:assert/strict";
 import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
-import {agentInstructions, GUIDES} from "@cairn/contract/guides";
+import {processReleaseBuild} from "@cairn/contract/config";
+import {agentInstructions, GUIDES, guideWithVersion} from "@cairn/contract/guides";
 
 import {cairnConfig} from "../test/support.mts";
-import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
+import {connectBundle, createHostReadRelay, report, scratchPublisher} from "./smoke-support.mts";
 
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
@@ -68,6 +69,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_board_setting_change", []],
 	["tracked_work_board_setting_read", []],
 	["tracked_work_may_start", ["key"]],
+	["tracked_work_pull_request_read", ["repository", "number"]],
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
 	["tracked_work_starts_read", []],
@@ -104,6 +106,7 @@ const HIDDEN_FROM_LANES = [
 	"tracked_work_board_setting_change",
 	"tracked_work_board_setting_read",
 	"tracked_work_may_start",
+	"tracked_work_pull_request_read",
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
@@ -116,16 +119,24 @@ const NEW_REPORT = `${REPORT_PREFIX}/2026-09-23-fleet-rollout-report.md`;
 const REPORT_CONTENT = "---\nDataClass: internal\ncrew: fleet\n---\n# Fleet rollout\n";
 
 const publisher = await scratchPublisher("tools-list-smoke");
+const relay = await createHostReadRelay();
 const configHome = join(publisher.directory, "config-home");
 await mkdir(join(configHome, "cairn"), {recursive: true});
 await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify({
-	...cairnConfig({nodeId: "mac", canonicalNodeId: "mac", sidecarPort: 8420}),
+	...cairnConfig({
+		nodeId: "mac",
+		canonicalNodeId: "mac",
+		sidecarPort: 8420,
+		connectorStateRoot: relay.stateRoot,
+		corpusPublisher: relay.corpusPublisher,
+	}),
 	paths: {sessionRoot: join(publisher.directory, "sessions"), corpusRoot: join(publisher.directory, "corpus-snapshots")},
 }));
 await mkdir(join(publisher.authoringRoot, REPORT_PREFIX), {recursive: true});
 await writeFile(join(publisher.authoringRoot, INDEXED_REPORT), REPORT_CONTENT);
 await writeFile(join(publisher.authoringRoot, LEGACY_REPORT), "# Fleet rollout\n");
 const environment = {PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment};
+await relay.startReader(environment);
 const client = await connectBundle(environment);
 try {
 	const lane = await connectBundle({...environment, CAIRN_AGENT_KIND: "lane"});
@@ -151,7 +162,7 @@ try {
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
 				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
-				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
+				: (name === "review_risk_wrong" || name === "pull_request_agent" || name === "tracked_work_pull_request_read") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
 				: name === "review_repair" && field === "authors" || name === "review_findings_record" && field === "findings" ? "array" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
@@ -187,9 +198,10 @@ try {
 	report("SCHEMAS", "PASS");
 
 	assert.equal(client.getInstructions(), agentInstructions());
-	for (const {name, text} of GUIDES) {
-		const guide = await client.callTool({name: "guide_read", arguments: {name}});
-		assert.deepEqual(guide.content, [{type: "text", text}], name);
+	const releaseBuild = processReleaseBuild();
+	for (const guide of GUIDES) {
+		const reply = await client.callTool({name: "guide_read", arguments: {name: guide.name}});
+		assert.deepEqual(reply.content, [{type: "text", text: guideWithVersion(guide, releaseBuild)}], guide.name);
 	}
 	report("GUIDES", "start text and guide_read passed");
 
@@ -221,5 +233,6 @@ try {
 	report("RESULT", "PASS");
 } finally {
 	await client.close();
+	await relay.close();
 	await rm(publisher.directory, {recursive: true, force: true});
 }

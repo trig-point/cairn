@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { REPOSITORY_LIST_PATH, type RepositoryList, type RepositoryRow } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
 import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { RepositoryMaps } from "./architecture-maps.ts";
@@ -21,13 +20,12 @@ function reply(response: ServerResponse, status: number, body: RepositoryList | 
 }
 
 export function createRepositoryListHandler(
-  config: CairnConfig["sidecar"],
   readRepositories: RepositoryRecordRead,
   verifier: AccessAssertionVerifier | undefined,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return (request, response) => {
     if (request.url?.split("?")[0] !== REPOSITORY_LIST_PATH) return false;
-    void serve(request, response, config, readRepositories, verifier).catch(() => {
+    void serve(request, response, readRepositories, verifier).catch(() => {
       if (!response.headersSent) reply(response, 503, { error: "Repository record unavailable" });
     });
     return true;
@@ -35,10 +33,10 @@ export function createRepositoryListHandler(
 }
 
 async function serve(
-  request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
+  request: IncomingMessage, response: ServerResponse,
   readRepositories: RepositoryRecordRead, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
   const record = await readRepositories();

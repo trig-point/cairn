@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  clientMessageSchema, isLoopbackBind, isUsageMessageType, PROFILE_CONTROL_PATH, PROFILE_PAGE_PATH, PROFILE_REVIEW_API_PATH,
+  clientMessageSchema, isLoopbackBind, isUsageMessageType, LOCAL_SIGN_IN_UNAVAILABLE, PROFILE_CONTROL_PATH, PROFILE_PAGE_PATH, PROFILE_REVIEW_API_PATH,
   USAGE_REQUEST_DEADLINE_MS, usageRequestId, type ServerMessage,
 } from "@cairn/contract";
 import { configuredPageOrigin, type CairnConfig } from "@cairn/contract/config";
@@ -16,6 +16,8 @@ import type { UplinkLane } from "./connector-uplink/server.ts";
 
 const MAX_DRAFT_BYTES = MAX_PROFILE_FRAME_BYTES;
 const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
+class LocalProfileAddressError extends Error {}
+
 const MAX_REQUEST_BYTES = 4096;
 const MAX_REQUEST_ID_BYTES = 256;
 const MAX_PENDING_BYTES = 2 * MAX_BACKUP_BYTES;
@@ -53,7 +55,7 @@ function sameHead(left: AgentProfileHead, right: AgentProfileHead): boolean {
 }
 
 function publicError(error: unknown): string {
-  if (error instanceof Error && (error.name === "AgentProfileError" || error.message.startsWith("Profile ")
+  if (error instanceof Error && (error instanceof LocalProfileAddressError || error.name === "AgentProfileError" || error.message.startsWith("Profile ")
     || error.message === "Verified backup changed.")) return error.message;
   return "Invalid profile request.";
 }
@@ -234,42 +236,42 @@ export class AgentProfileRoutes {
         json(response, 403, { error: "Profile host credential required." });
         return;
       }
-      json(response, 200, await this.#control(request, url.searchParams, verifier !== undefined && verifier.acceptsPassphrase !== true));
+      json(response, 200, await this.#control(request, url.searchParams, verifier));
       return;
     }
 
     const identity = await verifier?.verify(request.headers);
     const operator = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-    // A local sign-in is not enough to review a profile, as at /control.
-    if (verifier?.acceptsPassphrase === true || operator === undefined || !isLiveOperator({ operatorAccess: operator }) || request.headers.authorization !== undefined) {
+    if (operator === undefined || !isLiveOperator({ operatorAccess: operator }) || request.headers.authorization !== undefined) {
       json(response, 403, { error: "Operator sign-in required." });
       return;
     }
-    await this.#handleOperator(request, response, url, url.pathname.slice(PROFILE_REVIEW_API_PATH.length + 1), operator);
+    await this.#handleOperator(request, response, url, url.pathname.slice(PROFILE_REVIEW_API_PATH.length + 1), operator, verifier);
   }
 
   async #handleOperator(
-    request: IncomingMessage, response: ServerResponse, url: URL, slug: string, operatorAccess: VerifiedOperatorAccess,
+    request: IncomingMessage, response: ServerResponse, url: URL, slug: string, operatorAccess: VerifiedOperatorAccess, verifier: AccessAssertionVerifier | undefined,
   ): Promise<void> {
     const isLive = () => isLiveOperator({ operatorAccess });
     if (request.method === "GET") {
       const review: { preview: unknown; confirmation?: string } = slug === "proposal"
         ? { preview: await this.#store.readProposal(url.searchParams.get("digest") ?? "") }
-        : await this.#confirmations.inspect(slug, operatorAccess.email);
+        : await this.#confirmations.inspect(slug, operatorAccess);
       if (!isLive()) json(response, 403, { error: "Operator sign-in required." });
       else json(response, 200, review);
     } else if (request.method === "POST" && this.#origin !== undefined && request.headers.origin === this.#origin) {
+      if (this.#config.sidecar.access === undefined) this.#operatorOrigin(verifier, "confirmation");
       if (request.headers["content-type"] !== "application/json") throw new Error("Profile confirmation refused.");
       const document = JSON.parse((await readBytes(request, MAX_REQUEST_BYTES)).toString("utf8")) as { confirmation?: unknown } | null;
       if (typeof document?.confirmation !== "string" || Object.keys(document).length !== 1) throw new Error("Profile confirmation refused.");
-      const head = await this.#confirmations.confirm(slug, { email: operatorAccess.email, isLive }, document.confirmation);
+      const head = await this.#confirmations.confirm(slug, { ...operatorAccess, isLive }, document.confirmation);
       json(response, 200, { head });
     } else {
       json(response, 403, { error: "Profile confirmation refused." });
     }
   }
 
-  async #control(request: IncomingMessage, parameters: URLSearchParams, accessConfigured: boolean): Promise<unknown> {
+  async #control(request: IncomingMessage, parameters: URLSearchParams, verifier: AccessAssertionVerifier | undefined): Promise<unknown> {
     const action = parameters.get("action");
     const value = parameters.get("value") ?? "";
     const epoch = parameters.get("epoch") ?? "";
@@ -291,7 +293,7 @@ export class AgentProfileRoutes {
       return { cancelled: true };
     }
     if (action === "review") {
-      const origin = this.#operatorOrigin(accessConfigured, "review");
+      const origin = await this.#claimOperatorOrigin(verifier, "review");
       await this.#store.readProposal(value);
       return { url: `${origin}${PROFILE_PAGE_PATH}/proposal?digest=${encodeURIComponent(value)}` };
     }
@@ -304,16 +306,26 @@ export class AgentProfileRoutes {
       }
     }
     if (action !== "publish" && action !== "rollback" && action !== "restore") throw new Error("Invalid profile action.");
+    const origin = await this.#claimOperatorOrigin(verifier, "confirmation");
     const acceptedGap = await this.#confirmations.requireSeparation();
-    const origin = this.#operatorOrigin(accessConfigured, "confirmation");
     const id = await this.#stage(request, action, value);
     return { id, url: `${origin}${PROFILE_PAGE_PATH}/${id}`, ...(acceptedGap ? { notice: ACCEPTED_GAP_NOTICE } : {}) };
   }
 
-  #operatorOrigin(accessConfigured: boolean, action: "review" | "confirmation"): string {
-    if (!accessConfigured) throw new Error(`Profile ${action} requires Access.`);
+  async #claimOperatorOrigin(verifier: AccessAssertionVerifier | undefined, action: "review" | "confirmation"): Promise<string> {
+    if (this.#config.sidecar.access === undefined) {
+      const problem = await verifier?.claimOwnOrigin?.();
+      if (problem !== undefined) throw new LocalProfileAddressError(problem);
+    }
+    return this.#operatorOrigin(verifier, action);
+  }
+
+  #operatorOrigin(verifier: AccessAssertionVerifier | undefined, action: "review" | "confirmation"): string {
+    if (verifier === undefined) throw new Error(`Profile ${action} requires operator sign-in.`);
     if (this.#origin === undefined) throw new Error("Profile page address is missing or ambiguous.");
-    if (this.#config.sidecar.access?.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
+    const access = this.#config.sidecar.access;
+    if (access === undefined && verifier.ownOrigin?.() !== this.#origin) throw new LocalProfileAddressError(LOCAL_SIGN_IN_UNAVAILABLE);
+    if (access !== undefined && access.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
     return this.#origin;
   }
 

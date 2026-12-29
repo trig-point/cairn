@@ -36,8 +36,11 @@ void test("a host names its own page from its loopback port or configured domain
   assert.equal(configuredPageOrigin({ ...local, bindHost: "0.0.0.0" }), undefined);
   const hostname = ["cairn", "example", "test"].join(".");
   const publicOrigin = `https://${hostname}`;
-  assert.equal(configuredPageOrigin({ ...local, allowedOrigins: [...local.allowedOrigins, publicOrigin] }, hostname), publicOrigin);
-  assert.equal(configuredPageOrigin(local, hostname), undefined);
+  const allowedOrigins = [...local.allowedOrigins, publicOrigin];
+  const access = { teamDomain: hostname, audienceTag: "a".repeat(64) };
+  assert.equal(configuredPageOrigin({ ...local, allowedOrigins }, hostname), "http://localhost:4319");
+  assert.equal(configuredPageOrigin({ ...local, allowedOrigins, access }, hostname), publicOrigin);
+  assert.equal(configuredPageOrigin({ ...local, access }, hostname), undefined);
 });
 
 function escapeRegExp(value: string): string {

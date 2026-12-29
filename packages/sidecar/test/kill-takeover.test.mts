@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
@@ -120,6 +121,7 @@ function createWorld(
       const messages: ServerMessage[] = [];
       const context: RouterHandlerContext = {
         ownerId,
+        inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
         nodeIdDefault: NODE_ID,
         version,
         peerCapabilities: [],

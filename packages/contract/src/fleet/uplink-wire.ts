@@ -97,7 +97,7 @@ import {
   KNOWLEDGE_RECORD_UPGRADE_REQUIRED, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema,
   knowledgeWriteSchema, type KnowledgeNameReceipt, type KnowledgeRecordReceipt, type KnowledgeRecordRefusal, type KnowledgeWrite,
 } from "../knowledge-record.ts";
-import { CORPUS_READ_TOOL_NAMES, typedCorpusDocumentSchema, type CorpusReadToolName, type TypedCorpusDocument } from "../corpus-mcp-tools.ts";
+import { CORPUS_WIRE_READ_TOOL_NAMES, typedCorpusDocumentSchema, type CorpusWireReadToolName, type TypedCorpusDocument } from "../corpus-mcp-tools.ts";
 import { isPaneReadCoverage, type PaneReadCoverage } from "../pane-read-coverage.ts";
 import type { EncodedPromptAttachment } from "../prompt-attachments.ts";
 import {
@@ -1019,6 +1019,9 @@ export const MAX_CORPUS_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
 /** How long the connector waits for its link to be ready before refusing a relayed write as unsent. */
 export const CORPUS_RELAY_READINESS_WAIT_MS = 10_000;
 
+/** How long the canonical connector waits for its corpus reader to start before refusing a read. */
+export const CORPUS_READER_WAIT_MS = 20_000;
+
 /** How long a member waits for one corpus read before the sidecar answers for the host.
  * Well over the slowest measured read (a 3.3 s cold search on Windows). */
 export const CORPUS_MEMBER_READ_DEADLINE_MS = 30_000;
@@ -1099,7 +1102,7 @@ export type ConnectorCorpusReadFrame = Readonly<{
   requestId: string;
   /** The member's own view; the host refuses rather than retarget when its config disagrees. */
   canonicalNodeId: string;
-  tool: CorpusReadToolName;
+  tool: CorpusWireReadToolName;
   /** The tool's own arguments; the host's corpus server validates them as it does locally. */
   arguments: Readonly<Record<string, unknown>>;
 }>;
@@ -1146,7 +1149,7 @@ export type ConnectorCorpusServeFrame = Readonly<{
   type: "connector.corpus.serve";
   /** Minted by the sidecar, never the member's own request ID. */
   requestId: string;
-  tool: CorpusReadToolName;
+  tool: CorpusWireReadToolName;
   arguments: Readonly<Record<string, unknown>>;
 }>;
 
@@ -5164,7 +5167,7 @@ function parseCorpusReadFrame(record: Record<string, unknown>): ConnectorCorpusR
     type: "connector.corpus.read",
     requestId: requiredString(record, "requestId"),
     canonicalNodeId: requiredString(record, "canonicalNodeId"),
-    tool: requiredMember(record, "tool", CORPUS_READ_TOOL_NAMES, "Uplink corpus read frame"),
+    tool: requiredMember(record, "tool", CORPUS_WIRE_READ_TOOL_NAMES, "Uplink corpus read frame"),
     arguments: asRecord(record.arguments, "Uplink corpus read arguments"),
   };
 }
@@ -5174,7 +5177,7 @@ function parseCorpusServeFrame(record: Record<string, unknown>): ConnectorCorpus
   return {
     type: "connector.corpus.serve",
     requestId: requiredString(record, "requestId"),
-    tool: requiredMember(record, "tool", CORPUS_READ_TOOL_NAMES, "Uplink corpus serve frame"),
+    tool: requiredMember(record, "tool", CORPUS_WIRE_READ_TOOL_NAMES, "Uplink corpus serve frame"),
     arguments: asRecord(record.arguments, "Uplink corpus serve arguments"),
   };
 }

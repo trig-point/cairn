@@ -19,7 +19,7 @@ import { MAX_SESSION_KEYS_BYTES } from "../src/input/index.ts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
 import { SessionTranscriptReader } from "../src/transcript/index.ts";
 import { agentList, CLAUDE_EMPTY_PROMPT_SCREEN, CODEX_EMPTY_PROMPT_SCREEN, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
-import { recordingAuthority, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, recordingAuthority, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
 
 function makeContext(overrides: Partial<RouterHandlerContext> & { sent: ServerMessage[] }): RouterHandlerContext {
   const { sent, ...rest } = overrides;
@@ -37,7 +37,7 @@ void test("operator-only agent_roles persists across reopen and refuses non-oper
   context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const roles = createAgentRolesDisposition(store);
   const [opSent, laneSent]: [ServerMessage[], ServerMessage[]] = [[], []];
-  const op = makeContext({ sent: opSent, operatorAuthenticated: true, inputOrigin: "operator" });
+  const op = makeContext({ sent: opSent, operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
   const lane = makeContext({ sent: laneSent, laneNodeId: "mac", inputOrigin: "automation" });
   await roles.disposition.handle({ type: "agent.roles.request", requestId: "r-deny", operation: { action: "set", ref, role: "orchestrator" } }, lane);
   assert.equal(laneSent[0]?.type === "error" && laneSent[0].code, "unauthorized");
@@ -112,7 +112,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
 
   const askSent: ServerMessage[] = [];
   const laneCtx = makeContext({ sent: askSent, laneNodeId: "worker-a", laneAskOwner: workerOwner, revoked: new AbortController().signal, laneCredentialCurrent: () => true });
-  const opCtx = makeContext({ sent: askSent, operatorAuthenticated: true, inputOrigin: "operator" });
+  const opCtx = makeContext({ sent: askSent, operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
   const askId = randomUUID();
   await asks.handle({ type: "operator.ask.request", requestId: "a1", operation: { action: "post", id: askId, crew: "build", title: "Ship?", body: "Ready", options: ["Yes"], pane: "pane-neon" } }, laneCtx);
   const posted = askSent.at(-1);
@@ -634,7 +634,7 @@ void test("only a live operator's history page names a sent image", { timeout: c
     const page = await reader.read({ type: "transcript.read", requestId: "read", nodeId: "worker-a", sessionId: "session-neon", vendor: "claude", direction: "after", limit: 5 }, makeContext({ sent: [], ...connection }));
     return page.type === "transcript.page" ? page.items.map(item => item.kind === "you" ? [item.text, item.images] : null) : page;
   };
-  assert.deepEqual(await imagesFor({ operatorAuthenticated: true, inputOrigin: "operator" }), [["look", [{ id: `${SEND_ONE}-1`, type: "png", sizeBytes: 9, state: "kept" }]]]);
+  assert.deepEqual(await imagesFor({ operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" }), [["look", [{ id: `${SEND_ONE}-1`, type: "png", sizeBytes: 9, state: "kept" }]]]);
   assert.deepEqual(await imagesFor({ laneNodeId: "worker-a", inputOrigin: "automation" }), [["look", undefined]]);
   assert.deepEqual(await imagesFor({ operatorAccess: { expiresAt: 0 } as NonNullable<RouterHandlerContext["operatorAccess"]>, inputOrigin: "operator" }), [["look", undefined]]);
 });
@@ -667,7 +667,7 @@ async function pageOf(store: SenderIdentityStore | undefined, texts: readonly (s
   assert.ok(!JSON.stringify(page).includes("sentIds"), "no page carries the unchecked IDs");
   return page.items.map(item => item.kind === "you" ? [item.text, item.sends] : null);
 }
-const LIVE_OPERATOR = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
+const LIVE_OPERATOR = { operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" } as const;
 
 void test("a live operator's page names each of his web sends, wherever its ID stands in the record", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: OPERATOR, [SEND_THREE]: ASK, [SEND_FOUR]: AUTOMATION });

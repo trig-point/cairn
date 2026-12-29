@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
 import { readTestConcurrency, readTestTimeout, withTestConcurrency } from "./run-package-tests.mts";
+import { TEST_REPORT_OPTIONS } from "./test-file-junit.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 
 const scriptsDirectory = dirname(fileURLToPath(import.meta.url));
@@ -64,7 +65,7 @@ function main(): void {
     throw new Error("script test runner found no scripts/**/*.test.mts files");
   }
 
-  const testRun = spawnSync(process.execPath, [...withTestConcurrency(["--import", pathToFileURL(join(scriptsDirectory, "test-process-guard.mts")).href, "--test", `--test-timeout=${readTestTimeout()}`], readTestConcurrency()), "--test-reporter=spec", "--test-reporter-destination=stdout", `--test-reporter=${pathToFileURL(join(scriptsDirectory, "test-file-progress.mts")).href}`, "--test-reporter-destination=stdout", ...testFilePaths], {
+  const testRun = spawnSync(process.execPath, [...withTestConcurrency(["--import", pathToFileURL(join(scriptsDirectory, "test-process-guard.mts")).href, "--test", `--test-timeout=${readTestTimeout()}`], readTestConcurrency()), "--test-reporter=spec", "--test-reporter-destination=stdout", `--test-reporter=${pathToFileURL(join(scriptsDirectory, "test-file-progress.mts")).href}`, "--test-reporter-destination=stdout", ...TEST_REPORT_OPTIONS, ...testFilePaths], {
     cwd: repositoryRoot,
     stdio: ["ignore", "inherit", "inherit"],
     windowsHide: true,

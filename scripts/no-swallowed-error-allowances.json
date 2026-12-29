@@ -524,8 +524,8 @@
     "reason": "launchPanel: catch without a binding."
   },
   "packages/cli/src/review-panel/command.ts": {
-    "count": 10,
-    "reason": "readRoute: catch without a binding; billingFor: catch without a binding; panelProfile: catch without a binding; pinnedCommits: catch without a binding; resolve: catch without a binding; finishPanelRun: catch without a binding; runReservedPanel: catch without a binding (x3); seatStartedOrFailed: catch without a binding."
+    "count": 9,
+    "reason": "readRoute: catch without a binding; billingFor: catch without a binding; panelProfile: catch without a binding; pinnedCommits: catch without a binding; resolve: catch without a binding; finishPanelRun: catch without a binding; runReservedPanel: catch without a binding (x2); seatStartedOrFailed: catch without a binding."
   },
   "packages/cli/src/review-panel/default-seat-tools.ts": {
     "count": 2,

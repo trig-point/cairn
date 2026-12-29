@@ -73,8 +73,11 @@ export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
 } from "./corpus-sync.ts";
 export {
-  CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, INSTALLED_CORPUS_MCP_SERVER_NAMES,
-  typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusReadToolName, type TypedCorpusDocument,
+  CORPUS_INTERNAL_READ_TOOL_NAMES, CORPUS_MCP_TOOL_NAMES, CORPUS_READ_TOOL_NAMES, CORPUS_WIRE_READ_TOOL_NAMES,
+  CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, INSTALLED_CORPUS_MCP_SERVER_NAMES,
+  SUGGEST_TOPICS_INTERNAL_READ,
+  typedCorpusDocumentSchema, wantsTypedCorpusRead,
+  type CorpusInternalReadToolName, type CorpusReadToolName, type CorpusWireReadToolName, type TypedCorpusDocument,
   SETUP_CHECK_CORPUS_TOOL,
   corpusToolsReportSchema,
   type CorpusToolsReport,
@@ -89,6 +92,7 @@ export {
   corpusNoHostMessage,
   corpusOwnLinkLostMessage,
   corpusWrongHostMessage,
+  corpusHostConnectorNeedsRestartMessage,
   corpusHostSilentMessage,
   corpusHostUnreachableMessage,
   corpusLinkNotReadyMessage,
@@ -174,7 +178,7 @@ export {
 } from "./fleet/launch-route.ts";
 export { ACTION_STAGES, advanceActionStage, type ActionStage } from "./action-stage.ts";
 export {
-  GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS, isUsageMessageType, MAX_TRACKED_WORK_REPLY_BYTES, MAX_USAGE_REPLY_BYTES, TRACKED_WORK_REQUEST_DEADLINE_MS, USAGE_REQUEST_DEADLINE_MS, usageRequestId, wireMessageTable,
+  GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS, isUsageMessageType, MAX_TRACKED_WORK_REPLY_BYTES, MAX_USAGE_REPLY_BYTES, TRACKED_WORK_REQUEST_DEADLINE_MS, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS, USAGE_TOTAL_DEADLINE_MS, usageRequestId, wireMessageTable,
 } from "./message-table.ts";
 export {
   parseCorpusPublicationSample,
@@ -243,6 +247,25 @@ export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
+export {
+  askPullRequestRead,
+  normalizePullRequestAnswer,
+  parsePullRequestRef,
+  PULL_REQUEST_GITHUB_LIMIT_TEXT,
+  PULL_REQUEST_POINTS_BUDGET_TEXT,
+  PULL_REQUEST_READ_CHANGED,
+  PULL_REQUEST_READ_DEADLINE_MS,
+  PULL_REQUEST_READ_NOTICE,
+  PULL_REQUEST_READ_UNREACHABLE,
+  PULL_REQUEST_REPOSITORY_NOT_CONNECTED,
+  PULL_REQUEST_REVIEW_NO_TARGET_BRANCH,
+  pullRequestConnectReason,
+  pullRequestNotRead,
+  pullRequestReadPayload,
+  pullRequestReasonText,
+  type PullRequestConnectFailure,
+  type PullRequestReadAnswer,
+} from "./tracked-work-pull-request.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 

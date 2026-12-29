@@ -534,14 +534,14 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 13.4 CAI-6145 agent-config: the orchestrator skill's preflight lists test cases that reach host services, so a brief runs only the other cases on a live host
   - Done (agent-config #608 merged, 18305eedf).
 - [x] 13.5 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
-- [ ] 13.6 CAI-4747 Cairn gives an orchestrator its guide for the lifetime of its session (depends on: 8.13, 9.3)
-  - Waits for: CAI-7473 is merged.
+- [ ] 13.6 CAI-4747 Cairn gives an orchestrator its guide for the lifetime of its session (depends on: 8.13, 9.3, 13.13)
 - [x] 13.7 CAI-7540 A short guide shows an agent how to turn what a person wants into a plan and small tickets in their Linear
 - [x] 13.8 CAI-7223 A lane that builds or reviews code starts without the skills its machine's settings name
 - [ ] 13.9 CAI-7542 Cairn brings the guide for a director: one agent above the orchestrators, and the one a person talks to (depends on: 13.6)
 - [ ] 13.10 CAI-6535 The host stores each provider's line of models and efforts, and which kind of work starts where
 - [ ] 13.11 CAI-2273 A simple place in Settings sets each provider's line of models (depends on: 13.10)
 - [ ] 13.12 CAI-7853 agent-config: the start check and the pin commands read the model setting from Cairn, and the file is only the fallback (depends on: 13.10)
+- [x] 13.13 CAI-7902 Cairn has a guide for an orchestrator, and an agent started as one is told to read it (depends on: 8.13, 9.3)
 
 ## 14. The lane code holds only what is needed
 
@@ -834,13 +834,14 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "13.3", "ticket": "CAI-6144", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.4", "ticket": "CAI-6145", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.5", "ticket": "CAI-7200", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "13.6", "ticket": "CAI-4747", "noPr": null, "dependsOn": ["8.13", "9.3"], "waitsFor": "CAI-7473 is merged.", "complexity": "judgment", "gate": "none" },
+    { "task": "13.6", "ticket": "CAI-4747", "noPr": null, "dependsOn": ["8.13", "9.3", "13.13"], "complexity": "judgment", "gate": "none" },
     { "task": "13.7", "ticket": "CAI-7540", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "13.8", "ticket": "CAI-7223", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.9", "ticket": "CAI-7542", "noPr": null, "dependsOn": ["13.6"], "complexity": "judgment", "gate": "none" },
     { "task": "13.10", "ticket": "CAI-6535", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "13.11", "ticket": "CAI-2273", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.12", "ticket": "CAI-7853", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
+    { "task": "13.13", "ticket": "CAI-7902", "noPr": null, "dependsOn": ["8.13", "9.3"], "complexity": "judgment", "gate": "none" },
     { "task": "14.1", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.2", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.3", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

@@ -54,6 +54,21 @@ export const CORPUS_READ_TOOL_NAMES = [
 
 export type CorpusReadToolName = (typeof CORPUS_READ_TOOL_NAMES)[number];
 
+/** Reader-only internal reads carried on the read wire; never registered in agent tool lists. */
+export const SUGGEST_TOPICS_INTERNAL_READ = "aidb_suggest_topics_for_content" as const;
+
+export const CORPUS_INTERNAL_READ_TOOL_NAMES = [
+  SUGGEST_TOPICS_INTERNAL_READ,
+] as const;
+
+export type CorpusInternalReadToolName = (typeof CORPUS_INTERNAL_READ_TOOL_NAMES)[number];
+export type CorpusWireReadToolName = CorpusReadToolName | CorpusInternalReadToolName;
+
+export const CORPUS_WIRE_READ_TOOL_NAMES = [
+  ...CORPUS_READ_TOOL_NAMES,
+  ...CORPUS_INTERNAL_READ_TOOL_NAMES,
+] as const satisfies readonly CorpusWireReadToolName[];
+
 /** The reading tool the machine check has its agent call; the connector allows a check's agent this one. */
 export const SETUP_CHECK_CORPUS_TOOL = "index_status" satisfies CorpusReadToolName;
 
@@ -90,7 +105,7 @@ export const typedCorpusDocumentSchema = z.strictObject({
 
 export type TypedCorpusDocument = z.infer<typeof typedCorpusDocumentSchema>;
 
-export function wantsTypedCorpusRead(tool: CorpusReadToolName, args: Readonly<Record<string, unknown>>): boolean {
+export function wantsTypedCorpusRead(tool: CorpusWireReadToolName, args: Readonly<Record<string, unknown>>): boolean {
   return tool === "aidb_get" && args.include_typed === true;
 }
 

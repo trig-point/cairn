@@ -146,8 +146,8 @@ The director can make an agent an orchestrator without you, so a new crew's orch
 director inbox at once. It can give only **Orchestrator**, never to itself.
 
 - On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
-  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
-  still succeeds and says `started, role not set`.
+  with `--resume` or `--one-shot`, and for Muse it takes a Mac today. If the host could not record
+  the new agent's ID, the start still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
   command to run instead. The agent's rights change at once. Its hooks and MCP tools count it as its
@@ -225,13 +225,15 @@ reply target if Herdr confirms that the command runs in it. The command says whe
 will be typed in.
 
 At the start of a session, Cairn's MCP server tells an agent when to ask you something, to read
-the plan guide when you want something new built, and to read the review guide before it reviews a
-change. `cairn guide` lists the guides for agents, and
-`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
-from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
-this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
-priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
-`cairn guide review` prints the one about [reviews](reviews.md).
+the plan guide when you want something new built, to read the review guide before it reviews a
+change, and to read the orchestrator guide before it starts agents with Cairn. `cairn guide` lists
+the guides for agents, and `cairn guide ask` prints the one about asking. `cairn guide plan` prints
+the one that takes an agent from something you want built to a plan and tickets in your Linear; a
+Gemini agent reads it with this command, because Gemini does not have Cairn's tools yet. The guide
+files tickets without a priority. Once Cairn has read them, its notice about ready tickets doesn't
+name them. `cairn guide review` prints the one about [reviews](reviews.md). `cairn guide orchestrator`
+prints the one for an orchestrator that starts and guides other agents. Each guide ends with Cairn's
+version.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -439,8 +441,8 @@ that start to a ticket:
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. Both take a ticket from any Linear
-  team, such as `ABC-123`.
+- `--ticket` takes a ticket from any Linear team, such as `ABC-123`. Without `--parent` or `--standalone`, it takes
+  the calling agent as its parent and refuses when none can be confirmed. `--managed` needs `--ticket`.
 - With `--managed`, a team that none of your connected Linear workspaces has is refused before anything starts:
   `No connected Linear workspace has the team ABC`. Connect the workspace that has it, or check the key. If Cairn has
   not been able to read your teams, or no Linear workspace is connected, the lane starts.
@@ -457,9 +459,9 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
-`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name.
-Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
-Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
+`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name
+or on the current machine when you leave out `--machine`. Any fresh lane start without `--machine` or `--managed`
+starts on the current machine; `--resume` requires `--machine`. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
 ## Design decisions
@@ -532,8 +534,9 @@ arrive, the field reads `Agent decides` whenever no level is selected. When resu
 you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
-and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
-template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
+and no parent. The choice is off for a resumed conversation and a one-shot start, and a saved
+template keeps it; for Muse it takes a Mac today. An agent whose name ends in `-orch` starts as an
+orchestrator even while the form shows Lane.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
@@ -665,6 +668,10 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 - **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
   a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
   can't confirm the setting, documents keep waiting and the section says why.
+- **Starts that have to wait**: the switch that refuses new agent starts and resumes into a new pane
+  when the ticket still has to wait. It shows who switched it last and when, the condition for turning
+  it on, and what it covers. It does not cover `cairn lane resume` on a machine or agents returning
+  after a Herdr restart.
 - **Theme**: `System`, `Light` or `Dark`.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
@@ -717,7 +724,10 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
   that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
   does not share the work. A Gemini account or key whose state is not known is counted as such, and
-  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  an old reading says so. Each Google account shows its 5-hour and weekly windows in the same form,
+  while Gemini API keys show request counts. Asking Google for a first or due reading can take up
+  to 20 seconds, and each account's reading is kept for 30 minutes before it is asked again. The
+  last line names the time zone. `cairn usage --json` prints every
   reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the

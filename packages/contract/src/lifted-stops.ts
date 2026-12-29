@@ -75,7 +75,18 @@ export const LIFTED_STOPS_API_PATH = "/cairn/stops";
 export const LIFT_TICKET_API_PATH = "/cairn/stops/ticket";
 export const LIFT_STOP_API_PATH = "/cairn/stops/lift";
 export const TAKE_BACK_LIFT_API_PATH = "/cairn/stops/take-back";
+export const START_STOPS_SWITCH_API_PATH = "/cairn/stops/start-switch";
 export const LIFT_WHY_MAX_CHARS = 1_000;
+
+export const startStopsSwitchSchema = z.strictObject({
+  /** "not-read" means the host has not yet read the switch, so starts go on without waiting. */
+  state: z.enum(["on", "off", "not-read"]),
+  by: z.string().nullable(),
+  at: z.iso.datetime().nullable(),
+});
+export type StartStopsSwitch = z.infer<typeof startStopsSwitchSchema>;
+
+export const startStopsSwitchRequestSchema = z.strictObject({ enabled: z.boolean() });
 
 const subjectSchema = z.strictObject({ kind: z.literal("start"), connectionId: z.string(), issueId: z.string() });
 /** One lift as the host keeps it. Only `takenBack` is ever added later. */
@@ -107,10 +118,17 @@ export type TicketStops = z.infer<typeof ticketStopsSchema>;
 export const liftedStopsSchema = z.strictObject({
   /** "not-read" says nothing about whether a start waits. */
   starts: z.enum(["read", "not-read"]),
+  /** "not-read" says nothing about whether any stop was lifted; an empty lifts list never stands for it. */
+  liftsState: z.enum(["read", "not-read"]),
+  startStops: startStopsSwitchSchema,
   waiting: z.array(z.strictObject({
     ticket: z.string(), outcome: z.enum(["started", "not-sent", "failed", "unconfirmed"]).nullable(), reasons: z.array(z.string()),
     /** Lifts in force now cover every reason of this start, so they count from the next one. */
     liftedSince: z.boolean(),
+    /** True when the host refused this waiting start. */
+    refused: z.boolean(),
+    /** True when work on the ticket had already begun before this waiting start. */
+    workBegan: z.boolean(),
   })),
   lifts: z.array(z.strictObject({ ...liftSchema.shape, agentStarted: z.boolean().nullable() })),
 });

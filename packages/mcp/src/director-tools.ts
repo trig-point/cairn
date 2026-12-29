@@ -26,6 +26,10 @@ import {
 	MAY_START_DEADLINE_MS,
 	MAY_START_UNREACHABLE,
 	type MayStartAnswer,
+	PULL_REQUEST_READ_DEADLINE_MS,
+	PULL_REQUEST_READ_NOTICE,
+	type PullRequestConnectFailure,
+	type PullRequestReadAnswer,
 	PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS,
 	PROVIDER_ENDPOINTS_REASON_TEXT,
 	type ProviderEndpointChange,
@@ -35,13 +39,13 @@ import {
 	type ServerMessage,
 	type TrackedWorkDirectorRequestMessage,
 	type TrackedWorkDirectorResultMessage,
-	USAGE_REQUEST_DEADLINE_MS,
 	type WorkflowChangeRequestMessage,
 	type WorkflowChangeToolInput,
 	agentCommandToolInputSchema,
 	agentRestartsRequestSchema,
 	agentSendToolInputSchema,
 	askMayStart,
+	askPullRequestRead,
 	checkAgentMessageText,
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
@@ -57,6 +61,9 @@ import {
 	githubPullRequestRequestSchema,
 	githubRepositoryNameSchema,
 	mayStartNotRead,
+	pullRequestConnectReason,
+	pullRequestNotRead,
+	pullRequestReadPayload,
 	providerEndpointChangeSchema,
 	providerEndpointsResultSchema,
 	pullRequestAgentLines,
@@ -67,7 +74,7 @@ import {
 } from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, usageSummary, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
+import {findNamedParent, usageSummary, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
 import {findingsRecordInput, type FindingsRecord, panelRunReadInput, panelRunReadToolInput, repairToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RepairToolInput, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
@@ -94,7 +101,7 @@ import {
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -103,9 +110,9 @@ import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cai
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
-interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn}
+interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
 
 /** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
@@ -131,6 +138,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"host-too-old": "Update Cairn on the host to use this tool.",
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
+	"usage-too-large": "Usage reply too large.",
 	"no-answer": "The host did not answer the request.",
 	"fleet-unread": "The fleet could not be read.",
 	"asks-unavailable": "The host could not read its asks.",
@@ -173,10 +181,8 @@ const modelSettingsResult = (answer: LaneModelSettingsAnswer) => ({
 });
 const failure = (code: HostCode | LocalCode) => ({...line(`[${code}] ${FAILURE[code]}`), isError: true as const});
 
-function connectFailure(error: unknown): LocalCode {
-	const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
-	const denied = cause !== undefined && "status" in cause && [401, 403].includes(cause.status);
-	return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
+function connectFailure(error: unknown): "refused" | "host-unreachable" {
+	return planeConnectFailure(error);
 }
 
 function answer(reply: ServerMessage, lost: LocalCode) {
@@ -204,8 +210,9 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: string}>;
 
 /** The caller closes the connection it gets. A string names why there is none. */
-async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
-	const signal = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+async function connectHost({environment, clock, timeoutSignal}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number, callerSignal?: AbortSignal): Promise<Link | PullRequestConnectFailure> {
+	const timeout = (timeoutSignal ?? AbortSignal.timeout)(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+	const signal = callerSignal === undefined ? timeout : AbortSignal.any([timeout, callerSignal]);
 	let endpoint: PlaneEndpoint;
 	try { endpoint = await loadLanePlaneEndpoint(environment, signal, maxReplyBytes); }
 	catch (error) {
@@ -513,16 +520,11 @@ async function changeCrew(options: SessionToolOptions, {crew, action}: ReturnTyp
 		reply => crewAnswer(reply, action), "unconfirmed", {undoable: false}, options);
 }
 
-function usageAnswer(reply: ServerMessage) {
-	if (reply.type === "error") {
-		// The router answers an unsupported usage version as an unknown type, whichever side is older.
-		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
-		return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
-	}
-	const snapshot = reply.type === "usage.snapshot" ? decodeUsageSnapshot(reply.snapshot) : undefined;
-	if (snapshot === undefined) return failure("invalid-reply");
-	// The summary comes first, so that a client that cuts a long answer still shows the pool.
-	return {content: [...line(usageSummary(snapshot, Date.now())).content, ...line(JSON.stringify(snapshot)).content]};
+function usageError(reply: Extract<ServerMessage, {type: "error"}>) {
+	// The router answers an unsupported usage version as an unknown type, whichever side is older.
+	if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
+	if (reply.code === "reply-over-cap") return failure("usage-too-large");
+	return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
 }
 
 /** One request over its own connection, closed after the answer; `answerWith` may send more over it. It sends no pane ID. */
@@ -538,8 +540,23 @@ async function readHost(options: DirectorToolOptions, maxReplyBytes: number, rep
 	} finally { link.connection.close("terminate"); }
 }
 
-const readUsage = (options: DirectorToolOptions) => readHost(options, MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS,
-	{type: "usage.get", requestId: randomUUID(), version: PROVIDER_USAGE_VERSION}, usageAnswer);
+async function readUsage(options: DirectorToolOptions) {
+	const link = await connectHost(options, MAX_USAGE_REPLY_BYTES, USAGE_TOTAL_DEADLINE_MS);
+	if (typeof link === "string") return failure(link);
+	try {
+		const result = await readPlaneUsageOnConnection(link.connection, link.signal, {
+			limits: true, ...(options.clock === undefined ? {} : {clock: options.clock}),
+		});
+		if (result.ok) {
+			// The summary comes first, so that a client that cuts a long answer still shows the pool.
+			return {content: [...line(usageSummary(result.snapshot, Date.now())).content, ...line(JSON.stringify(result.snapshot)).content]};
+		}
+		if (result.kind === "error") return usageError(result.reply);
+		if (result.kind === "invalid-reply") return failure("invalid-reply");
+		console.error("[cairn-mcp] no answer to a host request:", "usage.get", result.error.name);
+		return failure("no-answer");
+	} finally { link.connection.close("terminate"); }
+}
 
 const NOT_CHECKED = "The host reports no gateway key check: it has no gateway, has not checked yet, or runs an older Cairn.";
 
@@ -753,6 +770,24 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 		return answerWith(await askMayStart(() => sendAndWait(link.connection, {type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, link.signal),
 			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
 			error => { console.error("[cairn-mcp] no answer to a may-start read:", error instanceof Error ? error.name : typeof error); }));
+	} finally { link.connection.close("terminate"); }
+}
+
+/** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
+async function readPullRequest(options: DirectorToolOptions, repository: string, number: number, callerSignal?: AbortSignal) {
+	const normalized = repository.toLowerCase();
+	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
+	const cancelled = () => callerSignal?.aborted === true;
+	if (cancelled()) return answerWith(pullRequestNotRead("No answer in time"));
+	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS, callerSignal);
+	if (typeof link === "string") {
+		return answerWith(cancelled() ? pullRequestNotRead("No answer in time") : pullRequestNotRead(pullRequestConnectReason(link)));
+	}
+	try {
+		return answerWith(await askPullRequestRead(
+			() => sendAndWait(link.connection, {type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository: normalized, number}, link.signal),
+			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
+			error => { console.error("[cairn-mcp] no answer to a pull-request read:", error instanceof Error ? error.name : typeof error); }));
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -1165,7 +1200,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account and key with its requests that worked and failed since the balancer last started, and its state.",
+			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {
@@ -1352,7 +1387,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: LANE_STARTERS,
 		title: "Read the lifted stops",
 		description: "Returns as JSON every stop the operator lifted, newest first, with who, when, why, what it covers and whether it was taken back, " +
-			"and the tickets whose newest start waits. Only the operator can lift a stop or take a lift back, on the Operator asks page.",
+			"the tickets whose newest start waits, and startStops with whether the start switch is on, off or not-read and since when. " +
+			"liftsState not-read means the lifts could not be read and an empty lifts list says nothing. Only the operator can lift a stop, take a lift back or change the switch.",
 		inputSchema: agentRestartsRequestSchema.pick({}),
 		annotations: {readOnlyHint: true},
 	}, () => readLiftedStops(options));
@@ -1366,4 +1402,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));
+	registrar.registerTool("tracked_work_pull_request_read", {
+		roles: LANE_STARTERS,
+		title: "Read one pull request fresh",
+		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
+			"Use it for one pull request at a decision, not for watching. " +
+			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
+			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
+			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",
+		inputSchema: githubPullRequestRequestSchema,
+		annotations: {readOnlyHint: true},
+	}, ({repository, number}, extra) => readPullRequest(options, repository, number, extra.signal));
 }

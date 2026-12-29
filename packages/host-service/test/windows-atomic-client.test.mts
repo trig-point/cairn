@@ -64,6 +64,25 @@ void test("a wrong server proof, a refused staging or a closed pipe stops the op
   const never = await failure(openAtomicSession({ runId: RUN, budget: BUDGET, source: SOURCE }, closed));
   assert.ok(never instanceof AtomicOpenError);
   assert.equal(never.reason, "closed");
+  assert.equal(never.waitingFor, "server-hello");
+  const closedAtStaging = new FakeGuardian({ runId: RUN, skipStaged: true });
+  const receive = closedAtStaging.receive.bind(closedAtStaging);
+  closedAtStaging.receive = async () => {
+    const frame = await receive();
+    if (frame.kind === "budget-bound") closedAtStaging.closeWire();
+    return frame;
+  };
+  const interrupted = await failure(openAtomicSession({ runId: RUN, budget: BUDGET, source: SOURCE }, closedAtStaging));
+  assert.ok(interrupted instanceof AtomicOpenError);
+  assert.deepEqual([interrupted.reason, interrupted.waitingFor], ["closed", "staged"]);
+});
+
+void test("a wrong opening frame reports which frame was awaited", ceiling, async () => {
+  const guardian = new FakeGuardian({ runId: RUN });
+  guardian.push("staged", Buffer.alloc(0));
+  const error = await failure(openAtomicSession({ runId: RUN, budget: BUDGET, source: SOURCE }, guardian));
+  assert.ok(error instanceof AtomicOpenError);
+  assert.deepEqual([error.reason, error.waitingFor], ["greeting", "server-hello"]);
 });
 
 void test("the ready frame names the verified worker and its cutoff, and any other shape stops the open", ceiling, async () => {

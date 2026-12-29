@@ -190,7 +190,9 @@ means the agent wasn't seen starting in time. It may still start.
 ### Reading the corpus
 
 The corpus stays in a folder on the host, configured by `corpus.authoringRoot`. Members keep no
-copy and read through the host over the existing Cairn connection. The host's own MCP reads the
+copy and read through the host over the existing Cairn connection. Agent MCP servers on the host
+forward reads to the host connector's local socket too, where `relayCorpusRead` answers directly
+through its own `CorpusReader` without the sidecar; only the reader and publisher helpers read the
 folder locally (`resolveReadRoot` in `packages/mcp/src/read-root.ts`). See
 [corpus setup](install/corpus.md) for availability and backup.
 
@@ -214,10 +216,11 @@ sequenceDiagram
   MC-->>M: result
 ```
 
-The member MCP forwards the read tools listed in `CORPUS_READ_TOOL_NAMES`
+Agent MCP servers on both host and members forward the read tools listed in `CORPUS_READ_TOOL_NAMES`
 (`packages/contract/src/corpus-mcp-tools.ts`) through `createForwardRead`
-(`packages/mcp/src/forward/forward-read.ts`), except `aidb_conventions`, which it answers itself. The sidecar's `CorpusReadRouter` routes them to the
-host connector (`packages/sidecar/src/corpus-read/index.ts`). The connector keeps one MCP read
+(`packages/mcp/src/forward/forward-read.ts`), except `aidb_conventions`, which they answer themselves. The sidecar's `CorpusReadRouter` routes member reads to the
+host connector (`packages/sidecar/src/corpus-read/index.ts`), while host agent reads go straight from
+the host connector's local relay socket to its reader (`relayCorpusRead` in `packages/connector/src/connector.ts`). The connector keeps one MCP read
 helper running and reuses it across calls (`CorpusReader` in `packages/connector/src/corpus/reader.ts`).
 A missing host connection returns `host-unreachable`; a reader restarting returns
 `host-corpus-restarting`. Older connector protocols receive `host-corpus-restarting` for an

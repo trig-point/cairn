@@ -61,6 +61,13 @@ export async function exchangeCorpusRelay(
 	return first;
 }
 
+/** Sends one read without retries so best-effort post-write lookups never wait 15 s on a down connector. */
+export function exchangeCorpusReadOnce(target: RelayTarget, request: CorpusReadLocalRequest, timer: RelayTimer = realTimer,
+	connectTo: (socketPath: string) => Socket = connect): Promise<ExchangeResult> {
+	return exchangeRelay(target, request, timer, connectTo).then((result) =>
+		!result.ok && result.code === "input-overloaded" ? {...result, message: corpusConnectorFullMessage(target.nodeId)} : result);
+}
+
 /** Repeats a read the connector never took for about 15 s, so a restart or a full connector does not fail it at once. */
 export function exchangeCorpusReadRelay(target: RelayTarget, request: CorpusReadLocalRequest, timer: RelayTimer = realTimer,
 	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock): Promise<ExchangeResult> {

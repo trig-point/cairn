@@ -14,9 +14,10 @@ import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { createCredentialDirectory, credentialEndpoint, pausedSeatIds, provisionReviewAdmission, receiptWatch, resolveWindowsReviewGit, ReviewAdmission,
   reviewPanelProfile, reviewPanelRoster, REVIEW_SEAT_SCRATCH_PREFIX, reviewSeatScratchRoot, runReviewPreparation, writeOwnerCredential } from "@cairn/critic-harness";
+import { AtomicOpenError, startWindowsJobTool } from "@cairn/host-service/windows-job-tool";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
-import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand, type ReviewExecution } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -200,7 +201,8 @@ void test("Windows shared step that lost its job receipt stops the round and nam
 });
 
 /** A two-seat Codex round on real jobs; `lose` gives the fixture's own code that ends a job without its receipt. */
-async function lostReceiptRound(context: TestContext, lose: (root: string) => { version?: string; review?: string }) {
+async function lostReceiptRound(context: TestContext, lose: (root: string) => { version?: string; review?: string },
+  startWindowsPreparation?: ReviewExecution["startWindowsPreparation"]) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-lost-receipt-")));
   const prior = { codex: process.env.CODEX_HOME, profile: process.env.USERPROFILE, path: process.env.PATH };
   context.after(() => {
@@ -254,7 +256,7 @@ else process.stdin.resume().on("end", () => {
   context.mock.method(process.stderr, "write", (line: string) => { lines.push(line); return true; });
   const round = (id: string, include: string) => runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo,
     "--base-remote", "fixture", "--include", include, "--codex-command", codex], line => output.push(line),
-  { openAdmission, artifactRoot: join(root, "runs") });
+  { openAdmission, artifactRoot: join(root, "runs"), startWindowsPreparation });
   const exitCode = await round("lost-receipt", "codex-gpt-6.2-sol,codex-gpt-6.1-terra");
   const { seats, stopReason } = JSON.parse(output[0] ?? "{}") as { stopReason?: string; seats: { id: string; outcome: { status: string; reason?: string } }[] };
   return { exitCode, stopReason, seats, launches, stderr: lines.join(""), stdout: output.join(""), directory };
@@ -266,6 +268,19 @@ function assertPlaceFree(directory: string): void {
     assert.equal(database.prepare("SELECT COUNT(*) AS held FROM panels").get()?.held, 0, "the review place is free");
   } finally { database.close(); }
 }
+
+void test("Windows checkout reports when the guarding program could not start Git", windows, async context => {
+  const open = context.mock.fn(() => Promise.reject(new AtomicOpenError("closed", "staged")));
+  const round = await lostReceiptRound(context, () => ({}), options => startWindowsJobTool(options, open));
+  assert.equal(open.mock.callCount(), 1, round.stderr);
+  assert.equal(round.exitCode, 2, round.stderr);
+  assert.equal(round.seats.length, 2, round.stdout);
+  for (const { outcome } of round.seats) {
+    assert.equal(outcome.status, "config_error");
+    assert.equal(outcome.reason, "Review checkout could not be read: Windows guarding program did not start the Git worker");
+  }
+  assertPlaceFree(round.directory);
+});
 
 void test("Windows round keeps going when one reviewer's job loses its receipt", windows, async context => {
   const round = await lostReceiptRound(context, () => ({

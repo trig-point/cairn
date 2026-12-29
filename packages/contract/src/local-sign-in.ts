@@ -1,5 +1,6 @@
 /** Signing a browser in on a host without Cloudflare Access. */
 export const LOCAL_SIGN_IN_COMMAND = "cairn open";
+export const LOCAL_SIGN_IN_UNAVAILABLE = "Sign-in is unavailable";
 
 /** The page's address that takes the code, behind a #, so no request carries it. */
 export const LOCAL_SIGN_IN_PAGE_PATH = "/signin";
@@ -40,3 +41,4 @@ export const LOCAL_OPERATOR_NAME = "local operator";
 export const LOCAL_SIGN_IN_CODE_MS = 60_000;
 /** Beside the other host state: the host writes it, uninstall removes it, a host update keeps it. */
 export const LOCAL_SIGN_IN_FILE_NAME = "local-sign-ins.json";
+export const LOCAL_SIGN_IN_REPAIR = `Restore access to ${LOCAL_SIGN_IN_FILE_NAME}, then run ${LOCAL_SIGN_IN_COMMAND}.`;

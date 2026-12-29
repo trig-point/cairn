@@ -72,6 +72,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "tracked-work.summary.get",
   "tracked-work.slice.get",
   "tracked-work.may-start.get",
+  "tracked-work.pull-request.get",
 ]);
 
 /** The suffix the plane adds to a lane's prompt, so the target sees which machine sent it. */

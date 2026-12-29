@@ -103,9 +103,8 @@ void test("a restart serves kept images, clears a cut-off save and marks an imag
 
 type Reader = Readonly<{ access?: AccessVerificationOutcome; headers?: Record<string, string> }>;
 const operator = (expiresAt: number) => ({ kind: "identity", email: "operator@cairn.invalid", operatorAccess: { expiresAt } }) as unknown as AccessVerificationOutcome;
-const BEARER = { authorization: `Bearer ${VALID_TOKEN}` };
 
-/** Asks the route over HTTP. With `access` the host sits behind Cloudflare Access; without it the token signs in. */
+/** Asks the route over HTTP. Supply a verified identity to exercise the image route independently of sign-in. */
 async function ask(context: TestContext, store: Pick<SentImageStore, "read">, imageId: string, { access, headers = {} }: Reader) {
   const handler = createSentImageHandler(sidecarConfig({ authToken: VALID_TOKEN }), { read: store.read.bind(store), diagnostics: error => assert.fail(String(error)) },
     access === undefined ? undefined : { verify: () => Promise.resolve(access) });
@@ -122,12 +121,12 @@ void test("the operator reads one kept image with its stored type, uncached", as
   const store = start();
   await store.open();
   await send(store, FIRST);
-  for (const reader of [{ headers: { ...BEARER, "sec-fetch-site": "same-origin" } }, { headers: { ...BEARER, origin: ALLOWED_ORIGIN } }, { access: operator(Infinity) }]) {
+  for (const reader of [{ access: operator(Infinity), headers: { "sec-fetch-site": "same-origin" } }, { access: operator(Infinity), headers: { origin: ALLOWED_ORIGIN } }, { access: operator(Infinity) }]) {
     const { status, headers, body } = await ask(context, store, `${FIRST}-1`, reader);
     assert.deepEqual([status, headers.get("content-type"), headers.get("cache-control"), headers.get("x-content-type-options")], [200, "image/png", "no-store", "nosniff"]);
     assert.equal(body.toString("base64"), png(0).data);
   }
-  for (const unknown of [`${SECOND}-1`, `${FIRST}-2`, "..%2Fsender.sqlite"]) assert.equal((await ask(context, store, unknown, { headers: BEARER })).status, 404, unknown);
+  for (const unknown of [`${SECOND}-1`, `${FIRST}-2`, "..%2Fsender.sqlite"]) assert.equal((await ask(context, store, unknown, { access: operator(Infinity) })).status, 404, unknown);
 });
 
 void test("every other reader gets one refusal that is the same for a kept and an unknown image", async (context) => {
@@ -140,7 +139,7 @@ void test("every other reader gets one refusal that is the same for a kept and a
     "a lane's machine secret": { headers: { authorization: "Bearer machine-secret" } },
     "an automation's service token": { access: { kind: "anonymous", serviceExpiresAt: Infinity } },
     "an expired sign-in": { access: operator(0) },
-    "another origin": { headers: { ...BEARER, origin: UNTRUSTED_ORIGIN } },
+    "another origin": { access: operator(Infinity), headers: { origin: UNTRUSTED_ORIGIN } },
     "another site's page": { access: operator(Infinity), headers: { "sec-fetch-site": "cross-site" } },
   };
   for (const [name, reader] of Object.entries(refused)) {

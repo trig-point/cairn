@@ -16,7 +16,10 @@ let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
 let pollMilliseconds: number;
 before(async () => {
-  const [page, asks] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx", "/src/app/operator-asks.tsx"]);
+  const [page, asks] = await loadWebSsrModules([
+    "/src/app/pages/OperatorAsksPage.tsx",
+    "/src/app/operator-asks.tsx",
+  ]);
   pollMilliseconds = (asks as { ASK_POLL_MILLISECONDS: number }).ASK_POLL_MILLISECONDS;
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });

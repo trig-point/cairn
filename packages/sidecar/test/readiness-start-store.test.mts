@@ -368,3 +368,117 @@ void test("a waiting ticket retains the unread sources of its judgment", async c
     reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [{ kind: "plan" }] });
   assert.deepEqual(store.waitingTickets(0).rows.map(({ unread }) => unread), [true]);
 });
+
+void test("refused writes refused_starts and outcome not-sent as one job, retries on lock, and ignores ended", async context => {
+  const { path, open, rows, query } = await world(context);
+  const store = open();
+  const recorded = store.accepted({ ...FACTS, startId: "refused-1", attemptId: "att-1", ticket: "CAI-1" });
+  store.drain();
+  store.judged({ startId: "refused-1", attemptId: "att-1" }, { answer: "waits", wouldRefuse: true, factsAt: 1_005, reasons: [{ kind: "blocker", ticket: "CAI-2" }], unread: [] });
+  store.drain();
+  const blocker = new DatabaseSync(path);
+  try {
+    blocker.exec("BEGIN IMMEDIATE");
+    recorded.refused("ticket-waits");
+    recorded.ended("not-sent");
+    store.drain();
+    assert.deepEqual(query("SELECT * FROM refused_starts"), []);
+    blocker.exec("COMMIT");
+  } finally { blocker.close(); }
+  store.drain();
+  assert.deepEqual(rows("start_id, outcome"), [{ start_id: "refused-1", outcome: "not-sent" }]);
+  assert.deepEqual(query("SELECT start_id, attempt_id, cause FROM refused_starts"), [{ start_id: "refused-1", attempt_id: "att-1", cause: "ticket-waits" }]);
+  assert.deepEqual(store.waitingTickets(0).rows.map(({ ticket, refused }) => ({ ticket, refused })), [{ ticket: "CAI-1", refused: true }]);
+
+  // Newer unread start of the same ticket keeps it in the list, takes its outcome, and clears the older refusal.
+  store.accepted({ ...FACTS, startId: "unread-2", attemptId: "att-u", ticket: "CAI-1" }).ended("started");
+  store.drain();
+  store.judged({ startId: "unread-2", attemptId: "att-u" }, { answer: "not-read", wouldRefuse: null, factsAt: 1_010, reasons: [], unread: [{ kind: "plan" }] });
+  store.drain();
+  assert.deepEqual(store.waitingTickets(0).rows.map(({ ticket, outcome, refused }) => ({ ticket, outcome, refused })), [{ ticket: "CAI-1", outcome: "started", refused: false }]);
+
+  // Two attempts of one start ID where only the earlier attempt was refused: the retry is not refused.
+  const firstAttempt = store.accepted({ ...FACTS, startId: "retry-refuse", attemptId: "att-1", ticket: "CAI-2" });
+  store.drain();
+  store.judged({ startId: "retry-refuse", attemptId: "att-1" }, { answer: "waits", wouldRefuse: true, factsAt: 1_020, reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [] });
+  firstAttempt.refused("ticket-waits");
+  store.drain();
+  assert.equal(store.waitingTickets(0).rows.find(({ ticket }) => ticket === "CAI-2")?.refused, true);
+  store.accepted({ ...FACTS, startId: "retry-refuse", attemptId: "att-2", ticket: "CAI-2" }).ended("started");
+  store.drain();
+  store.judged({ startId: "retry-refuse", attemptId: "att-2" }, { answer: "waits", wouldRefuse: true, factsAt: 1_025, reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [] });
+  store.drain();
+  assert.equal(store.waitingTickets(0).rows.find(({ ticket }) => ticket === "CAI-2")?.refused, false);
+  store.close();
+});
+
+void test("a starts file from before refused_starts opens at version 1 with no refusals", async context => {
+  const { path, open, query } = await world(context);
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`CREATE TABLE readiness_starts (start_id TEXT PRIMARY KEY NOT NULL, request_id TEXT, attempt_id TEXT, started_ms INTEGER NOT NULL, ended_ms INTEGER, via TEXT NOT NULL, requester_node TEXT, requester_name TEXT, node_id TEXT NOT NULL, agent_name TEXT NOT NULL, agent_kind TEXT NOT NULL, resumed INTEGER NOT NULL, ticket TEXT, ticket_from TEXT, outcome TEXT, answer TEXT, would_refuse INTEGER, reasons TEXT NOT NULL DEFAULT '[]', unread_causes TEXT NOT NULL DEFAULT '[]', facts_at_ms INTEGER) STRICT;
+    CREATE TABLE host_runs (started_ms INTEGER PRIMARY KEY NOT NULL, lost INTEGER NOT NULL) STRICT; PRAGMA user_version = 1;`);
+  legacy.prepare(`INSERT INTO readiness_starts (start_id, started_ms, via, node_id, agent_name, agent_kind, resumed, ticket, ticket_from, outcome, answer, would_refuse, reasons) VALUES ('old', 500, 'command', 'm1', 'lane', 'claude', 0, 'CAI-1', 'named', 'started', 'waits', 1, '[{"kind":"blocker","ticket":"CAI-2"}]')`).run();
+  legacy.close();
+  const store = open();
+  assert.deepEqual([store.waitingTickets(0).rows.map(({ ticket, refused }) => ({ ticket, refused })), query("PRAGMA user_version"), query("SELECT * FROM refused_starts")],
+    [[{ ticket: "CAI-1", refused: false }], [{ user_version: 1 }], []]);
+  store.close();
+});
+
+void test("judgment waits end at once when no answer can come and ignore an earlier attempt's judgment", async context => {
+  const { path, open } = await world(context, { limits: { rows: 2, lookups: 1, busyMs: 50 } });
+  const store = open();
+  const signal = new AbortController().signal;
+  assert.equal(await store.accepted({ ...FACTS, startId: "no-judge", ticket: "CAI-1" }, true).waitForJudgment!(signal), undefined, "no judge");
+  store.drain();
+  store.judgeWith(() => undefined);
+  assert.equal(await store.accepted({ ...FACTS, startId: "no-ticket", ticket: undefined }, true).waitForJudgment!(signal), undefined, "no ticket");
+  store.drain();
+  store.accepted({ ...FACTS, startId: "lookup-1", resumeSessionId: "session-1" });
+  assert.equal(await store.accepted({ ...FACTS, startId: "lookup-2", resumeSessionId: "session-2" }, true).waitForJudgment!(signal), undefined, "full lookups");
+  let droppedSettled = false;
+  void store.accepted({ ...FACTS, startId: "dropped", ticket: "CAI-1" }, true).waitForJudgment!(signal).then(() => { droppedSettled = true; });
+  await new Promise(setImmediate);
+  assert.equal(droppedSettled, true, "dropped job");
+  store.drain();
+  const locker = new DatabaseSync(path);
+  try {
+    locker.exec("BEGIN IMMEDIATE");
+    const lockedWait = store.accepted({ ...FACTS, startId: "locked", attemptId: "att-locked", ticket: "CAI-1" }, true).waitForJudgment!(signal);
+    store.drain();
+    assert.equal(await lockedWait, undefined, "locked file");
+    locker.exec("COMMIT");
+  } finally { locker.close(); }
+  store.drain();
+  store.accepted({ ...FACTS, startId: "retry-row", attemptId: "attempt-1", ticket: "CAI-1" }, true).ended("not-sent");
+  store.drain();
+  const secondWait = store.accepted({ ...FACTS, startId: "retry-row", attemptId: "attempt-2", ticket: "CAI-1" }, true).waitForJudgment!(signal);
+  store.drain();
+  let settled = false;
+  void secondWait.then(() => { settled = true; });
+  store.judged({ startId: "retry-row", attemptId: "attempt-1" }, { answer: "waits", wouldRefuse: true, factsAt: 2_000, reasons: [{ kind: "blocker", ticket: "CAI-2" }], unread: [] });
+  store.drain();
+  await new Promise(setImmediate);
+  assert.equal(settled, false, "earlier attempt judgment never settles retry");
+  store.judged({ startId: "retry-row", attemptId: "attempt-2" }, { answer: "clear", wouldRefuse: false, factsAt: 2_001, reasons: [], unread: [] });
+  store.drain();
+  assert.equal((await secondWait)?.judgment.answer, "clear");
+  store.close();
+});
+
+void test("waitingTickets marks workBegan only when a waiting start would not have refused", async context => {
+  const { open } = await world(context);
+  const store = open();
+  for (const [ticket, wouldRefuse] of [["CAI-10", false], ["CAI-11", true]] as const) {
+    store.accepted({ ...FACTS, startId: ticket, attemptId: ticket, ticket }).ended("started");
+    store.drain();
+    store.judged({ startId: ticket, attemptId: ticket }, {
+      answer: "waits", wouldRefuse, factsAt: 2_000, reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [],
+    });
+  }
+  assert.deepEqual(
+    store.waitingTickets(0).rows.map(({ ticket, workBegan }) => [ticket, workBegan]),
+    [["CAI-11", false], ["CAI-10", true]],
+  );
+  store.close();
+});

@@ -7,6 +7,7 @@ import { readReadinessChecks, type CommitAddress } from "./readiness-checks-read
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
+import type { Meter } from "./tracked-work-may-start.ts";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { readRequiredBranch } from "./tracked-work-required-checks.ts";
 import { newestConfirmed, refKey } from "./tracked-work-state.ts";
@@ -25,7 +26,7 @@ type FreshPullReading = NotRead
   | Readonly<{ kind: "reading"; commit: string; branch: string; headReadAt: string; verifiedAt: string;
       required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket> }>;
 
-export type ReadPullNow = (repository: string, number: number) => Promise<FreshPullReading>;
+export type ReadPullNow = (repository: string, number: number, meter?: Meter) => Promise<FreshPullReading>;
 type Options = Readonly<{
   github: Pick<GitHubMergeReader, "freshSource" | "verifyPullHead"> | undefined;
   reviews: HostReviewRead | undefined;
@@ -43,6 +44,20 @@ const MAX_IN_FLIGHT = 2;
 const VERIFY_RESERVE_MS = 2_000;
 const notRead = (reason: string): NotRead => ({ kind: "not-read", reason });
 const read = <Value>(value: Value, readAt: string): Fact<Value> => ({ kind: "read", value, readAt });
+function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const cancel = schedule(milliseconds, () => {
+      signal.removeEventListener("abort", stop);
+      resolve(true);
+    });
+    const stop = () => {
+      cancel();
+      resolve(false);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+  });
+}
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
@@ -132,11 +147,12 @@ export function createReadPullNow(options: Options): ReadPullNow {
   const now = options.now ?? (() => new Date());
   let running = 0;
   let asked = 0;
-  return async (repository, number) => {
+  return async (repository, number, meter) => {
     if (running >= MAX_IN_FLIGHT) return notRead("busy");
     const githubReader = options.github;
     if (githubReader === undefined) return notRead("GitHub reader is not configured");
-    const names = storedRepositoryNames(options.store());
+    const runMetered = <Value>(work: () => Value): Value => (meter === undefined ? work() : meter(work));
+    const names = runMetered(() => storedRepositoryNames(options.store()));
     const match = PULL_REQUEST_REF.exec(presentAddress(`${repository}#${number}`, names).toLowerCase());
     if (match === null || Number(match[3]) !== number) return notRead("Invalid pull request");
     const owner = match[1]!;
@@ -174,7 +190,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
-        const { links, reason, oldest } = linkedTickets(store, `${present}#${number}`, options.linkScopesToRead);
+        const { links, reason, oldest } = runMetered(() => linkedTickets(store, `${present}#${number}`, options.linkScopesToRead));
         const [link] = links;
         if (links.length > 1) return notRead("Two tracked tickets link the pull request");
         if (link === undefined) {
@@ -200,7 +216,12 @@ export function createReadPullNow(options: Options): ReadPullNow {
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, now().toISOString());
       });
       const checks = required.kind === "not-read" ? required : await within(async () => {
-        const answer = await readReadinessChecks(github, address, { checks: required.value }, null);
+        const answer = await readReadinessChecks(
+          { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, sourceSignal) },
+          address,
+          { checks: required.value },
+          null,
+        );
         return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
       });
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);

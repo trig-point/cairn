@@ -158,3 +158,6 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-28 | 13.12 | added | operator | The reader of 13.10, same message
 - 2026-12-28 | 9.4 | dependency | split | It removes only after 9.6 can say what would be lost
 - 2026-12-28 | 13.6 | dependency | review | The guide names the message command and the lane's own copy, so it waits for 8.13 and 9.3
+- 2026-12-29 | 13.13 | added | split | First half of 13.6: the orchestrator guide, start brief line, version line and lane commands
+- 2026-12-29 | 13.13 | out-of-order | split | 8.13's cairn agent send is on main and not ticked yet
+- 2026-12-29 | 13.6 | dependency | split | CAI-7473's review guide is on main; 13.6 now waits for 13.13 too

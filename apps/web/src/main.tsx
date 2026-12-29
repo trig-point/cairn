@@ -7,7 +7,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./app/index.ts";
-import { readStoredAuthToken } from "./app/auth.ts";
+import { clearStoredAuthToken, readStoredAuthToken } from "./app/auth.ts";
 import { startSignIn } from "./app/startSignIn.ts";
 import { browserServedLocation, isTunnelServedOrigin } from "./app/tunnelSession.ts";
 import { applyStoredTheme, applyStoredUiZoom, followTheme, followUiZoomAcrossTabs } from "./features/settings/index.ts";
@@ -22,8 +22,6 @@ followTheme();
 const developerToken: string | undefined = import.meta.env.DEV
   ? import.meta.env.VITE_CAIRN_TOKEN
   : undefined;
-const storedToken = readStoredAuthToken();
-const entryToken = storedToken ?? developerToken;
 const servedLocation = browserServedLocation();
 
 const rootElement = document.getElementById("root");
@@ -41,6 +39,15 @@ async function start(): Promise<void> {
     developing: import.meta.env.DEV,
     onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
   });
+  const local = signIn.signInMode === "local" || signIn.signInMode === "local-unavailable";
+  if (local) {
+    try {
+      clearStoredAuthToken();
+    } catch (error) {
+      console.warn("Could not clear the saved passphrase", error);
+    }
+  }
+  const entryToken = local ? undefined : readStoredAuthToken() ?? developerToken;
   let signRequests = signIn.signInMode === "local";
   window.fetch = signedFetch(window.fetch.bind(window), window.location.origin, () => signRequests ? readLocalSignIn() : undefined);
   root.render(

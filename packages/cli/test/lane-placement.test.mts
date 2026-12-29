@@ -75,7 +75,7 @@ void test("an offer or reusable refusal on replay leaves the start read-only", (
 }));
 
 void test("a start refused for a missing sign-in or first start keeps no journal entry", () => {
-  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "gemini-signed-out", "codex-sign-in-expired", "lane-team-not-connected"]) {
+  for (const code of ["claude-never-opened", "claude-signed-out", "codex-signed-out", "gemini-signed-out", "codex-sign-in-expired", "lane-team-not-connected", "ticket-waits"]) {
     assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code }), true, code);
   }
 });
@@ -228,3 +228,21 @@ void test("a replayed lane keeps the route its start was launched on", () => {
   assert.equal("route" in replayed ? replayed.route : undefined, "gateway");
   assert.equal("modelUnchecked" in replayed ? replayed.modelUnchecked : undefined, true);
 });
+
+void test("a ticket-waits refusal exits with the message and does not retry", () => withSharedPowerShell(async () => {
+  const { args, requests, hooks, lastPlacement, placementOffer, callCli } = fixture();
+  const command = args.map(value => value === "worker" ? "waiting-worker" : value);
+  const before = requests.length;
+  const refusalText = "CAI-4200 can't start yet: blocked by CAI-1. The operator can let it start under Stops on Operator asks. (not dispatched)";
+  hooks.onRelay = () => {
+    const { placement } = lastPlacement();
+    hooks.reply = placement.confirmation === undefined
+      ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
+      : { relay: 1, outcome: "refused", code: "ticket-waits", ticket: "CAI-4200", message: refusalText };
+  };
+  const result = await callCli(managed, command);
+  const confirmations = requests.slice(before).filter(request => "placement" in request && request.placement.confirmation !== undefined);
+  assert.equal(result.exit, 1);
+  assert.equal(confirmations.length, 1);
+  assert.ok(result.stderr.includes(`cairn: ticket-waits: ${refusalText}`), result.stderr);
+}));

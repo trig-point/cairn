@@ -9,7 +9,7 @@ import { SerialDispatcher, type RouterHandlerContext } from "../src/router/route
 const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{ cairnAgentId: "agent-1", kind: "claude", reason: "folder gone", working: true }] };
 
 const later = () => Date.now() + 60_000;
-const operator = () => ({ accessRequired: true, inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: later() } });
+const operator = () => ({ inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: later() } });
 
 async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel" },
   answer?: MachineAuthorityRegistry["dispatch"], caller: object = operator(), served: UplinkActionName[] = ["agent.restarts"]) {
@@ -76,7 +76,7 @@ const CALLERS: readonly Caller[] = [
   { name: "an operator", caller: operator, allowed: true },
   { name: "a lane with a current credential", caller: () => ({ laneNodeId: "answers", laneCredentialCurrent: () => true }), allowed: true },
   { name: "an automation", caller: () => ({ automationExpiresAt: later() }), allowed: true },
-  { name: "a signed-in person who is not the operator", caller: () => ({ accessRequired: true, inputOrigin: "operator" }), allowed: false },
+  { name: "a signed-in person who is not the operator", caller: () => ({ inputOrigin: "operator" }), allowed: false },
   { name: "a lane whose credential ends while the machines answer", caller: () => ({ laneNodeId: "answers", laneCredentialCurrent: () => laneCurrent }),
     allowed: false, endsWhileAsking: true },
 ];
@@ -156,7 +156,7 @@ void test("only the operator starts, a lane may cancel, and a half-named step is
 });
 
 void test("Start from an automation session is refused, also with a signed-in operator's access", async () => {
-  for (const caller of [{ automationExpiresAt: later() }, { ...operator(), inputOrigin: "automation" }]) {
+  for (const caller of [{ automationExpiresAt: later() }, { ...operator(), inputOrigin: "automation", automationExpiresAt: later() }]) {
     const actions: unknown[] = [];
     const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), caller, WITH_SWITCH);
     assert.equal(sent[0]?.type === "error" ? sent[0].code : sent[0]?.type, "operator-session-required");
@@ -164,9 +164,16 @@ void test("Start from an automation session is refused, also with a signed-in op
   }
 });
 
+void test("an unsigned caller is refused before checking the restart step", async () => {
+  const actions: unknown[] = [];
+  const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), {}, WITH_SWITCH);
+  assert.deepEqual(sent, [{ type: "error", requestId: "ask-1", code: "unauthorized", message: "Operator sign-in required" }]);
+  assert.deepEqual(actions, []);
+});
+
 void test("an operator-origin caller who is not a live operator is refused Start", async () => {
   const actions: unknown[] = [];
-  const caller = { accessRequired: true, inputOrigin: "operator", automationExpiresAt: later() };
+  const caller = { inputOrigin: "operator", automationExpiresAt: later() };
   const { sent } = await ask({ ...SWITCH_ASKED, switchStep: "start" }, authority(actions, { outcome: "ok" }), caller, WITH_SWITCH);
   assert.equal(sent[0]?.type === "error" ? sent[0].code : sent[0]?.type, "operator-session-required");
   assert.deepEqual(actions, []);

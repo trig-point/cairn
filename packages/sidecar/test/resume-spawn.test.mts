@@ -1,5 +1,6 @@
 import type { AgentRestartHandler } from "../src/restart/index.ts";
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
 import test, { after } from "node:test";
 import type { AgentSpawnMessage, AgentSpawnedMessage, ServerMessage } from "@cairn/contract";
 
@@ -8,11 +9,11 @@ import { operatorStartRole } from "../src/director-role.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { pinnedWorkspace } from "./pinned-workspace.mts";
 import { identityHarness, IDENTITY_NODE_ID, until, type IdentityHarness } from "./cairn-agent-id-harness.mts";
 
-const workspace = await pinnedWorkspace();
+const workspace = await pinnedWorkspace(tmpdir());
 after(() => workspace.dispose());
 const REQUESTER = { ownerId: "resume-owner" };
 const ENDED_SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
@@ -44,6 +45,7 @@ function handlerFor(harness: IdentityHarness, launches: Array<Readonly<{ model?:
     readinessTimeoutMs: 20_000,
     daemonCallTimeoutMs: 10_000,
     bypassFor: (nodeId) => harness.bypassFor(nodeId),
+    museReadFor: (nodeId) => harness.museReadFor(nodeId),
     resumeFor: (nodeId) => harness.resumeFor(nodeId),
     openSessionFor: (nodeId, sessionId) => {
       const open = harness.consumer.getRoster().find((entry) => entry.nodeId === nodeId && entry.message.sessionId === sessionId);
@@ -182,7 +184,7 @@ void test("the host marks every start from a lane's connection, and none from th
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.spawn"];
   assert.equal(route.kind, "handler");
-  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
     nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: () => undefined,
     sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
   const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: IDENTITY_NODE_ID,
@@ -206,20 +208,31 @@ void test("the router says who is the live operator for a permission switch", as
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.restart"];
   assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
-    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
-  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
-    controller.openConnection(sender);
-    await route.handle({ type: "agent.restart" } as never, sender);
-  }
-  assert.deepEqual(live, [false, true]);
+  controller.openConnection(page);
+  await route.handle({ type: "agent.restart", requestId: "unsigned" } as never, page);
+  assert.deepEqual(replies, [{ type: "error", requestId: "unsigned", code: "unauthorized", message: "Operator sign-in required" }]);
+  const automation: RouterHandlerContext = { ...page, ownerId: "service", inputOrigin: "automation",
+    automationExpiresAt: Date.now() + TEST_HANG_CEILING_MILLISECONDS };
+  controller.openConnection(automation);
+  await route.handle({ type: "agent.restart", requestId: "automation" } as never, automation);
+  assert.deepEqual(replies.at(-1), { type: "error", requestId: "automation", code: "unauthorized", message: "Operator sign-in required" });
+  assert.deepEqual(live, []);
+  const signedIn = { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS };
+  controller.openConnection(signedIn);
+  await route.handle({ type: "agent.restart", requestId: "signed" } as never, signedIn);
+  assert.deepEqual(live, [true]);
 });
 
-void test("on a host without Access only a connection with the configured token starts as the operator", async (context) => {
+void test("on a host without Access only a signed-in connection starts as the operator", async (context) => {
   const marks: (true | undefined)[] = [];
+  const admissionOwners: (string | undefined)[] = [];
   const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
     marks.push(requester.operator);
+    admissionOwners.push(requester.admissionOwner);
     return Promise.resolve<ServerMessage>({ type: "error", requestId: message.requestId, code: "internal", message: "seen" });
   } } as unknown as SpawnHandler;
   const ttlMs = TEST_HANG_CEILING_MILLISECONDS;
@@ -228,36 +241,46 @@ void test("on a host without Access only a connection with the configured token 
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.spawn"];
   assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
-    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
-  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+  for (const sender of [
+    page,
+    { ...page, ownerId: "first-tab", operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "first-sign-in" } },
+    { ...page, ownerId: "second-tab", operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "second-sign-in" } },
+    { ...page, ownerId: "reopened-tab", operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "first-sign-in" } },
+  ]) {
     controller.openConnection(sender);
     await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
   }
-  assert.deepEqual(marks, [undefined, true]);
+  assert.deepEqual(marks, [true, true, true]);
+  assert.deepEqual(admissionOwners, Array(3).fill("browser:local operator"));
+  assert.equal(replies[0]?.type === "error" && replies[0].code, "unauthorized");
 });
 
 void test("only the operator's own page starts an orchestrator, and its role is saved as the start is sent", async (context) => {
-  await withHarness(() => true, async (harness) => {
-    const saved: string[] = [];
+  const saved: string[] = [];
+  const roleForRef = (ref: Readonly<{ kind: string; value?: string }>) =>
+    saved.some((row) => row.startsWith(`${ref.kind}:${"value" in ref ? ref.value ?? "" : ""}:`)) ? "orchestrator" as const : undefined;
+  const harness = await identityHarness({ sessionFind: () => true, museRead: true, roleForRef });
+  try {
     let storeFails = false;
     const start = context.mock.method(harness.port, "startAgent");
-    const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
-    const startRole = () => operatorStartRole({ feed: consumer, published: () => undefined, onError: () => undefined,
-      identities: { roleForRef: (ref) => saved.some((row) => row.startsWith(`${ref.kind}:${"value" in ref ? ref.value : ""}:`)) ? "orchestrator" : undefined,
+    const startRole = () => operatorStartRole({ feed: harness.consumer, published: () => undefined, onError: () => undefined,
+      identities: { roleForRef,
         setRole: (ref, role) => {
         if (storeFails) throw new Error("disk full");
         saved.push(`${ref.kind}:${"value" in ref ? ref.value : ""}:${role}`);
         return { ref, role, updatedAt: "" };
       } } });
-    const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
+    const controller = new FeedLeaseRouterController(harness.consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
       { spawnHandler: handlerFor(harness), startRole });
-    context.after(() => { controller.close(); consumer.close(); });
+    context.after(() => { controller.close(); });
     const route = controller.createDispositionTable()["agent.spawn"];
     assert.equal(route.kind, "handler");
     const replies: ServerMessage[] = [];
-    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
       nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: (reply) => replies.push(reply),
       sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
     const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: IDENTITY_NODE_ID, laneCredentialCurrent: () => true };
@@ -274,15 +297,64 @@ void test("only the operator's own page starts an orchestrator, and its role is 
     assert.equal(await said({ ...fresh, setupCheck: true, name: "setup-check-0123456789abcdef0123", workingDirectory: ".cairn/setup-check" }, setup),
       "Only your own page can start an orchestrator");
     for (const [change, why] of [[{ resumeSessionId: ENDED_SESSION }, "a resume cannot start an orchestrator"],
-      [{ kind: "muse" }, "Muse cannot be an orchestrator"]] as const) {
+      [{ parentAgentId: "term-parent", oneShot: true }, "a one-shot lane cannot be an orchestrator"]] as const) {
       assert.equal(await said({ ...fresh, ...change }, operator), why);
     }
     assert.deepEqual([start.mock.callCount(), saved], [0, []]);
     assert.equal(await said(fresh, operator), "saved");
     assert.equal(saved[0], `cairn:${start.mock.calls[0]?.arguments[2].cairnAgentId}:orchestrator`);
+    assert.equal(await said({ ...fresh, requestId: "spawn-muse", name: "boss-muse", kind: "muse" }, operator), "saved");
+    const museCairnId = start.mock.calls[1]?.arguments[2].cairnAgentId;
+    assert.equal(start.mock.callCount(), 2);
+    assert.equal(start.mock.calls[1]?.arguments[2].kind, "muse");
+    assert.equal(start.mock.calls[1]?.arguments[2].agentRole, "orchestrator");
+    assert.equal(saved[1], `cairn:${museCairnId}:orchestrator`);
+    await until(() => harness.consumer.getRoster().some((entry) => entry.message.name === "boss-muse" && entry.message.role === "orchestrator"),
+      "boss-muse listed as an orchestrator");
+    const museRow = harness.consumer.getRoster().find((entry) => entry.message.name === "boss-muse");
+    assert.deepEqual([museRow?.message.role, museRow?.message.cairnAgentId], ["orchestrator", museCairnId]);
     storeFails = true;
     assert.equal(await said({ ...fresh, requestId: "spawn-unsaved", name: "boss-two" }, operator), "not-set");
-  });
+  } finally {
+    await harness.stop();
+  }
+});
+
+void test("a Muse orchestrator start or -orch resume from the page is refused before a pane on a machine that does not read Muse", async (context) => {
+  const saved: string[] = [];
+  const roleForRef = (ref: Readonly<{ kind: string; value?: string }>) =>
+    saved.some((row) => row.startsWith(`${ref.kind}:${"value" in ref ? ref.value ?? "" : ""}:`)) ? "orchestrator" as const : undefined;
+  const harness = await identityHarness({ sessionFind: () => true, roleForRef });
+  try {
+    const startRole = () => operatorStartRole({ feed: harness.consumer, published: () => undefined, onError: () => undefined,
+      identities: { roleForRef, setRole: (ref, role) => {
+        saved.push(`${ref.kind}:${"value" in ref ? ref.value : ""}:${role}`);
+        return { ref, role, updatedAt: "" };
+      } } });
+    const controller = new FeedLeaseRouterController(harness.consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
+      { spawnHandler: handlerFor(harness), startRole });
+    context.after(() => { controller.close(); });
+    const route = controller.createDispositionTable()["agent.spawn"];
+    assert.equal(route.kind, "handler");
+    const replies: ServerMessage[] = [];
+    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
+      nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: (reply) => replies.push(reply),
+      sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+    controller.openConnection(operator);
+    const refusal = `Muse can't be an orchestrator on ${IDENTITY_NODE_ID} yet.`;
+    const explicitMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-muse"), kind: "muse", orchestrator: true };
+    const namedMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-orch"), kind: "muse" };
+    const resumedNamedMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-orch", ENDED_SESSION), requestId: "spawn-boss-orch-resume", kind: "muse" };
+    for (const message of [explicitMessage, namedMessage, resumedNamedMessage]) {
+      await route.handle(message, operator);
+      const reply = replies.at(-1)!;
+      assert.equal(reply.type === "error" ? reply.message : reply.type, refusal);
+    }
+    assert.deepEqual(harness.world.methods.filter((method) => method === "workspace.create" || method === "pane.split"), []);
+    assert.deepEqual(saved, []);
+  } finally {
+    await harness.stop();
+  }
 });
 
 void test("a start's role is written by the start alone, and every reply reports what the store holds", (context) => {

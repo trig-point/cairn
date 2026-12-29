@@ -11,15 +11,22 @@ import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
 
 import {cairnConfig} from "../test/support.mts";
-import {bundlePath, connectBundle, report, scratchPublisher} from "./smoke-support.mts";
+import {bundlePath, connectBundle, createHostReadRelay, report, scratchPublisher} from "./smoke-support.mts";
 
 const RELATIVE_PATH = "_global/personal/cairn/2026-09-23-cai-1903-canonical-smoke-notes.md";
 
 const publisher = await scratchPublisher("canonical-smoke");
+const relay = await createHostReadRelay();
 const configHome = join(publisher.directory, "config-home");
 await mkdir(join(configHome, "cairn"), {recursive: true});
 await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify({
-	...cairnConfig({nodeId: "mac", canonicalNodeId: "mac", sidecarPort: 8420}),
+	...cairnConfig({
+		nodeId: "mac",
+		canonicalNodeId: "mac",
+		sidecarPort: 8420,
+		connectorStateRoot: relay.stateRoot,
+		corpusPublisher: relay.corpusPublisher,
+	}),
 	paths: {sessionRoot: join(publisher.directory, "sessions"), corpusRoot: join(publisher.directory, "corpus-snapshots")},
 }), "utf8");
 report("BUNDLE", bundlePath);
@@ -31,6 +38,7 @@ const environment = {
 	XDG_CONFIG_HOME: configHome,
 	...publisher.environment,
 };
+await relay.startReader(environment);
 const client = await connectBundle(environment);
 const reader = await connectBundle(environment);
 try {
@@ -82,5 +90,6 @@ try {
 	report("RESULT", "PASS");
 } finally {
 	await Promise.all([client.close(), reader.close()]);
+	await relay.close();
 	await rm(publisher.directory, {recursive: true, force: true});
 }

@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -400,7 +401,7 @@ function pageDetail(run: ReturnType<typeof host>, project: string) {
   const route = routesOf(run)["tracked-work.page.get"];
   assert.ok(route.kind === "handler");
   const replies: string[] = [];
-  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAuthenticated: true, send: (reply: { page: string }) => replies.push(reply.page) } as never);
+  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAccess: TEST_OPERATOR_ACCESS, send: (reply: { page: string }) => replies.push(reply.page) } as never);
   const decoded = decodeTrackedWorkPage(replies[0] ?? "");
   assert.ok(decoded.ok && decoded.value.selection.kind === "project");
   return decoded.value.selection.detail;
@@ -419,7 +420,7 @@ function shown(run: ReturnType<typeof host>) {
       const { readyTickets } = decoded.value.selection.detail;
       fields = { rail: decoded.value.rail[0]?.readyWaits, tickets: readyTickets?.map((ticket) => [ticket.identifier, ticket.task, "since" in ticket ? ticket.since : ticket.reason]) };
     };
-    void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) } as never, { operatorAuthenticated: true, send } as never);
+    void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) } as never, { operatorAccess: TEST_OPERATOR_ACCESS, send } as never);
     return fields;
   });
   assert.deepEqual(page, summary);
@@ -1032,7 +1033,7 @@ const railStatus = (run: ReturnType<typeof host>, project: string) => {
   const route = routesOf(run)["tracked-work.page.get"];
   assert.ok(route.kind === "handler");
   const replies: string[] = [];
-  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAuthenticated: true, send: (reply: { page: string }) => replies.push(reply.page) } as never);
+  void route.handle({ requestId: "r1", request: JSON.stringify({ directors: { scope: "all" }, project }) } as never, { operatorAccess: TEST_OPERATOR_ACCESS, send: (reply: { page: string }) => replies.push(reply.page) } as never);
   const decoded = decodeTrackedWorkPage(replies[0] ?? "");
   return decoded.ok ? decoded.value.rail.find(({ itemId }) => itemId === project)?.status : assert.fail();
 };

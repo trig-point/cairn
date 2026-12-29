@@ -32,14 +32,13 @@ function reply(response: ServerResponse, status: number, body: RepositoryMapResp
 }
 
 export function createRepositoryMapHandler(
-  config: CairnConfig["sidecar"],
   readMap: RepositoryMapRead,
   verifier: AccessAssertionVerifier | undefined,
   diagnostics: (message: string) => void,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return (request, response) => {
     if (request.url?.split("?")[0] !== REPOSITORY_MAP_PATH) return false;
-    void serve(request, response, config, readMap, verifier).catch((error: unknown) => {
+    void serve(request, response, readMap, verifier).catch((error: unknown) => {
       diagnostics(`Repository map request failed: ${String(error)}`);
       if (!response.headersSent) reply(response, 503, { error: "Repository record unavailable" });
     });
@@ -48,10 +47,10 @@ export function createRepositoryMapHandler(
 }
 
 async function serve(
-  request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
+  request: IncomingMessage, response: ServerResponse,
   readMap: RepositoryMapRead, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return reply(response, 403, { error: SIGNED_OUT });
   if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
   const repository = requestedRepository(request.url ?? "");
@@ -85,7 +84,7 @@ async function operatorPost<Body>(
   schema: { safeParse(value: unknown): { success: true; data: Body } | { success: false } }, refusals: Readonly<{ origin: string; body: string }>,
 ): Promise<Readonly<{ body: Body; live: () => boolean }> | undefined> {
   const refuse = (status: number, error: string): undefined => { reply(response, status, { error }); };
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return refuse(403, SIGNED_OUT);
   if (request.method !== "POST") return refuse(405, "Method not allowed");
   if (!await savesFromPage(request, config.allowedOrigins, verifier)) return refuse(403, refusals.origin);

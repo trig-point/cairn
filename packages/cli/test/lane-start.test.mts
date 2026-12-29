@@ -6,7 +6,7 @@ import test from "node:test";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
-import { withSharedPowerShell } from "@cairn/host-service";
+import { withNativeFileHelper, withSharedPowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS } from "@cairn/host-service/plane-client";
 import { parseLaneStartArguments, runLaneStartCommand, undoGitBashPathConversion } from "../src/lane-start.ts";
 import { runLaneCanaryCommand } from "../src/lane-canary.ts";
@@ -90,13 +90,24 @@ void test("managed lane options accept the Director's name without an orch segme
   });
 });
 
-void test("--ticket takes a key from any Linear team with --parent, with or without --managed", () => {
+void test("--ticket takes a key from any Linear team, with or without --parent, --machine or --managed", () => {
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--ticket", "WAR-205", "--parent", "war-orch"]), { parentName: "war-orch", ticket: "WAR-205" });
+  const inferredParent = parseLaneStartArguments([...flags, "--ticket", "WAR-205"]);
+  assert.deepEqual([inferredParent.parentName, inferredParent.ticket], [undefined, "WAR-205"]);
+  const withoutMachine = flags.filter(value => value !== "--machine" && value !== "member");
+  const inferredLocalTicket = parseLaneStartArguments([...withoutMachine, "--ticket", "WAR-205"]);
+  assert.deepEqual([inferredLocalTicket.nodeId, inferredLocalTicket.parentName, inferredLocalTicket.ticket], [undefined, undefined, "WAR-205"]);
+  const inferredLocal = parseLaneStartArguments(withoutMachine);
+  assert.deepEqual([inferredLocal.nodeId, inferredLocal.parentName], [undefined, undefined]);
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--managed", "--ticket", "CAI-4200", "--parent", "crew-orch"]), { managed: true, ticket: "CAI-4200" });
-  for (const usage of [["--ticket", "WAR-205"], ["--ticket", "war-205", "--parent", "war-orch"], ["--ticket", "WAR-", "--parent", "war-orch"],
+  const inferredManaged = parseLaneStartArguments([...flags, "--managed", "--ticket", "CAI-4200"]);
+  assert.deepEqual([inferredManaged.managed, inferredManaged.parentName, inferredManaged.ticket], [true, undefined, "CAI-4200"]);
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  for (const usage of [["--ticket", "war-205", "--parent", "war-orch"], ["--ticket", "WAR-", "--parent", "war-orch"],
     ["--managed", "--ticket", "war-1"], ["--managed", "--ticket", `CAI-${"1".repeat(29)}`, "--parent", "crew-orch"]]) {
     assert.throws(() => parseLaneStartArguments([...flags, ...usage]), { message: "lane-start-usage" }, usage.join(" "));
   }
+  assert.throws(() => parseLaneStartArguments([...withoutMachine, "--resume", sessionId]), { message: "lane-start-usage" });
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--managed", "--ticket", "ABC-123", "--parent", "war-orch"]), { managed: true, ticket: "ABC-123" });
 });
 
@@ -115,6 +126,17 @@ void test("lane start --one-shot is refused where the lane could never be closed
   assert.throws(oneShot(...muse.slice(0, -2).map(value => value === "muse" ? "codex" : value), "--model", "gpt-6.3", "--effort", "high", "--standalone"),
     { message: "One-shot needs a parent" });
   assert.throws(oneShot(...flags.map(value => value === flags[1] ? "review-orch" : value), "--parent", "crew-orch"), { message: "Orchestrators cannot be one-shot" });
+});
+
+void test("lane start --orchestrator accepts Muse and refuses resume and one-shot", () => {
+  const muse = ["start", "muse-lead", "--machine", "member", "--kind", "muse", "--cwd", "/work", "--brief", "brief.md",
+    "--model", "muse-wonder-full-1.0", "--effort", "high", "--standalone", "--orchestrator"];
+  assert.partialDeepStrictEqual(parseLaneStartArguments(muse), { kind: "muse", name: "muse-lead", orchestrator: true });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  assert.throws(() => parseLaneStartArguments([...flags, "--resume", sessionId, "--orchestrator"]),
+    { message: "a resume cannot start an orchestrator" });
+  assert.throws(() => parseLaneStartArguments([...flags, "--parent", "crew-orch", "--one-shot", "--orchestrator"]),
+    { message: "a one-shot lane cannot be an orchestrator" });
 });
 
 void test("a POSIX --cwd that Git Bash rewrote under its install root is mapped back", () => {
@@ -340,12 +362,13 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(requests.at(-1)?.parentName, "crew-lead");
     });
     await writeApprovalChecker(fixture);
-    await context.test("ordinary ticketed starts require approval and a confirmed parent without a profile", async () => {
+    await context.test("ordinary ticketed starts require approval and a confirmed parent without a profile", () => withNativeFileHelper(async () => {
       const ticketed = managed.slice(1);
       const before = requests.length;
-      for (const args of [ticketed.slice(2), [...ticketed.slice(0, -1), "CAI-" + "1".repeat(29)]]) {
-        assert.equal((await callCli(args)).exit, 2);
-      }
+      assert.equal((await callCli([...ticketed.slice(0, -1), "CAI-" + "1".repeat(29)])).exit, 2);
+      const noCaller = await callCli(ticketed.slice(2));
+      assert.equal(noCaller.exit, 1);
+      assert.match(noCaller.stderr, /parent-unconfirmed/u);
       delete environment.CAIRN_TEST_APPROVAL;
       assert.match((await callCli(ticketed)).stderr, /lane-approval-check-failed/u);
       assert.equal(requests.length, before);
@@ -371,7 +394,7 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
         workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", oneShot: false });
       plane.handshakeHeaders.length = 0;
-    });
+    }));
     await context.test("a start that may have left a lane running ends with one do-not-retry line, and a refused one with none", async () => {
       const ticketed = managed.slice(1);
       const named = ["--parent", parent.name];
@@ -513,11 +536,65 @@ void test("standalone with parent refuses", () => {
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--standalone", "--ticket", "CAI-4200"]), { ticket: "CAI-4200", standalone: true });
 });
 
-void test("a ticketed start with neither --parent nor --standalone still refuses", () => {
-  for (const usage of [["--ticket", "CAI-4200"], ["--managed", "--ticket", "CAI-4200"]]) {
-    assert.throws(() => parseLaneStartArguments([...flags, ...usage]), { message: "lane-start-usage" }, usage.join(" "));
+void test("ordinary and managed ticketed starts without --parent take the calling agent, and refuse with no caller", () => withNativeFileHelper(() => withSharedPowerShell(async () => {
+  const { root, environment, parent, agents, requests, hooks, facts, args, options, warnings, plane, state, lastPlacement, placementOffer } = managedStarts();
+  const [agentCount, onRelay, fenceSettled] = [agents.length, hooks.onRelay, hooks.fenceSettled];
+  const herdr = await installFakeHerdr(join(root, "ticket-caller"));
+  const withoutMachine = args.filter(value => value !== "--machine" && value !== "member");
+  try {
+    agents.push({ ...parent, name: "promoted-lead", paneId: "w1:p9", agentId: "promoted-agent", occurrenceId: "promoted-occurrence", role: "orchestrator" });
+    hooks.onRelay = () => {
+      hooks.reply = { ...facts, nodeId: "host", outcome: "started" };
+      plane.broadcast({ ...state, ...facts, nodeId: "host", name: "worker", cairnAgentIdStatus: "bound", cairnAgentId: facts.agentId,
+        parentRef: { kind: "name", node: "host", value: "promoted-lead" } });
+    };
+    const inPane = { ...options, environment: { ...environment, ...herdr,
+      CAIRN_TEST_PARENT_REPLY: JSON.stringify({ result: { agent: { name: "promoted-lead", pane_id: "w1:p9" } } }) } };
+    const before = requests.length;
+    warnings.length = 0;
+    assert.equal(await runLaneStartCommand([...withoutMachine, "--ticket", "CAI-4200"], inPane), 0, warnings.join("\n"));
+    assert.partialDeepStrictEqual(requests.at(-1), { nodeId: "host", parentName: "promoted-lead", ticket: "CAI-4200" });
+
+    // Managed start with a ticket and no --parent also carries the calling agent as its parent.
+    hooks.fenceSettled = true;
+    const managedBefore = requests.length;
+    const managedParentRef = { kind: "name" as const, node: "host", value: "promoted-lead" };
+    hooks.onRelay = () => {
+      const count = requests.length - managedBefore;
+      const { placement } = lastPlacement();
+      if (count === 1) {
+        hooks.reply = { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) };
+      } else if (count === 2) {
+        hooks.reply = { ...facts, outcome: "started" };
+        plane.broadcast({ ...state, ...facts, name: lastPlacement().name, cairnAgentIdStatus: "bound", cairnAgentId: facts.agentId,
+          parentRef: managedParentRef });
+      } else {
+        hooks.reply = { relay: 1, outcome: "placement", status: "replay", result: {
+          nodeId: facts.nodeId, paneId: facts.paneId, occurrenceId: facts.occurrenceId, agentId: "terminal",
+          cairnAgentId: facts.agentId, name: lastPlacement().name, sessionId: null,
+          groupingStatus: "grouped", parentAgentId: "promoted-agent", parentRef: managedParentRef,
+        } };
+      }
+    };
+    warnings.length = 0;
+    const managedArgs = args.map(value => value === "worker" ? "managed-caller" : value);
+    assert.equal(await runLaneStartCommand([...managedArgs, "--managed", "--ticket", "CAI-4200"], inPane), 0, warnings.join("\n"));
+    const managedSent = requests.slice(managedBefore);
+    assert.equal(managedSent.length, 3);
+    assert.ok(managedSent.every(request => request.parentName === "promoted-lead" && request.ticket === "CAI-4200"));
+
+    // Outside a pane with neither --parent nor --standalone refuses with parent-unconfirmed and sends nothing.
+    const sentBeforeRefusal = requests.length;
+    warnings.length = 0;
+    assert.equal(await runLaneStartCommand([...withoutMachine, "--ticket", "CAI-4200"], options), 1);
+    assert.equal(requests.length, sentBeforeRefusal);
+    assert.equal(warnings.at(-1), "cairn: parent-unconfirmed");
+    assert.ok(requests.length > before);
+  } finally {
+    agents.splice(agentCount);
+    Object.assign(hooks, { onRelay, fenceSettled });
   }
-});
+})));
 
 void test("a ticketed standalone start has no parent", () => withSharedPowerShell(async () => {
   const { requests, hooks, facts, callCli } = managedStarts();

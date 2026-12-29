@@ -52,6 +52,10 @@
       "types": "./dist/native-file.d.ts",
       "import": "./dist/native-file.js"
     },
+    "./darwin-process-evidence": {
+      "types": "./dist/darwin-process-evidence.d.ts",
+      "import": "./dist/darwin-process-evidence.js"
+    },
     "./windows-powershell": {
       "types": "./dist/windows-powershell.d.ts",
       "import": "./dist/windows-powershell.js"
