@@ -67,6 +67,7 @@ export function completionHeadline(line: string | undefined): string {
 export type NoticeReceipts = Readonly<{
   written: () => void;
   settled: (outcome: ReportOutcome) => void;
+  respectDraft?: boolean;
   /** Checked right before the text is typed; false ends the notice as not-written. */
   wanted?: () => boolean;
 }>;
@@ -186,7 +187,7 @@ export class ReportPrompts {
     const notice = context.laneNodeId === NOTICE_SENDER;
     const turnedAway = (response: ErrorMessage, sendId?: string): void => {
       context.send(response);
-      if (sendId === undefined && !notice) return;
+      if (receipts?.respectDraft === true || (sendId === undefined && !notice)) return;
       const outcome = notice ? "notice not sent" : "report failed";
       this.log(`${outcome}: ${response.code} ${response.message}`,
         { sendId: sendId ?? message.requestId, requestId: message.requestId, message, lane: context.laneNodeId });
@@ -202,7 +203,7 @@ export class ReportPrompts {
     const now = this.now();
     const id = randomUUID();
     const sendId = /\[send ([a-f0-9]{8})\]$/u.exec(text)?.[1] ?? id;
-    this.log("report arrived", { sendId, requestId: message.requestId, message, lane: context.laneNodeId });
+    if (receipts?.respectDraft !== true) this.log("report arrived", { sendId, requestId: message.requestId, message, lane: context.laneNodeId });
     const scope = recordScope(context, key);
     const lookupKey = `${scope}:${sendId}`;
     this.expireRecords(now);
@@ -437,7 +438,7 @@ export class ReportPrompts {
       attempt.record.status = "written";
       if (attempt.writtenAt === undefined) {
         attempt.writtenAt = this.now();
-        this.logAttempt("report delivered", attempt);
+        if (attempt.notice?.respectDraft !== true) this.logAttempt("report delivered", attempt);
         attempt.notice?.written();
         if (!attempt.finished && attempt.context.laneNodeId !== NOTICE_SENDER) {
           this.attempts.announce(listener => listener.written?.(attempt.record.id, occurrenceId));
@@ -469,7 +470,7 @@ export class ReportPrompts {
       attempt.signal.signal, "automation", undefined,
       () => { attempt.record.status = "possibly-written"; },
       () => { attempt.record.status = "not-sent"; },
-      { current, observeWireSend: true, receiptOnly: true, notice: attempt.context.laneNodeId === NOTICE_SENDER,
+      { current, observeWireSend: true, receiptOnly: true, notice: attempt.context.laneNodeId === NOTICE_SENDER && attempt.notice?.respectDraft !== true,
         onLineOccupied: () => { lineOccupied = canHold; }, ...(sender === undefined ? {} : { sender }) },
     ).then((response) => {
       if (lineOccupied && this.holdForLine(attempt, response)) return;
@@ -547,7 +548,7 @@ export class ReportPrompts {
   private finish(key: string, attempt: ReportAttempt, failedFor?: string) {
     if (attempt.finished) return undefined;
     attempt.finished = true;
-    if (failedFor !== undefined && attempt.writtenAt === undefined) {
+    if (failedFor !== undefined && attempt.writtenAt === undefined && attempt.notice?.respectDraft !== true) {
       const outcome = attempt.context.laneNodeId === NOTICE_SENDER && attempt.record.status !== "possibly-written"
         ? "notice not sent" : "report failed";
       this.logAttempt(`${outcome}: ${failedFor}`, attempt);

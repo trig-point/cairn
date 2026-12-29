@@ -87,7 +87,7 @@ import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
-import { apiErrorRetries, type ApiErrorRetries } from "./api-error-retries.ts";
+import { apiErrorRetries, observeQuestionAnswers, type ApiErrorRetries } from "./api-error-retries.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -1781,11 +1781,12 @@ async function composeStartedSidecar(
   const removeAuthorityLeaseSubscription = machineAuthority.observeLeases(leases);
   const removeAuthorityCapabilitySubscription = leases.onLeaseEvent((event) =>
     republishLeaseCapabilityStatus(consumer, event));
+  const retries: { current?: ApiErrorRetries } = {};
   const answerHandler = new QuestionAnswerHandler({
     reader: consumer,
     leases,
     // Answer daemon calls share the kill timeout until answer-specific config exists.
-    port: answerPort,
+    port: observeQuestionAnswers(answerPort, (...args) => retries.current?.onAnswer(...args)),
     identityTracker: questionIdentityTracker,
     readLines: config.question.paneReadLines,
     confirmationTimeoutMs: config.input.deliveryTimeoutMilliseconds,
@@ -1811,8 +1812,6 @@ async function composeStartedSidecar(
       targetSessionId: message.sessionId,
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
-  // Built after the input handler, which the port under it must be able to tell of a write.
-  const retries: { current?: ApiErrorRetries } = {};
   const inputHandler = new SessionInputHandler({
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
@@ -2165,7 +2164,8 @@ async function composeStartedSidecar(
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
-    messageWaiting, timer: options.fenceReadinessTimer });
+    messageWaiting, timer: options.fenceReadinessTimer,
+    readApiErrorTurn: (nodeId, occurrenceId) => retries.current?.finishedTurn(nodeId, occurrenceId) ?? "fine" });
   let acceptingUsage = true;
   const pageOrigin = configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname);
   const publicPageOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
@@ -2670,6 +2670,17 @@ async function composeStartedSidecar(
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
+    notices: {
+      reports: reportPrompts, asks, machineName: machineNameFor,
+      parentOf: row => {
+        if (row.role !== "orchestrator") return LaneFinishedNotices.parentOf(consumer, row);
+        const director = readDesignatedDirector();
+        if (director === null) return { kind: "none" };
+        const target = directorNoticeTarget(consumer, director);
+        if (target !== undefined) return { kind: "found", target };
+        return consumer.absenceProvenFor(director.ref.node) ? { kind: "none" } : { kind: "wait" };
+      },
+    },
   });
   let closePromise: Promise<void> | undefined;
   return {

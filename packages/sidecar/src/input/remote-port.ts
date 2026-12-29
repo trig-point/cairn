@@ -584,8 +584,10 @@ export class RemoteInputPort implements DaemonInputPort {
       : undefined;
     if (guardRefusal !== undefined) {
       if (imageAnswer === true) return new PromptAttachmentRefusal(guardRefusal, "operator-session-required");
-      return new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
+      const error = new RemoteInputPortError(`Prompt not typed on machine ${nodeId}: ${guardRefusal}`, "operator-session-required", undefined, true,
         reasonText === "prompt-composer-unconfirmed");
+      error.refusal = reasonText;
+      return error;
     }
     return unsettledPortError(nodeId, action, outcome, reasonText, admission);
   }
