@@ -4,7 +4,10 @@ import test from "node:test";
 import {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  DEFAULT_LANE_MODEL_SETTINGS,
   SUPPORTED_AGENT_KINDS,
+  agentKindAcceptsEffort,
+  laneModelSettingsSchema,
   parseServerMessage,
 } from "../src/index.ts";
 import { parseConnectorFrame, UplinkWireError, type ConnectorHelloFrame } from "../src/fleet.ts";
@@ -13,7 +16,8 @@ import { parseConnectorFrame, UplinkWireError, type ConnectorHelloFrame } from "
 const expectedBuiltInLaunchModels = {
   claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"],
-  muse: ["muse-wonder-full-1.0", "muse-spark-1.3"], gemini: [],
+  // Test contract corrected because: Muse offers muse-ember-1.1 first while keeping Wonder and Spark selectable.
+  muse: ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"], gemini: [],
 };
 const expectedClaudeAliases = ["opus", "sonnet", "haiku"];
 
@@ -31,6 +35,27 @@ void test("the built-in launch table holds exactly the hand-written models for e
   assert.deepEqual(Object.keys(BUILT_IN_LAUNCH_MODELS).sort(), [...SUPPORTED_AGENT_KINDS].sort());
   assert.deepEqual(BUILT_IN_LAUNCH_MODELS, expectedBuiltInLaunchModels);
   assert.deepEqual(CLAUDE_MODEL_ALIASES, expectedClaudeAliases);
+});
+
+void test("the default Muse lane model line uses muse-ember-1.1 at max effort while saved Wonder lines stay valid", () => {
+  assert.deepEqual(DEFAULT_LANE_MODEL_SETTINGS.providers.muse, {
+    steps: [{ model: "muse-ember-1.1", effort: "max" }],
+    starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 },
+    workerRetryThrough: 0,
+  });
+  assert.equal(agentKindAcceptsEffort("muse", "max"), true);
+  const savedWonder = {
+    ...DEFAULT_LANE_MODEL_SETTINGS,
+    providers: {
+      ...DEFAULT_LANE_MODEL_SETTINGS.providers,
+      muse: {
+        steps: [{ model: "muse-wonder-full-1.0", effort: "high" }],
+        starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 },
+        workerRetryThrough: 0,
+      },
+    },
+  };
+  assert.deepEqual(laneModelSettingsSchema.parse(savedWonder).providers.muse.steps, [{ model: "muse-wonder-full-1.0", effort: "high" }]);
 });
 
 void test("a connector hello carries a per-kind launch list", () => {

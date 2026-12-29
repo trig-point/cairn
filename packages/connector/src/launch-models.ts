@@ -5,7 +5,10 @@ import type { Readable } from "node:stream";
 import {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  GEMINI_HELIUM_MODEL,
+  GEMINI_MODEL_EFFORT_SUFFIX,
   agentCliExecutableFor,
+  geminiEffortsInModelName,
   type AgentCliPresence,
   type LaunchRoute,
   type SetupAgentKind,
@@ -16,7 +19,7 @@ import {
   isAgentEffortLevel,
 } from "@cairn/contract";
 
-import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_MODELS, harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
 import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
@@ -606,10 +609,35 @@ export class AgentCliPresenceProbe {
 
 const AGY_REFRESH_MS = 10 * 60_000;
 const MUSE_RETRY_MS = 60_000;
+const GEMINI_GATEWAY_MODEL_SET = new Set<string>(GEMINI_GATEWAY_MODELS);
+
+/** Helium only starts through the Gemini gateway, so both the fleet route and local gateway must be ready. */
+export function geminiGatewayOffersHelium(
+  start: Readonly<{ route: "gateway" | "own-sign-in" }> | Readonly<{ route: "refused"; reason: string }>,
+  report: LaunchRoute | undefined,
+): boolean {
+  return start.route === "gateway" && report?.route === "configured";
+}
 const agyRefreshTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
   clearTimeout: systemTimer.clearTimeout,
 };
+
+/** Maps agy's catalog to the IDs the Gemini gateway serves, preserving order with Helium first. */
+function gatewayGeminiModels(listed: readonly string[]): readonly string[] {
+  const models = new Set<string>([GEMINI_HELIUM_MODEL]);
+  for (const model of listed) {
+    if (GEMINI_GATEWAY_MODEL_SET.has(model)) {
+      models.add(model);
+      continue;
+    }
+    const base = GEMINI_MODEL_EFFORT_SUFFIX.exec(model)?.[1];
+    if (base !== undefined && geminiEffortsInModelName(base) === undefined && GEMINI_GATEWAY_MODEL_SET.has(base)) {
+      models.add(base);
+    }
+  }
+  return [...models];
+}
 
 /** Writes a problem's line when it begins or changes, not at every read while it lasts. */
 function oncePerProblem(write: (line: string) => void): (problem: string | undefined) => void {
@@ -637,6 +665,7 @@ export class LaunchModelProbe {
   readonly #agyProblem: (problem: string | undefined) => void;
   readonly #museProblem: (problem: string | undefined) => void;
   readonly #readMuse: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
+  readonly #geminiOffersHelium: (() => boolean) | undefined;
   #muse: readonly string[] | undefined;
   #museInFlight: Promise<void> | undefined;
   #museTimeout: unknown;
@@ -649,6 +678,8 @@ export class LaunchModelProbe {
     nowMs?: () => number;
     /** The gateway's Muse models; undefined while this machine's gateway serves none. */
     readMuse?: (waitMs: number) => Promise<readonly string[] | undefined>;
+    /** Whether new Gemini starts use the gateway, which is required for Helium. */
+    geminiOffersHelium?: () => boolean;
     onDiagnostic: (message: string) => void;
   }) {
     this.#onDiagnostic = options.onDiagnostic;
@@ -659,6 +690,7 @@ export class LaunchModelProbe {
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
     this.#readMuse = options.readMuse;
+    this.#geminiOffersHelium = options.geminiOffersHelium;
   }
 
   public current(): LaunchModels {
@@ -673,10 +705,14 @@ export class LaunchModelProbe {
   public reading(): LaunchModels {
     // Asked from here, not at startup: the gateway opens after the connector is built.
     void this.#refreshMuse();
+    const gemini = this.#gemini === undefined ? undefined
+      : this.#geminiOffersHelium?.() === true
+        ? gatewayGeminiModels(this.#gemini)
+        : this.#gemini;
     return {
       claude: claudeLaunchModels(),
       ...(this.#codex === undefined ? {} : { codex: this.#codex }),
-      ...(this.#gemini === undefined ? {} : { gemini: this.#gemini }),
+      ...(gemini === undefined ? {} : { gemini }),
       ...(this.#muse === undefined ? {} : { muse: this.#muse }),
     };
   }
