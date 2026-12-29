@@ -1660,6 +1660,24 @@ export type DirectorStartupAsksResultMessage = {
   });
 };
 
+export type LaneModelSettingsRequestMessage = {
+  type: "lane-model-settings.request";
+  requestId: string;
+  operation: ({
+    op: "read";
+  } | {
+    op: "write";
+    paneId: string;
+    change: string;
+  });
+};
+
+export type LaneModelSettingsResultMessage = {
+  type: "lane-model-settings.result";
+  requestId: string;
+  answer: string;
+};
+
 export type DirectorGatewayRequestMessage = {
   type: "director.gateway.request";
   requestId: string;
@@ -4186,6 +4204,7 @@ export type ClientMessage =
   | TrackedWorkOrchestratorSetMessage
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
+  | LaneModelSettingsRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
   | GatewayMoveAgentsRequestMessage
@@ -4276,6 +4295,7 @@ export type ServerMessage =
   | TrackedWorkOrchestratorSavedMessage
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
+  | LaneModelSettingsResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage
   | GatewayMoveAgentsResultMessage
