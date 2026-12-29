@@ -22,7 +22,7 @@ import {
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSockets, type FakeSocket, type FakeSocketWorld } from "./support/fake-socket.mts";
 import { settle, waitUntil } from "./support/settle.mts";
-import { readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { readGeminiGatewayLane, readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { ActionExecutor } from "../src/actions/executor.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { recordGeminiRoute } from "../src/gemini-session-sync.ts";
@@ -803,3 +803,525 @@ void test("the connector records a moved pane's conversation on its lane, and re
   assert.equal(attempts.rememberOwnGeminiConversation(sighted), false);
   assert.equal(attempts.geminiConversationRoute(sighted, "w1:p1"), "unrecorded");
 });
+
+void test("StartAttempts keeps a Gemini model mismatch refusal across a connector restart and never settles ready", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-mismatch-restart-"));
+  const first = new StartAttempts(root, NODE_ID);
+  const handles: (StartAttempts | DatabaseSync)[] = [first];
+  context.after(async () => {
+    for (const handle of handles) handle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const pane = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const marker = {
+    link: join(root, "agy"), script: join(root, "launch"), argvDigest: "digest-1",
+    notBeforeMs: 100, leg: "leg-1", deadlineAtMs: 10_000,
+    requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high" as const,
+    runtime: { workspaceId: "w1", shell: { pid: 10, startedAtMs: 50 }, kind: "gemini" as const },
+  };
+  const gatewayMarker = {
+    ...marker,
+    childEnv: geminiChildEnvironment("http://127.0.0.1:4321"),
+  };
+  first.consumeCreate("attempt-settled", 1);
+  first.bind("attempt-settled", 1, pane);
+  assert.equal(first.journalLaunch("req-settled", 1, pane.paneId, "worker", () => first.consumeStart(
+    "attempt-settled", 1, pane.paneId, pane.terminalId,
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: gatewayMarker },
+  ), "attempt-settled"), "ok");
+  assert.equal(first.settleModelMismatch("attempt-settled", gatewayMarker, {
+    requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false,
+  }), true);
+  // While an unended refused gateway start still runs, its pane still counts as a gateway lane.
+  const dbCheck = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  try {
+    assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), true);
+    assert.equal(first.markModelMismatchEnded("attempt-settled"), true);
+    // Once ended, the refused gateway pane no longer counts as a gateway lane.
+    assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), false);
+  } finally {
+    dbCheck.close();
+  }
+
+  first.consumeCreate("attempt-unsettled", 1);
+  first.bind("attempt-unsettled", 1, pane);
+  assert.equal(first.journalLaunch("req-unsettled", 1, pane.paneId, "worker", () => first.consumeStart(
+    "attempt-unsettled", 1, pane.paneId, pane.terminalId,
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "attempt-unsettled"), "ok");
+  // Without a verified process sample, geminiRequestedLaunch returns undefined.
+  assert.equal(first.geminiRequestedLaunch("attempt-unsettled", 5_000), undefined);
+  first.sampleStart("attempt-unsettled", 1, pane.paneId, { pid: 20, startedAtMs: 200 }, true, 500);
+  first.close();
+
+  const restarted = new StartAttempts(root, NODE_ID);
+  handles.push(restarted);
+  assert.deepEqual(restarted.launchSettlement("attempt-settled"), {
+    kind: "model-mismatch", attemptId: "attempt-settled",
+    requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+  });
+  assert.equal(restarted.settleReadyLaunch("attempt-settled", gatewayMarker, { pid: 20, startedAtMs: 200, sequence: 1, argvDigest: marker.argvDigest }), undefined);
+  assert.partialDeepStrictEqual(restarted.geminiRequestedLaunch("attempt-unsettled", 5_000), {
+    requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high", process: { pid: 20, startedAtMs: 200 },
+  });
+  // Past its own saved deadline, an open start is no longer checked.
+  assert.equal(restarted.geminiRequestedLaunch("attempt-unsettled", 10_001), undefined);
+});
+
+void test("ActionExecutor checks Gemini start model once while open, never after ready, uses /exit on Windows, and refuses own sign-in without ending", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-exec-"));
+  const stores: StartAttempts[] = [];
+  context.after(async () => {
+    for (const store of stores) store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const pane = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const mismatchScreen = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "⚠ Warning",
+    '  ⎿  model gemini-3.1-flash-lite-preview is not recognized. Using "Gemini 4 Neon (High)" instead.',
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                             Gemini 4 Neon · high",
+  ].join("\n");
+  const markerLink = join(root, "agy");
+  const marker = {
+    link: markerLink, script: join(root, "launch"),
+    argvDigest: createHash("sha256").update(JSON.stringify([markerLink])).digest("hex"),
+    notBeforeMs: 100, leg: "leg-old", deadlineAtMs: 10_000,
+    requestedModel: "gemini-3.1-flash-lite-preview",
+    runtime: { workspaceId: "w1", shell: { pid: 10, startedAtMs: 50 }, kind: "gemini" as const },
+  };
+  const runExecutor = (options: Readonly<{
+    attempts: StartAttempts;
+    platform?: NodeJS.Platform;
+    nowMs?: number;
+    screen?: string;
+    exitScreen?: string;
+    pid?: number;
+    alive?: () => boolean;
+    onExitSend?: (method: string, params: Record<string, unknown>) => void;
+  }>) => {
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+    const link = { send(text: string) { reply.resolve(parseConnectorFrame(text)); } };
+    let typedExit = false;
+    const pid = options.pid ?? 424242;
+    const executor = new ActionExecutor({
+      nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 4,
+      platform: options.platform ?? "darwin", startAttempts: options.attempts,
+      clock: () => 0, wallClock: () => new Date(options.nowMs ?? 1_000),
+      isAdmittedLink: () => true, isCurrentLink: () => true,
+      agentCliPresence: () => ({ gemini: "present" }),
+      fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+      client: {
+        request(_node, method, params) {
+          sent.push({ method, params });
+          options.onExitSend?.(method, params);
+          if (method === "pane.get") return Promise.resolve({ pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } });
+          if (method === "pane.process_info") {
+            return Promise.resolve({
+              process_info: {
+                shell_pid: 10, foreground_process_group_id: pid,
+                foreground_processes: options.alive?.() === false ? [] : [{ pid, name: "agy", argv: [marker.link] }],
+              },
+            });
+          }
+          if (method === "pane.send_text" && params.text === "/exit") { typedExit = true; return Promise.resolve({ type: "ok" }); }
+          if (method === "pane.send_keys") return Promise.resolve({ type: "ok" });
+          if (method === "pane.read") {
+            const text = typedExit && options.exitScreen !== undefined ? options.exitScreen : (options.screen ?? mismatchScreen);
+            return Promise.resolve({ read: { text, truncated: false } });
+          }
+          if (method === "agent.start") {
+            return Promise.resolve({ agent: { pane_id: pane.paneId, terminal_id: pane.terminalId, session_id: null } });
+          }
+          return Promise.resolve({ type: "ok" });
+        },
+      },
+      startProcessReader: new AgentProcessReader({
+        readProcessInfo: () => Promise.resolve({ foreground_processes: [{ pid, name: "agy", argv: [marker.link] }] }),
+        readStartedAtMs: () => Promise.resolve(options.alive?.() === false ? undefined : 200),
+      }),
+    });
+    let requestSequence = 0;
+    const sendAttempt = async (attemptId: string) => {
+      reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+      requestSequence += 1;
+      executor.receive({ type: "connector.action.request", requestId: `req-${attemptId}-${requestSequence}`, action: "agent.start.attempt",
+        nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId, revoke: false } }, link);
+      return await reply.promise;
+    };
+    return { executor, sent, link, sendAttempt, nextReply: () => { reply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>(); return reply.promise; } };
+  };
+
+  // 1. Saved ready + connector restart + another model on screen: no screen read, no signal, no /exit, no refusal.
+  const storeReady = new StartAttempts(join(root, "ready"), NODE_ID);
+  stores.push(storeReady);
+  storeReady.consumeCreate("ready-1", 7);
+  storeReady.bind("ready-1", 7, pane);
+  assert.equal(storeReady.journalLaunch("j-ready-1", 7, pane.paneId, "worker", () => storeReady.consumeStart(
+    "ready-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "ready-1"), "ok");
+  assert.ok(storeReady.settleReadyLaunch("ready-1", marker, { pid: 424242, startedAtMs: 200, sequence: 1, argvDigest: marker.argvDigest }));
+  const readyAfterRestart = new StartAttempts(join(root, "ready"), NODE_ID);
+  stores.push(readyAfterRestart);
+  const readyRun = runExecutor({ attempts: readyAfterRestart });
+  const readyFrame = await readyRun.sendAttempt("ready-1");
+  assert.ok(readyFrame.type === "connector.action.reply" && readyFrame.action === "agent.start.attempt" && readyFrame.outcome === "ok");
+  assert.notEqual(readyFrame.result.kind === "bound" ? readyFrame.result.settlement?.kind : undefined, "model-mismatch");
+  assert.equal(readyRun.sent.some((item) => item.method === "pane.read" || item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
+
+  // 2. Open start + connector restart + mismatch on screen: refused once; second read returns saved refusal without re-reading screen.
+  const storeOpen = new StartAttempts(join(root, "open"), NODE_ID);
+  stores.push(storeOpen);
+  storeOpen.consumeCreate("open-1", 7);
+  storeOpen.bind("open-1", 7, pane);
+  assert.equal(storeOpen.journalLaunch("j-open-1", 7, pane.paneId, "worker", () => storeOpen.consumeStart(
+    "open-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "open-1"), "ok");
+  storeOpen.sampleStart("open-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const openAfterRestart = new StartAttempts(join(root, "open"), NODE_ID);
+  stores.push(openAfterRestart);
+  const openRun = runExecutor({ attempts: openAfterRestart, pid: process.pid });
+  (openRun.executor as unknown as { signalProcessTerm: () => "failed" }).signalProcessTerm = () => "failed";
+  const firstOpen = await openRun.sendAttempt("open-1");
+  assert.ok(firstOpen.type === "connector.action.reply" && firstOpen.action === "agent.start.attempt" && firstOpen.outcome === "ok");
+  assert.partialDeepStrictEqual(firstOpen.result, {
+    kind: "bound",
+    settlement: { kind: "model-mismatch", attemptId: "open-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
+  });
+  const readsAfterFirst = openRun.sent.filter((item) => item.method === "pane.read").length;
+  const secondOpen = await openRun.sendAttempt("open-1");
+  assert.ok(secondOpen.type === "connector.action.reply" && secondOpen.action === "agent.start.attempt" && secondOpen.outcome === "ok");
+  assert.deepEqual(secondOpen.result, firstOpen.result);
+  assert.equal(openRun.sent.filter((item) => item.method === "pane.read").length, readsAfterFirst);
+
+  // 2b. Open start without a verified process: no screen read, no refusal.
+  const storeNoProc = new StartAttempts(join(root, "no-proc"), NODE_ID);
+  stores.push(storeNoProc);
+  storeNoProc.consumeCreate("noproc-1", 7);
+  storeNoProc.bind("noproc-1", 7, pane);
+  assert.equal(storeNoProc.journalLaunch("j-noproc-1", 7, pane.paneId, "worker", () => storeNoProc.consumeStart(
+    "noproc-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "noproc-1"), "ok");
+  const noProcRun = runExecutor({ attempts: storeNoProc });
+  const noProcFrame = await noProcRun.sendAttempt("noproc-1");
+  assert.ok(noProcFrame.type === "connector.action.reply" && noProcFrame.action === "agent.start.attempt" && noProcFrame.outcome === "ok");
+  assert.equal(noProcFrame.result.kind === "bound" ? noProcFrame.result.settlement : undefined, undefined);
+  assert.equal(noProcRun.sent.some((item) => item.method === "pane.read"), false);
+
+  // 2c. Open start + connector restart + footer shows another model without a warning: start is good (no refusal).
+  const footerOnlyScreen = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                             Gemini 4 Neon · high",
+  ].join("\n");
+  const storeFooter = new StartAttempts(join(root, "footer-ok"), NODE_ID);
+  stores.push(storeFooter);
+  storeFooter.consumeCreate("footer-1", 7);
+  storeFooter.bind("footer-1", 7, pane);
+  assert.equal(storeFooter.journalLaunch("j-footer-1", 7, pane.paneId, "worker", () => storeFooter.consumeStart(
+    "footer-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "footer-1"), "ok");
+  storeFooter.sampleStart("footer-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const footerAfterRestart = new StartAttempts(join(root, "footer-ok"), NODE_ID);
+  stores.push(footerAfterRestart);
+  const footerRun = runExecutor({ attempts: footerAfterRestart, pid: process.pid, screen: footerOnlyScreen });
+  const footerFrame = await footerRun.sendAttempt("footer-1");
+  assert.ok(footerFrame.type === "connector.action.reply" && footerFrame.action === "agent.start.attempt" && footerFrame.outcome === "ok");
+  assert.equal(footerFrame.result.kind === "bound" ? footerFrame.result.settlement : undefined, undefined);
+
+  // 3. Store refuses settleModelMismatch: no refusal and nothing ended.
+  const storeRefuse = new StartAttempts(join(root, "refuse"), NODE_ID);
+  stores.push(storeRefuse);
+  storeRefuse.consumeCreate("refuse-1", 7);
+  storeRefuse.bind("refuse-1", 7, pane);
+  assert.equal(storeRefuse.journalLaunch("j-refuse-1", 7, pane.paneId, "worker", () => storeRefuse.consumeStart(
+    "refuse-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "refuse-1"), "ok");
+  storeRefuse.sampleStart("refuse-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const refuseAfterRestart = new StartAttempts(join(root, "refuse"), NODE_ID);
+  stores.push(refuseAfterRestart);
+  refuseAfterRestart.settleModelMismatch = () => false;
+  const refuseRun = runExecutor({ attempts: refuseAfterRestart, pid: process.pid });
+  const refuseFrame = await refuseRun.sendAttempt("refuse-1");
+  assert.ok(refuseFrame.type === "connector.action.reply" && refuseFrame.action === "agent.start.attempt" && refuseFrame.outcome === "ok");
+  assert.equal(refuseFrame.result.kind === "bound" ? refuseFrame.result.settlement : undefined, undefined);
+  assert.equal(refuseRun.sent.some((item) => item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
+
+  // 4. Windows /exit path: types /exit, sees /exit in composer, sends Enter, marks agentEnded true when process exits.
+  const storeWin = new StartAttempts(join(root, "win"), NODE_ID);
+  stores.push(storeWin);
+  storeWin.consumeCreate("win-1", 7);
+  storeWin.bind("win-1", 7, pane);
+  assert.equal(storeWin.journalLaunch("j-win-1", 7, pane.paneId, "worker", () => storeWin.consumeStart(
+    "win-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "win-1"), "ok");
+  storeWin.sampleStart("win-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const winAfterRestart = new StartAttempts(join(root, "win"), NODE_ID);
+  stores.push(winAfterRestart);
+  let winAlive = true;
+  const winRun = runExecutor({
+    attempts: winAfterRestart, platform: "win32", pid: process.pid, alive: () => winAlive,
+    exitScreen: "────────────────────────────────────────\n> /exit\n────────────────────────────────────────\n? for shortcuts   Gemini 4 Neon · high",
+    onExitSend: (method, params) => {
+      if (method === "pane.send_keys" && Array.isArray(params.keys) && params.keys.includes("enter")) winAlive = false;
+    },
+  });
+  const winExecutor = winRun.executor as unknown as { processAlive: (pid: number) => boolean; provenProcessState: () => Promise<"running" | "exited"> };
+  winExecutor.processAlive = () => winAlive;
+  winExecutor.provenProcessState = () => Promise.resolve(winAlive ? "running" : "exited");
+  const winFrame = await winRun.sendAttempt("win-1");
+  assert.ok(winFrame.type === "connector.action.reply" && winFrame.action === "agent.start.attempt" && winFrame.outcome === "ok");
+  assert.partialDeepStrictEqual(winFrame.result, {
+    kind: "bound",
+    settlement: { kind: "model-mismatch", attemptId: "win-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true },
+  });
+  assert.ok(winRun.sent.some((item) => item.method === "pane.send_text" && item.params.text === "/exit"));
+  assert.ok(winRun.sent.some((item) => item.method === "pane.send_keys" && Array.isArray(item.params.keys) && item.params.keys.includes("enter")));
+
+  // 4b. Windows with a draft in the input box: nothing typed, agentEnded false.
+  const storeWinDraft = new StartAttempts(join(root, "win-draft"), NODE_ID);
+  stores.push(storeWinDraft);
+  storeWinDraft.consumeCreate("win-draft-1", 7);
+  storeWinDraft.bind("win-draft-1", 7, pane);
+  assert.equal(storeWinDraft.journalLaunch("j-win-draft-1", 7, pane.paneId, "worker", () => storeWinDraft.consumeStart(
+    "win-draft-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "win-draft-1"), "ok");
+  storeWinDraft.sampleStart("win-draft-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const winDraftScreen = mismatchScreen.replace("\n>\n", "\n> draft in box\n");
+  const winDraftRun = runExecutor({ attempts: storeWinDraft, platform: "win32", pid: process.pid, screen: winDraftScreen });
+  (winDraftRun.executor as unknown as { processAlive: () => boolean; provenProcessState: () => Promise<"running"> }).processAlive = () => true;
+  (winDraftRun.executor as unknown as { provenProcessState: () => Promise<"running"> }).provenProcessState = () => Promise.resolve("running");
+  const winDraftFrame = await winDraftRun.sendAttempt("win-draft-1");
+  assert.ok(winDraftFrame.type === "connector.action.reply" && winDraftFrame.action === "agent.start.attempt" && winDraftFrame.outcome === "ok");
+  assert.partialDeepStrictEqual(winDraftFrame.result, {
+    kind: "bound",
+    settlement: { kind: "model-mismatch", attemptId: "win-draft-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
+  });
+  assert.equal(winDraftRun.sent.some((item) => item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
+
+  // 5. Own sign-in (writeFallbackStart) with another model on screen: refused with agentEnded false, nothing ended.
+  const storeOwn = new StartAttempts(join(root, "own"), NODE_ID);
+  stores.push(storeOwn);
+  const ownRun = runExecutor({ attempts: storeOwn });
+  const ownReply = ownRun.nextReply();
+  ownRun.executor.receive({
+    type: "connector.action.request", requestId: "req-own-1", action: "agent.start",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000,
+    payload: { paneId: pane.paneId, name: "worker", kind: "gemini", workingDirectory: root, args: [], model: "gemini-3.1-flash-lite-preview" },
+  }, ownRun.link);
+  const ownFrame = await ownReply;
+  assert.ok(ownFrame.type === "connector.action.reply" && ownFrame.action === "agent.start" && ownFrame.outcome === "refused", JSON.stringify(ownFrame));
+  assert.deepEqual(ownFrame.reason, {
+    code: "gemini-model-mismatch", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false,
+  });
+  assert.equal(ownRun.sent.some((item) => item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
+
+  // 6. Refused and still running (held), failed read stays held, then person quits agy: next read frees it without reading screen.
+  const storeQuit = new StartAttempts(join(root, "quit"), NODE_ID);
+  stores.push(storeQuit);
+  storeQuit.consumeCreate("quit-1", 7);
+  storeQuit.bind("quit-1", 7, pane);
+  assert.equal(storeQuit.journalLaunch("j-quit-1", 7, pane.paneId, "worker", () => storeQuit.consumeStart(
+    "quit-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "quit-1"), "ok");
+  storeQuit.sampleStart("quit-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  assert.equal(storeQuit.settleModelMismatch("quit-1", marker, {
+    requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false,
+  }), true);
+  let quitState: "running" | "unknown" | "exited" = "running";
+  const quitRun = runExecutor({ attempts: storeQuit, pid: process.pid });
+  (quitRun.executor as unknown as { provenProcessState: () => Promise<"running" | "unknown" | "exited"> }).provenProcessState = () => Promise.resolve(quitState);
+  for (const state of ["running", "unknown"] as const) {
+    quitState = state;
+    const heldFrame = await quitRun.sendAttempt("quit-1");
+    assert.ok(heldFrame.type === "connector.action.reply" && heldFrame.action === "agent.start.attempt" && heldFrame.outcome === "ok");
+    assert.partialDeepStrictEqual(heldFrame.result, { kind: "bound", settlement: { kind: "model-mismatch", attemptId: "quit-1", agentEnded: false } });
+  }
+  quitState = "exited";
+  const freedFrame = await quitRun.sendAttempt("quit-1");
+  assert.ok(freedFrame.type === "connector.action.reply" && freedFrame.action === "agent.start.attempt" && freedFrame.outcome === "ok");
+  assert.partialDeepStrictEqual(freedFrame.result, { kind: "bound", settlement: { kind: "model-mismatch", attemptId: "quit-1", agentEnded: true } });
+  assert.equal(quitRun.sent.some((item) => item.method === "pane.read" || item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
+
+  // 7. Marked start / reportReadyStart: unproven never saves ready; next attempt proves process and refuses mismatch.
+  const storeUnproven = new StartAttempts(join(root, "unproven"), NODE_ID);
+  stores.push(storeUnproven);
+  const sameLegMarker = { ...marker, leg: "leg-live", ready: { name: "worker", baseline: 0 } };
+  storeUnproven.consumeCreate("unproven-1", 7);
+  storeUnproven.bind("unproven-1", 7, pane);
+  assert.equal(storeUnproven.journalLaunch("j-unproven-1", 7, pane.paneId, "worker", () => storeUnproven.consumeStart(
+    "unproven-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: sameLegMarker },
+  ), "unproven-1"), "ok");
+  storeUnproven.sampleStart("unproven-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 0);
+  const unprovenSent: string[] = [];
+  let unprovenReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const unprovenLink = { send(text: string) { unprovenReply.resolve(parseConnectorFrame(text)); } };
+  let proveFailsOnce = true;
+  let processReads = 0;
+  const unprovenExecutor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 4, platform: "darwin", startAttempts: storeUnproven,
+    clock: () => 5_000, wallClock: () => new Date(5_000), isAdmittedLink: () => true, isCurrentLink: () => true,
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    client: {
+      request(_node, method) {
+        unprovenSent.push(method);
+        if (method === "pane.get") return Promise.resolve({ pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } });
+        if (method === "agent.list") return Promise.resolve({ agents: [{ pane_id: pane.paneId, terminal_id: pane.terminalId, workspace_id: pane.workspaceId, agent: "agy", name: "worker", agent_status: "idle", state_change_seq: 1 }] });
+        if (method === "pane.process_info") {
+          processReads += 1;
+          // Reads 1-4 pass reportReadyStart's two matches(); reads >= 5 fail proveGeminiBeforeScreenRead once so checkSampledGeminiMismatch gets "unproven".
+          const fg = proveFailsOnce && processReads >= 5 ? [] : [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }];
+          return Promise.resolve({ process_info: { shell_pid: 10, foreground_process_group_id: process.pid, foreground_processes: fg } });
+        }
+        if (method === "pane.read") return Promise.resolve({ read: { text: mismatchScreen, truncated: false } });
+        return Promise.resolve({ type: "ok" });
+      },
+    },
+    startProcessReader: new AgentProcessReader({
+      readProcessInfo: () => Promise.resolve({ foreground_processes: [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }] }),
+      readStartedAtMs: () => Promise.resolve(200),
+    }),
+  });
+  (unprovenExecutor as unknown as { managedLaunchLegs: Map<object, string> }).managedLaunchLegs.set(unprovenLink, "leg-live");
+  (unprovenExecutor as unknown as { signalProcessTerm: () => "sent" | "exited" | "failed" }).signalProcessTerm = () => "exited";
+  (unprovenExecutor as unknown as { provenProcessState: () => Promise<"running" | "exited"> }).provenProcessState = () => Promise.resolve("running");
+  unprovenExecutor.receive({ type: "connector.action.request", requestId: "req-unp-1", action: "agent.start.attempt",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "unproven-1", revoke: false } }, unprovenLink);
+  const firstUnproven = await unprovenReply.promise;
+  assert.ok(firstUnproven.type === "connector.action.reply" && firstUnproven.action === "agent.start.attempt" && firstUnproven.outcome === "ok");
+  assert.equal(storeUnproven.readyProof("unproven-1"), undefined);
+  assert.ok(processReads >= 5);
+  assert.equal(unprovenSent.includes("pane.read"), false);
+  proveFailsOnce = false;
+  unprovenReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  unprovenExecutor.receive({ type: "connector.action.request", requestId: "req-unp-2", action: "agent.start.attempt",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "unproven-1", revoke: false } }, unprovenLink);
+  const secondUnproven = await unprovenReply.promise;
+  assert.ok(secondUnproven.type === "connector.action.reply" && secondUnproven.action === "agent.start.attempt" && secondUnproven.outcome === "ok");
+  assert.partialDeepStrictEqual(secondUnproven.result, {
+    kind: "bound",
+    settlement: { kind: "model-mismatch", attemptId: "unproven-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true },
+  });
+  assert.equal(storeUnproven.readyProof("unproven-1"), undefined);
+
+  // 8. Late reportReadyStart (past deadlineAtMs) with another model on screen: no pane.read, no signal, logs diagnostic, saves ready.
+  const storeLate = new StartAttempts(join(root, "late"), NODE_ID);
+  stores.push(storeLate);
+  storeLate.consumeCreate("late-1", 7);
+  storeLate.bind("late-1", 7, pane);
+  assert.equal(storeLate.journalLaunch("j-late-1", 7, pane.paneId, "worker", () => storeLate.consumeStart(
+    "late-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: sameLegMarker },
+  ), "late-1"), "ok");
+  storeLate.sampleStart("late-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 0);
+  const lateSent: string[] = [];
+  const lateDiagnostics: string[] = [];
+  const lateReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const lateLink = { send(text: string) { lateReply.resolve(parseConnectorFrame(text)); } };
+  const lateExecutor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 4, platform: "darwin", startAttempts: storeLate,
+    clock: () => 20_000, wallClock: () => new Date(20_000), isAdmittedLink: () => true, isCurrentLink: () => true,
+    onDiagnostic: (message) => { lateDiagnostics.push(message); },
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    client: {
+      request(_node, method) {
+        lateSent.push(method);
+        if (method === "pane.get") return Promise.resolve({ pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } });
+        if (method === "agent.list") return Promise.resolve({ agents: [{ pane_id: pane.paneId, terminal_id: pane.terminalId, workspace_id: pane.workspaceId, agent: "agy", name: "worker", agent_status: "idle", state_change_seq: 1 }] });
+        if (method === "pane.process_info") return Promise.resolve({ process_info: { shell_pid: 10, foreground_process_group_id: process.pid, foreground_processes: [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }] } });
+        if (method === "pane.read") return Promise.resolve({ read: { text: mismatchScreen, truncated: false } });
+        return Promise.resolve({ type: "ok" });
+      },
+    },
+    startProcessReader: new AgentProcessReader({
+      readProcessInfo: () => Promise.resolve({ foreground_processes: [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }] }),
+      readStartedAtMs: () => Promise.resolve(200),
+    }),
+  });
+  (lateExecutor as unknown as { managedLaunchLegs: Map<object, string> }).managedLaunchLegs.set(lateLink, "leg-live");
+  lateExecutor.receive({ type: "connector.action.request", requestId: "req-late-1", action: "agent.start.attempt",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "late-1", revoke: false } }, lateLink);
+  const lateFrame = await lateReply.promise;
+  assert.ok(lateFrame.type === "connector.action.reply" && lateFrame.action === "agent.start.attempt" && lateFrame.outcome === "ok");
+  assert.partialDeepStrictEqual(lateFrame.result, {
+    kind: "bound",
+    receipt: { result: { modelUnchecked: true } },
+    settlement: { kind: "ready", attemptId: "late-1", process: "running" },
+  });
+  assert.equal(lateSent.includes("pane.read"), false);
+  assert.ok(lateDiagnostics.some((line) => /not checked/u.test(line)));
+
+  // 9. No warning and no footer: bounded wait caps at 5s (leaving budget for the rest of the start) and returns modelUnchecked.
+  await verifyBoundedGeminiWait(root, pane, stores);
+
+  // 10. Working agy ("esc to cancel ...") on the recovery path: read once immediately without waiting, no refusal.
+  const workingScreen = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                               Gemini 4 Neon · high",
+  ].join("\n");
+  const storeWorking = new StartAttempts(join(root, "working-footer"), NODE_ID);
+  stores.push(storeWorking);
+  storeWorking.consumeCreate("work-1", 7);
+  storeWorking.bind("work-1", 7, pane);
+  assert.equal(storeWorking.journalLaunch("j-work-1", 7, pane.paneId, "worker", () => storeWorking.consumeStart(
+    "work-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "work-1"), "ok");
+  storeWorking.sampleStart("work-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const workingAfterRestart = new StartAttempts(join(root, "working-footer"), NODE_ID);
+  stores.push(workingAfterRestart);
+  const workingRun = runExecutor({ attempts: workingAfterRestart, pid: process.pid, screen: workingScreen });
+  const workingFrame = await workingRun.sendAttempt("work-1");
+  assert.equal(workingFrame.type, "connector.action.reply");
+  assert.equal(workingFrame.outcome, "ok");
+  assert.equal(workingFrame.action, "agent.start.attempt");
+  assert.equal(workingFrame.result.kind === "bound" ? workingFrame.result.settlement : undefined, undefined);
+  assert.equal(workingRun.sent.filter((item) => item.method === "pane.read").length, 1);
+});
+
+async function verifyBoundedGeminiWait(
+  root: string,
+  pane: Readonly<{ workspaceId: string; paneId: string; terminalId: string }>,
+  stores: StartAttempts[],
+): Promise<void> {
+  let steppedNow = 1_000;
+  const storeWait = new StartAttempts(join(root, "bounded-wait"), NODE_ID);
+  stores.push(storeWait);
+  const waitReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const waitLink = { send(text: string) { waitReply.resolve(parseConnectorFrame(text)); } };
+  const waitResponses = new Map<string, Readonly<Record<string, unknown>>>([
+    ["pane.get", { pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } }],
+    ["pane.read", { read: { text: "Welcome to the Antigravity CLI. You are currently not signed in.", truncated: false } }],
+    ["agent.start", { agent: { pane_id: pane.paneId, terminal_id: pane.terminalId, session_id: null } }],
+  ]);
+  const waitExecutor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 20_000, maxOutstandingActions: 4, platform: "darwin", startAttempts: storeWait,
+    clock: () => steppedNow, wallClock: () => new Date(steppedNow),
+    timer: (callback, ms) => {
+      if (ms > 100) return () => {};
+      steppedNow += Math.max(1, ms);
+      queueMicrotask(callback);
+      return () => {};
+    },
+    isAdmittedLink: () => true, isCurrentLink: () => true,
+    agentCliPresence: () => ({ gemini: "present" }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    client: { request: (_node, method) => Promise.resolve(waitResponses.get(method) ?? { type: "ok" }) },
+  });
+  waitExecutor.receive({
+    type: "connector.action.request", requestId: "req-wait-1", action: "agent.start",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 20_000,
+    payload: { paneId: pane.paneId, name: "worker", kind: "gemini", workingDirectory: root, args: [], model: "gemini-3.1-flash-lite-preview" },
+  }, waitLink);
+  const waitFrame = await waitReply.promise;
+  assert.ok(waitFrame.type === "connector.action.reply" && waitFrame.action === "agent.start" && waitFrame.outcome === "ok", JSON.stringify(waitFrame));
+  assert.equal(waitFrame.result.modelUnchecked, true);
+  assert.equal(steppedNow - 1_000, 5_000);
+}

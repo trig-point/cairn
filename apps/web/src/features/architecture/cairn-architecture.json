@@ -151,7 +151,7 @@
       "kind": "program",
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
-      "description": "The one server on the host: serves the page, routes every action, holds leases.",
+      "description": "The host server serves the page, routes actions, holds leases and stores lane model settings.",
       "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
       "parent": "cairn",
       "libraries": [
@@ -175,7 +175,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "Each machine dials the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. After a Herdr restart it closes the restored spawn workspaces that nobody used. It restarts Claude, Codex or Gemini for a role, Claude or Gemini for a mode, Gemini for a model. Claude changes models in its menu. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports agent-config sync.",
+      "details": "Each machine dials the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects old fences, checks which model a Gemini start really runs and refuses another, and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces. It restarts Claude, Codex or Gemini for a role, Claude or Gemini for a mode, and Gemini for a model; Claude changes models in its menu. It serves corpus, lane starts, model gateway traffic and review rounds by usage, and reports agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; the connector passes it to Codex lanes. The host reads the corpus; a member goes through its connector and sidecar, but not for aidb_conventions. Writes need the host the operator's record names, pass a secret scan, then wait for approval or go live. Agents can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, ready-ticket reads.",
+      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -525,7 +525,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, lifted stops, and workflow changes and their press. Other routes serve the built page, only from its folder. Static HTML has a CSP. /ws upgrades pass access and hello checks before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 if the host is unready or Access has no operator email. Routes serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists and PR lookup, maps, layouts, onboarding, provider, GitHub and Linear settings, /api/lanes/model-settings, sent images, sign-in, move plans and approvals, lifted stops, and workflow changes and their approval. Static files come only from the built page's folder. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -833,7 +833,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands. Rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, and gateway keys (not during a move). Manages lane worktrees. Takes back waiting sends, cancels actions. Refuses Muse bypass before Herdr calls if it cannot read the session.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks which model a Gemini start really runs and refuses another. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands; rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place; on Windows types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys (not during a move), lane worktrees, waiting sends, cancels, and Muse bypass preflight.",
       "parent": "connector",
       "pointers": [
         {

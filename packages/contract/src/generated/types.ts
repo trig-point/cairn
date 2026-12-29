@@ -1660,6 +1660,24 @@ export type DirectorStartupAsksResultMessage = {
   });
 };
 
+export type LaneModelSettingsRequestMessage = {
+  type: "lane-model-settings.request";
+  requestId: string;
+  operation: ({
+    op: "read";
+  } | {
+    op: "write";
+    paneId: string;
+    change: string;
+  });
+};
+
+export type LaneModelSettingsResultMessage = {
+  type: "lane-model-settings.result";
+  requestId: string;
+  answer: string;
+};
+
 export type DirectorGatewayRequestMessage = {
   type: "director.gateway.request";
   requestId: string;
@@ -2384,6 +2402,7 @@ export type AgentSpawnPlacementMessage = {
       others: Array<string>;
     } | undefined;
     ownCopyLine?: string | undefined;
+    modelUnchecked?: boolean | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -2405,6 +2424,7 @@ export type AgentSpawnPlacementMessage = {
   nodeId?: string | undefined;
   message?: string | undefined;
   reason?: string | undefined;
+  ended?: boolean | undefined;
 };
 
 export type DirectoryListMessage = {
@@ -3756,6 +3776,7 @@ export type AgentSpawnedMessage = {
     others: Array<string>;
   } | undefined;
   ownCopyLine?: string | undefined;
+  modelUnchecked?: boolean | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -4186,6 +4207,7 @@ export type ClientMessage =
   | TrackedWorkOrchestratorSetMessage
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
+  | LaneModelSettingsRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
   | GatewayMoveAgentsRequestMessage
@@ -4276,6 +4298,7 @@ export type ServerMessage =
   | TrackedWorkOrchestratorSavedMessage
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
+  | LaneModelSettingsResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage
   | GatewayMoveAgentsResultMessage
