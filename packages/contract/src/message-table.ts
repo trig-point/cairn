@@ -481,6 +481,17 @@ const launchModelsField = {
   } satisfies Readonly<Record<SupportedAgentKind, FieldTable[string]>>,
   optional: true,
 } as const;
+const codexModelEffortsField = {
+  kind: "array",
+  items: {
+    kind: "object",
+    fields: {
+      model: { kind: "string", minLength: 1 },
+      efforts: { kind: "array", items: { kind: "enum", values: AGENT_EFFORT_LEVELS }, minItems: 1 },
+    },
+  },
+  optional: true,
+} as const;
 // Reason codes stay strings, as on the uplink, so a newer connector's code still reaches the page.
 const managedRouteField = {
   kind: "object",
@@ -3363,6 +3374,7 @@ export const wireMessageTable = {
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
+      codexModelEfforts: codexModelEffortsField,
       agentCliPresence: {
         kind: "object",
         fields: {

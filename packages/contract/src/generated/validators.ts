@@ -2800,6 +2800,10 @@ export const agentFeedStatusSchema = zod.object({
     "muse": zod.array(zod.string().min(1)).min(1).optional(),
     "gemini": zod.array(zod.string().min(1)).min(1).optional(),
   }).strip().optional(),
+  "codexModelEfforts": zod.array(zod.object({
+    "model": zod.string().min(1),
+    "efforts": zod.array(zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"])).min(1),
+  }).strip()).optional(),
   "agentCliPresence": zod.object({
     "claude": zod.enum(["present", "missing"]).optional(),
     "codex": zod.enum(["present", "missing"]).optional(),

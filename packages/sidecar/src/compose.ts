@@ -1502,6 +1502,7 @@ async function composeStartedSidecar(
     corpusApprovalEpochFor: (nodeId) => nodeId === config.corpus.canonicalNodeId
       ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId: string) => uplink?.clearLineFor(nodeId) === true,

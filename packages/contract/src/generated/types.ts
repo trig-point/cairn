@@ -2571,6 +2571,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  codexModelEfforts?: Array<{
+    model: string;
+    efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
+  }> | undefined;
   agentCliPresence?: {
     claude?: "present" | "missing" | undefined;
     codex?: "present" | "missing" | undefined;

@@ -229,7 +229,7 @@ export {
   agentKindAcceptsEffort,
   isAgentEffortLevel,
 } from "./agent-effort.ts";
-export type { AgentEffortLevel } from "./agent-effort.ts";
+export type { AgentEffortLevel, CodexModelEfforts } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
