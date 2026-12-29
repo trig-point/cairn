@@ -6,7 +6,7 @@ import test from "node:test";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { SpawnRelayReply } from "@cairn/contract/fleet";
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
-import { withSharedPowerShell } from "@cairn/host-service";
+import { withNativeFileHelper, withSharedPowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS } from "@cairn/host-service/plane-client";
 import { parseLaneStartArguments, runLaneStartCommand, undoGitBashPathConversion } from "../src/lane-start.ts";
 import { runLaneCanaryCommand } from "../src/lane-canary.ts";
@@ -362,7 +362,7 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.equal(requests.at(-1)?.parentName, "crew-lead");
     });
     await writeApprovalChecker(fixture);
-    await context.test("ordinary ticketed starts require approval and a confirmed parent without a profile", async () => {
+    await context.test("ordinary ticketed starts require approval and a confirmed parent without a profile", () => withNativeFileHelper(async () => {
       const ticketed = managed.slice(1);
       const before = requests.length;
       assert.equal((await callCli([...ticketed.slice(0, -1), "CAI-" + "1".repeat(29)])).exit, 2);
@@ -394,7 +394,7 @@ void test("the command dispatches one authenticated request and reports confirme
       assert.deepEqual(requests.at(-1), { relay: 1, nodeId: facts.nodeId, name: longName, kind: "codex",
         workingDirectory: "C:\\work", firstPrompt: brief, parentName: parent.name, ...pins, ticket: "WAR-205", oneShot: false });
       plane.handshakeHeaders.length = 0;
-    });
+    }));
     await context.test("a start that may have left a lane running ends with one do-not-retry line, and a refused one with none", async () => {
       const ticketed = managed.slice(1);
       const named = ["--parent", parent.name];
@@ -536,7 +536,7 @@ void test("standalone with parent refuses", () => {
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--standalone", "--ticket", "CAI-4200"]), { ticket: "CAI-4200", standalone: true });
 });
 
-void test("a ticketed start without --parent or --machine takes the calling agent and this computer, and refuses with no caller", () => withSharedPowerShell(async () => {
+void test("a ticketed start without --parent or --machine takes the calling agent and this computer, and refuses with no caller", () => withNativeFileHelper(() => withSharedPowerShell(async () => {
   const { root, environment, parent, agents, requests, hooks, facts, args, options, warnings, plane, state } = managedStarts();
   const [agentCount, onRelay] = [agents.length, hooks.onRelay];
   const herdr = await installFakeHerdr(join(root, "ticket-caller"));
@@ -566,7 +566,7 @@ void test("a ticketed start without --parent or --machine takes the calling agen
     agents.splice(agentCount);
     hooks.onRelay = onRelay;
   }
-}));
+})));
 
 void test("a ticketed standalone start has no parent", () => withSharedPowerShell(async () => {
   const { requests, hooks, facts, callCli } = managedStarts();

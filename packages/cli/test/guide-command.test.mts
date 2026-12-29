@@ -44,6 +44,7 @@ const USAGE_BY_COMMAND = new Map<string, string>([
   ["review-panel", REVIEW_PANEL_USAGE],
   ["review-panel record", REVIEW_PANEL_USAGE],
   ["review-repair", REPAIR_USAGE],
+  ["tracked-work list", TRACKED_WORK_ITEMS_USAGE],
   ["tracked-work show", TRACKED_WORK_ITEMS_USAGE],
   ["tracked-work may-start", TRACKED_WORK_ITEMS_USAGE],
   ["lane start", LANE_START_USAGE],

@@ -139,7 +139,7 @@ When you start, finish or report any ticket you are already on, or ask the perso
 In Git Bash on Windows, type cairn.cmd for cairn.
 
 ## Pick tickets
-- Read a project with \`cairn tracked-work show <item id>\`, then check a ticket with \`cairn tracked-work may-start <ticket key>\`.
+- List projects for their item IDs with \`cairn tracked-work list\`, read one with \`cairn tracked-work show <item id>\`, then check a ticket with \`cairn tracked-work may-start <ticket key>\`.
 - Only plain "ready" is a yes.
 - "X comes first" or a named ticket it waits for: do that one first.
 - An event, or a task without a ticket: tell the person.

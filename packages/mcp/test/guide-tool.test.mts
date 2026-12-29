@@ -43,6 +43,8 @@ void test("guide_read serves every role the guide it names with version and rere
 
 void test("guide_read ends with Cairn version unknown for unknown or unreadable builds and prints a real build", async () => {
 	const commit = "d".repeat(40);
+	const orchestrator = GUIDES.find((guide) => guide.name === "orchestrator");
+	assert.ok(orchestrator);
 	for (const [build, expected] of [["unknown", "Cairn version unknown"], ["unreadable", "Cairn version unknown"], [commit, `Cairn version ${commit}`]] as const) {
 		const server = new McpServer({name: "guide-test", version: "1"});
 		registerGuideTool(createToolRegistrar(server, {CAIRN_AGENT_KIND: "orchestrator"}), build);
@@ -51,8 +53,7 @@ void test("guide_read ends with Cairn version unknown for unknown or unreadable 
 		await server.connect(far);
 		await client.connect(near);
 		const read = await client.callTool({name: "guide_read", arguments: {name: "orchestrator"}});
-		const block = (read.content as Array<{type: string; text: string}>)[0]!;
-		assert.ok(block.text.endsWith(`\n\n${expected}\n`), `${build}: ${block.text.slice(-60)}`);
+		assert.deepEqual(read.content, [{type: "text", text: `${orchestrator.text.trimEnd()}\n\n${expected}\n`}], build);
 		await client.close();
 		await server.close();
 	}
