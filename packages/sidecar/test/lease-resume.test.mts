@@ -393,7 +393,9 @@ void test("no frame the server sends carries the resume token except the hello a
   const handle = await startHandshakeTestSidecar(sidecarConfig(), {
     resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
     // Pin authorization here so the real socket still issues and resumes anonymous wire identities.
-    onConnection: (connection) => router.onConnection({ ...connection, inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS }),
+    onConnection: (connection) => router.onConnection({
+      ...connection, inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS, peerCapabilities: [LEASE_RENEW_CAPABILITY],
+    }),
   });
   try {
     const holderSocket = await openWebSocket(handle, [SIDECAR_AUTH_SUBPROTOCOL]);
