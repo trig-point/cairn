@@ -492,18 +492,17 @@ void test("Reset news joins two reports and survives a restart with independent 
   let now = Date.parse(observedAt);
   const hour = 3_600_000;
   let enabled = true;
-  let providers: import("@cairn/contract/fleet").ResetProvider[] = [];
+  let hasCodex: boolean | undefined = false;
   let reads = 0;
   let event = "123";
-  let used = 60;
   let watch = false;
   let throttled = false;
   let malformed = false;
   const notices = new Map<string, string>();
   const errors: unknown[] = [];
   const create = () => new ResetNews({
-    path: join(directory, "news.sqlite"), now: () => now, enabled: () => enabled, providers: () => providers,
-    weeks: () => ["Plan", "Plan B", "Plan C"].map(label => ({ label, used, measuredAt: now, refreshAt: now + 48 * hour, stable: true })),
+    path: join(directory, "news.sqlite"), now: () => now, enabled: () => enabled,
+    accounts: () => ({ presence: hasCodex === undefined ? {} : { codex: hasCodex }, codexWeeks: ["Plan: 40% left"] }),
     fetch: (url, init) => {
       reads++;
       assert.equal(new Headers(init?.headers).get("User-Agent"), "limit-reset-reader");
@@ -516,11 +515,11 @@ void test("Reset news joins two reports and survives a restart with independent 
           active_watch: watch ? { tweet_id: "789", tweet_url: "https://x.com/provider/status/789",
             reset_type: "full", text: "Reset tomorrow" } : null,
           latest_reset: { id: event, kind: "reset", reset_type: "full", announced: true,
-            announced_at: observedAt, source: { url: link } },
+            announced_at: new Date(event === "123" ? Date.parse(observedAt) : now).toISOString(), source: { url: link } },
         }] }));
       }
       return Promise.resolve(Response.json({ providers: { openai: {
-        latest_event: { provider: "openai", type: "regular", occurred_at: observedAt, source_url: link },
+        latest_event: { provider: "openai", type: "regular", occurred_at: new Date(event === "123" ? Date.parse(observedAt) : now).toISOString(), source_url: link },
       } } }));
     },
     post: (key, text) => { if (!notices.has(key)) notices.set(key, text); return true; },
@@ -533,7 +532,7 @@ void test("Reset news joins two reports and survives a restart with independent 
   });
   await news.poll();
   assert.equal(reads, 0);
-  providers = ["codex"];
+  hasCodex = true;
   enabled = false;
   await news.poll();
   assert.equal(reads, 0);
@@ -545,19 +544,18 @@ void test("Reset news joins two reports and survives a restart with independent 
   watch = true;
   await news.poll();
   assert.equal(notices.size, 2);
-  assert.match([...notices.values()][0]!, /Codex reset announced.*\nReset tomorrow\nhttps:\/\/x.com\/provider\/status\/789\nPlan: 40% left/u);
-  assert.match([...notices.values()][1]!, /Codex reset reported.*\nhttps:\/\/x.com\/provider\/status\/456\nOur accounts have not confirmed the reset.\nData from SI Resets:.*\nData from WhenAIReset:/u);
+  assert.match([...notices.values()][0]!, /Codex reset announced.*\n“Reset tomorrow”\nhttps:\/\/x.com\/provider\/status\/789\nPlan: 40% left/u);
+  assert.match([...notices.values()][1]!, /Codex reset reported.*\nhttps:\/\/x.com\/provider\/status\/456\nData from SI Resets:.*\nData from WhenAIReset:/u);
   news.close();
   news = create();
+  hasCodex = undefined;
   await news.poll();
+  assert.deepEqual(news.read(), { si: "read", when: "read", announced: ["codex"] });
   assert.equal(reads, 4);
   now += hour;
   throttled = true;
-  used = 0;
   await news.poll();
-  assert.equal(notices.size, 3);
-  assert.match([...notices.values()][2]!, /^Codex reset landed\.\nPlan: 60% to 0% weekly use\.\nPlan B: 60% to 0% weekly use\.\nPlan C: 60% to 0% weekly use\./u);
-  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: [] });
+  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: ["codex"] });
   now += hour;
   await news.poll();
   assert.equal(reads, 7);
@@ -567,36 +565,44 @@ void test("Reset news joins two reports and survives a restart with independent 
   await news.poll();
   assert.equal(reads, 9);
   assert.equal(errors.length, 2);
-  assert.equal(notices.size, 3);
+  assert.equal(notices.size, 2);
 });
 
-void test("A banked reset has a claim deadline and an early weekly drop can be reported separately", async context => {
+void test("A recovered source reports a new reset and can add a claim deadline for the same post", async context => {
   const { ResetNews } = await import("../src/reset-news.ts");
   const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
   const hour = 3_600_000;
   let now = Date.parse(observedAt);
-  let used = 50;
+  let siAvailable = false;
+  const occurred = new Date(now + hour / 2).toISOString();
+  const link = "https://example.com/claimable";
   const notices = new Map<string, string>();
   const news = new ResetNews({
-    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now, providers: () => ["claude"],
-    weeks: () => ["Plan", "Plan B"].map(label => ({ label, used, measuredAt: now, refreshAt: Date.parse(observedAt) + 48 * hour, stable: true })),
-    fetch: url => Promise.resolve(url.hostname === "si-resets.com" ? Response.json({ data: [{
-      id: "claude", active_watch: null, scheduled_reset: null, latest_reset: { id: "claimable", kind: "reset",
-        reset_type: "banked", announced: true, usable_until: "2026-11-23T18:00:00.000Z",
-        source: { url: "https://example.com/claimable" } },
-    }] }) : Response.json({ providers: { anthropic: { latest_event: null } } })),
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { claude: true }, codexWeeks: [] }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? siAvailable ? Response.json({ data: [{ id: "claude", active_watch: null, scheduled_reset: null,
+        latest_reset: { id: "claimable", kind: "reset", reset_type: "banked", announced: true,
+          usable_until: "2026-11-23T18:00:00.000Z", source: { url: link } },
+      }] }) : new Response(null, { status: 503 })
+      : Response.json({ providers: { anthropic: { latest_event: now < Date.parse(occurred) ? null : {
+        provider: "anthropic", type: "regular", occurred_at: occurred, source_url: link,
+      } } } })),
     post: (key, text) => { if (!notices.has(key)) notices.set(key, text); return true; },
-    onError: error => assert.fail(String(error)),
+    onError: error => assert.match(String(error), /SI Resets unread/u),
   });
   context.after(() => {
     news.close();
     rmSync(directory, { recursive: true, force: true });
   });
   await news.poll();
-  assert.match([...notices.values()][0]!, /^Claim the Claude reset in Settings before Nov 23, 1:00 PM ET\./u);
+  assert.equal(notices.size, 0);
   now += hour;
-  used = 3;
   await news.poll();
-  assert.match([...notices.values()][1]!, /^Claude looks like a reset, no site reports it\.\nPlan: 50% to 3% weekly use\.\nPlan B: 50% to 3% weekly use\./u);
+  assert.match([...notices.values()][0]!, /^Claude reset reported\./u);
+  now += hour;
+  siAvailable = true;
+  await news.poll();
+  assert.match([...notices.values()][1]!, /^Claim the Claude reset in Settings before Nov 23, 1:00 PM ET\./u);
   assert.equal(notices.size, 2);
 });

@@ -48,7 +48,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
-import { ResetNews, RESET_NEWS_CHECK_INTERVAL_MS } from "./reset-news.ts";
+import { ResetNews, RESET_NEWS_ROUND_MS } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -2222,6 +2222,21 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),
   });
+  const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
+    const gatewayNodeId = config.modelRelay!.gatewayNodeId;
+    const outcome = machineAuthority.dispatch(
+      gatewayNodeId,
+      { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
+      "balancer.accounts",
+      request,
+      // No reply waits for this; a slow read lands in the cache.
+      { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+    );
+    if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
+    return settlement.result;
+  };
   const readGeminiUsage = createGeminiUsage({
     onDiagnostic: diagnostics,
     gateway: () => {
@@ -2229,54 +2244,36 @@ async function composeStartedSidecar(
       return relay?.balancers.includes("gemini") === true
         ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
     },
-    dispatch: async (request) => {
-      const gatewayNodeId = config.modelRelay!.gatewayNodeId;
-      const outcome = machineAuthority.dispatch(
-        gatewayNodeId,
-        { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
-        "balancer.accounts",
-        request,
-        // No reply waits for this; a slow read lands in the cache.
-        { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
-      );
-      if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
-      const { settlement } = await outcome.settled;
-      if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
-      return settlement.result;
-    },
+    dispatch: dispatchGeminiUsage,
   });
-  const resetProviders = () => {
-    const providers: import("@cairn/contract/fleet").ResetProvider[] = [];
-    const usage = providerUsage.read().providers;
-    for (const provider of ["claude", "codex"] as const) {
-      const state = usage[provider];
-      if (state.status === "fresh" && state.accounts.length > 0) providers.push(provider);
-    }
-    const gemini = readGeminiUsage();
-    if (gemini.status === "available" && gemini.accounts.status === "read" && gemini.accounts.rows.length > 0) providers.push("gemini");
-    if ([...(uplink?.controlNodeIds() ?? [])].some(node => uplink?.launchRoutesFor(node)?.muse?.route === "configured")) {
-      providers.push("musecode");
-    }
-    return providers;
-  };
   const resetNews = new ResetNews({
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
     enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
-    providers: resetProviders,
-    weeks: provider => {
-      if (provider === "musecode") return [];
-      const gemini = provider === "gemini" ? readGeminiUsage({ limits: true }) : undefined;
-      const shared = provider === "gemini" ? undefined : providerUsage.read().providers[provider];
-      const rows = gemini?.status === "available" && gemini.accounts.status === "read"
-        ? gemini.accounts.rows : shared?.status === "fresh" ? shared.accounts : [];
-      return rows.flatMap((account, index) => {
-        const weekly = account.weekly;
-        if (weekly?.status !== "available" || weekly.stale || weekly.measuredAt === null || weekly.resetAt === null) return [];
-        const label = "displayLabel" in account ? account.displayLabel : null;
-        return [{ label: label ?? `Account ${index + 1}`, used: weekly.percentUsed,
-          measuredAt: Date.parse(weekly.measuredAt), refreshAt: Date.parse(weekly.resetAt),
-          stable: label !== null && rows.filter(row => "displayLabel" in row && row.displayLabel === label).length === 1 }];
-      });
+    accounts: async () => {
+      const relay = config.modelRelay;
+      const hasGemini = relay?.balancers.includes("gemini") === true;
+      const gemini = hasGemini && uplink?.actionCapabilitiesFor(relay.gatewayNodeId).includes("balancer.accounts") === true
+        ? await dispatchGeminiUsage({ balancer: "gemini", op: "usage" }).catch((error: unknown) => {
+          diagnostics(error);
+          return undefined;
+        }) : undefined;
+      const { claude, codex } = providerUsage.read().providers;
+      return {
+        presence: {
+          ...(claude.status === "fresh" ? { claude: claude.accounts.length > 0 } : {}),
+          ...(codex.status === "fresh" ? { codex: codex.accounts.length > 0 } : {}),
+          ...(gemini?.status === "usage" && gemini.accounts.status === "read"
+            ? { gemini: gemini.accounts.rows.length > 0 } : {}),
+          ...(claude.status === "unconfigured" ? { claude: false } : {}),
+          ...(codex.status === "unconfigured" ? { codex: false } : {}),
+          ...(!hasGemini || (gemini?.status === "unavailable" && gemini.reason === "not-configured") ? { gemini: false } : {}),
+        },
+        codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
+          const label = displayLabel ?? `Codex ${index + 1}`;
+          return weekly.status === "available" && !weekly.stale
+            ? `${label}: ${100 - Math.round(weekly.percentUsed)}% left` : `${label}: weekly use unread`;
+        }) : [],
+      };
     },
     post: (key, text) => inbox.postResetNotice(key, config.daemon.nodeId, text),
     onError: error => diagnostics(error),
@@ -2714,7 +2711,7 @@ async function composeStartedSidecar(
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
   });
-  const resetNewsTimer = setInterval(() => { void resetNews.poll(); }, RESET_NEWS_CHECK_INTERVAL_MS).unref();
+  const resetNewsTimer = setInterval(() => { void resetNews.poll(); }, RESET_NEWS_ROUND_MS).unref();
   void resetNews.poll();
   let closePromise: Promise<void> | undefined;
   return {

@@ -104,7 +104,7 @@
       "name": "AI limit reset trackers",
       "technology": "HTTPS JSON APIs",
       "description": "Community news about AI account limit resets.",
-      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. It matches notices by provider and post, and keeps poll times and account readings in host SQLite.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. It matches notices by provider and post, and keeps poll times and source readings in host SQLite.",
       "parent": null,
       "pointers": [
         {
@@ -608,6 +608,21 @@
         {
           "path": "packages/sidecar/src/access/index.ts",
           "symbol": "const ACCESS_ASSERTION_HEADER ="
+        }
+      ]
+    },
+    {
+      "id": "sidecar-reset-news",
+      "kind": "part",
+      "name": "Reset news",
+      "technology": "TypeScript",
+      "description": "Reads trackers hourly and posts reset news.",
+      "details": "The sidecar combines public reset reports for installed accounts. It stores tracker status and deduplicates director inbox entries across restarts.",
+      "parent": "sidecar",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
         }
       ]
     },
@@ -2254,7 +2269,7 @@
     },
     {
       "id": "sidecar-reads-reset-news",
-      "from": "sidecar-router",
+      "from": "sidecar-reset-news",
       "to": "reset-trackers",
       "kind": "http",
       "label": "Reads AI limit reset news",
@@ -3062,7 +3077,8 @@
         {
           "name": "Message routing",
           "boxes": [
-            "sidecar-router"
+            "sidecar-router",
+            "sidecar-reset-news"
           ]
         },
         {
