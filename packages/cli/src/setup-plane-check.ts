@@ -14,7 +14,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { listenForStdinCancel } from "./setup-stdin-cancel.ts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, readExpectation, SETUP_FINAL_AGENTS, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, TOOL_REPORT_POLL_MILLISECONDS, SETUP_TOOL_REPORT_WAIT_MS, readExpectation, type SetupCheckExpectation, type SetupFinalAgent, type SetupPlaneReport, type SetupPlaneProgress, type SetupToolProof } from "./setup-final-types.ts";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { checkPlaneAgent, fallbackCode, planeAgentCheckName, type PlaneAgentCheckInput, type PlaneAgentCheckResult } from "./setup-plane-agent.ts";
@@ -33,6 +33,9 @@ type Runtime = {
   readGeminiUsage?: (environment: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<GeminiUsage | undefined>;
   progress?: (progress: SetupPlaneProgress) => void;
   pause?: (signal: AbortSignal) => Promise<void>;
+  clock?: ToolClock;
+  /** Called once, when the check starts to wait for the tool reports. */
+  toolsWait?: () => void;
   only?: string;
   /** Held against the one machine `only` names. */
   expect?: SetupCheckExpectation;
@@ -73,6 +76,35 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
       statuses.set(nodeId, message);
     }
   } finally { plane.close(); }
+  return statuses;
+}
+
+/** Agents whose Cairn tool call the check can recognize; agy's row names no server (CAI-7641). */
+const TOOL_CALL_AGENTS: readonly SetupFinalAgent[] = ["claude", "codex"];
+
+function toolMissing({ status, agentCliPresence, corpusTools }: AgentFeedStatusMessage): boolean {
+  return status === "feed-available" && TOOL_CALL_AGENTS.some(kind => agentCliPresence?.[kind] === "present" && corpusTools?.[kind] === "missing");
+}
+
+/** Setup registers the tools just before this check, so a machine that still says "missing" gets time for its next heartbeat. */
+async function readReportedTools(read: (until: AbortSignal) => Promise<Map<string, AgentFeedStatusMessage>>, signal: AbortSignal, { only, pause, toolsWait, clock = SYSTEM_TOOL_CLOCK }: Runtime): Promise<Map<string, AgentFeedStatusMessage>> {
+  const wait = pause ?? (until => delay(TOOL_REPORT_POLL_MILLISECONDS, undefined, { signal: until }));
+  let statuses = await read(signal);
+  const missing = () => [...statuses].some(([nodeId, status]) => (only === undefined || nodeId === only) && toolMissing(status));
+  if (!missing()) return statuses;
+  toolsWait?.();
+  const limit = new AbortController();
+  const timer = clock.set(() => limit.abort(), SETUP_TOOL_REPORT_WAIT_MS);
+  const until = AbortSignal.any([signal, limit.signal]);
+  try {
+    while (missing()) {
+      await wait(until);
+      statuses = await read(until);
+    }
+  } catch (error) {
+    // At the limit the last report stands, and the check says which tools it did not try.
+    if (!limit.signal.aborted || signal.aborted) throw error;
+  } finally { clock.clear(timer); }
   return statuses;
 }
 
@@ -171,17 +203,21 @@ function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInv
 }
 
 /** A kind must answer with Cairn's tool only where the machine says a start gets the server. */
-function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" {
+function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" | "calls-not-recognized" {
   const reported = status?.corpusTools?.[kind];
-  return reported === undefined ? "not-reported" : reported === "registered" ? "required" : "not-registered";
+  if (reported === undefined) return "not-reported";
+  // Its "missing" can be from before setup registered the tools.
+  if (!TOOL_CALL_AGENTS.includes(kind)) return "calls-not-recognized";
+  return reported === "registered" ? "required" : "not-registered";
 }
 
 function toolNotices(results: SetupPlaneReport["results"]): string[] {
   const kinds = (proof: SetupToolProof) => [...new Set(results.filter(result => result.tools === proof).map(result => result.kind))].join(", ");
   return ([
-    ["answered", "Cairn's tools answer"], ["answered-locally", "Cairn's tools answer on the host"],
-    ["not-registered", "Cairn's tools are not registered"], ["not-reported", "Cairn's tools are not reported"],
-  ] as const).flatMap(([proof, line]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}.`]);
+    ["answered", "Cairn's tools answer", ""], ["answered-locally", "Cairn's tools answer on the host", ""],
+    ["not-registered", "Cairn's tools not tried", " (not registered)"], ["not-reported", "Cairn's tools not tried", " (not reported)"],
+    ["calls-not-recognized", "Cairn's tools not tried", ""],
+  ] as const).flatMap(([proof, line, why]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}${why}.`]);
 }
 
 // Expectations are held against the one named machine.
@@ -213,7 +249,8 @@ function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<st
       visit(nodeId);
       throw new SetupCheckFailure("uncertain", "machine-offline", "The machine went offline during the check.");
     }
-    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...SETUP_FINAL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
+    // Only a tool the check tries: Gemini's report can still follow its registration here.
+    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...TOOL_CALL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
     if (said(before.get(nodeId)) === said(after.get(nodeId))) continue;
     visit(nodeId);
     throw new SetupCheckFailure("uncertain", "build-changed", "The machine's build or tools changed during the check.");
@@ -273,7 +310,7 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
     if (expected.length === 0 || expected.some(node => !node.trim())) throw new Error("Expected machines are required.");
     const endpoint = await (runtime.loadEndpoint ?? loadSetupHostEndpoint)(environment, expected[0]!);
     const open = runtime.openPlane ?? openPlaneConnection;
-    const statuses = await readFleetSnapshot(endpoint, open, expected[0]!, signal);
+    const statuses = await readReportedTools(until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime);
     let gateway: Promise<GeminiGateway> | undefined;
     const readGateway = () => gateway ??= readGeminiGateway(environment, signal, runtime);
     for (const [nodeId, status] of targetStatuses(statuses, only, [...expected, ...endpoint.expectedMachines ?? []], node => { machine = node; })) {
@@ -327,7 +364,7 @@ export async function runSetupPlaneCli(args: readonly string[], environment: Nod
     const expect = readExpectation(values["expect-kinds"], values.build);
     if (values.only === undefined && Object.keys(expect).length > 0) throw new Error("Name the machine to check.");
     const result = await checkSetupPlane([...new Set([values.machine, values.host])], environment, controller.signal,
-      { progress: progress => print(JSON.stringify({ version: 1, progress })), ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only, expect }) });
+      { progress: progress => print(JSON.stringify({ version: 1, progress })), toolsWait: () => print(SETUP_TOOLS_WAIT_LINE), clock, ...pauseOptions(runtime.pause), ...(values.only === undefined ? {} : { only: values.only, expect }) });
     print(JSON.stringify(result));
     exitCode = result.ok ? 0 : 1;
   } catch (error) {

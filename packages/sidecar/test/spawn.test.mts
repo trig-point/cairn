@@ -10,6 +10,8 @@ import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
+import { ReadinessStartStore } from "../src/readiness-start-store.ts";
+import { createStartJudge, type EarlierWork } from "../src/tracked-work-judge-start.ts";
 import {
   SpawnHandler,
   SpawnAdapterFailure,
@@ -209,6 +211,13 @@ void test("a numbered start takes the first free name, and two at once never tak
   assert.partialDeepStrictEqual(await unmanaged.handler.handleClientMessage(
     { ...SPAWN_MESSAGE, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", oneShot: true }),
     { type: "agent.spawned", name: "misc-2" });
+
+  // A page's direct start gets the next name with no capacity set and no ticket.
+  for (const kind of ["gemini", "muse"] as const) {
+    assert.partialDeepStrictEqual(await world(["misc"]).handler.handleClientMessage(
+      { ...SPAWN_MESSAGE, kind, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null }),
+      { type: "agent.spawned", name: "misc-2" }, kind);
+  }
 });
 
 void test("a browser keeps an observed start when its final write fails", async () => {
@@ -925,6 +934,129 @@ void test("red condition: non-busy start failures are not retried", async () => 
     assert.deepEqual(port.closeAttempts, expectedClosedPanes);
     assert.deepEqual(port.closedPaneIds, expectedClosedPanes);
   }
+});
+
+void test("every way out of a start is recorded, a repeat adds no row, and the store never stands in the way", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-starts-"));
+  // Hooks run in the order added, and Windows cannot delete an open SQLite file, so one hook closes and then removes.
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
+  const path = join(folder, "starts.sqlite");
+  const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  open.push(starts);
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  context.after(() => pool.close());
+  const port = new FakeSpawnPort();
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool, starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined });
+  const requester: SpawnRequester = { ownerId: "operator", admissionOwner: "operator", ticket: "CAI-1", source: { via: "command", machine: "source" } };
+  const start = (requestId: string, name: string) => handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId, name }, requester);
+  port.createFailure = new SpawnAdapterFailure("refused", { dispatch: "not dispatched" });
+  await start("retried", "first-agent");
+  delete port.createFailure;
+  assert.equal((await start("retried", "first-agent")).type, "agent.spawned");
+  await start("retried", "first-agent");
+  port.startFailure = { message: "agent exited" };
+  assert.equal((await start("broken", "second-agent")).type, "error");
+  port.createFailure = { message: "reply lost" };
+  await start("lost", "third-agent");
+  starts.close();
+  const database = new DatabaseSync(path);
+  open.push(database);
+  // Test contract corrected because: review round one, a start error that leaves the pane open proves no failure.
+  assert.deepEqual(database.prepare("SELECT start_id, outcome, ticket, via FROM readiness_starts ORDER BY started_ms, rowid").all().map(row => Object.values(row)), [
+    ["retried", "started", "CAI-1", "command"], ["broken", "unconfirmed", "CAI-1", "command"], ["lost", "unconfirmed", "CAI-1", "command"],
+  ]);
+});
+
+void test("a start refused for its own copy reads not sent, and its repeat goes on in that row", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-copy-"));
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
+  const path = join(folder, "starts.sqlite");
+  const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  const pool = LaneReservations.open(":memory:", undefined, () => assert.fail("Capacity policy is disabled"));
+  open.push(starts, pool);
+  let refused = true;
+  const port = new class extends FakeSpawnPort {
+    public laneCopy(_nodeId: string, payload: { op: string }) {
+      if (payload.op === "remove") return Promise.resolve({ kind: "removed" as const });
+      return Promise.resolve(refused ? { kind: "refused" as const, line: "No room for a copy" } : { kind: "as-today" as const, line: "Runs in the folder it named" });
+    }
+  }();
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, reservations: pool, starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined });
+  const start = () => handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: "copied", name: "lane" }, { ownerId: "operator", admissionOwner: "operator", ticket: "CAI-1" });
+  const rows = () => { starts.drain(); const database = new DatabaseSync(path);
+    try { return database.prepare("SELECT start_id, outcome FROM readiness_starts").all().map(row => Object.values(row)); } finally { database.close(); } };
+  assert.equal((await start()).type, "error");
+  assert.deepEqual([rows(), port.calls.filter(call => call.startsWith("start:")).length], [[["copied", "not-sent"]], 0]);
+  refused = false;
+  assert.equal((await start()).type, "agent.spawned");
+  await start();
+  assert.deepEqual(rows(), [["copied", "started"]]);
+});
+
+void test("after a pane exists a start reads failed or not sent only when that is proven, and a later proof of started wins", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-proof-"));
+  // Hooks run in the order added, and Windows cannot delete an open SQLite file, so one hook closes and then removes.
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
+  const path = join(folder, "starts.sqlite");
+  const starts = new ReadinessStartStore({ path, lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  open.push(starts);
+  const fakeClock = new FakeSpawnClock();
+  const port = new class extends FakeSpawnPort {
+    public sent = Promise.withResolvers<void>();
+    public override startAgent(...args: Parameters<FakeSpawnPort["startAgent"]>) {
+      args[2].onSent?.("start-1");
+      this.sent.resolve();
+      return super.startAgent(...args);
+    }
+  }();
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port, starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined,
+    clock: fakeClock.clock, delay: fakeClock.delay, timer: fakeClock.timer });
+  const start = (name: string) => handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: name, name }, { ownerId: "operator" });
+  port.neverSettlesOnStart = true;
+  const hung = start("timed-out");
+  await port.sent.promise;
+  fakeClock.advance(1000);
+  assert.equal((await hung).type, "error");
+  port.neverSettlesOnStart = false;
+  port.startFailure = new SpawnAdapterFailure("name taken", { code: "agent_name_taken", agentPresent: false });
+  await start("closed-again");
+  port.startFailure = new SpawnAdapterFailure("never left", { dispatch: "not dispatched" });
+  await start("never-sent");
+  starts.drain();
+  const database = new DatabaseSync(path);
+  open.push(database);
+  const outcomes = () => database.prepare("SELECT request_id, outcome FROM readiness_starts ORDER BY rowid").all().map(row => Object.values(row));
+  assert.deepEqual(outcomes(), [["timed-out", "unconfirmed"], ["closed-again", "failed"], ["never-sent", "not-sent"]]);
+  starts.close();
+});
+
+void test("a start the ledger would have refused still starts, and the record says so", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-judged-"));
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
+  const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  open.push(starts);
+  const judged = Promise.withResolvers<void>();
+  starts.judgeWith(createStartJudge({ schedule: () => () => undefined, diagnostics: () => undefined, earlier: {} as EarlierWork,
+    reasons: () => () => Promise.resolve({ keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
+      reasons: [{ kind: "wait", words: "a key", where: "description", holds: true }] }),
+    save: (start, judgment) => { starts.judged(start, judgment); judged.resolve(); } }));
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined });
+  assert.equal((await handler.handleClientMessage(SPAWN_MESSAGE, { ownerId: "operator", ticket: "CAI-1" })).type, "agent.spawned");
+  starts.drain();
+  await judged.promise;
+  assert.deepEqual(starts.read({ wouldRefuse: true }).rows.map(row => [row.outcome, row.answer, row.wouldRefuse]), [["started", "waits", true]]);
 });
 
 void test("create-pane failure returns one spawn failure and never starts an agent", async () => {

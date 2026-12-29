@@ -14,7 +14,7 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES }
 import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { readHostStanding, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
+import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
@@ -515,6 +515,17 @@ void test("CAI-7190 a first install without --model-gateway-kinds takes all thre
   assert.deepEqual(await kinds(), saved);
 }));
 
+void test("a host install naming a gateway machine the record doesn't name refuses before it writes", () => sandbox(async fixture => {
+  const { context, request: gatewayRequest } = await gatewayHost(fixture);
+  const move = { role: "gateways", number: 1, machine: "other-node", previousMachine: "gateway-node", by: "operator", how: "button" } as const;
+  await recordOpenMove(move, context.environment);
+  await recordMoveOutcome(move, "started", context.environment);
+  await recordMoveOutcome(move, "done", context.environment);
+  const outcome = await runInstall(gatewayRequest, context);
+  assert.equal(outcome.status === "refused" ? outcome.reason : outcome.status, "other-node runs the gateways. Nothing was written.");
+  await assert.rejects(readFile(fixture.paths.configPath), { code: "ENOENT" });
+}));
+
 async function installedGatewayHost(fixture: Fixture): Promise<InstallContext> {
   const { context, request } = await gatewayHost(fixture);
   await installed({ ...fixture, context }, request);
@@ -810,13 +821,16 @@ void test("a rerun from a new release folder re-registers a Claude corpus regist
     await installed(fixture);
     const old = expectedReleaseFields(fixture.context.repositoryRoot)["connector.corpusMcpHost.serverPath"];
     const registration = claudeCorpus(old, exitCode);
-    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex"])) : Promise.resolve(["codex"]);
+    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex", "gemini"])) : Promise.resolve(["codex"]);
     const outcome = await runInstall(rerun, { ...await nextRelease(fixture), claudeCorpus: registration, repointAgentCorpus });
     assert.deepEqual(registration.runs, [["install"]]);
     assert.ok(fixture.output.includes(`Claude corpus registration names ${old}; registering this release`), fixture.output.join("\n"));
     assert.equal(repointFails ? fixture.warnings.includes("codex MCP cairn-corpus was removed and not added back.") : fixture.output.includes("codex corpus registration named an earlier release; registered this release"), true);
     assert.equal(outcome.status === "written" && outcome.claudeRegistrationFailed, exitCode === 0 && !repointFails ? undefined : true);
-    if (repointFails) assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex registration failed.");
+    if (repointFails && outcome.status === "written") {
+      assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex and Gemini registration failed.");
+      assert.equal(installCommandResult({ ...outcome, failedAgents: ["claude", "codex", "gemini"] }).stderr.split("\n")[0], "Install written; Claude, Codex and Gemini registration failed.");
+    }
   });
 });
 

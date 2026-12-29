@@ -5,6 +5,7 @@ import { scorePull, type RoundHistory } from "./score-pull.ts";
 
 export { assessReview } from "./assess.ts";
 export type { Assessment } from "./assess.ts";
+export { riskCausePasses } from "./daily.ts";
 export { decideReview, RISK_RULES } from "./decide.ts";
 export type { DecideInput, ReviewDecision, ReviewedFile, ReviewLevel, ReviewReason } from "./decide.ts";
 export { generalRiskEntries, parseRiskMap } from "./risk-map.ts";
@@ -12,10 +13,12 @@ export type { RiskMap, RiskMapEntry } from "./risk-map.ts";
 export { readPullFiles } from "./read-pull.ts";
 export type { GitHubRequest, PullMissing, PullReading, PullTarget } from "./read-pull.ts";
 export { parseRiskModel, riskScore, SCORE_VERSION } from "./score.ts";
+export { botRound } from "./answers.ts";
 export type { RiskAnswerKey, StoredRiskAnswer } from "./answers.ts";
 export type { RoundHistory } from "./score-pull.ts";
 export type { RiskFacts, RiskModel } from "./score.ts";
 export type { DiffFacts } from "./diff-facts.ts";
+export { PRODUCED } from "./diff-facts.ts";
 
 export type RiskReading =
   | Readonly<{ read: true; headSha: string; facts: RiskFacts & Pick<DiffFacts, "linesNotCounted">; score: number }>

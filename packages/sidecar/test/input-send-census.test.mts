@@ -21,11 +21,14 @@ type SiteRole =
   | "automatic answer, vetoed unless the feed shows a parsed question"
   | "automatic first-prompt Enter, sessionless only"
   | "operator input under the session lease"
+  | "a saved switch's end on Windows: /exit into the checked agy at an empty input box"
+  | "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit"
   | "operator input under the occurrence lease"
   | "operator input into a plain terminal, under the operator's grant and no lease"
   | "sidecar to connector forwarder"
   | "connector to daemon write"
   | "operator session command into the named idle Claude with an empty input line"
+  | "a retry's prompt into the checked idle agent that still stands at the named failed turn, over an empty input line"
   | "pinned Claude launch into the attempt's verified empty shell"
   | "environment probe into the throwaway workspace it created, never an agent's pane"
   | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
@@ -85,6 +88,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: submitPrompt :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",
+  // Test contract corrected because: CAI-7733 adds the host's retry of a turn that ended on an API error.
+  "packages/sidecar/src/input/remote-port.ts :: #submitRetry :: this.#dispatch :: agent.prompt":
+    "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: #submitSessionCommand :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",
   "packages/sidecar/src/answer/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
@@ -106,6 +112,16 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":
     "operator session command into the named idle Claude with an empty input line",
+  "packages/connector/src/actions/executor.ts :: executeModelSwitch :: this.requestDaemon :: agent.prompt":
+    "/model into the named idle agent with an empty input line",
+  "packages/connector/src/actions/model-switch-action.ts :: switchModel :: pane.write :: pane.send_keys":
+    "a key into the model menu the last reading showed, on the checked terminal",
+  "packages/connector/src/actions/model-switch-action.ts :: switchModel :: pane.write :: pane.send_text":
+    "the menu's own letter or number, on the checked terminal",
+  // Test contract corrected because: CAI-7701 adds the retry's write after an API error, checked inside
+  // beforeWrite: same session and failed turn, idle, empty input line.
+  "packages/connector/src/actions/executor.ts :: executeFailedTurnPrompt :: this.requestDaemon :: agent.prompt":
+    "a retry's prompt into the checked idle agent that still stands at the named failed turn, over an empty input line",
   "packages/connector/src/actions/executor.ts :: executeKeys :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeGuardedStop :: this.requestDaemon :: pane.send_keys":
@@ -121,6 +137,11 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
+  // Test contract corrected because: CAI-7068 types agy's exit for a saved switch on Windows.
+  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_text":
+    "a saved switch's end on Windows: /exit into the checked agy at an empty input box",
+  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_keys":
+    "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit",
   "packages/connector/src/actions/executor.ts :: pressCtrlCForExit :: this.requestDaemon :: pane.send_keys":
     "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves",
   // Test contract corrected because: CAI-7062 answers Claude's question about background work, which holds its exit on Windows.
@@ -133,20 +154,6 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
   // Test contract corrected because: CAI-2354 adds the permission switch, which writes its wrap-up
   // prompt, its exit command and Enter only after a read proves the input box empty, and declines a
   // blocked agent's question with one Escape; all under the session lease the operator holds.
-  "packages/sidecar/src/restart/index.ts :: #nudge :: this.#options.port.submitPrompt :: ":
-    "operator's permission switch under the session lease, typed only at an empty input box",
-  "packages/sidecar/src/restart/index.ts :: #nudge :: this.#options.port.sendKeys :: ":
-    "operator's permission switch under the session lease, one Escape per question",
-  "packages/sidecar/src/restart/index.ts :: #stop :: this.#options.port.sendText :: ":
-    "operator's permission switch under the session lease, typed only at an empty input box",
-  "packages/sidecar/src/restart/index.ts :: #stop :: this.#options.port.sendKeys :: ":
-    "operator's permission switch under the session lease, typed only at an empty input box",
-  "packages/sidecar/src/restart/remote-port.ts :: submitPrompt :: this.#write :: agent.prompt":
-    "sidecar to connector forwarder",
-  "packages/sidecar/src/restart/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
-    "sidecar to connector forwarder",
-  "packages/sidecar/src/restart/remote-port.ts :: sendText :: this.#write :: pane.input":
-    "sidecar to connector forwarder",
   // Test contract corrected because: CAI-7069 drops whatever a person left on the shell's input line, so
   // that Enter runs only the resume's own line: the end of a paste, then Ctrl+C, after a read shows no child.
   "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_text":
@@ -168,6 +175,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "interrupt of a Codex version read still running at its deadline",
   "packages/connector/src/actions/executor.ts :: sendGitHubLaneSetup :: this.requestDaemon :: pane.send_input":
     "GitHub command setup in the verified launch shell",
+  // Test contract corrected because: CAI-7638 adds a line that resets a terminal an ended agent left.
+  "packages/connector/src/actions/executor.ts :: typeTerminalReset :: this.requestDaemon :: pane.send_text":
+    "terminal reset typed into an idle Windows launch shell that an ended agent left",
   // Test contract corrected because: CAI-6525 adds the one approved command typed into a plain terminal.
   "packages/connector/src/actions/executor.ts :: sendTerminalRunLine :: this.requestDaemon :: pane.send_input":
     "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check",

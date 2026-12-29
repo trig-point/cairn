@@ -11,6 +11,12 @@ const EMPTY_BOX = readPromptFixture("claude-mac-idle.txt");
 const TYPED_BOX = readPromptFixture("claude-mac-typed-suggestion-ansi.txt");
 const NODE = "office-mac";
 
+const RULE = "─".repeat(60);
+/** agy 1.6.4's bottom rows: what stands above the box, the box, a task strip and the footer. */
+function agyScreen({ above = "  done", box = ">", task = false, footer = "? for shortcuts          Gemini 4 · high" } = {}): string {
+  return [above, RULE, box, RULE, ...(task ? ["  ● [05:09:10] sleep 7171 running", RULE] : []), footer].join("\n");
+}
+
 type World = ReturnType<typeof world>;
 type Answer = SwitchStep["kind"];
 type Refusal = Readonly<{ kind: "refused"; code: string }>;
@@ -18,7 +24,7 @@ type Refusal = Readonly<{ kind: "refused"; code: string }>;
 function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   submission?: "confirmed" | "held" | "unconfirmed"; keyRefusal?: string;
   saves?: readonly (Answer | AgentSwitch["state"])[]; end?: Answer; cancel?: "refused";
-  startRefusal?: () => string | undefined;
+  startRefusal?: () => string | undefined; kind?: "gemini";
 }> = {}) {
   let agent = {
     terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace", agent: "claude", name: "lane", agent_status: "idle", ...initial,
@@ -32,7 +38,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   let operator = true;
   let held = false;
   const seen = {
-    writes: [] as string[], saves: 0, reads: 0, readsAtEnd: 0, box: EMPTY_BOX, keyRefusal: options.keyRefusal,
+    writes: [] as string[], saves: 0, reads: 0, readsAtEnd: 0, box: options.kind === "gemini" ? agyScreen() : EMPTY_BOX, keyRefusal: options.keyRefusal,
     onlyOpen: undefined as true | undefined,
     /** The switch as the machine holds it. */
     state: undefined as AgentSwitch["state"] | undefined,
@@ -87,7 +93,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     },
   };
   const outcome = runSavedSwitch({
-    switchId: "switch", nodeId: NODE, agentId: "terminal", occurrenceId: "occurrence", permissionMode: "bypass",
+    kind: options.kind ?? "claude", switchId: "switch", nodeId: NODE, agentId: "terminal", occurrenceId: "occurrence", aim: { permissionMode: "bypass" },
     caller: {
       sessionKey: { nodeId: NODE, sessionId: "session" }, ownerId: "operator", epoch: 1,
       operatorCurrent: () => operator,
@@ -482,4 +488,33 @@ void test("a move that opens during the wrap-up ends nothing, and says why", asy
   await rest(rig);
   assert.deepEqual(await rig.outcome, stoppedBy("start-refused", moving.words));
   assert.deepEqual(rig.seen.writes, ["prompt", "cancel"]);
+});
+
+void test("a resting Gemini agent is ended on two lists with no message, without Claude's session reading", async () => {
+  const rig = await started(world({ agent: "agy", agent_status: "idle" }, { kind: "gemini" }));
+  await next(rig);
+  await next(rig);
+  assert.deepEqual([(await rig.outcome).kind, rig.seen.writes], ["end-requested", ["end"]]);
+});
+
+void test("a Gemini agent with a background task or an unfinished turn gets the message first, though Herdr says idle", async () => {
+  for (const box of [agyScreen({ task: true }), agyScreen({ above: "⣾ Running command... 7s", footer: "esc to cancel            Gemini 4" })]) {
+    const rig = await started(world({ agent: "agy", agent_status: "idle" }, { kind: "gemini" }));
+    rig.seen.box = box;
+    await next(rig);
+    assert.deepEqual(rig.seen.writes, ["prompt"]);
+  }
+});
+
+void test("a Gemini agent's question stops the switch and is never answered", async () => {
+  const rig = await started(world({ agent: "agy", agent_status: "blocked" }, { kind: "gemini" }));
+  await next(rig);
+  assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("question"), ["cancel"]]);
+});
+
+void test("text in agy's box stops the switch before anything is typed", async () => {
+  const rig = await started(world({ agent: "agy", agent_status: "idle" }, { kind: "gemini" }));
+  rig.seen.box = agyScreen({ box: "> half a thought", footer: "                         Gemini 4 · high" });
+  await next(rig);
+  assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("unsent-text"), ["cancel"]]);
 });

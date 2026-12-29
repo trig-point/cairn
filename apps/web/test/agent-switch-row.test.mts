@@ -35,7 +35,8 @@ void test("every Claude switch says that background work stops, and an open ques
     ["blocked", [work, "The open question will be declined"]]] as const) {
     assert.deepEqual(restartCosts({ agentKind: "claude", assignment }), costs, assignment);
   }
-  assert.deepEqual(restartCosts({ agentKind: "gemini", assignment: "blocked" }), []);
+  assert.deepEqual(restartCosts({ agentKind: "gemini", assignment: "blocked" }), ["Background commands and scheduled tasks will stop."]);
+  assert.deepEqual(restartCosts({ agentKind: "codex", assignment: "blocked" }), []);
 });
 
 void test("a waiting switch says where Claude is asking about its background work", () => {
@@ -64,4 +65,16 @@ void test("a running agent never reads as not come back, and is offered no Start
 
 void test("the row of an agent away for its stopped switch offers Start", () => {
   assert.equal(switchReading(saved({ state: "stopped" }), { running: runsOnRow({ away: true }) })?.start, true);
+});
+
+void test("a switch that waits for another Gemini agent says so", () => {
+  for (const state of ["waiting", "starting"] as const) {
+    assert.equal(switchReading(saved({ state, detail: "Another Gemini agent runs here" }))?.line, "Another Gemini agent runs here");
+  }
+});
+
+void test("a restart for the role reads as a restart, not as a switch of permissions", () => {
+  assert.equal(switchReading(saved({ state: "waiting", forRole: true }))?.line, "Restarting");
+  assert.equal(switchReading(saved({ state: "closed", reason: "not-stopped", forRole: true }))?.line, "Not restarted: the agent did not stop");
+  assert.equal(switchReading(saved({ state: "stopped", forRole: true }), { running: true })?.line, "Running, not restarted");
 });

@@ -47,7 +47,7 @@ function listerReturning(outcome: () => Promise<typeof LIST_RESULT>) {
   return { lister, requests };
 }
 
-function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; paid?: string; tokens?: SessionTokensReader; clock?: () => number }>): ActionExecutor {
+function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverFor>; lister?: SessionLister; stateRoot?: string; paid?: string; tokens?: SessionTokensReader; clock?: () => number; diagnostics?: unknown[] }>): ActionExecutor {
   return new ActionExecutor({
     ...(options.stateRoot === undefined ? {} : { agentProfileStateRoot: options.stateRoot }),
     ...(options.paid === undefined ? {} : { paidConversationsPath: options.paid }),
@@ -58,12 +58,13 @@ function executorWith(options: Readonly<{ resolver?: ReturnType<typeof resolverF
     maxBudgetMilliseconds: 5_000,
     maxOutstandingActions: 4,
     isCurrentLink: () => true,
+    ...(options.diagnostics === undefined ? {} : { onDiagnostic: (_message: string, error?: unknown) => { options.diagnostics!.push(error); } }),
     ...(options.resolver === undefined ? {} : { directoryResolver: options.resolver }),
     ...(options.lister === undefined ? {} : { sessionLister: options.lister }),
   });
 }
 
-function listRequest(workingDirectory: string, kind: "claude" | "codex" | "muse" = "claude"): ConnectorActionRequestFrame {
+function listRequest(workingDirectory: string, kind: "claude" | "codex" | "muse" | "gemini" = "claude"): ConnectorActionRequestFrame {
   return {
     type: "connector.action.request",
     requestId: "list-1",
@@ -97,6 +98,22 @@ void test("the directory is resolved first, and the lister gets its realpath and
   assert.equal(requests[0]?.resolvedDirectory, "/private/tmp/project");
   assert.ok(requests[0]?.aliases.includes("/private/tmp/project"));
   assert.ok(requests[0]?.aliases.includes("/tmp/project"));
+});
+
+void test("a Gemini and a Muse list both reach the lister", async () => {
+  const { lister, requests } = listerReturning(() => Promise.resolve(LIST_RESULT));
+  const executor = executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister });
+  const gemini = await replyTo(executor, listRequest("/p", "gemini"));
+  const muse = await replyTo(executor, { ...listRequest("/p", "muse"), requestId: "list-2" });
+  assert.deepEqual([gemini.outcome, muse.outcome, requests.map((request) => request.kind)], ["ok", "ok", ["gemini", "muse"]]);
+});
+
+void test("why a list failed is logged", async () => {
+  const cause = new Error("agy did not answer");
+  const { lister } = listerReturning(() => Promise.reject(new SessionListRefusal("gemini conversations could not be read", { cause })));
+  const diagnostics: unknown[] = [];
+  await replyTo(executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister, diagnostics }), listRequest("/p", "gemini"));
+  assert.deepEqual(diagnostics, [cause]);
 });
 
 void test("a directory outside the root is refused before any store is read", async () => {

@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import {
   BOARD_NO_OPEN_WORDS, BOARD_NO_STEP_WORDS, BOARD_NOTHING_SEEN_WORDS, boardAfterRestLines, boardDamagedText, boardFellBackText, boardLeftOutText, boardSkippedText,
   BOARD_GROUP_WORDS, BOARD_NOT_NAMED_WORDS, BOARD_OVER_LIMIT_WORDS, BOARD_STOP_WORDS, BOARD_WINDOW_DAYS,
-  boardClearText, boardEntryText, boardNotReadText, boardRecordedText, boardSeenText, boardStepText, boardWords, type BoardList,
+  boardClearText, boardEntryText, boardWorkerLines, boardNotReadText, boardRecordedText, boardSeenText, boardStepText, boardWords, type BoardList,
 } from "@cairn/contract/tracked-work-page";
 
 import type { BoardReader } from "../transport/index.ts";
@@ -136,6 +136,8 @@ interface BoardRow {
   readonly ticket: string | null;
   readonly what: string;
   readonly clear: string | null;
+  /** Who works on each open pull request of the ticket. */
+  readonly workers: readonly string[];
   readonly since: string;
 }
 
@@ -204,6 +206,7 @@ export function boardTabView(list: BoardList, itemId: string, formatTime: (times
       ticket: entry.ticket,
       what: boardEntryText(entry),
       clear: entry.kind === "stop" ? boardClearText(entry) : null,
+      workers: boardWorkerLines(entry),
       since: `since ${formatTime(entry.since)}`,
     })),
     empty: project.entries.length > 0 || failed ? null : standing(null, basis.leftOut > 0 ? "No open step or stop shown" : BOARD_NO_OPEN_WORDS, basis),

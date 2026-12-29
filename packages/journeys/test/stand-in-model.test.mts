@@ -7,6 +7,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { prependPromptSenderLine } from "@cairn/contract";
+import { SETUP_CHECK_CORPUS_TOOL } from "@cairn/contract";
 import { cliSignInFixtures } from "../../../test-support/agent-sign-in-status.fixture.mts";
 import { privateDirectory, waitForInstalledModelRequest, writePrivateNewFile } from "../support/install-access.mts";
 import { publish } from "../support/install-macos-host-guest.mts";
@@ -112,6 +114,14 @@ void test("the latest work prompt without an answer gets its own command", () =>
   ] as const) assert.deepEqual(standInAnswer([...messages], bash), expected);
 });
 
+void test("a work prompt from the page, which starts with the host's line about its sender, gets its command; a second such line or one inside does not", () => {
+  const sent = (prompt: string) => prependPromptSenderLine(prompt, { kind: "operator" }, "0123456789ab");
+  for (const [prompt, expected] of [
+    [sent(commitPrompt), commitOrder], [`${reminder}${sent(commitPrompt)}`, commitOrder], [`${interrupted}${sent(pullPrompt)}`, pullOrder],
+    [sent(sent(commitPrompt)), { content: "READY" }], [`Hello\n${sent(commitPrompt)}`, { content: "READY" }], [sent("Hello"), { content: "READY" }],
+  ] as const) assert.deepEqual(standInAnswer([user(prompt)], bash), expected, prompt);
+});
+
 void test("a work step ends as done only when its own command printed its last line", () => {
   const refused = `This Bash command contains multiple operations. The following parts require approval: git -C repository add one-computer.txt, echo ${COMMIT_STEP.mark}`;
   for (const [prompt, result, expected] of [
@@ -149,6 +159,63 @@ void test("the running stand-in orders the command and reads Claude's own form o
   assert.deepEqual([call?.type, call?.name, call?.input?.command], ["tool_use", "Bash", COMMIT_STEP.command]);
   const result = { role: "user", content: [{ type: "tool_result", tool_use_id: call!.id, content: [{ type: "text", text: `committed\n${COMMIT_STEP.mark}` }] }] };
   assert.deepEqual((await ask([prompt, { role: "assistant", content: [call!] }, result])).map(({ text }) => text), ["Step 1 done."]);
+});
+
+const checkMarker = "CAIRN_CHECK_0b6c", checkAsk = `Call the index_status tool of the cairn-corpus server once and use no other tool. Then reply with exactly ${checkMarker}.`;
+const claudeTool = { function: { name: "mcp__cairn-corpus__index_status" } }, loader = { function: { name: "ToolSearch" } };
+const codexTools = [{ function: { name: "exec_command" } }, { namespace: "mcp__other", function: { name: "index_status" } }, { namespace: "mcp__cairn_corpus", function: { name: "index_status" } }];
+const calls = (id: string, name: string) => ({ role: "assistant", content: null, tool_calls: [{ id, function: { name } }] });
+const statusLines = "engine: bm25\ndocs: 12\nembedder: none (0d): DISABLED";
+const loadCall = { toolCalls: [{ name: "ToolSearch", arguments: JSON.stringify({ query: "select:mcp__cairn-corpus__index_status", max_results: 1 }) }] };
+const claudeCall = { toolCalls: [{ name: "mcp__cairn-corpus__index_status", arguments: "{}" }] }, codexCall = { toolCalls: [{ name: "index_status", arguments: "{}", namespace: "mcp__cairn_corpus" }] };
+
+void test("setup's check with a tool gets that tool's call first, for Claude and for Codex", () => {
+  // Claude names a tool it hasn't loaded only in its notes, and reports a loaded one as text before the empty result.
+  const loaded = [user(`${reminder}${checkAsk}`), calls("load", "ToolSearch"), user("Tool loaded."), output("load", "")];
+  for (const [messages, tools, expected] of [
+    [[user(checkAsk)], codexTools, codexCall],
+    [[user("Reply with READY. Do not use tools."), said("READY"), user(`${reminder}${checkAsk}`)], [...bash, loader], loadCall],
+    [loaded, [...bash, loader, claudeTool], claudeCall],
+    [[user(checkAsk)], [...bash, loader, claudeTool], claudeCall],
+  ] as const) assert.deepEqual(standInAnswer([...messages], [...tools]), expected);
+});
+
+void test("setup's check gets its marker only after its own tool printed its status", () => {
+  const codexResult = (text: string) => ({ role: "tool", tool_call_id: "status", content: [{ type: "input_text", text: "Wall time: 0.0016 seconds\nOutput:" }, { type: "input_text", text }] });
+  for (const [result, tools, name] of [
+    [output("status", statusLines), [...bash, loader, claudeTool], "mcp__cairn-corpus__index_status"], [codexResult(statusLines), codexTools, "index_status"],
+  ] as const) assert.deepEqual(standInAnswer([user(checkAsk), calls("status", name), result], [...tools]), { content: checkMarker });
+  for (const [result, tools, name] of [
+    [output("status", "[host-unreachable] The corpus host cannot be reached."), [claudeTool], "mcp__cairn-corpus__index_status"],
+    [output("status", ""), [claudeTool], "mcp__cairn-corpus__index_status"],
+    [codexResult("[host-unreachable] The corpus host cannot be reached."), codexTools, "index_status"],
+  ] as const) assert.deepEqual(standInAnswer([user(checkAsk), calls("status", name), result], [...tools]), { content: "The tool did not answer." });
+  assert.deepEqual(standInAnswer([user(checkAsk)], bash), { content: "The tool is not offered." });
+  assert.deepEqual(standInAnswer([user(checkAsk), calls("load", "ToolSearch"), output("load", "No matching deferred tools found")], [...bash, loader]), { content: "The tool is not offered." });
+});
+
+// Journeys may not import CLI source, so the check's two questions are read from checkPrompt in packages/cli/src/setup-plane-agent.ts.
+void test("the stand-in understands both questions as setup's check words them", async () => {
+  const source = await readFile(new URL("../../cli/src/setup-plane-agent.ts", import.meta.url), "utf8");
+  const body = /^function checkPrompt\(.*?^\}/msu.exec(source)?.[0] ?? "";
+  const questions = [...body.matchAll(/`([^`]+)`/gu)].map(([, words]) => words!.replaceAll("${marker}", checkMarker).replaceAll("${SETUP_CHECK_CORPUS_TOOL}", SETUP_CHECK_CORPUS_TOOL));
+  assert.deepEqual(questions.map(question => standInAnswer([user(question)], codexTools)), [codexCall, { content: checkMarker }], questions.join("\n"));
+});
+
+void test("the running stand-in orders Codex's grouped tool and reads its result", async context => {
+  const server = await standInServer(0, 0);
+  await server.start();
+  context.after(() => server.stop());
+  const ask = async (input: object[]) => {
+    const tools = [{ type: "namespace", name: "mcp__cairn_corpus", tools: [{ type: "function", name: "index_status", parameters: { type: "object" } }] }];
+    const response = await fetch(`${server.url}/v1/responses`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "stand-in", tools, input }) });
+    return (await response.json() as { output: { type: string; name?: string; namespace?: string; call_id?: string; content?: { text: string }[] }[] }).output;
+  };
+  const question = { type: "message", role: "user", content: [{ type: "input_text", text: checkAsk }] };
+  const [call] = await ask([question]);
+  assert.deepEqual([call?.type, call?.namespace, call?.name], ["function_call", "mcp__cairn_corpus", "index_status"]);
+  const result = { type: "function_call_output", call_id: call!.call_id, output: [{ type: "input_text", text: statusLines }] };
+  assert.deepEqual((await ask([question, call!, result])).flatMap(({ content }) => content ?? []).map(({ text }) => text), [checkMarker]);
 });
 
 void test("the two commands commit only their own file, push the prepared branch and open the pull request", { skip: process.platform === "win32" }, async context => {

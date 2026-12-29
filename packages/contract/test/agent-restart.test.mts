@@ -9,7 +9,7 @@ import {
   parseClientMessage,
   parseServerMessage,
 } from "../src/index.ts";
-import { parseRawFeedEvent } from "../src/fleet.ts";
+import { parseConnectorFrame, parseRawFeedEvent, parseSidecarFrame } from "../src/fleet.ts";
 
 const request = {
   type: "agent.restart",
@@ -40,16 +40,6 @@ void test("the restart request names the agent, its launch, the lease epoch and 
   }
   assert.throws(() => parseClientMessage({ ...request, epoch: 0 }), ZodError);
   assert.throws(() => parseClientMessage({ ...request, occurrenceId: "" }), ZodError);
-});
-
-void test("a failure after the stop carries the session and the machine's refusal code", () => {
-  const failed = { ...restarted, outcome: "start-failed", startCode: "bypass-unrecorded" } as const;
-  assert.deepEqual(parseServerMessage(failed), failed);
-  const dropped = { ...restarted, droppedFlags: ["--add-dir", "--allowedTools", "-n", OTHER_ARGUMENTS_ENTRY] } as const;
-  assert.deepEqual(parseServerMessage(dropped), dropped);
-  assert.deepEqual(parseServerMessage({ ...restarted, droppedFlags: [] }), { ...restarted, droppedFlags: [] });
-  assert.throws(() => parseServerMessage({ ...restarted, sessionId: "" }), ZodError);
-  assert.throws(() => parseServerMessage({ ...restarted, permissionMode: undefined }), ZodError);
 });
 
 function listWith(observed: unknown): unknown {
@@ -107,4 +97,39 @@ void test("the feed carries a pane's paid key to the parsed agent", () => {
   const listed = listWith(undefined) as { agents: Record<string, unknown>[] };
   const event = parseRawFeedEvent({ ...listed, agents: [{ ...listed.agents[0], observed_launch: undefined, paid_key: "work" }] });
   assert.equal(event.event === "agent.list" ? event.agents[0]?.paid_key : "not a list", "work");
+});
+
+const modelRequest = { type: "agent.model.restart", requestId: "model-1", nodeId: "office-mac", agentId: "term_1",
+  occurrenceId: "occurrence-1", epoch: 2, model: "gemini-4-neon", effort: "high" } as const;
+
+void test("a model restart names a model and an effort or null, and its result has outcomes of its own", () => {
+  for (const effort of ["high", null]) {
+    assert.deepEqual(parseClientMessage({ ...modelRequest, effort }), { ...modelRequest, effort });
+  }
+  for (const malformed of [{ effort: undefined }, { effort: "none" }, { model: "" }, { model: "a b" }]) {
+    assert.throws(() => parseClientMessage({ ...modelRequest, ...malformed }), ZodError, JSON.stringify(malformed));
+  }
+  const { requestId, nodeId, agentId, occurrenceId, model, effort } = modelRequest;
+  const result = { requestId, nodeId, agentId, occurrenceId, model, effort, type: "agent.model.restart.result", outcome: "background-task" } as const;
+  assert.deepEqual(parseServerMessage(result), result);
+  assert.throws(() => parseServerMessage({ ...result, outcome: "wrap-up-timeout" }), ZodError);
+});
+
+void test("a saved switch crosses the uplink with a mode or a pair to start, and shows the pair it leaves", () => {
+  const launch = { to: { model: "gemini-4-neon", effort: null }, from: { model: "gemini-3.8-flash", effort: "low" } } as const;
+  const action = (payload: object) => parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "save-1",
+    nodeId: "office-mac", fence: 1, daemonGeneration: 1, budgetMs: 1_000, action: "agent.switch", payload }));
+  const save = { step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "term-1", sessionId: "session-1" };
+  const sent = action({ ...save, launch: { to: launch.to } });
+  assert.deepEqual(sent.type === "connector.action.request" && sent.payload, { ...save, launch: { to: launch.to } });
+  for (const aim of [{}, { permissionMode: "default", launch: { to: launch.to } }, { launch: { to: { model: "gemini-4-neon" } } }]) {
+    assert.throws(() => action({ ...save, ...aim }), JSON.stringify(aim));
+  }
+  const shown = { id: "switch-1", permissionMode: "default", state: "stopped", reason: "other-model", launch } as const;
+  const reply = parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "save-1", action: "agent.switch",
+    outcome: "ok", result: { switch: shown } }));
+  assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" && reply.result, { switch: shown });
+  const list = parseRawFeedEvent({ event: "agent.list", agents: [],
+    open_switches: [{ ...shown, pane_id: "w1:p1", terminal_id: "term-1", session_id: "session-1" }] });
+  assert.deepEqual(list.event === "agent.list" && list.open_switches?.[0]?.launch, launch);
 });

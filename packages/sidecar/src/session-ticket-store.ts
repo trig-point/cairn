@@ -20,7 +20,7 @@ export type SessionTicketRow = Readonly<{
 }>;
 export type SessionTicketRows = Readonly<{ kind: "read"; rows: readonly SessionTicketRow[] }> | Readonly<{ kind: "unavailable" }>;
 /** `open` says that the session was still on the ticket when its machine was last heard. `lastSeenMs` may lag by `lastSeenLagMs`. */
-export type TicketSessions = Readonly<{ kind: "read"; sessions: readonly Readonly<{ key: string; nodeId: string; open: boolean; lastSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }>;
+export type TicketSessions = Readonly<{ kind: "read"; sessions: readonly Readonly<{ key: string; nodeId: string; sessionId: string | null; open: boolean; lastSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }>;
 type SessionTicketStoreOptions = Readonly<{ path: string; onDiagnostic?: ((message: string, error: unknown) => void) | undefined }>;
 
 type Sighting = Readonly<{ nodeId: string; agentId: string; agentKind: string | null; sessionId: string | null; name: string | null; reading: TicketReading }>;
@@ -88,6 +88,8 @@ export class SessionTicketStore {
   /** The newest row of each session, and the newest row each agent was last seen on. */
   #bySession = new Map<string, Row>();
   #byAgent = new Map<string, Row>();
+  /** Confirmed ticket changes, by agent: each holds only while the list still shows what it showed before, in that session. */
+  readonly #confirmed = new Map<string, Readonly<{ nodeId: string; sessionId: string | null; before: TicketReading; reading: TicketReading }>>();
   /** Per machine, the rows its last current list showed. */
   readonly #listed = new Map<string, ReadonlySet<Row>>();
   readonly #unsaved = new Set<Row>();
@@ -107,11 +109,59 @@ export class SessionTicketStore {
         nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
         name: message.agentName ?? message.restoredName ?? null, reading: readingOf(message, stamping.has(nodeId)),
       }));
-      const seen = this.#seenOn(sightings, nowMs);
+      this.#forgetEnded(nodeId, sightings);
+      const seen = this.#seenOn(sightings.map((sighting) => this.#kept(sighting)), nowMs);
       for (const row of this.#listed.get(nodeId) ?? []) if (!seen.has(row) && row.lastSeenMs !== row.savedMs) this.#unsaved.add(row);
       this.#listed.set(nodeId, seen);
     }
     this.#save(nowMs);
+  }
+
+  /** A ticket change the agent's machine confirmed, saved now so that one shorter than a pass is not missed. */
+  public confirmed(agent: Readonly<{ nodeId: string; message: AgentStateMessage }>, ticket: string | undefined, nowMs: number): void {
+    if (this.#open() === undefined) return;
+    const { nodeId, message } = agent;
+    const reading: TicketReading = ticket === undefined ? { kind: "unknown" } : { kind: "ticket", key: ticket.toUpperCase() };
+    const key = agentKey({ nodeId, agentId: message.agentId } as Sighting);
+    this.#confirmed.set(key, { nodeId, sessionId: message.sessionId, before: readingOf(message, true), reading });
+    const seen = this.#seenOn([{ nodeId, agentId: message.agentId, agentKind: message.agentKind ?? null, sessionId: message.sessionId,
+      name: message.agentName ?? message.restoredName ?? null, reading }], nowMs);
+    const listed = this.#listed.get(nodeId);
+    // In place of the agent's old row, so the session reads as open at once.
+    if (listed !== undefined) {
+      const others = new Set(listed);
+      for (const row of listed) {
+        if (row.agentId !== message.agentId) continue;
+        others.delete(row);
+        // It leaves the listed rows here, so a time not written yet is written now.
+        if (row.lastSeenMs !== row.savedMs) this.#unsaved.add(row);
+      }
+      this.#listed.set(nodeId, new Set([...others, ...seen]));
+    }
+    this.#save(nowMs);
+  }
+
+  /** A change that may or may not have happened: the list decides from here. */
+  public unconfirmed({ nodeId, message }: Readonly<{ nodeId: string; message: Pick<AgentStateMessage, "agentId"> }>): void {
+    this.#confirmed.delete(agentKey({ nodeId, agentId: message.agentId } as Sighting));
+  }
+
+  #forgetEnded(nodeId: string, sightings: readonly Sighting[]): void {
+    const listed = new Set(sightings.map(agentKey));
+    for (const [key, confirmed] of this.#confirmed) if (confirmed.nodeId === nodeId && !listed.has(key)) this.#confirmed.delete(key);
+  }
+
+  #kept(sighting: Sighting): Sighting {
+    const confirmed = this.#confirmed.get(agentKey(sighting));
+    if (confirmed === undefined) return sighting;
+    const sameSession = confirmed.sessionId === null || confirmed.sessionId === sighting.sessionId;
+    if (!sameSession || !sameReading(confirmed.before, sighting.reading)) {
+      this.#confirmed.delete(agentKey(sighting));
+      return sighting;
+    }
+    // Confirmed before the agent had a session: the first one seen is its own.
+    if (confirmed.sessionId === null) this.#confirmed.set(agentKey(sighting), { ...confirmed, sessionId: sighting.sessionId });
+    return { ...sighting, reading: confirmed.reading };
   }
 
   /** Every row of these tickets, oldest first. */
@@ -125,7 +175,7 @@ export class SessionTicketStore {
     if (rows === undefined) return { kind: "unavailable" };
     const lastHeard = new Map<string, number>();
     for (const { nodeId, lastSeenMs } of [...this.#bySession.values(), ...this.#byAgent.values()]) lastHeard.set(nodeId, Math.max(lastSeenMs, lastHeard.get(nodeId) ?? 0));
-    return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0), lastSeenMs: row.lastSeenMs })) };
+    return { kind: "read", sessions: rows.map((row) => ({ key: ticketKeyOf(row), nodeId: row.nodeId, sessionId: row.sessionId, open: this.#wasOpen(row, lastHeard.get(row.nodeId) ?? 0), lastSeenMs: row.lastSeenMs })) };
   }
 
   #wasOpen(row: Row, lastHeardMs: number): boolean {

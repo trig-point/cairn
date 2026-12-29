@@ -20,6 +20,8 @@ export const GATEWAY_FAULT_FILE_NAME = "gateway-fault.json";
 export const recordGuide = (role: RoleNumber["role"]) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#${role === "host" ? "this-machine-stopped-as-host" : "no-move-can-start"}`;
 
 const machineSchema = z.string().min(1);
+/** SHA-256 of a public key. */
+export const keyFingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const entrySchema = z.strictObject({
   role: machineRoleSchema,
   number: recordNumberSchema,
@@ -30,7 +32,10 @@ const entrySchema = z.strictObject({
   how: z.enum(["button", "terminal", "setup"]),
   /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
   outcome: z.enum(["open", "started", "done", "went-back"]),
+  /** The key the new machine made for the current transfer. Each attempt has its own, so this names the attempt too. Only an open entry has one. */
+  receiverKey: keyFingerprintSchema.optional(),
 }).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
+export const hostRecordEntrySchema = entrySchema;
 const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
   .refine(({ entries }) => entries.every((entry, index) => {
     const later = entries.slice(index + 1).filter(({ role }) => role === entry.role);
@@ -151,6 +156,12 @@ function recordedGatewayStanding(entries: readonly HostRecordEntry[], nodeId: st
   return outcome === "open" ? { kind: "relay-check", machine, number } : { kind: "serves" };
 }
 
+/** The machine whose entry closes `nodeId`'s gateways, by the record alone and no saved stop. Throws for a record that can't be read. */
+export async function readClosingGatewayMachine(nodeId: string, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const standing = recordedGatewayStanding((await readRecordEntries(environment)).filter(({ role }) => role === "gateways"), nodeId);
+  return standing.kind === "closed" ? standing.machine : undefined;
+}
+
 /** The host's numbered statement of which machine carries the gateways. */
 export type GatewayWord = Readonly<{ machine: string; number: number }>;
 
@@ -258,15 +269,31 @@ export async function readGatewayWritesPaused(environment: ConfigEnvironment = p
   }
 }
 
+export const gatewaysRunOn = (machine: string) => `${machine} runs the gateways.`;
+
 /** Why a command that changes a gateway must not run here, in one line, or undefined. An unreadable record refuses too. */
-export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<string | undefined> {
   try {
     const move = await readRunningMove(environment);
-    return move?.role === "gateways" ? `Gateways are moving to ${move.machine}. See: cairn role-move status` : undefined;
+    if (move?.role === "gateways") return `Gateways are moving to ${move.machine}. See: cairn role-move status`;
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;
   }
+  const standing = await readGatewayStanding(environment, nodeId);
+  if (standing.kind === "unreadable") return `Can't read ${standing.path}: ${standing.cause}`;
+  return standing.kind === "closed" ? gatewaysRunOn(standing.machine) : undefined;
+}
+
+/** The first of the record, the stop file and the config that can't be read, with its cause. No answer may hide another. */
+export async function readGatewayUnreadable(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  const entries = await readGatewayEntries(environment);
+  if (entries instanceof UnreadableHostFile) return entries.message;
+  const saved = await readHostFile(resolveHostRecordPaths(environment).gatewayFaultPath, faultSchema).catch(asUnreadable);
+  if (saved instanceof UnreadableHostFile) return saved.message;
+  if (entries.length === 0) return undefined;
+  try { await configuredNodeId(environment); } catch (error) { return asUnreadable(error).message; }
+  return undefined;
 }
 
 /**
@@ -365,6 +392,12 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
   if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
 }
 
+/** The entry with its new outcome. The transfer's key goes with "open": a release without that field can't read a record that has it. */
+export function withOutcome(entry: HostRecordEntry, outcome: HostRecordEntry["outcome"]): HostRecordEntry {
+  const { receiverKey, ...kept } = entry;
+  return { ...kept, outcome, ...outcome === "open" && receiverKey !== undefined && { receiverKey } };
+}
+
 const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ outcome }) => outcome === "open" || outcome === "started");
 
 /** Every entry of this machine's record, oldest first. A damaged record throws. */
@@ -416,7 +449,7 @@ export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, 
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
   if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
-  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), { flushFolder: true }, operations);
+  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? withOutcome(entry, outcome) : candidate), { flushFolder: true }, operations);
 }
 
 type Outcome = HostRecordEntry["outcome"];

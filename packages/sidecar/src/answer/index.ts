@@ -24,6 +24,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
 import { CODEX_ELAPSED_SOURCE, CODEX_WIDGET_SUBMIT_PATTERN, CODEX_QUEUE_HEADING_PATTERN, CODEX_QUEUE_COUNT_PATTERN, CODEX_QUEUE_OPEN_HINT_PATTERN, CODEX_QUEUE_SUBMIT_PATTERN, CODEX_STATUS_PARAGRAPH_PATTERN, CODEX_APPROVAL_FOOTER, Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { CODEX_PROMPT_GLYPH, CODEX_TAIL_ROWS, lastCodexPromptRow, PLAIN_RULE_PATTERN } from "../codex-composer.ts";
+import { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter } from "@cairn/connector";
 import type {
   AgentQuestionAnswerMessage,
   AgentStateMessage,
@@ -1549,7 +1550,8 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
 
 // The hint names the key of its platform: the first form is the Mac's, the second is Windows'.
 const MUSE_COMPOSER_RULE = /^─{2,} Voice input \((?:⌥ \+ v|Alt\+V) to start\) ─{10,}$/u;
-const MUSE_FOOTER = /^[^·]+ · [^·]+ · [^·]+ · (?:Auto-review|Launch overrides)$/u;
+// The last part names the permission mode. Any word passes; the rest of the box says whether it is empty.
+const MUSE_FOOTER = /^[^·]+(?: · [^·]+){3,}$/u;
 const MUSE_ACTIVITY = /^[◈◇] .+ \([^()]+ · esc to interrupt\)$/u;
 
 function isMuseEmptyPrompt(rows: readonly PromptRow[]): boolean {
@@ -1570,27 +1572,7 @@ function isMuseEmptyPrompt(rows: readonly PromptRow[]): boolean {
 
 const GEMINI_IDLE_FOOTER = /^\? for shortcuts\s+\S/u;
 const GEMINI_MODEL_EFFORT_FOOTER = /^Gemini \d+(?:\.\d+)*(?: [A-Za-z][A-Za-z0-9-]*)+ · (?:none|low|medium|high|xhigh|max)$/u;
-const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
-const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
-const GEMINI_QUEUED_ROW = /^▸\s/u;
-const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] \S/u;
 const MAX_GEMINI_TASK_ROWS = 8;
-
-function geminiActivity(rows: readonly PromptRow[], upperRuleIndex: number) {
-  let hasQueuedRow = false;
-  const activity = rows.slice(0, upperRuleIndex).findLast(({ text }) => {
-    if (GEMINI_QUEUED_ROW.test(text)) {
-      hasQueuedRow = true;
-      return false;
-    }
-    return text !== "";
-  });
-  return {
-    hasSpinner: activity !== undefined && GEMINI_SPINNER_ACTIVITY.test(activity.text),
-    hasQueuedRow,
-    hasTaskRow: activity !== undefined && GEMINI_TASK_ROW.test(activity.text),
-  };
-}
 
 function parseGeminiComposer(rows: readonly PromptRow[]) {
   const footer = rows.at(-1)?.text;
@@ -1620,7 +1602,7 @@ function parseGeminiComposer(rows: readonly PromptRow[]) {
     return undefined;
   }
 
-  const { hasSpinner, hasQueuedRow } = geminiActivity(rows, upperRuleIndex);
+  const { hasSpinner, hasQueuedRow } = geminiActivity(rows.map(({ text }) => text), upperRuleIndex);
   return { footer, composer, hasSpinner, hasTaskStrip, hasQueuedRow };
 }
 
@@ -1629,7 +1611,7 @@ export function geminiTaskStripShowing(paneText: string): boolean {
 }
 
 function geminiTurnEvidence(frame: NonNullable<ReturnType<typeof parseGeminiComposer>>): boolean {
-  return GEMINI_TURN_FOOTER.test(frame.footer) || frame.hasSpinner || frame.hasQueuedRow;
+  return isGeminiTurnFooter(frame.footer) || frame.hasSpinner || frame.hasQueuedRow;
 }
 
 export function recognizeGeminiWorkingEmptyPrompt(paneText: string): boolean {
@@ -1716,7 +1698,7 @@ export function recognizeGeminiDraft(paneText: string, draft: string): boolean {
   const lowerRule = rows[selected - 1]?.text;
   if (selected < 3 || lowerRule === undefined || !PLAIN_RULE_PATTERN.test(lowerRule)
     || rows[selected - 2]?.text !== prompt || rows[selected - 3]?.text !== lowerRule) return false;
-  const { hasSpinner, hasQueuedRow, hasTaskRow } = geminiActivity(rows, selected - 3);
+  const { hasSpinner, hasQueuedRow, hasTaskRow } = geminiActivity(rows.map(({ text }) => text), selected - 3);
   return !hasSpinner && !hasQueuedRow && !hasTaskRow;
 }
 

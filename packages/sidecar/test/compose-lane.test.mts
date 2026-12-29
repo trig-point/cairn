@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
-import { inspect } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -19,6 +19,7 @@ import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } fr
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { TerminalRecord } from "../src/terminal-record.ts";
+import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
 import { recordOpenMove } from "@cairn/contract/host-record";
@@ -139,8 +140,26 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
   await writeFile(join(cairnState, "install-record.json"), JSON.stringify({ fleetModelGateway: "gateway" }));
 }
 
+/** What a host finds saved when it starts: lane attempts and messages between agents. */
+async function saveStores(root: string, statePath: string, lanes: readonly (object | undefined)[] = [], messages?: readonly NewAgentMessage[]): Promise<void> {
+  const savedLanes = lanes.filter(row => row !== undefined);
+  if (savedLanes.length > 0) {
+    await mkdir(join(root, "state"), { recursive: true });
+    const database = new DatabaseSync(`${statePath}.lane-attempts.sqlite`);
+    try {
+      database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+      const insert = database.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
+      for (const row of savedLanes) insert.run((row as { id: string }).id, JSON.stringify(row));
+    } finally { database.close(); }
+  }
+  if (messages === undefined) return;
+  const store = new AgentMessageStore(`${statePath}.agent-messages.sqlite`);
+  for (const message of messages) store.accept(message);
+  store.close();
+}
+
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -159,9 +178,11 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     interactiveReady?: boolean;
     terminalPane?: true;
     savedLanes?: readonly (object | undefined)[];
+    savedMessages?: readonly NewAgentMessage[];
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
+    terminals?: true;
     release?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "releaseBuild" | "bootstrapUrl">;
   }): Promise<World> {
   const releases: Array<() => void | Promise<void>> = [];
@@ -185,6 +206,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
   if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
+  // A finished move the config has not caught up with: the host record already names the lane machine.
+  if (profile?.movedFromGateway !== undefined) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: profile.movedFromGateway };
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
   if (report?.terminalPane) {
@@ -194,16 +217,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     record.insertPending({ id: "removed", nodeId: "removed-member", folder: "/repo", label: "shell", openDeadline: 0 });
     record.close();
   }
-  const savedLanes = (report?.savedLanes ?? []).filter(row => row !== undefined);
-  if (savedLanes.length > 0) {
-    await mkdir(join(root, "state"));
-    const database = new DatabaseSync(`${config.sidecar.fleet!.statePath}.lane-attempts.sqlite`);
-    try {
-      database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
-      const insert = database.prepare("INSERT INTO lane_attempts VALUES (?, ?)");
-      for (const row of savedLanes) insert.run((row as { id: string }).id, JSON.stringify(row));
-    } finally { database.close(); }
-  }
+  await saveStores(root, config.sidecar.fleet!.statePath, report?.savedLanes, report?.savedMessages);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
@@ -230,7 +244,9 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
-    stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
+    stateEnvironment: { XDG_STATE_HOME: stateHome },
+    ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
+    ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
     ...(profile?.separation === undefined ? {} : { profileSeparation: profile.separation }),
@@ -304,6 +320,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
+      ...(report?.terminals === true ? { terminals: true } : {}),
+      ...(profile?.movedFromGateway === undefined ? {} : { machineName: "gateway-box" }),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.readsClaudeStatus ? { claudeSessionStatus: "read" } : {}),
       ...(report?.launchRoutes === undefined ? {} : { launchRoutes: report.launchRoutes, geminiKind: true }),
@@ -440,6 +458,18 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     await waitFor(() => answer() !== undefined, "switch refusal");
     assert.partialDeepStrictEqual(answer(), { type: "error", message: "No Claude account on the gateway. Add one in Settings." });
     assert.equal(writes().length, before);
+  });
+
+  await grouped.test("after a finished move the balancer links name the new machine", async (context) => {
+    const world = await startWorld(context, { usage: true, gatewayOnLane: true, movedFromGateway: "old-gateway" });
+    const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+    const reply = () => browser.messages.find((message) => message.type === "usage.snapshot");
+    // The hello's name is saved after the hello is answered, and pages hear of it once it is.
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    await waitFor(() => browser.messages.some((message) => "machineName" in message && message.machineName === "gateway-box"), "the lane machine's saved name");
+    browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-moved", version: PROVIDER_USAGE_VERSION }));
+    await waitFor(() => reply() !== undefined, "usage reply");
+    assert.partialDeepStrictEqual(reply(), { balancers: { claude: { machine: "gateway-box" } } });
   });
 
   await grouped.test("operator and admitted machine WebSockets read the same usage states", async (context) => {
@@ -1257,6 +1287,79 @@ void test("a written DONE closes at 30 seconds and announces a reopen only after
     assert.partialDeepStrictEqual(replyTo(lane.messages, requestId, "error"), { code: "not-found",
       message: "Lane closed. Run cairn lane reopen completing-lane --machine lane-member --brief <file>" });
   }
+});
+
+void test("a DONE sent as a message holds off the no-report notice and closes its one-shot lane once delivered", async (context) => {
+  const agent = { node: LANE_NODE_ID, agentKind: "claude", sessionId: SESSION_ID, name: "lane-target" };
+  // The parent's screen is read before the message is typed, so holding that read keeps the message waiting.
+  let reading = false;
+  const held: ConnectorActionRequestFrame[] = [];
+  const rig = await autoCloseWorld(context, {
+    // What a connector needs to type only into the terminal and conversation it was told.
+    boundPrompt: true, terminals: true,
+    holdReply: (request) => {
+      const hold = !reading && request.action === "pane.read" && request.payload.paneId === PANE_ID;
+      if (hold) held.push(request);
+      return hold;
+    },
+    savedMessages: [{ id: "lane-done-message", senderKey: "lane", written: "--parent", question: false, text: `DONE ${"a".repeat(40)} none\nImplemented close timing`,
+      targetKey: `${LANE_NODE_ID}:${SESSION_ID}`, target: agent,
+      sender: { node: LANE_NODE_ID, agentKind: "codex", sessionId: completingSession, name: defaultIdentity.name, role: "lane" } }],
+  });
+  const typed = () => rig.world.actionRequests.filter((request) => request.action === "agent.prompt").map((request) => request.payload.text);
+  await rig.finish();
+  await waitFor(() => held.length > 0, "the parent's screen is being read");
+  assert.deepEqual(typed(), [], "a waiting message is the lane's report, so no notice goes out");
+  reading = true;
+  const composer = await readFile(new URL("./fixtures/prompt/claude-windows-idle.txt", import.meta.url), "utf8");
+  for (const request of held) rig.world.control.send(serializeFrame({ type: "connector.action.reply", requestId: request.requestId,
+    action: "pane.read", outcome: "ok", result: { text: composer, truncated: false } }));
+  await waitFor(() => rig.timer.timeoutDelays().includes(30_000), "the delivered DONE arms the close");
+  assert.equal(typed().length, 1);
+  assert.match(typed()[0]!, /^\[cairn-sender: [^\n]*\]\nDONE /u);
+  // The next list asks about the held finish again.
+  endCompletingTurn(rig.world);
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the lane's pane is closed");
+  await rig.depart();
+  // The parent's notices are typed in order, so one about a missing report would stand before this one.
+  await waitFor(() => typed().some((text) => text.includes("lane reopen")), "the parent hears that the lane closed");
+  assert.equal(typed().length, 2, typed().join("\n---\n"));
+});
+
+void test("a lane's message to its parent goes through the composed host and is typed with the lane's name", async (context) => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "lane-message", parent: true, question: false,
+    text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+  await waitFor(() => replyTo(rig.lane.messages, "lane-message", "agent.message.result") !== undefined, "the host answers");
+  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "lane-message", "agent.message.result"),
+    { outcome: "delivered", target: { name: "lane-target", machine: LANE_NODE_ID } });
+  const typed = rig.world.actionRequests.flatMap((request) => (request.action === "agent.prompt" ? [request.payload.text] : []));
+  assert.match(typed.join(""), /^\[cairn-sender: [^\n]*name=completing-lane[^\n]*\]\nhello$/u);
+});
+
+/** Sends to the parent once the host knows the sender, and gives back the answer. */
+async function answerToParent(rig: Awaited<ReturnType<typeof autoCloseHost>>) {
+  rig.world.control.send(agentList("idle", [completingLane]));
+  const answers = () => rig.lane.messages.filter((message) => message.type === "agent.message.result");
+  let asked = 0;
+  // The list arrives on its own; until it has, the host knows no agent in the sender's pane.
+  await waitFor(() => {
+    const last = answers().at(-1);
+    if (last !== undefined && last.reason !== "your pane does not hold exactly one agent") return true;
+    if (answers().length === asked) {
+      rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: `to-terminal-${String(asked += 1)}`, parent: true,
+        question: false, text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    }
+    return false;
+  }, "the host knows the sender");
+  return answers().at(-1);
+}
+
+void test("a message to a parent in a recorded terminal's pane is refused by the composed host", async (context) => {
+  const rig = await autoCloseHost(context, { terminalPane: true });
+  assert.partialDeepStrictEqual(await answerToParent(rig), { outcome: "refused", reason: "your parent can't be reached" });
+  assert.deepEqual(rig.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
 });
 
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {
@@ -2459,6 +2562,11 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
     "the command of a machine behind that runs commands, which the page needs to offer Update");
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
+  // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
+  for (const corpusTools of [{ codex: "missing" }, { claude: "missing", codex: "registered" }] as const) {
+    old.send(serializeFrame({ type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1, corpusTools, harness: harness(oldBuild, 8) }));
+    await waitFor(() => isDeepStrictEqual(status()?.corpusTools, corpusTools), "the pages to hear the machine's new tool report");
+  }
   const click = async (runId: string, endedRunId?: string) => {
     operator.socket.send(JSON.stringify({ type: "machine.update.run", requestId: runId, nodeId: OTHER_NODE_ID, runId, endedRunId, build }));
     await waitFor(() => run()?.id === runId && run()?.state === "running", "the update's command running");

@@ -14,7 +14,7 @@ import { AGENT_COMMANDS, findSentIds, type SentId } from "@cairn/contract";
 import { DEFAULT_CLAUDE_HOME_RELATIVE_PATH, MAX_TRANSCRIPT_REPLY_FRAME_BYTES } from "@cairn/contract/config";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import { isPermissionModeRecord, permissionModeFromRecord } from "../../live-permission-mode.ts";
-import { maskedTurn, turnFromClaudeRecord, type LastTurn, type LiveReading } from "../../last-turn.ts";
+import { maskedTurn, turnFromClaudeRecord, withWork, workFromClaudeRecord, type LastTurn, type LiveReading } from "../../last-turn.ts";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
 import {
   boundedLine,
@@ -64,9 +64,11 @@ import {
   type ClaudeRawRecord,
   type ReadClaudeSessionAfterResult,
 } from "./file-reader.ts";
-import { ClaudeQueueTracker, unwrapPastes, type ClaudeQueue } from "./waiting.ts";
+import { ClaudeQueueTracker, unwrapPastes } from "./waiting.ts";
+import type { WaitingQueue } from "../waiting.ts";
 import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
-import { ClaudeToolResults, type ClaudeToolResultsFileSystem } from "./tool-results.ts";
+import { PERSISTED_OUTPUT_PATTERN, type StoredOutputFileSystem } from "../stored-output.ts";
+import { ClaudeToolResults } from "./tool-results.ts";
 
 /** Sessions indexed at once; the least recently read one is dropped past this. */
 const DEFAULT_CLAUDE_TRANSCRIPT_SESSIONS = 8;
@@ -92,7 +94,6 @@ const HARNESS_TAGS: ReadonlySet<string> = new Set([
   "task-notification",
   "system-reminder",
 ]);
-const PERSISTED_OUTPUT_PATTERN = /^<persisted-output>\nOutput too large \([^)\n]*\)\. Full output saved to: ([^\n]+)\n/u;
 const MCP_SAVED_OUTPUT_PATTERN = /^Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+?)\.?\n/u;
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"] as const;
 // Bookkeeping kinds seen in real sessions; any other kind is counted as unknown, so a new one shows.
@@ -144,6 +145,7 @@ type ParsedBody =
 type ParsedRecord = Readonly<{
   permissionMode?: LivePermissionMode | null;
   turn?: LastTurn | null;
+  workedAt?: string;
   startOffset: number;
   /** SHA-256 of the record's whole line, chained into the index's check in file order. */
   digest: string;
@@ -207,6 +209,7 @@ class ClaudeSessionIndex {
   public permissionModeAt: number | undefined;
   public newestRecordAt: number | undefined;
   public lastTurn: LastTurn | undefined;
+  public workedAt: string | undefined;
   private readonly records = new RecordChain();
   public queue = new ClaudeQueueTracker();
   private readonly itemsById = new Map<string, IndexedItem>();
@@ -240,7 +243,8 @@ class ClaudeSessionIndex {
       this.permissionMode = record.permissionMode ?? undefined;
       this.permissionModeAt = this.newestRecordAt;
     }
-    if (record.turn !== undefined) this.lastTurn = record.turn ?? undefined;
+    this.workedAt = record.workedAt ?? this.workedAt;
+    if (record.turn !== undefined) this.lastTurn = record.turn === null ? undefined : withWork(record.turn, this.workedAt);
     if (this.permissionOnly) {
       this.records.endOffset = nextOffset;
       return;
@@ -486,6 +490,7 @@ function permissionState(state: SessionState): SessionState {
   index.permissionModeAt = state.index.permissionModeAt;
   index.newestRecordAt = state.index.newestRecordAt;
   index.lastTurn = state.index.lastTurn;
+  index.workedAt = state.index.workedAt;
   index.endOffset = state.index.endOffset;
   return { ...state, permissionOnly: true, index };
 }
@@ -512,7 +517,7 @@ type ClaudeTranscriptReaderOptions = Readonly<{
   /** When the session's running process started. Without it no queue is offered. */
   processStartedAt?: (sessionId: string) => Promise<number | undefined>;
   fileSystem?: ClaudeFileSystem;
-  toolResultsFileSystem?: ClaudeToolResultsFileSystem;
+  toolResultsFileSystem?: StoredOutputFileSystem;
 }>;
 
 export class ClaudeTranscriptReader implements TranscriptReader {
@@ -576,7 +581,7 @@ export class ClaudeTranscriptReader implements TranscriptReader {
   }
 
   /** What the session's queue holds now, following the file from where it was last read; undefined when it cannot be. */
-  public async readQueue(sessionId: string): Promise<ClaudeQueue | undefined> {
+  public async readQueue(sessionId: string): Promise<WaitingQueue | undefined> {
     try {
       return await this.withSessionLock(sessionId, async () => {
         let state = await this.refresh(sessionId, this.options.openMask());
@@ -936,9 +941,11 @@ function parseClaudeRecord(raw: ClaudeRawRecord, clipBytes: number, mask: TextMa
     ? { kind: "none" }
     : record.isSidechain === true ? dropAs(drops, "sidechain") : bodyOf(record, clipBytes, drops, problems, mask);
   const turn = turnFromClaudeRecord(record);
+  const workedAt = workFromClaudeRecord(record);
   return {
     ...shared, body, drops, sentIdProblems: problems,
     ...(turn === undefined ? {} : { turn }),
+    ...(workedAt === undefined ? {} : { workedAt }),
     ...(isPermissionModeRecord("claude", record) ? { permissionMode: permissionModeFromRecord("claude", record) ?? null } : {}),
   };
 }

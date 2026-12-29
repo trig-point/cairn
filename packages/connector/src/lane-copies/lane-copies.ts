@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
-import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE } from "@cairn/contract/fleet";
+import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE, type LaneCopyListed } from "@cairn/contract/fleet";
 import { githubRepositoryOwner } from "../github-git-relay.ts";
 import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
 import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
+import { EMPTIED_HELD, holdsNoFile, listedByGit, onlyEmptied, removeEmptyFolders } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForContents, keptForHistory } from "./holds-nothing.ts";
+import { describeCopies, type ListLimits, type PaneFolder } from "./list.ts";
 import type { LaneCopy, LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
@@ -28,6 +30,7 @@ export type RemoveCopyResult = Readonly<{ removed: true } | { removed: false; ke
 type InUse = (root: string) => Promise<string | undefined>;
 type Options = Readonly<{
   git: CopyGit; store: LaneCopyStore; spawnRoot: string | undefined; windows: boolean; fetchBase: FetchBase;
+  report?: (line: string, error: unknown) => void;
 }>;
 
 const exists = async (path: string): Promise<boolean> => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -77,8 +80,18 @@ export class LaneCopies {
   }
 
   /** Where the other copies made for this copy's ticket are started. */
-  public others({ attemptId, ticket }: LaneCopy): readonly string[] {
-    return this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined)).map(copy => copy.startFolder);
+  public async others({ attemptId, ticket }: LaneCopy, signal: AbortSignal, report: (line: string, error: unknown) => void): Promise<readonly string[]> {
+    const rest = this.options.store.list().filter(copy => copy.ticket === ticket && copy.attemptId !== attemptId && (copy.phase === "ready" || copy.kept !== undefined));
+    // A record can outlive its worktree, and nothing can be started in what is left of one.
+    const there = await Promise.all(rest.map(async copy => {
+      // Only a proved "gone" leaves a copy out, so one that cannot be read stays named.
+      try { return await exists(join(copy.root, ".git")) && await listedByGit(copy, this.limited(signal)); }
+      catch (error) {
+        report(`Could not check another copy: ${copy.root}`, error);
+        return true;
+      }
+    }));
+    return rest.filter((_copy, index) => there[index]).map(copy => copy.startFolder);
   }
 
   /** A checkout that already holds GitHub's branches is not what failed, and the person should know. */
@@ -249,6 +262,11 @@ export class LaneCopies {
     });
   }
 
+  /** Every copy this machine still has, and why each is there. Changes nothing. */
+  public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal, limits: ListLimits = {}): Promise<readonly LaneCopyListed[]> {
+    return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows });
+  }
+
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {
     this.options.store.write({ ...record, kept });
     return { removed: false, kept, root: record.root };
@@ -290,8 +308,9 @@ export class LaneCopies {
     if (!isSameDirectory(real, record.root) || !isInsideRoot(copies, real)) return "Its folder is not where it was made.";
     if (!await exists(join(real, ".git"))) {
       // Git here would answer for a repository above it, so only an empty folder goes.
-      if (!halfMade || (await readdir(real)).length > 0) return "Its folder is no longer a checkout.";
-      return () => rmdir(real);
+      const empty = halfMade ? await holdsNoFile(real) : await onlyEmptied(record, git);
+      if (!empty) return "Its folder is no longer a checkout.";
+      return () => removeEmptyFolders(real);
     }
     // A cut-off add can end before the marker is written.
     if (!halfMade && await this.markedId(real, git) !== record.id) return "Its folder holds another checkout.";
@@ -309,7 +328,17 @@ export class LaneCopies {
       // Asked last: everything above takes time, in which an agent can arrive or the host can give up.
       const reason = await inUse(record.root);
       if (reason !== undefined) return this.keep(record, reason);
-      await takeFolder();
+      const failure = await takeFolder().then(() => undefined, (error: unknown) => ({ error }));
+      if (failure !== undefined) {
+        // Windows keeps a folder that a program has open, after Git has taken everything in it.
+        const emptied = await onlyEmptied(record, git).catch((error: unknown) => {
+          throw new AggregateError([failure.error, error]);
+        });
+        if (!emptied) throw failure.error;
+        this.options.report?.(`A lane copy's empty folder could not be taken away: ${record.root}`, failure.error);
+        store.write({ ...record, kept: "Its empty folder could not be taken away." });
+        return { removed: false, kept: EMPTIED_HELD, root: record.root };
+      }
       await this.deleteBranch(record, git);
     } catch (error) {
       if (error instanceof LaneCopyRefusal) throw error;

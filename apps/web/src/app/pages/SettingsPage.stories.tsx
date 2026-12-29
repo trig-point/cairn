@@ -9,6 +9,7 @@ import {
 import { WaitingDocumentsNotice } from "../../features/corpus/waiting-documents.tsx";
 import type { PublishApprovalReading } from "../../features/transport/index.ts";
 import { SettingsPageContent } from "./SettingsPage.tsx";
+import { createPageStory } from "./storySupport.tsx";
 
 const meta = {
   title: "App/Pages/SettingsPage",
@@ -131,4 +132,22 @@ export const ApprovalOffUnproved: Story = {
 
 export const ApprovalOffListingFailed: Story = {
   render: () => renderApproval({ ...ready, approvalRequired: false }, "Could not list the inbox"),
+};
+
+export const StuckStarts: Story = {
+  render: () => createPageStory("/settings#stuck-starts", "allLive", {
+    stuckStarts: (command) => {
+      const { nodeId } = command;
+      const requestId = "fixture-request";
+      if (command.type === "agent.spawn.stuck.list") {
+        return Promise.resolve({ type: "agent.spawn.stuck.listed", requestId, nodeId,
+          starts: [{ startAttemptId: "fixture-attempt", name: "Example lane", paneId: "pane-12" }] });
+      }
+      const { startAttemptId } = command;
+      return Promise.resolve(command.confirmed
+        ? { type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "operator-release" }
+        : { type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",
+          confirmationToken: "fixture-confirmation", message: "Could not verify the pane" });
+    },
+  }),
 };

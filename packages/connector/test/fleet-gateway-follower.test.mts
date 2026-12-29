@@ -8,11 +8,12 @@ import test from "node:test";
 import { type ConnectorHelloAckFrame } from "@cairn/contract/fleet";
 import { CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, type LaunchRoutes } from "@cairn/contract/fleet";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
-import { buildInstallConfig } from "@cairn/contract/install-config";
+import { buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { LaunchRouteOutcome } from "../src/actions/launch-flags.ts";
 import { FleetGatewayFollower, type FleetGatewayFollowerOptions } from "../src/fleet-gateway-follower.ts";
 import { finishFleetGatewayChange, fleetGatewayChangePath, fleetGatewayChangeSteps, installFleetModeRecord, type FleetGatewayChange } from "../src/fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "../src/fleet-mode-record.ts";
+import { GatewayLeftoverLook } from "../src/model-gateway/leftover-look.ts";
 import { gatewayCaFingerprint, inspectGatewayCaFile, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile } from "../src/gateway-ca.ts";
 
 type Route = NonNullable<NonNullable<CairnConfig["connector"]>["modelGateway"]>;
@@ -747,4 +748,91 @@ void test("a judge's route holds \"heard\" back until it is released, and is ref
   assert.deepEqual(await follower.countedRoute(() => Promise.resolve({ refusal: "no route" })), { refusal: "no route" });
   follower.hostMove(true);
   assert.equal(follower.moveHeard(), true, "a refused route holds nothing");
+}));
+
+void test("the role report names the recorded containers that run, and says nothing of them while Docker doesn't answer", () => scratch(async (directory) => {
+  const environment = { HOME: directory };
+  const { recordPath } = resolveHostInstallPaths(environment, "member");
+  await mkdir(dirname(recordPath), { recursive: true });
+  const container = (name: string, containerId: string, created = true) => ({ kind: "container", name, containerId, created });
+  const long = "c".repeat(200);
+  await writeFile(recordPath, JSON.stringify({ version: 1, movedGateways: [
+    { resources: [container("teamclaude", "id-paused"), container("codex-lb", "id-gone"), container("owned", "id-replaced", false), { kind: "volume", name: "data" }] },
+    { resources: [container("cliproxyapi", "id-remote")], dockerHost: "ssh://operator@elsewhere" },
+  ] }));
+  // Cairn's codex-lb is gone and another took its name; the owner replaced theirs.
+  const listed = ["id-paused\tteamclaude-moving\tpaused", "id-new\tcodex-lb\trunning", "id-other\towned\trunning"];
+  const asked: string[] = [];
+  const lines: string[] = [];
+  let answers = true;
+  let remote = "";
+  const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: (line) => { lines.push(line); },
+    serves: () => false, docker: (dockerHost) => (args) => {
+      asked.push(`${dockerHost ?? "local"} ${args[1]!}`);
+      return Promise.resolve({ exitCode: answers ? 0 : 124, stdout: (dockerHost === undefined ? listed.join("\n") : remote) });
+    } });
+  const follower = follow(directory, undefined, { nodeId: "member", runs: () => look.runs() });
+  const reported = (containers?: string[]) => [{ role: "gateways", machine: "member", runs: containers === undefined ? {} : { containers } }];
+  await look.readRecord();
+  assert.deepEqual(follower.roles(false), reported(), "recorded and not looked at, before any call to Docker");
+  assert.deepEqual(asked, []);
+  await look.look();
+  assert.deepEqual(follower.roles(false), reported(["teamclaude-moving", "owned"]));
+  assert.deepEqual(asked, ["local ls", "ssh://operator@elsewhere ls"]);
+  remote = `id-remote\t${long}\trunning`;
+  await look.look();
+  assert.deepEqual(follower.roles(false), reported(["teamclaude-moving", "owned", long.slice(0, 128)]));
+
+  answers = false;
+  await look.look();
+  await look.look();
+  assert.deepEqual(follower.roles(false), reported(), "silence is no empty list");
+  assert.deepEqual(lines, ["model gateway: Docker doesn't answer, old gateway containers not checked"]);
+
+  answers = true;
+  for (const emptied of [() => writeFile(recordPath, JSON.stringify({ version: 1 })), () => rm(recordPath)]) {
+    await emptied();
+    await look.look();
+    assert.deepEqual(follower.roles(false), [], "nothing of the gateways is held here");
+    const fresh = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => false });
+    await fresh.readRecord();
+    assert.equal(fresh.runs(), undefined, "known before any call to Docker");
+  }
+  await writeFile(recordPath, "{");
+  await look.look();
+  assert.deepEqual(follower.roles(false), reported(), "a record that can't be read is not looked at");
+  assert.equal(lines.length, 2);
+  look.stop();
+}));
+
+void test("a machine that doesn't serve looks again until nothing runs, and a serving one never does", () => scratch(async (directory) => {
+  const environment = { HOME: directory };
+  const { recordPath } = resolveHostInstallPaths(environment, "member");
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeFile(recordPath, JSON.stringify({ version: 1, modelGateway: { resources: [{ kind: "container", name: "teamclaude" }] } }));
+  for (const serves of [false, true]) {
+    let due: (() => void) | undefined;
+    let looks = 0;
+    // Docker is not up yet at the first look, as after a computer restart.
+    let status: "silent" | "running" | "exited" = "silent";
+    const look = new GatewayLeftoverLook({ environment, nodeId: "member", route: undefined, onDiagnostic: () => undefined, serves: () => serves,
+      clock: { now: () => 0, setTimeout: (callback) => { due = callback; return {}; }, clearTimeout: () => { due = undefined; } },
+      docker: () => () => {
+        looks += 1;
+        return Promise.resolve({ exitCode: status === "silent" ? 124 : 0, stdout: `id\tteamclaude\t${status}\n` });
+      } });
+    const step = async () => { const fire = due; due = undefined; fire?.(); await look.settled(); };
+    await look.look();
+    assert.deepEqual(look.runs(), {}, "recorded, and not known to run");
+    status = "running";
+    await step();
+    assert.deepEqual(look.runs()?.containers, serves ? undefined : ["teamclaude"]);
+    status = "exited";
+    await step();
+    assert.equal(looks, serves ? 1 : 3);
+    assert.deepEqual(look.runs()?.containers, serves ? undefined : []);
+    assert.equal(due === undefined, !serves, "a finished look plans no further one");
+    look.stop();
+    assert.equal(due, undefined);
+  }
 }));

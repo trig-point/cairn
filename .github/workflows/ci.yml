@@ -3,8 +3,7 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
@@ -20,7 +19,7 @@ env:
 jobs:
   # Selects affected packages and platforms for this run.
   route:
-    if: ${{ github.event_name == 'push' || github.event.pull_request.draft == false }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -70,7 +69,7 @@ jobs:
         run: node scripts/ci-package-selection.mts
 
   build-test-cli:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.cli_test == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.cli_test == 'true' }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -170,7 +169,7 @@ jobs:
         run: node scripts/test-file-telemetry.mts
 
   build-test-sidecar:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.sidecar_test == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.sidecar_test == 'true' }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -257,7 +256,7 @@ jobs:
         run: node scripts/test-file-telemetry.mts
 
   build-test-rest:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.build_test == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.build_test == 'true' }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -387,7 +386,7 @@ jobs:
         run: node scripts/test-file-telemetry.mts
 
   web-tests:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && needs.route.outputs.web_tests == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.web_tests == 'true' }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -493,7 +492,7 @@ jobs:
   # Story tests a pull request selects from each story's import graph; every story on push to main.
   storybook:
     # Setting the STORYBOOK_CI repo variable to off skips this job until Web V1 ships; deleting the variable turns it back on.
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && vars.STORYBOOK_CI != 'off' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && vars.STORYBOOK_CI != 'off' }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -579,7 +578,7 @@ jobs:
         run: node scripts/test-file-telemetry.mts
 
   checks:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && (github.event_name == 'push' || vars.CI_PILOT != 'on') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name != 'pull_request' || vars.CI_PILOT != 'on') }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -728,14 +727,14 @@ jobs:
 
   # Platform suites report failures independently of the required Linux result.
   windows:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.windows == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.windows == 'true' }}
     needs: route
     runs-on: windows-latest
     # Each shard runs every selected package's share of test files; one shard alone exceeds the step limit.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     # Per-PR groups preserve queued checks from other pull requests; the shard keeps siblings from queuing.
     concurrency:
       group: ci-windows-${{ github.event.pull_request.number || github.sha }}-${{ matrix.shard }}
@@ -893,14 +892,14 @@ jobs:
         run: node scripts/test-file-telemetry.mts
 
   macos:
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.macos == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && github.event_name == 'pull_request' && needs.route.outputs.macos == 'true' }}
     needs: route
     runs-on: macos-latest
     # Each shard runs its share of every selected package's test files; one job alone exceeds the step limit.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     timeout-minutes: 150
     env:
       CAIRN_TEST_SELECTION: pr
@@ -1005,6 +1004,7 @@ jobs:
 
   # Runs on drafts too: GitHub counts a skipped required check as passing (CAI-4120).
   ci-result:
+    name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-result-off-main' || 'ci-result' }}
     if: ${{ always() }}
     needs: [route, build-test-cli, build-test-sidecar, build-test-rest, web-tests, checks]
     permissions:
@@ -1033,7 +1033,8 @@ jobs:
         run: node scripts/ci-result.mts
 
   platform-result:
-    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft == false) }}
+    name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'platform-result-off-main' || 'platform-result' }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     needs: [route, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5

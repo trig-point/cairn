@@ -9,18 +9,20 @@ const FORM = 1;
 /** Limits on messages that still hold their text. A notice to a sender is not counted: it is the only word they get. */
 export const AGENT_MESSAGE_LIMITS = { perTarget: 32, count: 500, bytes: 8 * 1024 * 1024 } as const;
 
-export type AgentMessageState = "held" | "unconfirmed" | "delivered" | "given-up";
+/** `trying`: a try runs now. `unconfirmed`: one ended without proof. */
+export type AgentMessageState = "held" | "trying" | "unconfirmed" | "delivered" | "given-up";
 
 /** `needsText`: the message must still hold its text for the move. `dropsText`: the move deletes it. */
 export const AGENT_MESSAGE_MOVES = {
-  attempt: { from: "held", to: "unconfirmed", needsText: true, dropsText: false },
-  untyped: { from: "unconfirmed", to: "held", needsText: true, dropsText: false },
-  unproven: { from: "unconfirmed", to: "unconfirmed", needsText: true, dropsText: true },
-  proven: { from: "unconfirmed", to: "delivered", needsText: false, dropsText: true },
-  disproven: { from: "unconfirmed", to: "given-up", needsText: false, dropsText: true },
-  posted: { from: "held", to: "delivered", needsText: true, dropsText: true },
-  abandon: { from: "held", to: "given-up", needsText: true, dropsText: true },
-} as const satisfies Record<string, Readonly<{ from: AgentMessageState; to: AgentMessageState; needsText: boolean; dropsText: boolean }>>;
+  attempt: { from: ["held"], to: "trying", needsText: true, dropsText: false },
+  untyped: { from: ["trying"], to: "held", needsText: true, dropsText: false },
+  // Also from `unconfirmed`, for the notice a restart finds still owed.
+  unproven: { from: ["trying", "unconfirmed"], to: "unconfirmed", needsText: false, dropsText: true },
+  // Proof can arrive after the try ended without it.
+  proven: { from: ["trying", "unconfirmed"], to: "delivered", needsText: false, dropsText: true },
+  posted: { from: ["held"], to: "delivered", needsText: true, dropsText: true },
+  abandon: { from: ["held"], to: "given-up", needsText: true, dropsText: true },
+} as const satisfies Record<string, Readonly<{ from: readonly AgentMessageState[]; to: AgentMessageState; needsText: boolean; dropsText: boolean }>>;
 
 export type AgentMessageMove = keyof typeof AGENT_MESSAGE_MOVES;
 
@@ -43,6 +45,8 @@ export type SavedAgentMessage = Omit<NewAgentMessage, "text"> & Readonly<{
 }>;
 
 export type AgentMessageAnswer = Readonly<{ kind: "saved"; state: AgentMessageState; reason: string | undefined }> | Readonly<{ kind: "differs" }>;
+export type AgentMessageHeard = Readonly<{ kind: "saved"; state: Exclude<AgentMessageState, "held" | "trying"> | "pending"; reason: string | undefined }>
+  | Readonly<{ kind: "differs" }>;
 export type AgentMessageAccepted = Readonly<{ kind: "held" }> | Readonly<{ kind: "full"; reason: string }> | AgentMessageAnswer;
 
 const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -87,7 +91,7 @@ export class AgentMessageStore {
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, sender_key TEXT NOT NULL, written TEXT NOT NULL, question INTEGER NOT NULL, hash TEXT NOT NULL,
         target_key TEXT NOT NULL, sender TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, text TEXT,
-        pending INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL, created_at INTEGER NOT NULL
+        pending INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL, created_at INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS messages_with_text ON messages (target_key) WHERE text IS NOT NULL;
       PRAGMA user_version = ${String(FORM)};
@@ -105,6 +109,33 @@ export class AgentMessageStore {
     return { kind: "saved", state: found.state as AgentMessageState, reason: typeof found.reason === "string" ? found.reason : undefined };
   }
 
+  /** What the sender is told now, saved in the same write, so that a later end knows whether a line is owed. */
+  public hear(request: AgentMessageRequest): AgentMessageHeard | undefined {
+    return inTransaction(this.#db, (): AgentMessageHeard | undefined => {
+      const answer = this.answered(request);
+      if (answer?.kind !== "saved") return answer;
+      if (answer.state === "held" || answer.state === "trying") {
+        this.toldPending(request.id);
+        return { kind: "saved", state: "pending", reason: undefined };
+      }
+      this.told(request.id);
+      return { kind: "saved", state: answer.state, reason: answer.reason };
+    });
+  }
+
+  public targetOf(id: string): Readonly<Record<string, unknown>> {
+    return JSON.parse(String(this.#db.prepare("SELECT target FROM messages WHERE id = ?").get(id)?.target ?? "{}")) as Record<string, unknown>;
+  }
+
+  /** A message that is stored elsewhere, kept so a repeat answers "delivered". It is never typed, so no limit holds it. */
+  public posted(message: NewAgentMessage): void {
+    inTransaction(this.#db, () => {
+      if (this.answered(message) !== undefined) return;
+      this.#insert(message, false);
+      this.#db.prepare("UPDATE messages SET state = ?, text = NULL, told = 1 WHERE id = ?").run(AGENT_MESSAGE_MOVES.posted.to, message.id);
+    });
+  }
+
   public accept(message: NewAgentMessage): AgentMessageAccepted {
     return inTransaction(this.#db, (): AgentMessageAccepted => {
       const known = this.answered(message);
@@ -118,20 +149,44 @@ export class AgentMessageStore {
 
   /**
    * Returns false, and changes nothing, unless the message stands where the move starts. A `notice` is saved in the
-   * same write, so the sender's one line is neither lost nor repeated.
+   * same write if the sender is owed one, so that line is neither lost nor repeated.
    */
   public move(id: string, name: AgentMessageMove, { reason, notice }: Readonly<{ reason?: string; notice?: NewAgentMessage }> = {}): boolean {
     const { from, to, needsText, dropsText } = AGENT_MESSAGE_MOVES[name];
     return inTransaction(this.#db, () => {
       const moved = this.#db.prepare(`UPDATE messages SET state = ?, reason = ?${dropsText ? ", text = NULL" : ""}
-        WHERE id = ? AND state = ?${needsText ? " AND text IS NOT NULL" : ""}`).run(to, reason ?? null, id, from).changes > 0;
-      if (moved && notice !== undefined) this.#insert(notice, true);
+        WHERE id = ? AND state IN (${from.map(() => "?").join()})${needsText ? " AND text IS NOT NULL" : ""}`).run(to, reason ?? null, id, ...from).changes > 0;
+      // Read here, not from the caller's copy: the sender may have been told "pending" since.
+      if (moved && notice !== undefined && this.#db.prepare("SELECT pending FROM messages WHERE id = ?").get(id)?.pending === 1) {
+        this.#insert(notice, true);
+        this.told(id);
+      }
       return moved;
     });
   }
 
   public toldPending(id: string): void {
     this.#db.prepare("UPDATE messages SET pending = 1 WHERE id = ?").run(id);
+  }
+
+  /** A host that stopped lost its answers, so every sender not yet told of an end is owed a line about it. */
+  public answersLost(): void {
+    this.#db.prepare("UPDATE messages SET pending = 1 WHERE told = 0 AND state IN ('held', 'trying', 'unconfirmed')").run();
+  }
+
+  /** The sender has the end of it, so a restart owes them nothing. */
+  public told(id: string): void {
+    this.#db.prepare("UPDATE messages SET told = 1 WHERE id = ?").run(id);
+  }
+
+  /** Tries that ended without proof, or were cut off, whose sender has no word of it. */
+  public untold(): SavedAgentMessage[] {
+    return this.#db.prepare("SELECT * FROM messages WHERE state IN ('trying', 'unconfirmed') AND told = 0 ORDER BY rowid").all().map(row);
+  }
+
+  /** Drops messages made before `before` that ended, hold no text and owe their sender nothing. */
+  public purge(before: number): void {
+    this.#db.prepare("DELETE FROM messages WHERE created_at < ? AND text IS NULL AND (state != 'unconfirmed' OR told = 1)").run(before);
   }
 
   /** Messages still to be typed, and those with a try still running, oldest first. */

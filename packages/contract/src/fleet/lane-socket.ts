@@ -14,10 +14,13 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "agent.feed.subscribe",
   "agent.kill",
   "agent.command.request",
+  // Who may write to whom is decided from the pane and the fleet (CAI-7657).
+  "agent.message.request",
   // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
   "agent.parent.set",
   // The not-back list and a dismiss, for whoever may release a stuck start.
   "agent.restarts.request",
+  "lane.copies.request",
   // Writes the lane's ticket record and never its pane, so it needs the machine credential and no lease.
   "agent.ticket.set",
   "agent.spawn",
@@ -41,6 +44,12 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "director.inbox.request",
   // Each agent reaches only its own changes; the host takes the owner from the pane.
   "workflow-change.request",
+  "design-decision.request",
+  // Anybody may ask; it only reads.
+  "receipt-check.request",
+  // Anybody may read; the host works out from the pane who may name whom.
+  "pull-request-agent.find",
+  "pull-request-agent.request",
   // Their handlers accept only the director named on the Operator asks page.
   "director.startup-asks.request",
   "tracked-work.director.request",

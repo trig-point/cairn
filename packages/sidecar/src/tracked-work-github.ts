@@ -4,8 +4,9 @@ import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
+import { GitHubRest, type GitHubRestReply } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -100,6 +101,7 @@ export class GitHubMergeReader {
   #refreshIntervalMs: () => number;
   readonly #gates = new Map<string, SendGate>();
   readonly #deniedGeneration = new Map<string, string>();
+  readonly #rest: GitHubRest;
   readonly #workflowRuns: WorkflowRunReads;
   readonly #readableRepositories = new Map<string, Readonly<{ generation: string; repositories: Set<string> }>>();
   /** `origin/repository` to the owner whose token read it, for that token's credential generation. */
@@ -116,7 +118,8 @@ export class GitHubMergeReader {
     this.#readyOwners = options.readyOwners ?? (() => Promise.resolve([]));
     this.#fetch = options.fetchRequest ?? fetch;
     this.#now = options.now ?? (() => new Date());
-    this.#workflowRuns = new WorkflowRunReads(this.#fetch, this.#now);
+    this.#rest = new GitHubRest(this.#fetch, this.#now);
+    this.#workflowRuns = new WorkflowRunReads(this.#rest, this.#now);
     this.#caps = { ...MERGE_READ_CAPS, ...options.caps };
     const first = options.refreshIntervalMs;
     this.#refreshIntervalMs = () => first;
@@ -251,6 +254,19 @@ export class GitHubMergeReader {
       }, share);
       return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
     }, () => ({ failure: "aborted", record: false }));
+  }
+
+  /** GitHub's REST answer for one branch, sent in the owner's send slot. */
+  readBranch(repository: string, branch: string, signal: AbortSignal): Promise<GitHubRestReply> {
+    const owner = repository.split("/")[0]!.toLowerCase();
+    return this.#inSlot<GitHubRestReply>(owner, signal, async () => {
+      const access = await this.#resolveAccess(owner);
+      if (access.kind !== "ready") return { failure: access.reason };
+      const held = this.#rest.held(owner, "branches");
+      if (held !== undefined) return { failure: held };
+      return this.#rest.get(owner, access.token, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`,
+        AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
+    }, () => ({ failure: "aborted" }));
   }
 
   /**
@@ -526,7 +542,7 @@ export class GitHubMergeReader {
       return { failure: GITHUB_NO_ACCESS };
     }
     const limited = response.status === 429 || (response.status === 403 && response.headers.has("retry-after"))
-      || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || /rate limit/iu.test(String(error.message)));
+      || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || namesRateLimit(error.message));
     if (limited) {
       gate.coolDown(gated, secondaryUntil);
       return { failure: RATE_LIMITED_SENT };

@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
+export { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
 export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute, type ReviewClaudeRoute, type ReviewCodexRoute,
@@ -225,6 +225,8 @@ export {
   checkRunTrust,
   type RunTrustOptions,
 } from "./trust/muse-trust.ts";
+export { withMuseSession } from "./muse-session-stamp.ts";
+export { MuseSessions } from "./muse-sessions.ts";
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";
 export type { DurableWrite } from "./durable-write.ts";

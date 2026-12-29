@@ -17,6 +17,7 @@ import {
   type ClientMessageType,
   type ErrorMessage,
   type FleetHealthSnapshotMessage,
+  type BalancerMachines,
   type ServerMessage,
 } from "@cairn/contract";
 import { TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES } from "@cairn/contract/tracked-work-page";
@@ -95,9 +96,12 @@ export type MessageRouterOptions = Readonly<{
   readUsageSnapshot?: () => UsageSnapshot;
   /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
   readGeminiUsage?: () => GeminiUsage;
+  /** Sent beside the snapshot, and left out like Gemini's part when it fails. */
+  readBalancerMachines?: () => BalancerMachines;
   readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
   readReviewCredentials?: () => NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>;
   readGatewayKeyFailures?: () => FleetHealthSnapshotMessage["gatewayKeyFailures"];
+  readDisks?: () => NonNullable<FleetHealthSnapshotMessage["disks"]>;
   readLaneCredentials?: () => NonNullable<FleetHealthSnapshotMessage["laneCredentials"]>;
   monotonicNow?: (() => number) | undefined;
 }>;
@@ -245,7 +249,8 @@ export class MessageRouter {
     const trackedConnection = { running: 0, context };
     this.sockets.set(connection.socket, trackedConnection);
     // Queued frames are dropped with the dispatcher, so nothing a revoked lane sent still runs.
-    connection.revoked?.addEventListener("abort", () => dispatcher.close(), { once: true });
+    const stopDispatching = (): void => dispatcher.close();
+    connection.revoked?.addEventListener("abort", stopDispatching, { once: true });
     connection.socket.on("message", (data, isBinary, bufferedReceivedAt?: number) => {
       // A frame that crossed the 1012 close is dropped; its client reconnects to the next sidecar.
       if (connection.revoked?.aborted === true || this.draining) {
@@ -310,6 +315,7 @@ export class MessageRouter {
       this.joinSubscriptions.get(dispatcher)?.();
       this.joinSubscriptions.delete(dispatcher);
       dispatcher.close();
+      connection.revoked?.removeEventListener("abort", stopDispatching);
       this.dispatchers.delete(dispatcher);
       try {
         this.options.onConnectionClose?.(context);
@@ -495,6 +501,15 @@ export class MessageRouter {
       && (reply.type !== "usage.snapshot" || laneNodeId !== undefined || isLiveOperator(connection) || isLiveAutomation(connection)));
   }
 
+  private balancerMachines(): BalancerMachines | undefined {
+    try {
+      return this.options.readBalancerMachines?.();
+    } catch (error) {
+      this.diagnostics(`usage: the balancer machines read failed (${error instanceof Error ? error.name : "unknown"})`);
+      return undefined;
+    }
+  }
+
   private geminiUsage(): GeminiUsage | undefined {
     try {
       return this.options.readGeminiUsage?.();
@@ -523,12 +538,27 @@ export class MessageRouter {
       const snapshot = read === undefined ? undefined
         : (gemini === undefined ? undefined : encodeUsageSnapshot({ ...read, gemini })) ?? encodeUsageSnapshot(read);
       if (snapshot !== undefined) {
-        return { type: "usage.snapshot", requestId: request.data.requestId, snapshot };
+        const balancers = this.balancerMachines();
+        return { type: "usage.snapshot", requestId: request.data.requestId, snapshot,
+          ...(balancers === undefined ? {} : { balancers }) };
       }
     } catch {
       // A failed snapshot read can carry source data in its exception.
     }
     return { type: "error", code: "internal", requestId, message: "Usage snapshot unavailable" };
+  }
+
+  private machineHealth(): Pick<FleetHealthSnapshotMessage, "laneCredentials" | "reviewCredentials" | "gatewayKeyFailures" | "disks"> {
+    const laneCredentials = this.options.readLaneCredentials?.();
+    const reviewCredentials = this.options.readReviewCredentials?.();
+    const gatewayKeyFailures = this.options.readGatewayKeyFailures?.();
+    const disks = this.options.readDisks?.();
+    return {
+      ...(laneCredentials === undefined ? {} : { laneCredentials }),
+      ...(reviewCredentials === undefined ? {} : { reviewCredentials }),
+      ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }),
+      ...(disks === undefined ? {} : { disks }),
+    };
   }
 
   private async dispatchFleetHealth(
@@ -548,13 +578,7 @@ export class MessageRouter {
       let reply: ServerMessage;
       try {
         const readings = await this.options.readFleetHealth();
-        const laneCredentials = this.options.readLaneCredentials?.();
-        const reviewCredentials = this.options.readReviewCredentials?.();
-        const gatewayKeyFailures = this.options.readGatewayKeyFailures?.();
-        reply = { type: "fleet.health.snapshot", requestId: parseResult.data.requestId, version: "1", readings,
-          ...(laneCredentials === undefined ? {} : { laneCredentials }),
-          ...(reviewCredentials === undefined ? {} : { reviewCredentials }),
-          ...(gatewayKeyFailures === undefined ? {} : { gatewayKeyFailures }) };
+        reply = { type: "fleet.health.snapshot", requestId: parseResult.data.requestId, version: "1", readings, ...this.machineHealth() };
       } catch {
         reply = { type: "error", requestId, code: "internal", message: "Fleet Health unavailable" };
       }

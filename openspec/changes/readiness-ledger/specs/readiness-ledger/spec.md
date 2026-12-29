@@ -21,7 +21,7 @@ When a pull request's review panel ends, `cairn review-panel` SHALL send the run
 
 ### Requirement: The host counts a review's result
 
-The host SHALL count the result for one commit from the stored answers, by one rule with a version. A result SHALL need verdicts from two voting reviewers on two different models, each in a session of its own, and from two companies where reviewers of two or more companies are set up. An installation MAY name a reviewer that must be among them. After that the points and the majority SHALL decide as in the review scripts today (`review-weighted-vote.mts`), and a tie SHALL be a HOLD. What is set up SHALL be judged for the whole installation, never for the computer that ran the review. The answer SHALL be one of: passed, held, no result with the missing reviewer, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The result with the recorded decisions SHALL be the one that counts. The host SHALL decide from its own list whether a run was a quick or a full review, or neither; that list SHALL name the smallest set of voting reviewers for each, also for a machine that can't start all of them. A HOLD for a commit SHALL stay until it is answered, also when a later run on the same commit passes. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. The count SHALL say which changed files were read, and at which commit, and SHALL NOT decide whether a review of an earlier commit still holds. A changed file nobody has read SHALL count as not reviewed, unless it is a text, plan or generated file by the host's own list of paths. The board and the daily report SHALL read this count.
+The host SHALL count the result for one commit from the stored answers, by one rule with a version. A result SHALL need verdicts from two voting reviewers on two different models, each in a session of its own, and from two companies where reviewers of two or more companies are set up. Each changed file that needs a reader SHALL meet this among the reviewers who had it. An installation MAY name companies that must be among them. After that a majority of the voting reviewers SHALL decide, one vote each and no points, and a tie SHALL be a HOLD. What is set up SHALL be judged for the whole installation, never for the computer that ran the review. The answer SHALL be one of: passed, held, no result with what is missing, findings not recorded, not recorded, or not read. An orchestrator's decision, such as a declined HOLD or a finding it calls critical, SHALL be stored beside the count with who, when and why, and the answer SHALL show both the reviewers' own count and the result with those decisions. "Passed" SHALL NOT be used for "enough reviewers answered". The result with the recorded decisions SHALL be the one that counts. The host SHALL decide from its own list whether a run was a quick or a full review, or neither; that list SHALL name the smallest set of voting reviewers for each, also for a machine that can't start all of them. A HOLD for a commit SHALL stay until it is declined with a reason or a new commit is made, also when a later run on the same commit passes or ran against another target branch or merge base. A run whose findings nobody has recorded SHALL count as unanswered; an empty list counts once somebody has recorded it. The count SHALL say which changed files were read, and at which commit, and SHALL NOT decide whether a review of an earlier commit still holds. A changed file nobody has read SHALL count as not reviewed, unless it is a text, plan or generated file by the host's own list of paths. The board and the daily report SHALL read this count.
 
 #### Scenario: Every reviewer says HOLD
 
@@ -102,7 +102,7 @@ The host SHALL read which checks a repository's target branch requires, from the
 
 ### Requirement: Each required check is judged by name
 
-The host SHALL judge each required check on its newest run for the exact commit and from the required app: passed, failed, running, missing or not read. It SHALL read both kinds GitHub has, check runs and commit statuses; when one name has both, each SHALL be passed. It SHALL leave out the ledger's own check, by name and app together: a check named `Tidewaiter readiness` or `Tidewaiter readiness (trial)` from the app whose number the host has stored. The same name from another app is a check like any other. A skipped or neutral run, a conflict with the target branch, a merge queue and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed.
+The host SHALL judge each required check on the newest workflow run for the exact commit, not the newest check, and from the required app: passed, failed, running, missing or not read. While the newest run of a workflow and event is going and holds no result of that name, the check SHALL read "running"; when that run has ended without it, "missing". An older pass SHALL NOT fill in. The one exception is a rerun of an older run of the same workflow and event: any check of that run made after the newest run's check of the name SHALL count too, the worse answer winning, and while the rerun has not ended the answer SHALL be running. It SHALL read both kinds GitHub has, check runs and commit statuses; when one name has both, each SHALL be passed. It SHALL leave out the ledger's own check, by name and app together: a check named `Harborwall readiness` or `Harborwall readiness (trial)` from the app whose number the host has stored. The same name from another app is a check like any other. A skipped or neutral run, a conflict with the target branch, a merge queue and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed. Whoever uses "passed" as evidence SHALL read the branch's list of required checks again right before.
 
 #### Scenario: A required check never started
 
@@ -130,7 +130,7 @@ When asked, the host SHALL read one pull request now, without waiting behind its
 
 ### Requirement: The host asks whether a ticket may start
 
-The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
+The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait in the plan or at the start of the ticket's description, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
 
 #### Scenario: A held ticket is started while the ledger only watches
 
@@ -144,7 +144,7 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 #### Scenario: A repair starts on a ticket in work
 
-- **WHEN** an agent has worked on the ticket before and another start names it
+- **WHEN** a ticket is In Progress with an open blocker, an agent has worked on it before, and another start names it
 - **THEN** the ledger would not have refused
 
 #### Scenario: A held ticket is started with the stops on
@@ -187,7 +187,7 @@ The ledger SHALL take the review level of the commit (none, quick, full) from th
 
 ### Requirement: Cairn's own app sets the answer as a check
 
-Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. The check SHALL be named `Tidewaiter readiness`. While the ledger only watches, it SHALL be named `Tidewaiter readiness (trial)`, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
+Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. The check SHALL be named `Harborwall readiness`. While the ledger only watches, it SHALL be named `Harborwall readiness (trial)`, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
 
 #### Scenario: A pull request has no ticket
 
@@ -307,7 +307,7 @@ A decision of the operator about how a product is built SHALL be an entry of its
 #### Scenario: An agent writes down what it heard
 
 - **WHEN** an agent adds a decision with the operator's words, their time and what it covers
-- **THEN** the entry is in force at once, its receipt says "not checked yet", and the operator is asked nothing
+- **THEN** the entry is in force at once, its receipt shows the result of the check, and the operator is asked nothing
 
 #### Scenario: An agent tries to end a decision
 
@@ -360,7 +360,7 @@ The host SHALL have a model that isn't the author read a ticket before its agent
 
 ### Requirement: The operator's words need a receipt
 
-Whatever rests on the operator's words (a design decision, a ruling, and any later kind of entry) SHALL hold the exact words and name the message or the answered question they come from. The host SHALL find that message, make sure that the operator sent it, and compare the words with it; for a question it SHALL read the stored answer. Spacing and line ends SHALL NOT count as a difference. The entry SHALL show one result with its time: found, words not in it, not from the operator, could not be read, or not checked yet. Only the host SHALL set it. Words that the operator typed outside Cairn have no message ID; the entry SHALL say so and name the conversation. A clicked option SHALL be shown as chosen, never as typed, and an agent's own wording SHALL stand apart from the operator's words. A stop SHALL rest only on "found", and the host SHALL refuse a new ruling, or the end of one, without it. A stop that the operator's signed-in session lifts SHALL need no other receipt.
+Whatever rests on the operator's words (a design decision, a ruling, and any later kind of entry) SHALL hold the exact words and name the message or the answered question they come from. Before it saves a new entry, the host SHALL find that message among the words it keeps, make sure that the operator sent it, and compare the words with it; for a question it SHALL read the stored answer. It SHALL ask no other machine. Unicode form, spacing, line ends, the shape of quote marks, upper and lower case, punctuation at the end of the quote (but not percent, per mille and number signs), an em dash (read as a space) and opening brackets and marks before the first word SHALL NOT count as a difference; everything else SHALL. The entry SHALL show one result with its time: found, words not in it, not from the operator, could not be read, or not checked yet. Only the host SHALL set it. Words that the operator typed outside Cairn have no message ID; the entry SHALL say so and name the conversation. A clicked option SHALL be shown as chosen, never as typed, and an agent's own wording SHALL stand apart from the operator's words. A stop SHALL rest only on "found", and the host SHALL refuse a new ruling, or the end of one, without it. A stop that the operator's signed-in session lifts SHALL need no other receipt.
 
 #### Scenario: The message holds the words
 
@@ -370,17 +370,17 @@ Whatever rests on the operator's words (a design decision, a ruling, and any lat
 #### Scenario: An agent wrote more than the operator said
 
 - **WHEN** the operator sent the named message and the words are not in it
-- **THEN** the entry shows "words not in it", and nothing stops because of it
+- **THEN** the host refuses a new entry and says so; an older entry shows "words not in it", and nothing stops because of it
 
 #### Scenario: The words come from another agent
 
 - **WHEN** the named message was sent by a director, an orchestrator or a program that quotes the operator
-- **THEN** the entry shows "not from the operator"
+- **THEN** the host refuses a new entry, and an older entry shows "not from the operator"
 
-#### Scenario: The machine with the conversation is off
+#### Scenario: The host has no text for the message
 
-- **WHEN** the machine that received the message isn't connected, or the conversation is gone
-- **THEN** the entry shows "could not be read", never that the words weren't said, and the check runs again when the machine is back
+- **WHEN** the named message has no kept text, because it is from before the host kept it or was withheld because of a key
+- **THEN** the entry is saved and shows "could not be read" with its reason, never that the words weren't said; only "no text from that time" and "not checked yet" are tried again
 
 #### Scenario: An agent sends a result along
 

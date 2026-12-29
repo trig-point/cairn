@@ -6,10 +6,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentSessionsListedMessage } from "@cairn/contract";
 import {
   PastConversationsStore,
+  isSessionListKind,
   machineListsSessions,
   pastConversationsView,
   type PastConversationsState,
 } from "../src/features/spawn/pastConversations.ts";
+import { SpawnStateStore } from "../src/features/spawn/state.ts";
 import type { MachineFeed } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -75,6 +77,16 @@ void test("a list in flight when the connection drops, or never sent, says so in
   assert.deepEqual(store.get("mac", "claude", "/q"), { kind: "unknown", message: "Not connected" });
 });
 
+void test("Gemini and Muse get the dropdown as Claude and Codex do", () => {
+  assert.deepEqual(["claude", "codex", "gemini", "muse"].map(isSessionListKind), [true, true, true, true]);
+});
+
+void test("a resumed Gemini conversation goes to the chosen machine as a plain spawn, which names no route", () => {
+  const draft = { machine: "mac", kind: "gemini", name: "again", workingDirectory: "/p", parentAgentId: null, parentNodeId: null, model: "", effort: "", resumeSessionId: "session-a" };
+  const sent = new SpawnStateStore().prepareRequest(draft, "request-1") as Readonly<{ type: string; resumeSessionId?: string; placement?: unknown; expectedRoute?: unknown }>;
+  assert.deepEqual([sent.type, sent.resumeSessionId, sent.placement, sent.expectedRoute], ["agent.spawn", "session-a", undefined, undefined]);
+});
+
 void test("only a live machine that advertises the list gets the dropdown", () => {
   const live: MachineFeed = { machine: "mac", feed: "live", since: null, actionCapabilities: ["agent.start", "agent.sessions.list"] };
   assert.equal(machineListsSessions(live), true);
@@ -104,4 +116,9 @@ void test("a listed conversation says its paid key, or that the paid record cann
   assert.deepEqual(view.options.map((option) => option.label), [
     "paid · Paid key: work · Open in lane", "broken · Paid record unreadable · 5 min ago", "plain · 5 min ago",
   ]);
+});
+
+void test("a folder whose conversations could not all be read is not said to have none", () => {
+  const view = pastConversationsView({ kind: "listed", listing: listed({ entries: [], unreadable: 2 }) }, NOW);
+  assert.deepEqual(view.notes, ["2 could not be read"]);
 });

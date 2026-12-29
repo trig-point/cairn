@@ -19,6 +19,20 @@ The web app SHALL offer an operator-only Fleet Health page from Fleet and from e
 - **WHEN** a probe reaches a configured balancer
 - **THEN** Fleet Health names the probing member and route and reports reachability without claiming provider acceptance
 
+### Requirement: Fleet Health shows each machine's free disk space
+
+Each connector SHALL report the free space and size of the disk that holds its state, and of the disk its lanes work on when that is a separate disk. It SHALL send no folder path. Fleet Health SHALL show the space of every admitted machine and mark a disk below the limit as **Low**. The limit SHALL be the larger of a fixed size and a share of the disk, 20 GB and 5 percent unless the host's config says otherwise. A machine that is offline, a connector that reports no disk, a disk that cannot be read, and a reading that is too old SHALL show **Not read**. The director's `machines_read` tool SHALL give the same values.
+
+#### Scenario: A disk is below the limit
+
+- **WHEN** a machine reports less free space than the limit
+- **THEN** its card shows the free space marked **Low**
+
+#### Scenario: A disk cannot be read
+
+- **WHEN** a machine is offline or its connector could not read the disk
+- **THEN** its card shows **Not read** and no earlier value
+
 ### Requirement: Readings expire on silence and authority changes
 
 The host and client SHALL share typed, versioned status through the static web contract and SHALL expose observation age, expiry, provenance and bounded reason codes. The host SHALL reject late readings from old connections, revoked members or changed bindings. The browser SHALL expire the host reading even when the connection appears open, mark dependent old readings stale on host loss, and wait for fresh evidence after reconnect. An older member or unavailable observation SHALL have an explicit upgrade, unknown or unavailable state. Historical values MAY be shown with their age.

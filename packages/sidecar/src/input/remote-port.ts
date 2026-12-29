@@ -6,6 +6,9 @@ import {
   type InputLineRows,
   type ErrorMessage,
   isSlashPrompt,
+  MODEL_SWITCH_DEADLINE_MILLISECONDS,
+  MODEL_SWITCH_NOTICES,
+  modelSwitchTarget,
 } from "@cairn/contract";
 import {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
@@ -34,7 +37,7 @@ import type {
   InputTimer,
 } from "./index.ts";
 import { STOP_REFUSAL_NOTICES, admissionErrorCode } from "./index.ts";
-import {
+import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT,
   ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT,
   ATTACHMENT_PASTE_FAILED_TEXT,
   ATTACHMENT_REFUSED_TEXT,
@@ -77,6 +80,8 @@ export type RemoteInputPortOptions = Readonly<{
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
   transitAllowanceFor?: (nodeId: string) => number | undefined;
   callDeadlineMs: number;
+  /** Hears every write before it can leave, with the keys of a key write. */
+  onWrite?: (admission: InputAdmissionValidator, keys?: readonly string[]) => void;
   clock?: MonotonicClock;
   timer?: InputTimer;
 }>;
@@ -89,6 +94,8 @@ class RemoteInputPortError extends Error {
   /** True when the machine proved the action never reached the pane. */
   public readonly nothingTyped: boolean;
   public readonly composerBusy: boolean;
+  /** The connector's own code for a refusal it sent back. */
+  public refusal?: string;
   /** The rows in the input line on a refusal. */
   public inputLine?: InputLineRows;
 
@@ -135,12 +142,14 @@ export class RemoteInputPort implements DaemonInputPort {
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
   readonly #timer: InputTimer;
+  readonly #onWrite: (admission: InputAdmissionValidator, keys?: readonly string[]) => void;
 
   public constructor(options: RemoteInputPortOptions) {
     if (!Number.isInteger(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
       throw new RangeError("callDeadlineMs must be a positive integer");
     }
     this.#authority = options.authority;
+    this.#onWrite = options.onWrite ?? (() => undefined);
     this.#capabilitiesFor = options.capabilitiesFor;
     this.#sessionCommandsFor = options.sessionCommandsFor ?? (() => false);
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
@@ -198,15 +207,15 @@ export class RemoteInputPort implements DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
-      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; delivery?: PromptDeliveryWay;
+      composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
+      requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
     }>,
   ): Promise<void> {
+    const checked = this.#submitChecked(nodeId, paneId, prompt, admission, onLateAccepted, options);
+    if (checked !== undefined) return checked;
     const idleEmpty = options?.requireIdleEmpty;
-    if (idleEmpty?.sessionCommand === true) {
-      return this.#submitSessionCommand(nodeId, paneId, prompt, admission, idleEmpty.claudeSessionId, options?.requestId);
-    }
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
     // An older connector would drop the field and type over whatever the box holds.
     if (idleEmpty !== undefined && !this.#capabilitiesFor(nodeId)?.includes("agent.command.proof")) {
@@ -221,7 +230,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const confirmationMissing = (result: unknown) => requireImageSubmission && submissionOf(result) !== "confirmed";
     const submitsEveryImage = (result: unknown): boolean => writesEveryImage(result) && unsubmittedText(result) === undefined
       && !confirmationMissing(result);
-    const verify = (options?.delivery !== "queue" && requireImageSubmission)
+    const verify = (options?.delivery !== "queue" && (requireImageSubmission || options?.requireSubmissionProof === true))
       || verifiesTextPrompt(attachments, options?.composerGuard, prompt);
     const deliveryDeadlineMs = options?.delivery === undefined ? undefined : PROMPT_DELIVERY_DEADLINE_MILLISECONDS;
     let result: unknown;
@@ -282,13 +291,34 @@ export class RemoteInputPort implements DaemonInputPort {
       : {};
   }
 
+  /** A session command and a retry each have a payload of their own; undefined for any other prompt. */
+  #submitChecked(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator, onLateAccepted: (() => void) | undefined,
+    options: Parameters<DaemonInputPort["submitPrompt"]>[6]): Promise<void> | undefined {
+    if (options?.requireFailedTurn !== undefined) {
+      return this.#submitRetry(nodeId, paneId, { paneId, text, requireFailedTurn: options.requireFailedTurn },
+        admission, onLateAccepted, options.requestId);
+    }
+    const idleEmpty = options?.requireIdleEmpty;
+    if (idleEmpty?.sessionCommand !== true) return undefined;
+    return this.#submitSessionCommand(nodeId, paneId, text, admission, idleEmpty.claudeSessionId, options?.requestId);
+  }
+
+  /** The connector refuses a retry that carries any other field. */
+  async #submitRetry(nodeId: string, paneId: string, payload: InputActionPayload<"agent.prompt">, admission: InputAdmissionValidator,
+    onLateAccepted: (() => void) | undefined, requestId: string | undefined): Promise<void> {
+    await this.#dispatch(nodeId, paneId, "agent.prompt", payload, admission, onLateAccepted, undefined, requestId);
+  }
+
   async #submitSessionCommand(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator,
     claudeSessionId: string, requestId: string | undefined): Promise<void> {
     const receipt = await this.#dispatch(nodeId, paneId, "agent.prompt", {
       paneId, text, ...expectedPromptAgent(admission), requireIdleEmpty: { claudeSessionId, sessionCommand: true },
       ...this.#inputLineCheck(nodeId, admission),
-    }, admission, undefined, undefined, requestId) as PromptActionResult | undefined;
+    }, admission, undefined, undefined, requestId,
+    modelSwitchTarget(text) === undefined ? undefined : MODEL_SWITCH_DEADLINE_MILLISECONDS) as PromptActionResult | undefined;
     if (receipt?.sessionCommand === "delivered") return;
+    const notice = Object.entries(MODEL_SWITCH_NOTICES).find(([receipted]) => receipted === receipt?.sessionCommand)?.[1];
+    if (notice !== undefined) throw new RemoteInputPortError(notice, "validation-failed");
     if (receipt?.sessionCommand === "menu-open") {
       throw new RemoteInputPortError("An approval or question may have received the command", "session-command-menu-open");
     }
@@ -317,6 +347,7 @@ export class RemoteInputPort implements DaemonInputPort {
     const startedAt = this.#clock();
     let outcome: AuthorityOutcome<TAction>;
     try {
+      this.#onWrite(admission, "keys" in payload ? payload.keys : undefined);
       outcome = await this.#waitAndDispatchReadyInput(
         nodeId,
         paneId,
@@ -697,6 +728,7 @@ const SESSION_COMMAND_REFUSALS = new Map([
   ["busy", "Agent is busy"],
   ["not-found", "Agent session changed"],
   ["unsupported-action", "Not supported"],
+  ["prompt-composer-unconfirmed", "Input line unreadable"],
 ]);
 
 /** The connector's refusals of a prompt made before anything was typed; daemon-refused is herdr's agent_blocked. */
@@ -705,8 +737,8 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["prompt-composer-unconfirmed", NO_CLAUDE_COMPOSER_TEXT],
   ["prompt-pane-unread", PANE_UNREAD_TEXT],
   ["prompt-image-proof-unavailable", "Image submission proof unavailable"],
-  ["prompt-delivery-not-proven", "this delivery way is not proven for this agent on this machine"],
-  ["prompt-delivery-setting-changed", "Gemini Queued Messages setting is not Queue or could not be read"],
+  ["prompt-delivery-not-proven", DELIVERY_NOT_PROVEN_TEXT],
+  ["prompt-delivery-setting-changed", DELIVERY_SETTING_CHANGED_TEXT],
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 
@@ -730,7 +762,7 @@ function unsettledPortError(
   const admissionVerdict = outcome === "refused"
     ? admissionVerdictForRefusal(admission, reasonText)
     : undefined;
-  return new RemoteInputPortError(
+  const error = new RemoteInputPortError(
     outcome === "unknown" && action === "agent.prompt"
       ? `Remote ${action} settled as unknown for machine ${nodeId}: ${reasonText}. The prompt may have landed; check the pane before sending again.`
       : `Remote ${action} settled as ${outcome} for machine ${nodeId}: ${reasonText}`,
@@ -739,6 +771,8 @@ function unsettledPortError(
     // The connector settles a write it sent as unknown, so a refused or unsupported reply typed nothing.
     outcome !== "unknown",
   );
+  if (outcome === "refused") error.refusal = reasonText;
+  return error;
 }
 
 function routerCodeForRefusal(reason: string): ErrorMessage["code"] {

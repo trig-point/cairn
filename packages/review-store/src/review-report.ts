@@ -1,10 +1,21 @@
-import { storedRunCommits } from "./panel-runs.ts";
+import { storedRunCommits, unknownWorkerRuns } from "./panel-runs.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { hostJudgeClock } from "./judge-owner.ts";
 import { readReportRounds, type ReportRound, type RoundDetail } from "./report-rounds.ts";
 import { costProposal, tokenReport } from "./report-tokens.ts";
 import { reportWindows, type Window } from "./report-window.ts";
 import { reportTimeZone } from "@cairn/contract/review-report";
+import { readRiskDaily, type RiskDaily } from "./risk/daily.ts";
+
+// The panel figures stand without it, so a risk part that can't be read says so.
+function riskPart(database: DatabaseSync, window: Window): RiskDaily | "unreadable" {
+  try {
+    return readRiskDaily(database, window);
+  } catch (cause) {
+    console.error("Risk decisions could not be read:", cause);
+    return "unreadable";
+  }
+}
 
 const reportLimits = { minimumCases: 20, minimumKnownShare: 0.8 } as const;
 const unreviewedShare = 0.1;
@@ -224,9 +235,10 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
     timeZone: reportTimeZone,
     generatedAt: now,
     limits: reportLimits,
-    day: { ...day, tokens, over: windows.over, recorded: day.rounds + day.botRounds > 0 },
+    day: { ...day, tokens, unknownWorker: unknownWorkerRuns(database, windows.day.from, windows.day.to), over: windows.over, recorded: day.rounds + day.botRounds > 0 },
     week,
     previousWeek,
+    risk: riskPart(database, windows.day),
     comparable: comparable(week) && comparable({ ...previous, pullRequests }),
     proposals: proposals(week, { ...previous, pullRequests },
       comparable(day) ? costProposal(tokens, reportLimits.minimumCases) : null),

@@ -207,6 +207,7 @@ export function mapAgentStateMessage(
     paneId: message.paneId,
     ...(message.nativeRows === undefined ? {} : { nativeRows: message.nativeRows }),
     ...(message.nativeColumns === undefined ? {} : { nativeColumns: message.nativeColumns }),
+    ...(message.paneSize === undefined ? {} : { paneSize: message.paneSize }),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),
@@ -719,5 +720,6 @@ function launchModelsOf(
     ...(launchModels.claude === undefined ? {} : { claude: [...launchModels.claude] }),
     ...(launchModels.codex === undefined ? {} : { codex: [...launchModels.codex] }),
     ...(launchModels.gemini === undefined ? {} : { gemini: [...launchModels.gemini] }),
+    ...(launchModels.muse === undefined ? {} : { muse: [...launchModels.muse] }),
   };
 }

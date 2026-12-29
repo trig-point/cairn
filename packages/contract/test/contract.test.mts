@@ -72,6 +72,8 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "hello",
   "transport.drop",
   "agent.feed.subscribe",
+  // The host searches the fleet for the target and takes the sender from the lane's machine.
+  "agent.message.request",
   "agent.feed.unsubscribe",
   // Answered by the one sidecar the canonical connector reports to, whichever node asks (CAI-2069).
   "corpus.publication",
@@ -87,6 +89,10 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "operator.ruling.request",
   "director.inbox.request",
   "workflow-change.request",
+  "pull-request-agent.find",
+  "design-decision.request",
+  "receipt-check.request",
+  "pull-request-agent.request",
   "director.startup-asks.request",
   "director.gateway.request", // The gateway machine is set in config.
   "gateway.pause.request", // One answer for the whole fleet.
@@ -96,6 +102,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "director.crew.request", // A crew is a name, on whichever machine it runs.
   "repository.rename.request", // A repository belongs to no machine.
   "agent.restarts.request", // No nodeId asks every machine of the fleet.
+  "lane.copies.request", // Likewise.
   "fleet.rail-groups.request",
   // The record names the machine of a terminal, so none of these carries one.
   "terminal.keys",
@@ -1131,15 +1138,22 @@ void test("every refused switch step has its fixed words", () => {
     paidUnreadable: "Paid key unreadable",
     launchUnreadable: "Could not recognize Claude in this pane",
     github: "GitHub worktree unavailable",
-    trust: "Claude workspace trust unconfirmed",
-    busy: "Agent is busy",
+    trust: "Claude workspace trust unconfirmed", geminiTrust: "Gemini workspace trust unconfirmed",
+    busy: "Agent is busy", question: "A question is waiting", geminiElsewhere: "Another Gemini agent runs here",
     draft: "Input box is not empty",
     input: "Input box unreadable",
+    modeUnread: "Cairn can't read this agent's permission mode",
     outsideChild: "Shell has another child",
     tree: "Process tree unreadable",
     endUnrecorded: "Could not record the end",
-    endUnconfirmed: "Could not confirm Claude ended",
+    endUnconfirmed: "Could not confirm the agent ended",
     endLate: "End took too long",
-    endFailed: "Could not end Claude",
+    endFailed: "Could not end the agent",
+    backgroundTask: "A background task is running",
+    queued: "A message is queued",
+    sameModel: "Already runs that model",
+    modelNotServed: "That model is not served here",
+    modelsUnread: "Model list unread",
+    modelNotPassed: "The start would not pass the model",
   });
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import { createCloudflareClient } from "../src/setup/cloudflare-client.ts";
 import { checkCloudflareAccess, checkWebhookAccess, createCloudflareAccess, type CloudflareResources } from "../src/setup/cloudflare-resources.ts";
 import { createQueuedCloudflareApiFake, type CloudflareApiFixture } from "./support/setup-cloudflare-api.mts";
@@ -43,7 +44,10 @@ await test("Access creates ours alongside unrelated application shapes", timeout
 await test("Access refuses exact hostname matches and same-name applications", timeout, async (context) => {
   const address = `https://UPLINK.${fixture.zone.name.toUpperCase()}:443/path`;
   for (const change of [{ domain: address }, { self_hosted_domains: [address] }, { destinations: [{ type: "public", uri: address }] },
-    { name: `Cairn (${fixture.dns.name})` }, { name: `Tidewaiter (${fixture.dns.name})` }]) {
+    // Written out, so replacing a former name instead of appending one turns this red.
+    { name: `Cairn (${fixture.dns.name})` }, { name: `Tidewaiter (${fixture.dns.name})` },
+    { name: `Harborwall (${fixture.dns.name})` },
+    ...PRODUCT_NAMES.map((product) => ({ name: `${product} (${fixture.dns.name})` }))]) {
     await context.test(JSON.stringify(change), async () => {
       const api = harness([success([fixture.zone]), success([{ ...fixture.app, name: "Other", domain: `other.${fixture.zone.name}`,
         self_hosted_domains: [], destinations: [], ...change }])]);
@@ -52,7 +56,7 @@ await test("Access refuses exact hostname matches and same-name applications", t
     });
   }
 });
-const bothNames = [`Cairn (${fixture.dns.name})`, `Tidewaiter (${fixture.dns.name})`];
+const bothNames = PRODUCT_NAMES.map((product) => `${product} (${fixture.dns.name})`);
 const otherId = "33333333-4444-4555-8666-777777777777";
 await test("Access takes over our application under either name without writing", timeout, async (context) => {
   for (const name of bothNames) {
@@ -98,7 +102,7 @@ await test("Access refuses when both names exist for one address and names both"
 });
 await test("Access leaves another address's applications alone under either name and creates under the first", timeout, async () => {
   const address = `other.${fixture.zone.name}`;
-  const others = ["Cairn", "Tidewaiter"].map((product) => ({ ...fixture.app, id: otherId, name: `${product} (${address})`,
+  const others = PRODUCT_NAMES.map((product) => ({ ...fixture.app, id: otherId, name: `${product} (${address})`,
     domain: address, self_hosted_domains: [address], destinations: [{ type: "public", uri: address }] }));
   const api = harness([success([fixture.zone]), success(others), success(fixture.app), ...readAccess([...others, fixture.app])]);
   try {

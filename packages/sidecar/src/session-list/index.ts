@@ -4,6 +4,7 @@ import {
   type AgentSessionsListMessage,
   type ErrorMessage,
 } from "@cairn/contract";
+import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import type {
@@ -17,6 +18,8 @@ export type SessionListReaderOptions = Readonly<{
   capabilitiesFor: (nodeId: string) => readonly UplinkActionName[];
   isConnectedFor: (nodeId: string) => boolean;
   callDeadlineMs: number;
+  /** A Gemini or Muse list starts its CLI afresh, which takes several seconds on Windows. */
+  freshCliDeadlineMs: number;
   clock?: MonotonicClock;
 }>;
 
@@ -45,7 +48,7 @@ function errorResponse(request: AgentSessionsListMessage, code: SessionListError
 }
 
 function storeName(request: AgentSessionsListMessage): string {
-  return request.kind === "claude" ? "Claude Code" : "Codex";
+  return request.kind === "claude" ? "Claude Code" : request.kind === "gemini" ? "Gemini" : request.kind === "muse" ? "Muse" : "Codex";
 }
 
 function responseForRefusal(request: AgentSessionsListMessage, reason: unknown): ErrorMessage {
@@ -102,6 +105,7 @@ function responseForSettlement(
 export class SessionListReader {
   readonly #options: SessionListReaderOptions;
   readonly #clock: MonotonicClock;
+  readonly #reading = new Map<string, Promise<AgentSessionsListedMessage | ErrorMessage>>();
 
   public constructor(options: SessionListReaderOptions) {
     if (!Number.isInteger(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
@@ -112,6 +116,17 @@ export class SessionListReader {
   }
 
   public async list(request: AgentSessionsListMessage): Promise<AgentSessionsListedMessage | ErrorMessage> {
+    // One reading of a folder at a time: a list that hangs must not be started again beside itself.
+    const key = JSON.stringify([request.nodeId, request.kind, request.workingDirectory]);
+    let reading = this.#reading.get(key);
+    if (reading === undefined) {
+      reading = this.#read(request).finally(() => this.#reading.delete(key));
+      this.#reading.set(key, reading);
+    }
+    return { ...await reading, requestId: request.requestId };
+  }
+
+  async #read(request: AgentSessionsListMessage): Promise<AgentSessionsListedMessage | ErrorMessage> {
     if (!this.#options.isConnectedFor(request.nodeId)) {
       return responseForRefusal(request, "not-connected");
     }
@@ -123,7 +138,10 @@ export class SessionListReader {
       listCaller(request.nodeId),
       "agent.sessions.list",
       { kind: request.kind, workingDirectory: request.workingDirectory },
-      { deadline: Deadline.after(this.#options.callDeadlineMs, this.#clock), mutation: false },
+      { deadline: Deadline.after(request.kind === "gemini" || request.kind === "muse"
+        // The connector refuses a larger budget.
+        ? Math.min(this.#options.freshCliDeadlineMs, DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS)
+        : this.#options.callDeadlineMs, this.#clock), mutation: false },
     );
     if (outcome.kind === "refused") {
       return responseForRefusal(request, outcome.reason);

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile, appendFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
 import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
@@ -555,6 +556,45 @@ void test("gemini LaunchReadback reads settings before the first answer and upda
   assert.deepEqual(agentsOf(readback.apply(list))[0]?.live_launch, { model: "gemini-4-neon", effort: "high" });
 });
 
+void test("Gemini reads the process start once per terminal and PID", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  let pid = 200;
+  let version = 0;
+  let startKnown = false;
+  const birthReads: number[] = [];
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      shell_pid: 1, foreground_process_group_id: pid, foreground_processes: [{ pid, argv: ["agy"] }],
+    }),
+    readGeminiSessionVersion: () => Promise.resolve(String(version)),
+    readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-test-" + version }),
+    readProcessStartedAt: (processId) => {
+      birthReads.push(processId);
+      return Promise.resolve(startKnown ? 1_000 : undefined);
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy",
+    agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: "conversation" } })] };
+  const readNext = async () => {
+    version += 1;
+    const model = "gemini-test-" + version;
+    while (agentsOf(readback.apply(list))[0]?.observed_launch?.model !== model) await settle();
+  };
+  await readNext();
+  startKnown = true;
+  await readNext();
+  assert.deepEqual(birthReads, [200, 200]);
+  birthReads.length = 0;
+  await readNext();
+  await readNext();
+  assert.deepEqual(birthReads, []);
+  pid = 201;
+  await readNext();
+  assert.deepEqual(birthReads, [201]);
+  readback.apply({ event: "agent.list", agents: [] });
+  await readNext();
+  assert.deepEqual(birthReads, [201, 201]);
+});
+
 void test("a gemini legacy readback reads the --conversation that follows a --settings file path", () => {
   const sessionId = "6f0c2c1e-5b1a-4c7d-9e2f-3a4b5c6d7e8f";
   const processInfo = { pane_id: "w1:p1", shell_pid: 4242, foreground_process_group_id: 5150,
@@ -889,6 +929,99 @@ void test("an effort key leaves the value unconfirmed until a request started af
   assert.equal(row.live_launch?.effort, "high");
 });
 
+void test("the first answer after a switch settles the model, whatever model it names", async (context) => {
+  const session = await answeringSession(context, []);
+  await session.write(prompted(1_000), answered("running", "xhigh"));
+  await session.until((row) => row.live_launch !== undefined);
+  session.readback.effortKeySent("wM4:pC4");
+  // An unchanged session file is not read again, so each step writes before it waits.
+  const keyed = session.reads();
+  await session.write(prompted(1_200), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(keyed + 1)).live_launch?.switching, undefined);
+  const sessionId = resumedOrchestrator().agent_session!.value;
+  session.readback.modelSwitched("wM4:pC4", sessionId, 2_000);
+  const before = session.reads();
+  await session.write(prompted(1_500), answered("running", "xhigh"));
+  assert.equal((await session.readsReach(before + 2)).live_launch?.switching, true);
+  await session.write(prompted(3_000), answered("next", "high").replace("claude-opus-5-5", "claude-haiku-5-5"));
+  const row = await session.until((shown) => shown.live_launch?.switching === undefined);
+  assert.equal(row.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a switch settles on a record that has no version to watch", async () => {
+  let answered = false;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve({ model: "claude-opus-5-5", ...(answered && since !== undefined ? { answeredSince: true as const } : {}) }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  answered = true;
+  while (row().live_launch?.switching === true) await settle();
+});
+
+void test("an answer landing between the two reads of a switch is the one the settled row shows", async () => {
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readSessionLaunch: (_target, since) => Promise.resolve(since === undefined
+      ? { model: "claude-opus-5-5" } : { model: "claude-haiku-5-5", answeredSince: true as const }) });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().live_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  let shown = row();
+  while (shown.live_launch?.switching === true) {
+    await settle();
+    shown = row();
+  }
+  assert.equal(shown.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a switch on a session with no answer yet holds until the new model is stored", async () => {
+  let answered = false;
+  const held = deferred();
+  let homeReads = 0;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo(["--model", "claude-opus-5-5"])),
+    readSessionLaunch: () => Promise.resolve(answered ? { model: "claude-haiku-5-5", answeredSince: true as const } : {}),
+    // The last thing a first read waits for, held once the answer is in.
+    readHomeFolder: async () => {
+      homeReads += 1;
+      if (answered) await held.promise;
+      return false;
+    } });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list", agents: [resumedOrchestrator()] }))[0]!;
+  while (row().observed_launch?.model === undefined) await settle();
+  readback.modelSwitched("wM4:pC4", resumedOrchestrator().agent_session!.value, 2_000);
+  answered = true;
+  const before = homeReads;
+  while (homeReads === before) {
+    row();
+    await settle();
+  }
+  assert.equal(row().live_launch?.switching, true);
+  held.resolve(false);
+  let shown = row();
+  while (shown.live_launch?.switching === true) {
+    await settle();
+    shown = row();
+  }
+  assert.equal(shown.live_launch?.model, "claude-haiku-5-5");
+});
+
+void test("a Codex switch holds until an answer to a turn asked after it", () => {
+  let asked: number | undefined = 1_000;
+  const readback = new LaunchReadback({ readProcessInfo: () => Promise.resolve(handStartedProcessInfo([])),
+    readCodexAsked: () => asked, now: () => 2_000 });
+  const row = (): RawAgentSnapshot => agentsOf(readback.apply({ event: "agent.list",
+    agents: [resumedOrchestrator({ agent: "codex" })] }))[0]!;
+  const sessionId = row().agent_session!.value;
+  readback.modelSwitched("wM4:pC4", sessionId, 2_000);
+  assert.equal(row().live_launch?.switching, true);
+  asked = 3_000;
+  assert.equal(row().live_launch?.switching, undefined);
+  // A new conversation in the pane starts without the mark.
+  readback.modelSwitched("wM4:pC4", "an earlier conversation", 4_000);
+  assert.equal(row().live_launch?.switching, undefined);
+});
+
 void test("a prompt queued while Claude works counts as a request start", async (context) => {
   const session = await answeringSession(context, []);
   await session.write(prompted(1_000), answered("running", "xhigh"));
@@ -946,4 +1079,33 @@ void test("a failed transcript read is tried again without a change of the file"
     await settle();
   }
   assert.equal(agentsOf(readback.apply(list))[0]?.live_launch?.effort, "high");
+});
+
+void test("a gemini answer given before the running process started does not name its model", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "cairn-launch-since-"));
+  context.after(() => rm(geminiHome, { recursive: true, force: true }));
+  const sessionId = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
+  const logs = join(geminiHome, "brain", sessionId, ".system_generated", "logs");
+  await mkdir(logs, { recursive: true });
+  await writeFile(join(logs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-low",
+    created_at: "2026-10-01T10:00:00Z" }));
+  for (const [startedAt, model, effort] of [["2026-10-01T09:00:00Z", "gemini-4-neon", "low"], ["2026-10-01T11:00:00Z", "gemini-4-neon", "high"]] as const) {
+    const { launchReadback } = createPaneReaders({
+      transcript: { geminiHome } as Parameters<typeof createPaneReaders>[0]["transcript"],
+      stateRoot: geminiHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+      claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined, codexServer: undefined, claudeProcesses: undefined,
+      readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
+        foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-4-neon-high", "--conversation", sessionId] }] }),
+      readProcessStartedAt: () => Promise.resolve(Date.parse(startedAt)),
+      onDiagnostic: () => undefined,
+    });
+    const list: RawFeedEvent = { event: "agent.list", agents: [lane({ pane_id: "pane-g", agent: "agy",
+      agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: sessionId } })] };
+    let observed: RawAgentSnapshot["observed_launch"];
+    while (observed === undefined) {
+      observed = agentsOf(launchReadback.apply(list))[0]?.observed_launch;
+      if (observed === undefined) await settle();
+    }
+    assert.deepEqual(observed, { source: "observed", model, effort }, startedAt);
+  }
 });

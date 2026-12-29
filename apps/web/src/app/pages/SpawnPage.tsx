@@ -94,6 +94,14 @@ export function usePaidKeys(operator: boolean) {
   return { ...paidKeyChoices(read.data, read.isError, kind), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
+/** A start with something to say stays on the form until the person opens the agent. */
+function useStayForCopyLine(spawned: Readonly<{ ownCopyLine?: string | undefined; orchestratorRole?: "not-set" | undefined; occurrenceId: string }> | undefined, canOpen: boolean) {
+  const [openedAgent, setOpenedAgent] = useState<string>();
+  const staysForLine = (spawned?.ownCopyLine !== undefined || spawned?.orchestratorRole !== undefined) && openedAgent !== spawned.occurrenceId;
+  const onOpenAgent = staysForLine && canOpen ? () => setOpenedAgent(spawned.occurrenceId) : undefined;
+  return { staysForLine, onOpenAgent };
+}
+
 export function SpawnPage(): React.JSX.Element {
   const navigate = useNavigate();
   const search = useSearch({ from: "/_authenticated/agents/new" });
@@ -156,20 +164,24 @@ export function SpawnPage(): React.JSX.Element {
     && handoverDeparted(fleetQuery.data, spawnedAgent);
 
   useEffect(() => {
-    if (!handoverIsDeparted || requestId === null) {
+    // A start that says why it has no copy was read as started, so a later close is no failed start.
+    if (!handoverIsDeparted || requestId === null || spawnedAgent?.ownCopyLine !== undefined || spawnedAgent?.orchestratorRole !== undefined) {
       return;
     }
     spawnTransport.store.markSpawnedAgentDeparted(
       requestId,
       "departed before a session arrived",
     );
-  }, [handoverIsDeparted, requestId, spawnTransport.store]);
+  }, [handoverIsDeparted, requestId, spawnedAgent, spawnTransport.store]);
+
+  const { staysForLine, onOpenAgent } = useStayForCopyLine(spawnedAgent, destination !== undefined);
 
   useEffect(() => {
     if (spawnedAgent === undefined) {
       return;
     }
     clearStoredSpawnDraft();
+    if (staysForLine) return;
     if (destination?.kind === "pre-session") {
       void navigate({
         to: "/agents/on/$nodeId/$agentId",
@@ -190,7 +202,7 @@ export function SpawnPage(): React.JSX.Element {
       params: { sessionId: destination.sessionId },
       replace: true,
     });
-  }, [destination, navigate, spawnedAgent]);
+  }, [destination, navigate, spawnedAgent, staysForLine]);
 
   const initialDraft = useMemo<Partial<SpawnDraft>>(
     () => spawnDraftFromDeepLink({
@@ -274,6 +286,7 @@ export function SpawnPage(): React.JSX.Element {
               paidKeysSwitchedOn={switchedOn}
               paidKeysUnread={paidKeysUnread}
               onPaidKindChosen={readPaidKeys}
+              onOpenAgent={onOpenAgent}
               onSaveTemplate={auth === null ? undefined : (template) => saveTemplate.mutate(template)}
               onSubmit={(draft, previousRequestId) => {
                 const nextRequestId = spawnTransport.spawnAgent(draft, previousRequestId);

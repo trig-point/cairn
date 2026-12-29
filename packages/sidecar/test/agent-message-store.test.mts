@@ -26,21 +26,20 @@ function opened(context: TestContext) {
 
 /** Written out by hand: where each move may start, where it ends and whether the text is left. */
 const moves: Record<AgentMessageMove, readonly [AgentMessageState, AgentMessageState, boolean]> = {
-  attempt: ["held", "unconfirmed", true],
-  untyped: ["unconfirmed", "held", true],
-  unproven: ["unconfirmed", "unconfirmed", false],
-  proven: ["unconfirmed", "delivered", false],
-  disproven: ["unconfirmed", "given-up", false],
+  attempt: ["held", "trying", true],
+  untyped: ["trying", "held", true],
+  unproven: ["trying", "unconfirmed", false],
+  proven: ["trying", "delivered", false],
   posted: ["held", "delivered", false],
   abandon: ["held", "given-up", false],
 };
 /** How a saved message gets into each standing. `lost` is a try that ended unproven. */
 const standings: Record<string, readonly AgentMessageMove[]> = {
-  held: [], unconfirmed: ["attempt"], lost: ["attempt", "unproven"], delivered: ["posted"], "given-up": ["abandon"],
+  held: [], trying: ["attempt"], lost: ["attempt", "unproven"], delivered: ["posted"], "given-up": ["abandon"],
 };
 const allowed: Record<AgentMessageMove, readonly string[]> = {
-  attempt: ["held"], untyped: ["unconfirmed"], unproven: ["unconfirmed"], proven: ["unconfirmed", "lost"],
-  disproven: ["unconfirmed", "lost"], posted: ["held"], abandon: ["held"],
+  attempt: ["held"], untyped: ["trying"], unproven: ["trying", "lost"], proven: ["trying", "lost"],
+  posted: ["held"], abandon: ["held"],
 };
 
 void test("each move changes a message only from where it starts, and the state survives a restart", (context) => {
@@ -70,6 +69,8 @@ void test("a repeated ID answers from the saved state, and anything changed is r
   store.move("a", "proven");
   const saved = { kind: "saved", state: "delivered", reason: undefined };
   assert.deepEqual(store.accept(message("a")), saved);
+  // A row that is gone names no target.
+  assert.deepEqual(store.targetOf("purged"), {});
   // The target and sender are looked up again on a repeat, and may read differently by then.
   assert.deepEqual(store.answered(message("a", { targetKey: "moved", sender: {}, target: {} })), saved);
   for (const changed of [{ senderKey: "m5:p2" }, { written: "--parent" }, { text: "DONE." }, { question: true }]) {
@@ -81,6 +82,8 @@ void test("a notice is saved with the move it tells of, once, and counts against
   const store = opened(context).open();
   for (let index = 0; index < AGENT_MESSAGE_LIMITS.perTarget; index += 1) store.accept(message(`m${String(index)}`));
   assert.equal(store.accept(message("over")).kind, "full");
+  // A sender is owed a line only once told "pending".
+  store.toldPending("m0");
   assert.equal(store.move("m0", "abandon", { notice: message("notice") }), true);
   assert.equal(store.move("m0", "abandon", { notice: message("second") }), false);
   assert.deepEqual(store.open().filter((each) => each.notice).map((each) => each.id), ["notice"]);

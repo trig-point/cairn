@@ -5,6 +5,7 @@ import type { SavedLaunchSettings } from "./agent-identities.ts";
 import {
   DROPPED_FLAGS_MAX,
   OTHER_ARGUMENTS_ENTRY,
+  MODEL_SWITCH_WAYS,
   agentKindAcceptsEffort,
   isResumeSessionId,
   type AgentEffortLevel,
@@ -42,7 +43,7 @@ import { withoutTrailingSeparator } from "./sessions/aliases.ts";
 export function geminiProcessPermissionMode(processInfo: PaneProcessInfo, pid: number): "bypass" | "default" | undefined {
   const argv = processInfo.foreground.find(process => process.pid === pid)?.argv;
   if (!argv?.[0]) return undefined;
-  return bypassLaunchFlags("gemini")?.some(flag => argv.slice(1).includes(flag)) ? "bypass" : "default";
+  return geminiArgvBypass(argv.slice(1)) ? "bypass" : "default";
 }
 
 function claudeArgvPermissionMode(argv: readonly string[]): "bypass" | "default" {
@@ -66,6 +67,10 @@ const PROFILE_PLUGIN_PATH = /\/claude-agent-profiles\/[a-f0-9]{64}\/[a-f0-9]{64}
 
 /** Which Claude session file to read: the session's id and the harness's working directory. */
 export type ClaudeSessionLaunchTarget = Readonly<{ sessionId: string; cwd: string }>;
+
+export function geminiArgvBypass(argv: readonly string[]): boolean {
+  return (bypassLaunchFlags("gemini") ?? []).some((flag) => argv.includes(flag));
+}
 
 /**
  * The harness is the foreground group leader. A name match cannot find it: the Mac Claude binary
@@ -162,7 +167,7 @@ function isInlineSettings(value: string): boolean {
 }
 
 // `--settings` takes an inline object or a file path; the file is read with the agent's other settings files.
-function inlineSettings(argv: readonly string[]): unknown {
+export function inlineSettings(argv: readonly string[]): unknown {
   const raw = flagValues(argv, ["--settings"]).at(-1);
   if (raw === undefined || !isInlineSettings(raw)) {
     return undefined;
@@ -183,7 +188,7 @@ export function settingsFilePath(argv: readonly string[]): string | undefined {
 export async function claudeSettingsBypass(argv: readonly string[], cwd: string, options: ClaudeSettingsReadOptions): Promise<SettingsBypass> {
   const flagged = claudeArgvBypass(argv);
   // Claude takes this argument over the settings' default mode.
-  if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) === "default") return "none";
+  if (!flagged && flagValues(argv, ["--permission-mode"]).at(-1) !== undefined) return "none";
   return await readClaudeSettingsBypass({ cwd, settingsFile: settingsFilePath(argv) }, inlineSettings(argv), flagged, options);
 }
 
@@ -233,7 +238,7 @@ function geminiFlagEffort(argv: readonly string[]): AgentEffortLevel | undefined
   return effort !== undefined && agentKindAcceptsEffort("gemini", effort) ? effort as AgentEffortLevel : undefined;
 }
 
-function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
+export function geminiLaunch(argv: readonly string[]): ObservedLaunchValues {
   const fromModelFlag = parseGeminiModelAndEffort(flagValues(argv, ["--model"]).at(-1));
   const fromInline = geminiSettingsLaunch(inlineSettings(argv));
   const model = fromModelFlag.model ?? fromInline.model;
@@ -465,6 +470,8 @@ export type LaunchReadbackOptions = Readonly<{
   readHomeFolder?: (cwd: string) => Promise<boolean>;
   /** The settings files and folders Cairn's launch routes pass, which a relaunch passes again. */
   cairnSettings?: readonly string[];
+  /** When the newest answered Codex turn of a session was asked. */
+  readCodexAsked?: (sessionId: string | undefined) => number | undefined;
   /**
    * The model and effort a Claude session's transcript last answered with: the model an alias such
    * as `sonnet` resolved to, and the effort Claude ran at whatever argv and settings say.
@@ -481,6 +488,8 @@ export type LaunchReadbackOptions = Readonly<{
   readGeminiSessionLaunch?: (target: GeminiSessionLaunchTarget) => Promise<ObservedLaunchValues>;
   /** A cheap file-version token for a Gemini session file; unchanged values skip re-reads. */
   readGeminiSessionVersion?: (target: GeminiSessionLaunchTarget) => Promise<string | undefined>;
+  /** When the process started, so that an earlier one's answer does not name the running model. */
+  readProcessStartedAt?: (pid: number) => Promise<number | undefined>;
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
   /** The model and effort a Muse session log last recorded. */
@@ -529,8 +538,13 @@ function occupantKey(snapshot: RawAgentSnapshot, agentKind: SupportedAgentKind):
 export class LaunchReadback {
   readonly #options: LaunchReadbackOptions;
   readonly #cache = new Map<string, CacheEntry>();
+  readonly #processStarts = new Map<string, Readonly<{ pid: number; startedAtMs: number }>>();
   /** When Cairn sent an effort key no answer has followed, by terminal, or by pane until a list shows it. */
   readonly #effortKeys = new Map<string, number>();
+  /** When a model was picked that no answer has followed, and for which session, kept the same way. */
+  readonly #modelSwitches = new Map<string, Readonly<{ sessionId: string; at: number }>>();
+  /** Switches a read has seen answered; each mark drops once a read's values are stored. */
+  readonly #answeredSwitches = new WeakSet<object>();
   // A moved pane gets a new ID and keeps its terminal.
   #terminals: ReadonlyMap<string, string> = new Map();
 
@@ -542,21 +556,28 @@ export class LaunchReadback {
     this.#effortKeys.set(this.#terminals.get(paneId) ?? paneId, (this.#options.now ?? Date.now)());
   }
 
+  public modelSwitched(paneId: string, sessionId: string, at: number): void {
+    this.#modelSwitches.set(this.#terminals.get(paneId) ?? paneId, { sessionId, at });
+  }
+
   public apply(event: RawFeedEvent): RawFeedEvent {
     if (event.event !== "agent.list") {
       return event;
     }
     const liveKeys = new Set<string>();
     this.#terminals = new Map(event.agents.map(snapshot => [snapshot.pane_id, snapshot.terminal_id]));
-    for (const [paneId, terminalId] of this.#terminals) {
-      const sent = this.#effortKeys.get(paneId);
-      if (sent === undefined) continue;
-      this.#effortKeys.delete(paneId);
-      this.#effortKeys.set(terminalId, sent);
+    for (const marks of [this.#effortKeys, this.#modelSwitches]) {
+      for (const [paneId, terminalId] of this.#terminals) {
+        const sent = marks.get(paneId);
+        if (sent === undefined) continue;
+        marks.delete(paneId);
+        (marks as Map<string, typeof sent>).set(terminalId, sent);
+      }
     }
     const agents = event.agents.map((snapshot) => {
       const agentKind = supportedKind(snapshot.agent);
       if (agentKind === undefined) {
+        this.#modelSwitches.delete(snapshot.terminal_id);
         return snapshot;
       }
       const key = occupantKey(snapshot, agentKind);
@@ -569,22 +590,27 @@ export class LaunchReadback {
         sessionId: sessionIdOf(snapshot),
         cwd: snapshot.cwd ?? undefined,
       };
-      const unconfirmed = agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id);
+      const marks = {
+        unconfirmed: agentKind === "claude" && this.#effortKeys.has(snapshot.terminal_id),
+        switching: this.#stillSwitching(snapshot.terminal_id, agentKind, target.sessionId),
+      };
       if (entry === undefined) {
         this.#read(key, target, undefined);
-        return withLiveLaunch(snapshot, undefined, unconfirmed);
+        return withLiveLaunch(snapshot, undefined, marks);
       }
       if (entry.kind === "pending") {
         const shown = entry.shown === undefined ? snapshot : withObservedLaunch(snapshot, entry.shown);
-        return withLiveLaunch(shown, entry.live, unconfirmed);
+        return withLiveLaunch(shown, entry.live, marks);
       }
-      if (!entry.settled || entry.recheck !== undefined) {
+      if (!entry.settled || entry.recheck !== undefined || marks.switching) {
         this.#read(key, target, entry.launch, entry);
       }
-      return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, unconfirmed);
+      return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, marks);
     });
     const liveTerminals = new Set(this.#terminals.values());
-    for (const terminalId of this.#effortKeys.keys()) if (!liveTerminals.has(terminalId)) this.#effortKeys.delete(terminalId);
+    for (const marks of [this.#effortKeys, this.#modelSwitches, this.#processStarts]) {
+      for (const terminalId of marks.keys()) if (!liveTerminals.has(terminalId)) marks.delete(terminalId);
+    }
     for (const key of [...this.#cache.keys()]) {
       if (!liveKeys.has(key)) {
         this.#cache.delete(key);
@@ -597,15 +623,19 @@ export class LaunchReadback {
     // Settles only its own entry: an occupant that left and returned has a newer read in flight.
     const pending: CacheEntry = { kind: "pending", shown, live: previous?.live };
     this.#cache.set(key, pending);
-    this.#readUnlessUnchanged(target, previous).then(
+    const isCurrent = () => this.#cache.get(key) === pending;
+    this.#readUnlessUnchanged(target, previous, isCurrent).then(
       (entry) => {
-        if (this.#cache.get(key) === pending) {
+        if (isCurrent()) {
           this.#cache.set(key, entry);
+          // Not sooner: a list made while the read goes on still shows the old values.
+          const switched = this.#modelSwitches.get(target.terminalId);
+          if (switched !== undefined && this.#answeredSwitches.has(switched)) this.#modelSwitches.delete(target.terminalId);
         }
       },
       (error: unknown) => {
         // Uncached, so the next list retries; the diagnostic keeps a daemon that never answers visible.
-        if (this.#cache.get(key) === pending) {
+        if (isCurrent()) {
           this.#cache.delete(key);
         }
         this.#options.onDiagnostic?.(`pane.process_info ${target.paneId} failed; launch stays unknown`, error);
@@ -613,26 +643,37 @@ export class LaunchReadback {
     );
   }
 
-  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined): Promise<CacheEntry> {
+  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean): Promise<CacheEntry> {
     if (previous?.recheck !== undefined) {
       const version = await this.#readVersion(previous.recheck);
       if (version !== undefined && version === previous.recheck.version) {
         return previous;
       }
       // A settled Claude start record stays as first read, since a restart passes it again.
-      if (previous.settled && previous.recheck.kind === "claude") {
-        const recorded = await this.#readAnswer(target, previous.recheck.session);
-        // The old version stays after a failed read, so the next list reads again.
-        if (recorded === undefined) return previous;
-        return {
-          ...previous,
-          ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
-          ...(version === undefined ? {} : { recheck: { ...previous.recheck, version } }),
-        };
-      }
+      if (previous.settled && previous.recheck.kind === "claude") return this.#rereadSettled(target, previous, previous.recheck, version);
     }
-    const next = await this.#readLaunch(target);
+    // A settled record with no version to watch is still asked while a picked model has no answer.
+    const { sessionId, cwd } = target;
+    if (previous?.settled && previous.recheck === undefined && this.#modelSwitches.has(target.terminalId)) {
+      if (target.agentKind !== "claude" || sessionId === undefined || cwd === undefined) return previous;
+      const recorded = await this.#readAnswer(target, { sessionId, cwd });
+      return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
+    }
+    const next = await this.#readLaunch(target, isCurrent);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
+  }
+
+  /** A settled Claude entry whose file changed: only the values of its last answer move. */
+  async #rereadSettled(target: ReadTarget, previous: ReadEntry, recheck: Extract<SessionRecheck, { kind: "claude" }>,
+    version: string | undefined): Promise<CacheEntry> {
+    const recorded = await this.#readAnswer(target, recheck.session);
+    // The old version stays after a failed read, so the next list reads again.
+    if (recorded === undefined) return previous;
+    return {
+      ...previous,
+      ...(recorded.model === undefined ? {} : { live: answerValues(recorded) }),
+      ...(version === undefined ? {} : { recheck: { ...recheck, version } }),
+    };
   }
 
   async #readVersion(recheck: SessionRecheck): Promise<string | undefined> {
@@ -647,14 +688,21 @@ export class LaunchReadback {
       const recorded = await this.#options.readSessionLaunch?.(session, since) ?? {};
       // A key sent during this read keeps its own mark.
       if (recorded.answeredSince === true && this.#effortKeys.get(target.terminalId) === since) this.#effortKeys.delete(target.terminalId);
-      return recorded;
+      const switched = this.#modelSwitches.get(target.terminalId);
+      if (switched === undefined) return recorded;
+      // The first answer after the switch settles it, whatever model it names.
+      const after = await this.#options.readSessionLaunch?.(session, switched.at);
+      if (after?.answeredSince !== true) return recorded;
+      this.#answeredSwitches.add(switched);
+      // The file may have gained that answer since the read above, so these are the values to keep.
+      return after;
     } catch (error: unknown) {
       this.#options.onDiagnostic?.(`session ${session.sessionId} transcript unreadable; model stays unknown`, error);
       return undefined;
     }
   }
 
-  async #readLaunch(target: ReadTarget): Promise<CacheEntry> {
+  async #readLaunch(target: ReadTarget, isCurrent: () => boolean): Promise<CacheEntry> {
     const processInfo = await this.#options.readProcessInfo(target.paneId);
     const argv = harnessArgv(processInfo);
     const otherFlags = argv === undefined ? undefined
@@ -663,7 +711,9 @@ export class LaunchReadback {
       return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
     if (target.agentKind === "gemini") {
-      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd);
+      const pid = agentProcessId(processInfo);
+      const sinceMs = await this.#geminiProcessStart(target.terminalId, pid, isCurrent);
+      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, sinceMs);
     }
     if (target.agentKind === "muse") {
       return this.#readMuseLaunch(target, argv ?? []);
@@ -675,17 +725,28 @@ export class LaunchReadback {
     return { kind: "read", launch, settled: true };
   }
 
+  async #geminiProcessStart(terminalId: string, pid: number | undefined, isCurrent: () => boolean): Promise<number | undefined> {
+    if (!isCurrent() || pid === undefined) return undefined;
+    const cached = this.#processStarts.get(terminalId);
+    if (cached?.pid === pid) return cached.startedAtMs;
+    this.#processStarts.delete(terminalId);
+    const startedAtMs = await this.#options.readProcessStartedAt?.(pid);
+    if (startedAtMs !== undefined && isCurrent()) this.#processStarts.set(terminalId, { pid, startedAtMs });
+    return startedAtMs;
+  }
+
   async #readGeminiLaunch(
     target: ReadTarget,
     argv: readonly string[],
     cwd: string | undefined,
+    sinceMs: number | undefined,
   ): Promise<CacheEntry> {
     const readSessionLaunch = this.#options.readGeminiSessionLaunch;
     const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
     let recorded: ObservedLaunchValues = {};
     let recheck: SessionRecheck | undefined;
     if (transcriptReadable) {
-      const session = { sessionId: target.sessionId };
+      const session = { sessionId: target.sessionId, ...(sinceMs === undefined ? {} : { sinceMs }) };
       const version = await this.#options.readGeminiSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "gemini", session, version };
       try {
@@ -714,6 +775,18 @@ export class LaunchReadback {
     // When a version token is available, keep rechecking cheaply so /model and /effort updates appear live.
     const settled = recheck === undefined && (!transcriptReadable || recorded.model !== undefined);
     return { kind: "read", launch, settled, ...liveOf(recorded), ...(recheck === undefined ? {} : { recheck }) };
+  }
+
+  /** Whether a switch still waits for its first answer; drops the mark once it cannot. */
+  #stillSwitching(terminalId: string, agentKind: SupportedAgentKind, sessionId: string | undefined): boolean {
+    const switched = this.#modelSwitches.get(terminalId);
+    if (switched === undefined) return false;
+    // A new conversation, another agent or another kind starts without the mark.
+    const replaced = MODEL_SWITCH_WAYS[agentKind] !== "menu" || (sessionId !== undefined && sessionId !== switched.sessionId);
+    // A Codex session's records are followed by the live mode reader, which says when its newest answer was asked.
+    const answered = agentKind === "codex" && (this.#options.readCodexAsked?.(sessionId) ?? 0) > switched.at;
+    if (replaced || answered) this.#modelSwitches.delete(terminalId);
+    return !replaced && !answered;
   }
 
   /** Model and effort: the session log's records first, so a change inside Muse outranks its launch flags. */
@@ -812,9 +885,11 @@ function liveOf(recorded: ObservedLaunchValues): Readonly<{ live?: ObservedLaunc
   return recorded.model === undefined ? {} : { live: answerValues(recorded) };
 }
 
-function withLiveLaunch(snapshot: RawAgentSnapshot, live: MuseRecordedLaunch | undefined, unconfirmed: boolean): RawAgentSnapshot {
-  if (live === undefined && !unconfirmed) return snapshot;
-  return { ...snapshot, live_launch: { ...live, ...(unconfirmed ? { unconfirmed: true as const } : {}) } };
+function withLiveLaunch(snapshot: RawAgentSnapshot, live: MuseRecordedLaunch | undefined,
+  { unconfirmed, switching }: Readonly<{ unconfirmed: boolean; switching: boolean }>): RawAgentSnapshot {
+  if (live === undefined && !unconfirmed && !switching) return snapshot;
+  return { ...snapshot, live_launch: { ...live,
+    ...(unconfirmed ? { unconfirmed: true as const } : {}), ...(switching ? { switching: true as const } : {}) } };
 }
 
 function sessionIdOf(snapshot: RawAgentSnapshot): string | undefined {

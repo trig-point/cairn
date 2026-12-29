@@ -2,6 +2,14 @@ import { extractMachineVerdict } from "./review-verdict.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
+/** The companies whose models review. */
+export const REVIEW_COMPANIES = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot", "minimax", "ember", "alibaba", "meta", "xai", "xiaomi"] as const;
+export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
+/** The models that can read a repair, in the order they are tried. */
+export const repairModels: readonly Readonly<{ model: string; company: "openai" | "anthropic" | "google" }>[] = [
+  { model: "gpt-6.2-sol", company: "openai" }, { model: "claude-opus-5-6", company: "anthropic" }, { model: "gemini-4-neon", company: "google" },
+  { model: "gpt-6.1-terra", company: "openai" }, { model: "claude-sonnet-5-6", company: "anthropic" }, { model: "gemini-4-hydrogen", company: "google" },
+];
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;

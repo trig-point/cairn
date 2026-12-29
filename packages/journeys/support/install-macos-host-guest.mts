@@ -8,13 +8,13 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
-import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, requireSetupCommandLog } from "./install-run-files.mts";
+import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, machineCheckLogName, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
 import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { gitHubLoginProblems, LOGIN_CHECKS } from "./no-github-login.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
-import { dayFile, oneComputerAccount, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
+import { DAY_KEY_FILE, dayFile, oneComputerAccount, takeDayKey, takenDayKeys, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
@@ -550,6 +550,12 @@ async function launchHostGuest(config: GuestConfig, id: Identity, folder: string
   if (!receipts) return startHostGuest(config, id, folder, options);
   await recordMacReadiness(receipts.directory, receipts.machine, phase => startHostGuest(config, id, folder, options, receipts.machine, phase));
 }
+/** The run's secrets go into private files of the guest, never into the task's environment. */
+async function carryKeys(config: GuestConfig, handoffKey: Buffer | undefined): Promise<void> {
+  if (handoffKey) await privateIn(config, work(config, MEMBER_HANDOFF_KEY), handoffKey);
+  const dayKey = takeDayKey();
+  if (dayKey && oneComputerAccount()) await privateIn(config, work(config, DAY_KEY_FILE), dayKey);
+}
 async function startHostGuest(config: GuestConfig, id: Identity, folder: string, { previous, memberMachine, handoffKey, capture }: HostLaunch,
   machine?: InstallMachine, phase: (check: ReadyCheck) => void = () => {}): Promise<void> {
   const { base, guest } = names(config);
@@ -597,7 +603,7 @@ async function startHostGuest(config: GuestConfig, id: Identity, folder: string,
     [work(config, "inputs.json"), JSON.stringify({ answersFile: work(config, "answers.json"), cloudflareTokenFile: work(config, "cloudflare-token"), spawnDirectory: work(config, "spawn"), agent: config.agent === "both" ? undefined : config.agent })]] as const) {
     await privateIn(config, target, contents);
   }
-  if (handoffKey) await privateIn(config, work(config, MEMBER_HANDOFF_KEY), handoffKey);
+  await carryKeys(config, handoffKey);
   await rm(archive);
   await launchPhase(folder, "inputs staged");
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -731,7 +737,7 @@ async function captureHost(): Promise<void> {
     await mkdir(staging, { mode: 0o700 });
     const { EVIDENCE, replicaRunDirectory } = await import("./install-macos.mts");
     for (const item of ["report.json", "summary.md", "wrapper.log", "stages.log", "capture-complete.json",
-      ...CAPTURE_STAGES.map(stage => `capture-${stage}.json`), "install-receipt.jsonl", `spawn/${journeyLogName(id.run, id.attempt)}`,
+      ...CAPTURE_STAGES.map(stage => `capture-${stage}.json`), "install-receipt.jsonl", `spawn/${machineCheckLogName(id.run, id.attempt)}`,
       ...[EVIDENCE.setupLog, EVIDENCE.stepTimes, EVIDENCE.services, EVIDENCE.processes, EVIDENCE.errors, "setup-commands.jsonl"].map(file => `evidence/${file}`)]) {
       const content = await readGuest(config, work(config, item));
       if (content === undefined || (content.length === 0 && item !== "wrapper.log")) throw new Error(`Missing private capture evidence: ${item}`);
@@ -961,9 +967,9 @@ async function exportEvidence(config: GuestConfig, id: Identity, runDirectory: s
   });
   // Private like the Windows journey log: kept on the host beside the run folder, never staged for upload.
   const retainedEvidence = `${jobFolder(config, id)}${evidenceSuffix()}`;
-  for (const [label, names] of [["journey log", ["journey.log"]], ["service logs", ["connector.log", "sidecar.log"]]] as const) await step(label, async () => {
+  for (const [label, names] of [["journey log", ["journey.log"]], ["machine check log", ["machine-check.log"]], ["service logs", ["connector.log", "sidecar.log"]]] as const) await step(label, async () => {
     for (const name of names) {
-      const source = name === "journey.log" ? journeyLogName(id.run, id.attempt) : serviceLogName(id.run, id.attempt, name);
+      const source = name === "journey.log" ? journeyLogName(id.run, id.attempt) : name === "machine-check.log" ? machineCheckLogName(id.run, id.attempt) : serviceLogName(id.run, id.attempt, name);
       const bytes = await readGuest(config, work(config, join("spawn", source)), remaining());
       if (bytes) await writeFile(`${retainedEvidence}.${name}`, bytes, { flag: "wx", mode: 0o600 });
     }
@@ -1121,7 +1127,7 @@ export async function teardown(config: GuestConfig, id: Identity, flush: () => P
       await teardownHostGuest(config, folder, failures, started + receiptElapsed);
     }
   }
-  const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
+  const sidecar = secrets.get("sidecar token"), values = [secrets.get("cloudflare") ?? "", secrets.get("access") ?? "", ...takenDayKeys(), ...(sidecar === "absent" ? [] : [sidecar ?? ""])];
   await publishEvidence(temp, id, report, values, missing, failures, deployedSignInEnabled() ? () => Promise.resolve(signInTokens ?? []) : undefined);
   if (completed) await appendFile(required("GITHUB_OUTPUT"), `receipt_completed=${id.run}-${id.attempt}\n`);
   if (missing.length > 0) failures.push(`Evidence missing: ${missing.join(", ")}`);
@@ -1349,7 +1355,7 @@ const hostStagePrerequisites = new Map<string, readonly string[]>([
   ["signins", ["install"]], ["access", ["install"]], ["health", ["install"]],
   ["machine-check", ["signins"]], ["journey", ["signins"]], ["reinstall", ["signins"]],
   ["browser", ["signins", "access"]], ["machine-check-reinstall", ["reinstall"]],
-  ["one-computer", ["signins"]], ["member-approval", ["member-join"]],
+  ["one-computer", ["signins", "access"]], ["member-approval", ["member-join"]],
 ]);
 
 export function hostPhaseAllowed(stages: Record<string, number>, phase: string): boolean {
@@ -1537,6 +1543,7 @@ if (isEntry(import.meta.url, "install-macos-host-guest") && process.argv[2] === 
   catch (error) { console.error(error instanceof Error ? error.message : "Mac Install controller failed"); process.exit(1); }
   process.exit(0);
 } else if (isEntry(import.meta.url, "install-macos-host-guest")) {
+  takeDayKey();
   const began = process.hrtime.bigint();
   try {
     if (process.argv[2] === "guest") await guestTask(process.argv[3]!);

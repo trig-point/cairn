@@ -1204,9 +1204,9 @@ void test("a saved switch starts on its route under a new revision, and not on a
 
 void test("only a resume that asks for it names the default mode", async (context) => {
   for (const asked of [{ sayDefaultMode: true as const }, {}]) {
-    const harness = await world(context, { gatewayMember: "configured" });
-    const target = restoreTarget(harness.directory);
-    harness.daemon.cwd = target.cwd;
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    const target = claudeResumeTarget(harness.directory);
+    harness.daemon.cwd = harness.directory;
     await harness.resume({ ...target, ...asked, permissionMode: "default" }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), "sayDefaultMode" in asked);
   }
@@ -1224,6 +1224,55 @@ void test("every start Cairn makes of a conversation switched to default names t
     await harness.resume({ ...claudeResumeTarget(harness.directory), ...extra }, 0);
     assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), way !== "ordinary default record", way);
   }
+});
+
+const AGY_RECORD = { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: "gemini",
+  tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: SESSION },
+  launchPaneId: "w1:p1", launchTerminalId: "term-old", launchId: KEPT_ID, attached: ATTACHED,
+  launchSettings: { permissionMode: "default" } } as const;
+const agyTarget = (directory: string) => ({ ...restoreTarget(directory), kind: "gemini" as const, sessionId: SESSION,
+  unasked: true as const, name: "lane" });
+
+void test("a model switch's start names its pair alone and leaves the record on the old one", async (context) => {
+  const old = { model: "gemini-4-neon", effort: "low", permissionMode: "default" } as const;
+  for (const [launch, named] of [
+    [{ model: "gemini-4-neon", effort: "high" }, ["--model", "gemini-4-neon-high"]],
+    [{ model: "gemini-3.8-flash", effort: null }, ["--model", "gemini-3.8-flash"]],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    await recordAgentIdentity(harness.path, { ...AGY_RECORD, launchSettings: old }, []);
+    harness.daemon.cwd = harness.directory;
+    await harness.resume({ ...agyTarget(harness.directory), launch }, 0);
+    const args = harness.daemon.starts.flatMap((start) => (start as { args?: readonly string[] }).args ?? []);
+    assert.deepEqual([args.slice(args.indexOf("--model"), args.indexOf("--model") + 2), args.includes("--effort")], [named, false]);
+    const stored = await readAgentIdentities(harness.path);
+    assert.partialDeepStrictEqual(stored.kind === "ok" && stored.records.map((entry) => entry.launchSettings), [old]);
+  }
+});
+
+void test("a Gemini record that says default was chosen resumes without Claude's mode option", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  await recordAgentIdentity(harness.path, { ...AGY_RECORD, defaultModeSession: SESSION }, []);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume(agyTarget(harness.directory), 0);
+  assert.equal(harness.daemon.starts.length, 1);
+  assert.equal(JSON.stringify(harness.daemon.starts).includes("--permission-mode"), false);
+});
+
+void test("a Gemini switched to default, to bypass and to default again records no chosen mode and starts without it", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, allowBypass: true });
+  await recordAgentIdentity(harness.path, AGY_RECORD, []);
+  for (const [id, permissionMode] of [["switch-1", "default"], ["switch-2", "bypass"], ["switch-3", "default"]] as const) {
+    await saveAgentSwitch(harness.path, { ...AGY_RECORD, switch: { id, permissionMode, state: "starting", sessionId: SESSION,
+      process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1, home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } });
+    await completeAgentSwitch(harness.path, id, { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
+  }
+  const stored = await readAgentIdentities(harness.path);
+  assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => entry.defaultModeSession), [undefined]);
+  harness.daemon.cwd = harness.directory;
+  await harness.resume(agyTarget(harness.directory), 0);
+  const args = JSON.stringify(harness.daemon.starts);
+  assert.deepEqual([harness.daemon.starts.length, args.includes("--permission-mode"), args.includes("--dangerously-skip-permissions")], [1, false, false]);
 });
 
 void test("a deploy restore carries its parent and ticket to the restored pane", async (context) => {
@@ -2569,7 +2618,8 @@ void test("a restart start refused as busy once is made again and succeeds", asy
     claudeSessions: () => Promise.resolve(new Map()),
     liveClaudeSessions: () => Promise.resolve(new Set()),
     commandLines: () => Promise.resolve([]),
-    agyCommandLines: () => Promise.resolve([]),
+    listAgents: () => Promise.resolve([]),
+    agyProcesses: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     herdrSession: "default",
@@ -2827,7 +2877,8 @@ void test("the restart sweep's resume waits for a slow shell as the command line
     claudeSessions: () => Promise.resolve(new Map()),
     liveClaudeSessions: () => Promise.resolve(new Set()),
     commandLines: () => Promise.resolve([]),
-    agyCommandLines: () => Promise.resolve([]),
+    listAgents: () => Promise.resolve([]),
+    agyProcesses: () => Promise.resolve([]),
     geminiBack: () => Promise.resolve(false),
     geminiHeld: () => Promise.resolve(false),
     herdrSession: "default",
@@ -3943,4 +3994,79 @@ void test("a switch's resume knows its folder in a Windows pane that names it wi
     else await assert.rejects(resumed, LocalResumeRefusal);
     assert.equal(harness.daemon.starts.length, starts, String(starts));
   }
+});
+
+void test("a muse resume is refused while the terminal of its record lists a Muse with no conversation yet", async (t) => {
+  const harness = await world(t, { platform: "darwin", museProof: { held: () => Promise.resolve(false), paneRuns: () => Promise.resolve(false) } });
+  await recordAgentIdentity(harness.path, keptIdentity("muse", { launchPaneId: "w9:p1", launchTerminalId: "term-old",
+    launchId: KEPT_ID, launchedAtMs: 1 }), []);
+  harness.daemon.listed = [{ terminal_id: "term-old", pane_id: "w9:p1", agent: "muse" }];
+  harness.receive(resumePayload("muse"));
+  await harness.replied();
+  assert.equal(harness.reply().reason?.code, "session-live");
+  assert.equal(harness.daemon.starts.length, 0);
+});
+
+const otherAgy = (cwd: string) => ({ terminal_id: "term-other", pane_id: "w9:p1", agent: "agy", name: "gem-one", cwd }) as ListedAgent;
+
+for (const [platform, folder, expected] of [
+  ["win32", "/spawn/project", refused("May be open in gem-one.")],
+  ["win32", "/spawn/other", undefined],
+  ["linux", "/spawn/project", undefined],
+] as const) void test(`a picked Gemini resume on ${platform} with an agy running in ${folder}`, posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, admitted: true, gatewayMember: "configured", platform });
+  harness.receive({ label: "lane", workingDirectory: "/spawn/project", profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = [otherAgy(folder)];
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  const reason = harness.reply(1).reason as Readonly<{ cause?: string }> | undefined;
+  if (expected === undefined) assert.doesNotMatch(reason?.cause ?? "", /May be open/u);
+  else assert.deepEqual([reason, harness.daemon.starts], [expected, []]);
+});
+
+void test("a Gemini permission switch in its own pane passes on Windows while another agy runs in the folder", posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, platform: "win32" });
+  harness.daemon.listed = [otherAgy("/spawn/project")];
+  harness.receive(resumePayload("gemini", { settingsFinal: true }));
+  await harness.replied();
+  assert.doesNotMatch((harness.reply().reason as Readonly<{ cause?: string }> | undefined)?.cause ?? "", /May be open/u);
+});
+
+void test("a Gemini agent comes back on Windows after a restart while another agy runs in its folder", async context => {
+  const { harness, target } = await geminiUpgrade(context, () => Promise.resolve("seeded"));
+  // Even in a pane this connector made and nothing was started in.
+  harness.receive({ label: "lane", workingDirectory: target.cwd, profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = [otherAgy(target.cwd)];
+  await harness.resume(target, 0);
+  assert.equal(harness.daemon.starts.length, 1);
+});
+
+void test("a picked Gemini resume is refused when the agent list cannot be read", posixLane, async context => {
+  const harness = await world(context, { startAttempts: true, admitted: true, gatewayMember: "configured", platform: "win32" });
+  harness.receive({ label: "lane", workingDirectory: "/spawn/project", profile: null }, "create-1", "workspace.create");
+  await harness.replied();
+  harness.daemon.listed = "unreadable" as never;
+  harness.receive(resumePayload("gemini"));
+  await harness.replied(2);
+  assert.equal(harness.reply(1).outcome === "ok", false);
+  assert.equal(harness.log.includes("find") || harness.log.includes("gemini-open"), false, "refused before the conversation is looked up");
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("a restart for the role starts with it in the kept mode, and leaves a chosen default as it was", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  await recordLaunch(harness.path, "claude", undefined, { defaultModeSession: SESSION, switch: { id: "switch-1", permissionMode: "default", state: "starting", sessionId: SESSION,
+    forRole: true, keptMode: "accept-edits", process: { pid: 1, startedAtMs: 1 }, deadlineAtMs: 1,
+    home: { paneId: "w1:p1", terminalId: "term-old", cwd: harness.directory } } });
+  harness.daemon.cwd = harness.directory;
+  await harness.resume({ ...claudeResumeTarget(harness.directory), switchId: "switch-1", permissionMode: "default",
+    agentRole: "orchestrator", keptMode: "accept-edits" }, 0);
+  const started = JSON.stringify(harness.daemon.starts);
+  assert.match(started, /"--permission-mode","acceptEdits"/u);
+  assert.equal((await harness.records())[0]?.launchSettings?.startedRole, "orchestrator");
+  await completeAgentSwitch(harness.path, "switch-1", { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
+  const stored = await readAgentIdentities(harness.path);
+  assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => [entry.switch, entry.defaultModeSession]), [[undefined, SESSION]]);
 });

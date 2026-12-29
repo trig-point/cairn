@@ -17,7 +17,7 @@ import {
   type FenceReadinessTimer,
 } from "../connector-uplink/fence-readiness.ts";
 import type { KillTargetRecord } from "../feed/index.ts";
-import { occurrenceLeaseKey, type LeaseKey, type LeaseRegistry } from "../lease/index.ts";
+import { afterTakeover, occurrenceLeaseKey, type LeaseKey, type LeaseRegistry, type LeaseTakeover } from "../lease/index.ts";
 
 export type RenameFeedView = Readonly<{
   lookupKillTarget(nodeId: string, agentId: string): KillTargetRecord | undefined;
@@ -93,7 +93,9 @@ export class AgentRenameHandler {
     });
   }
 
-  public async handle(message: AgentRenameMessage, ownerId: string, current?: () => boolean): Promise<ServerMessage> {
+  public async handle(request: AgentRenameMessage, ownerId: string, current?: () => boolean,
+    takeover?: LeaseTakeover): Promise<ServerMessage> {
+    let message = request;
     if (!isValidAgentName(message.name)) {
       return this.#result(message, "invalid-name");
     }
@@ -109,6 +111,9 @@ export class AgentRenameHandler {
     const leaseKey: LeaseKey = record.sessionId === undefined
       ? occurrenceLeaseKey(message.nodeId, record.occurrenceId)
       : { nodeId: message.nodeId, sessionId: record.sessionId };
+    const taken = afterTakeover(message, leaseKey, takeover);
+    if ("code" in taken) return taken;
+    message = taken;
     const authorization = this.#leases.authorizeSessionMutation(leaseKey, ownerId, message.epoch);
     if (!authorization.ok) {
       return errorMessage(

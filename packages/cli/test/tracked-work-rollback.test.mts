@@ -52,9 +52,9 @@ async function fixture(context: TestContext) {
   return { run, root, storePath, asksPath, statePath, folder: join(root, "backup"), live: () => [sha256(storePath), sha256(asksPath)] };
 }
 
-void test("the restore exclusion list contains only the fifteen approved refresh entries", () => {
+void test("the restore exclusion list contains only the approved refresh entries", () => {
   assert.deepEqual(Object.keys(TRACKED_WORK_REFRESH_EXCLUSIONS).sort(), [
-    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
+    "board_commits", "board_entries", "board_orders", "board_recorded", "keel_notices", "mirrors", "notice_hours", "observations", "outside_tickets", "ready_waits", "refresh_counter", "required_checks", "ticket_requirements", "tracked_initiatives.name", "tracked_items.canonical_project_id", "tracked_items.initiative_id",
   ]);
 });
 
@@ -68,9 +68,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /18 !== 1/u);
+  assert.throws(previousReleaseOpens, /19 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 18 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 19 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();
@@ -359,6 +359,20 @@ void test("guarded restore accepts a transport report written after the backup, 
     code: 2, lines: ["Restore blocked by changes in operator-asks.asks."],
   });
   assert.deepEqual(live(), before);
+});
+
+void test("CAI-7645: a new design decisions table and a check's result let the undo through, and a new entry blocks it", async (context) => {
+  const { run, asksPath, folder } = await fixture(context);
+  withDatabase(asksPath, database => database.exec("DROP TABLE design_decisions; DROP TABLE design_decision_checks"));
+  assert.equal((await run("backup", folder)).code, 0);
+  openAsks(asksPath).close();
+  withDatabase(asksPath, database => database.exec("INSERT INTO design_decision_checks VALUES ('one', 'found', '2027-01-16T00:00:00.000Z')"));
+  assert.equal((await run("restore", folder, "--if-unchanged")).code, 0);
+  openAsks(asksPath).close();
+  withDatabase(asksPath, database => database.exec("INSERT INTO design_decisions VALUES ('one', '{}')"));
+  assert.deepEqual(await run("restore", folder, "--if-unchanged"), {
+    code: 2, lines: ["Restore blocked by changes in operator-asks.design_decisions."],
+  });
 });
 
 void test("guarded restore returns exit 1 when the backup schema version is ahead", async (context) => {

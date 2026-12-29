@@ -143,3 +143,18 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-27 | 8.14 | dependency | split | It needs the command, which is now 8.13.
 - 2026-12-27 | 5.25 | added | bug | On Windows, Start did not bring back a Claude that was ended from outside.
 - 2026-12-28 | 2.28 | dependency | review | The row said in words that it also waited for CAI-6529; it now says so as a dependency on 1.23.
+- 2026-12-28 | 13.7 | dependency | split | CAI-7550 and CAI-7292 are merged, and the director's guide is now 13.9
+- 2026-12-28 | 13.9 | added | split | The first guide does not have to wait for CAI-4747, the director's guide does
+- 2026-12-28 | 13.6 | dependency | review | CAI-7550 is merged, so only CAI-7473 is left
+- 2026-12-28 | 4.17 | added | split | It is the Windows part of 4.16 and is measured first
+- 2026-12-28 | 4.18 | added | bug | Found while a Gemini agent's model was switched
+- 2026-12-28 | 1.25 | added | review | It waits for its trigger
+- 2026-12-28 | 8.15 | added | operator | Dec 28, message 1390689a81464095ec80cb7cc5af26ce: an orchestrator has one inbox for its lanes and one for other orchestrators (paraphrased)
+- 2026-12-28 | 9.6 | added | split | The first part of 9.4: it only reads, 9.4 removes
+- 2026-12-28 | 4.19 | added | bug | Lanes ran on another model than their row showed
+- 2026-12-28 | 4.20 | added | review | Found in the review of the model switch
+- 2026-12-28 | 13.10 | added | operator | Dec 28, message a00a3a3e3ff57097023f2060bdf075f5: the models for lanes belong in Cairn's settings (paraphrased)
+- 2026-12-28 | 13.11 | added | operator | The page of 13.10, same message
+- 2026-12-28 | 13.12 | added | operator | The reader of 13.10, same message
+- 2026-12-28 | 9.4 | dependency | split | It removes only after 9.6 can say what would be lost
+- 2026-12-28 | 13.6 | dependency | review | The guide names the message command and the lane's own copy, so it waits for 8.13 and 9.3

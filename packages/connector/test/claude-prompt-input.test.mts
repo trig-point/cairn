@@ -5,6 +5,8 @@ import {
   promptStandsInLine,
   readAgentInputLine,
   readDeliveryScreen,
+  modelSwitchRefusal,
+  readGeminiSwitchScreen,
   readIdleEmptyComposer,
   readInputLine,
   holdsFirstBrief,
@@ -408,4 +410,47 @@ void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex
   assert.equal(promptStandsInLine("gemini", [RULE, "> unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m stale [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), "unclear");
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
+});
+
+void test("agy's turn shows by its spinner, queued row or footer, over a task strip too", () => {
+  const rule = "─".repeat(60);
+  const screen = (above: string, footer: string, strip: readonly string[] = []) =>
+    [above, rule, ">", rule, ...strip.flatMap((row) => [row, rule]), footer].join("\n");
+  const rest = "? for shortcuts          Gemini 4 · high";
+  const turn = "esc to cancel            Gemini 4 · high";
+  for (const strip of [[], ["  ● [06:30:07] sleep 7171 running"]]) {
+    assert.deepEqual([screen("  done", rest, strip), screen("⣾ Running command... 7s", turn, strip), screen("⣷ Generating...", rest, strip),
+      screen("▸ queued note...", rest, strip), screen("  done", turn, strip)].map(readGeminiSwitchScreen),
+    ["ready", "busy", "busy", "busy", "busy"]);
+  }
+  assert.equal(readGeminiSwitchScreen("  loading"), "unclear");
+});
+
+void test("a Gemini model switch names why agy is not quiet, from its status and screen", () => {
+  const rule = "─".repeat(60);
+  const screen = (above: string, box = ">", strip: readonly string[] = []) =>
+    [above, rule, box, rule, ...strip.flatMap((row) => [row, rule]), "? for shortcuts          Gemini 4 · high"].join("\n");
+  for (const [status, text, refusal] of [
+    ["idle", screen("  done"), undefined],
+    ["done", screen("  done"), undefined],
+    ["working", screen("  done"), "working"],
+    [undefined, screen("  done"), "working"],
+    ["idle", screen("⣾ Running command... 7s"), "working"],
+    ["blocked", screen("  done"), "question"],
+    ["idle", screen("  done", "> half a draft"), "draft"],
+    ["idle", screen("▸ queued note..."), "queued"],
+    ["idle", screen("  done", ">", ["  ● [06:30:07] sleep 7171 running"]), "background-task"],
+    ["idle", screen("● [06:30:07] sleep 7171 running"), "background-task"],
+    ["idle", "  loading", "screen-unread"],
+  ] as const) {
+    assert.equal(modelSwitchRefusal(status, text), refusal, `${String(status)}: ${text}`);
+  }
+});
+
+void test("agy's box is read with its slash menu under it", () => {
+  const rule = "─".repeat(40);
+  const screen = (marked: string) => [rule, "> /exit", rule, marked, "  /explain-adjacent  Explain a new field", "",
+    "  ↑/↓ Navigate · enter Select · tab Complete", "esc to cancel  Gemini 4 Neon"].join("\n");
+  assert.deepEqual(readDeliveryScreen("gemini", screen("> /exit              Exit the CLI")), { state: "draft", rows: ["/exit"] });
+  assert.notEqual(readDeliveryScreen("gemini", screen("> 1. Yes, run command")).state, "draft");
 });
