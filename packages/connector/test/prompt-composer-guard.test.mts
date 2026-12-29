@@ -160,6 +160,7 @@ class SteppedTime {
 
 type SendOptions = Readonly<{
   codexSkills?: ActionExecutorOptions["codexSkills"];
+  recordCodexSkillSend?: ActionExecutorOptions["recordCodexSkillSend"];
   attachments?: PromptAttachmentPort; platform?: NodeJS.Platform; firstBrief?: string; clock?: () => number; frames?: string[]; diagnostics?: string[];
   causes?: unknown[];
   budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
@@ -178,6 +179,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
     codexSkills: options.codexSkills,
+    recordCodexSkillSend: options.recordCodexSkillSend,
     platform: options.platform ?? "linux",
     ...(options.clock === undefined ? {} : { clock: options.clock }),
     ...(time === undefined ? {} : { clock: time.clock, timer: time.timer }),
@@ -233,9 +235,12 @@ void test("the prompt writer expands only leading Codex skills and preserves arg
     ["claude", "/watch", "/watch"],
   ] as const) {
     const daemon = new GuardDaemon(kind, IDLE_SCREEN);
-    const reply = await sendPrompt(daemon, false, { sessionCommand: typed, codexSkills: () => ["/watch", "/logbook", "/status"] });
+    const records: string[][] = [];
+    const reply = await sendPrompt(daemon, false, { sessionCommand: typed, codexSkills: () => ["/watch", "/logbook", "/status"],
+      recordCodexSkillSend: (sessionId, text) => records.push([sessionId, text]) });
     assert.equal(reply.outcome, "ok");
     assert.equal(daemon.calls.find((call) => call.method === "agent.prompt")?.params.text, delivered, `${kind} ${typed}`);
+    assert.deepEqual(records, delivered !== typed ? [[SESSION_ID, delivered]] : []);
   }
 });
 

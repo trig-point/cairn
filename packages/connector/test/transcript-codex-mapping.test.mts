@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { CodexSkillSends } from "../src/slash-commands.ts";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -145,19 +147,27 @@ function messageEntry(type: "userMessage" | "agentMessage", id: string, text: st
   return { turnId: "00000000-0000-4000-8000-0000000000f1", item, startedAtMs, completedAtMs: startedAtMs };
 }
 
-void test("Codex transcript displays the slash from a Cairn skill send", async () => {
-  const sends = new CodexSkillSends();
+void test("Codex transcript displays the slash from a Cairn skill send", async (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-codex-skill-send-"));
+  const database = join(folder, "skill-sends.sqlite");
+  const first = new CodexSkillSends(database, assert.fail);
+  const reopened = new CodexSkillSends(database, assert.fail);
+  context.after(() => { first.close(); reopened.close(); rmSync(folder, { recursive: true, force: true }); });
   const sentAt = 1_790_737_624_129;
-  sends.record(THREAD_ID, "$watch  this lane", sentAt);
+  first.record(THREAD_ID, "$watch  this lane", sentAt);
+  first.record(THREAD_ID, "$watch  this lane", sentAt + 100);
+  first.close();
   const thread = new FakeThread([
     messageEntry("userMessage", "earlier", "$watch  this lane", sentAt - 1),
-    messageEntry("userMessage", "sent", "$watch  this lane", sentAt),
+    messageEntry("userMessage", "first", "$watch  this lane", sentAt + 1),
+    messageEntry("userMessage", "second", "$watch  this lane", sentAt + 101),
+    messageEntry("userMessage", "later", "$watch  this lane", sentAt + 102),
   ]);
-  const { reader } = readerOver(thread, undefined, sends);
+  const { reader } = readerOver(thread, undefined, reopened);
   const texts = async () => items(await reader.read(request())).flatMap((item) => item.kind === "you" ? [item.text] : []);
-  assert.deepEqual(await texts(), ["/watch  this lane", "$watch  this lane"]);
-  thread.entries.push(messageEntry("userMessage", "later", "$watch  this lane", sentAt + 1));
-  assert.deepEqual(await texts(), ["$watch  this lane", "/watch  this lane", "$watch  this lane"]);
+  assert.deepEqual(await texts(), ["$watch  this lane", "/watch  this lane", "/watch  this lane", "$watch  this lane"]);
+  reopened.close();
+  assert.deepEqual(await texts(), ["$watch  this lane", "/watch  this lane", "/watch  this lane", "$watch  this lane"]);
 });
 
 function executorBudget(inlineClipBytes: number, replyFrameBytes: number) {

@@ -95,6 +95,7 @@ type RawEntry = Readonly<{
   completedAtMs: unknown;
   /** The entry mapped and masked, once however often a read asks. */
   mapped: () => MappedEntry;
+  display?: () => MappedEntry;
   /** Where this entry sits: the vendor cursor its page was read from and its index there. */
   position: VendorPosition;
 }>;
@@ -348,7 +349,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       older: positionAfter(entry),
       anchor: follow.anchor,
       pending: follow.pending,
-    }));
+    }), true);
     return {
       entries,
       cursor: encodeCursor({ thread: threadId, older: walked.older, anchor: follow.anchor, pending: follow.pending }),
@@ -448,11 +449,13 @@ export class CodexTranscriptReader implements TranscriptReader {
     threadId: string,
     raw: readonly RawEntry[],
     resumeCursor: (entry: RawEntry, index: number) => string,
+    newestFirst = false,
   ): TranscriptReaderPage["entries"] {
     const entries: Array<TranscriptReaderPage["entries"][number]> = [];
     const dropped = new Map<string, number>();
-    for (const [index, entry] of raw.entries()) {
-      const mapped = entry.mapped();
+    const ordered = [...raw.entries()];
+    for (const [index, entry] of newestFirst ? ordered.reverse() : ordered) {
+      const mapped = entry.display?.() ?? entry.mapped();
       this.#countSentIds(threadId, entry);
       if (mapped.item !== undefined) {
         entries.push({ item: mapped.item, resumeCursor: resumeCursor(entry, index) });
@@ -462,7 +465,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     }
     this.#reportDrops(threadId, dropped);
     this.#sentIdProblems.get(threadId)?.counts.report(this.#options.onDiagnostic, `codex transcript ${threadId}`);
-    return entries;
+    return newestFirst ? entries.reverse() : entries;
   }
 
   #countSentIds(threadId: string, entry: RawEntry): void {
@@ -802,7 +805,8 @@ function parseVendorPage(result: unknown, from: string | null, mask: TextMask, d
       startedAtMs: value.startedAtMs,
       completedAtMs: value.completedAtMs,
       position: { from, skip: index },
-      mapped: () => mapped ??= mapCodexEntry(entry, mask, display),
+      mapped: () => mapped ??= mapCodexEntry(entry, mask),
+      ...(display === undefined || item.type !== "userMessage" ? {} : { display: () => mapCodexEntry(entry, mask, display) }),
     };
     return entry;
   });

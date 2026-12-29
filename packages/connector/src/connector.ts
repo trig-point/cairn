@@ -836,11 +836,14 @@ export class FleetConnector {
     this.geminiSessions = this.createGeminiSessionSync(daemonClient);
     this.museSync = this.createMuseSync(daemonClient);
     this.restoredWorkspaces = this.createRestoredWorkspaces(daemonClient);
+    if (options.slashCommands !== undefined && options.agentIdentities?.port.peek !== undefined) {
+      options.slashCommands.codexIdentities = options.agentIdentities.port.peek;
+    }
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
           codexSkills: options.slashCommands === undefined ? undefined : (cwd) => options.slashCommands!.codexSkillNames(cwd),
-          recordCodexSkillSend: (sessionId, text, sentAt) => options.slashCommands?.codexSends.record(sessionId, text, sentAt),
+          recordCodexSkillSend: (sessionId, text, sentAt) => options.slashCommands?.codexSends?.record(sessionId, text, sentAt),
           ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,

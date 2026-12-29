@@ -28,7 +28,7 @@ import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
-import { SlashCommandReader } from "./slash-commands.ts";
+import { CodexSkillSends, SlashCommandReader } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
@@ -641,11 +641,12 @@ export async function buildConnector(
     return result.process_info;
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
+  const codexSkillSends = new CodexSkillSends(join(connectorConfig.paths.stateRoot, "codex-skill-sends.sqlite"), onDiagnostic);
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
     onDiagnostic,
-  });
+  }, codexSkillSends);
   await slashCommands.refresh();
   slashCommands.start();
   const publicationJob = config.corpus.canonicalNodeId === credential.nodeId
@@ -929,7 +930,7 @@ export async function buildConnector(
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({
-          displaySkillSend: (sessionId, itemId, startedAt, text) => slashCommands.codexSends.display(sessionId, itemId, startedAt, text),
+          displaySkillSend: (sessionId, itemId, startedAt, text) => codexSkillSends.display(sessionId, itemId, startedAt, text),
           server: sharedCodexAppServer,
           threadListed: threadListedThroughDaemon(
             (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),
