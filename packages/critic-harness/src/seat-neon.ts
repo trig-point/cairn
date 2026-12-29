@@ -14,7 +14,8 @@ import { trustedSeatPath } from "./seat-tools.ts";
 
 const NEON_MODEL = "gemini-4-neon";
 // Medium, not higher: the account is a small plan.
-const agyModel = (model: string) => `${model}-medium`;
+export const neonReviewEffort = "medium";
+const agyModel = (model: string) => `${model}-${neonReviewEffort}`;
 /** "Neon" or "Hydrogen", for the reasons a person reads. */
 const seatName = (model: string) => model.slice(model.lastIndexOf("-") + 1).replace(/^./u, first => first.toUpperCase());
 // agy's own timeout ends this much before the seat's limit, so that it can still report.
