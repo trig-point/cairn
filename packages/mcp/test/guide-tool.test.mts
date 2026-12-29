@@ -6,7 +6,8 @@ import {test} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {AGENT_ROLES} from "@cairn/contract";
-import {agentInstructions, guideList, GUIDES} from "@cairn/contract/guides";
+import {processReleaseBuild} from "@cairn/contract/config";
+import {agentInstructions, guideList, GUIDES, guideWithVersion} from "@cairn/contract/guides";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
@@ -15,7 +16,8 @@ import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {registerGuideTool} from "../src/guide-tool.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 
-void test("guide_read serves every role the guide it names, read-only", async () => {
+void test("guide_read serves every role the guide it names with version and reread guidance, read-only", async () => {
+	const build = processReleaseBuild();
 	for (const role of AGENT_ROLES) {
 		const server = new McpServer({name: "guide-test", version: "1"});
 		registerGuideTool(createToolRegistrar(server, {CAIRN_AGENT_KIND: role}));
@@ -24,14 +26,34 @@ void test("guide_read serves every role the guide it names, read-only", async ()
 		await server.connect(far);
 		await client.connect(near);
 		const {tools} = await client.listTools();
-		assert.equal(tools.find((tool) => tool.name === "guide_read")?.annotations?.readOnlyHint, true, role);
-		assert.ok(tools.find((tool) => tool.name === "guide_read")?.description?.endsWith(`\n${guideList()}`), role);
-		for (const {name, text} of GUIDES) {
-			const read = await client.callTool({name: "guide_read", arguments: {name}});
-			assert.deepEqual(read.content, [{type: "text", text}], `${role} ${name}`);
+		const guideTool = tools.find((tool) => tool.name === "guide_read");
+		assert.equal(guideTool?.annotations?.readOnlyHint, true, role);
+		assert.ok(guideTool?.description?.includes("Read again after a restart or a shortened conversation"), role);
+		assert.ok(guideTool?.description?.endsWith(`\n${guideList()}`), role);
+		for (const guide of GUIDES) {
+			const read = await client.callTool({name: "guide_read", arguments: {name: guide.name}});
+			assert.deepEqual(read.content, [{type: "text", text: guideWithVersion(guide, build)}], `${role} ${guide.name}`);
 		}
 		const unknown = await client.callTool({name: "guide_read", arguments: {name: "nothing"}});
 		assert.equal(unknown.isError, true, role);
+		await client.close();
+		await server.close();
+	}
+});
+
+void test("guide_read ends with Cairn version unknown for unknown or unreadable builds and prints a real build", async () => {
+	const commit = "d".repeat(40);
+	const orchestrator = GUIDES.find((guide) => guide.name === "orchestrator");
+	assert.ok(orchestrator);
+	for (const [build, expected] of [["unknown", "Cairn version unknown"], ["unreadable", "Cairn version unknown"], [commit, `Cairn version ${commit}`]] as const) {
+		const server = new McpServer({name: "guide-test", version: "1"});
+		registerGuideTool(createToolRegistrar(server, {CAIRN_AGENT_KIND: "orchestrator"}), build);
+		const client = new Client({name: "guide-test", version: "1"});
+		const [near, far] = InMemoryTransport.createLinkedPair();
+		await server.connect(far);
+		await client.connect(near);
+		const read = await client.callTool({name: "guide_read", arguments: {name: "orchestrator"}});
+		assert.deepEqual(read.content, [{type: "text", text: `${orchestrator.text.trimEnd()}\n\n${expected}\n`}], build);
 		await client.close();
 		await server.close();
 	}

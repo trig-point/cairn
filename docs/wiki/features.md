@@ -225,13 +225,15 @@ reply target if Herdr confirms that the command runs in it. The command says whe
 will be typed in.
 
 At the start of a session, Cairn's MCP server tells an agent when to ask you something, to read
-the plan guide when you want something new built, and to read the review guide before it reviews a
-change. `cairn guide` lists the guides for agents, and
-`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
-from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
-this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
-priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
-`cairn guide review` prints the one about [reviews](reviews.md).
+the plan guide when you want something new built, to read the review guide before it reviews a
+change, and to read the orchestrator guide before it starts agents with Cairn. `cairn guide` lists
+the guides for agents, and `cairn guide ask` prints the one about asking. `cairn guide plan` prints
+the one that takes an agent from something you want built to a plan and tickets in your Linear; a
+Gemini agent reads it with this command, because Gemini does not have Cairn's tools yet. The guide
+files tickets without a priority. Once Cairn has read them, its notice about ready tickets doesn't
+name them. `cairn guide review` prints the one about [reviews](reviews.md). `cairn guide orchestrator`
+prints the one for an orchestrator that starts and guides other agents. Each guide ends with Cairn's
+version.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -439,8 +441,8 @@ that start to a ticket:
 cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effort <effort> --brief <file> --parent <name> --ticket <KEY> --managed
 ```
 
-- `--ticket` needs `--parent` or `--standalone`, and `--managed` needs `--ticket`. Both take a ticket from any Linear
-  team, such as `ABC-123`.
+- `--ticket` takes a ticket from any Linear team, such as `ABC-123`. Without `--parent` or `--standalone`, it takes
+  the calling agent as its parent and refuses when none can be confirmed. `--managed` needs `--ticket`.
 - With `--managed`, a team that none of your connected Linear workspaces has is refused before anything starts:
   `No connected Linear workspace has the team ABC`. Connect the workspace that has it, or check the key. If Cairn has
   not been able to read your teams, or no Linear workspace is connected, the lane starts.
@@ -457,9 +459,9 @@ cairn lane start <name> --kind codex --cwd <relative-dir> --model <model> --effo
 - The ticket key puts the lane on that ticket's row in Tracked work, where it reads Working, Idle,
   Needs you or Unknown.
 
-`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name.
-Muse and Gemini lanes start on the current machine when you leave out `--machine`; Claude Code and
-Codex lanes need it unless the lane is managed. `cairn lane start --help` lists every flag,
+`--ticket` without `--managed` runs only your own start checks, with no team check, and starts on the `--machine` you name
+or on the current machine when you leave out `--machine`. Any fresh lane start without `--machine` or `--managed`
+starts on the current machine; `--resume` requires `--machine`. `cairn lane start --help` lists every flag,
 including `--template` for saved spawn templates.
 
 ## Design decisions

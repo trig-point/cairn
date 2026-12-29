@@ -4,11 +4,12 @@ import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import { appendFileSync, realpathSync } from "node:fs";
 import { hostname } from "node:os";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
-import { readReleaseBuild } from "@cairn/contract/config";
+import { processReleaseBuild } from "@cairn/contract/config";
 import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
@@ -66,7 +67,7 @@ import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
 const USAGE = [
   "usage:",
-  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr]",
+  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -157,7 +158,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
       args: [...rest],
       strict: true,
       allowPositionals: false,
-      options: { ...INSTALL_OPTIONS, check: { type: "boolean" } },
+      options: { ...INSTALL_OPTIONS, check: { type: "boolean" }, "write-host-state": { type: "string" }, "expect-host-state": { type: "string" } },
     }));
   } catch {
     throw new UsageError("invalid install options");
@@ -173,9 +174,11 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     if (values["scheduled-review-repository"] !== undefined) throw new UsageError("--scheduled-review-repository requires --role member");
     if (values["review-data-host"] !== undefined) throw new UsageError("--review-data-host requires --role member");
     requireNoTakeOver(values);
+    validateHostStateOptions(values);
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
+    requireNoHostStateOptions(values);
     requireTakeOverForCheck(values);
     if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "model-gateway-kinds", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
       throw new UsageError("host options cannot be given to a member; a member runs no tunnel");
@@ -188,6 +191,24 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
 
 function requireNoTakeOver(values: Readonly<Record<string, string | boolean | undefined>>): void {
   if (values["take-over-herdr"] === true) throw new UsageError("--take-over-herdr requires --role member");
+}
+
+function validateHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  const writePath = values["write-host-state"];
+  if (typeof writePath === "string") {
+    if (values.check !== true) throw new UsageError("--write-host-state requires --check");
+    if (!isAbsolute(writePath)) throw new UsageError("--write-host-state must be absolute");
+  }
+  const expectPath = values["expect-host-state"];
+  if (typeof expectPath === "string") {
+    if (values.check === true) throw new UsageError("--expect-host-state cannot be used with --check");
+    if (!isAbsolute(expectPath)) throw new UsageError("--expect-host-state must be absolute");
+  }
+}
+
+function requireNoHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["write-host-state"] !== undefined) throw new UsageError("--write-host-state requires --role host");
+  if (values["expect-host-state"] !== undefined) throw new UsageError("--expect-host-state requires --role host");
 }
 
 function requireTakeOverForCheck(values: Readonly<Record<string, string | boolean | undefined>>): void {
@@ -271,6 +292,8 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
   }
   return { role: "host", nodeId, overwrite, ...options, ...ports,
     ...(values.check === true ? { check: true } : {}),
+    ...(typeof values["write-host-state"] === "string" ? { writeHostStateFile: values["write-host-state"] } : {}),
+    ...(typeof values["expect-host-state"] === "string" ? { expectHostStateFile: values["expect-host-state"] } : {}),
     ...(values["node-id"] === undefined ? { nodeIdDefaulted: true } : {}),
     ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values),
     ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}),
@@ -468,7 +491,7 @@ async function runCli(): Promise<number> {
       process.stdout.write(`${USAGE}\n\nwhat each command does:\n${COMMAND_HELP}\n`);
       return 0;
     case "--version":
-      process.stdout.write(`cairn ${readReleaseBuild(fileURLToPath(new URL("../../../", import.meta.url)), () => undefined)}\n`);
+      process.stdout.write(`cairn ${processReleaseBuild()}\n`);
       return 0;
   }
   if (argumentList[0] === "lane") {
@@ -580,7 +603,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       repointAgentCorpus: (nodeId) => repointStaleMcpRegistrations({ answers: { nodeId }, platform: process.platform, environment: process.env,
         repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)) }, new AbortController().signal),
     });
-    const result = installCommandResult(outcome);
+    const result = installCommandResult(outcome, { stdoutIsTerminal: process.stdout.isTTY === true });
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     exitCode = result.exitCode;

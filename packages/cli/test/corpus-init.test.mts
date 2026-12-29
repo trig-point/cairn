@@ -324,9 +324,16 @@ type Fixture = {
 
 function conventionsBytes(): string {
   let readGuide: (() => { content: readonly { text: string }[] }) | undefined;
-  const server = { registerTool(name: string, _settings: unknown, callback: () => { content: readonly { text: string }[] }) {
-    if (name === "aidb_conventions") readGuide = callback;
-  } };
+  const server = {
+    registerTool(name: string, _settings: unknown, callback: () => { content: readonly { text: string }[] }) {
+      if (name === "aidb_conventions") readGuide = callback;
+      return { enabled: true };
+    },
+    server: {
+      oninitialized: undefined as (() => void) | undefined,
+      getClientVersion: () => undefined,
+    },
+  };
   registerCorpusTools(server as unknown as Parameters<typeof registerCorpusTools>[0], { buildHash: "fixture", buildTime: "fixture", resolveReadRoot: () => Promise.reject(new Error("conventions need no corpus reads")) });
   assert.ok(readGuide);
   const text = readGuide().content[0]?.text;

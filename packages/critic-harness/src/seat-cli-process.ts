@@ -57,7 +57,7 @@ export type SeatProcessGate = (<TResult>(
   start: (record: SeatLaunchRecord) => TResult,
   role?: "preparation" | "seat",
 ) => Promise<Awaited<TResult>>) & {
-  readonly windowsPreparation?: { readonly deadline: number; unverifiedDrain(words: string): void };
+  readonly windowsPreparation?: { readonly deadline: number; readonly start?: Parameters<typeof runWindowsReviewJob>[2]; unverifiedDrain(words: string): void };
 };
 
 export function reviewPreparation(gate: SeatProcessGate | undefined, signal: AbortSignal) {
@@ -135,7 +135,7 @@ function runWindowsPreparation(options: ReviewPreparation, signal: AbortSignal, 
         if (options.stderrFallback || options.rejectStderr) streams.stderr.on("data", receive(stderr));
         else streams.stderr.resume();
       },
-    }, signal);
+    }, signal, preparation.start);
     if (!job.drained) {
       preparation.unverifiedDrain(job.unverified);
       options.unverifiedDrain?.(job.unverified);

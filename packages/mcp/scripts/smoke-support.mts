@@ -7,7 +7,7 @@ import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
-import type {CorpusReadLocalReply, CorpusReadLocalRequest} from "@cairn/contract/fleet";
+import type {CorpusReadLocalReply, CorpusReadLocalRequest, CorpusRelayLocalReply, CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 import {shortHostname} from "@cairn/corpus-core/corpus-write-guard";
 import {resolveCorpusWriteLockPath} from "@cairn/corpus-core/backup-inputs";
 
@@ -85,9 +85,22 @@ export interface HostReadRelay {
 }
 
 /** Stands in for the host connector relay in smokes by forwarding reads to a real reading process. */
-export async function createHostReadRelay(): Promise<HostReadRelay> {
+export async function createHostReadRelay(
+	onWrite?: (request: CorpusRelayLocalRequest) => CorpusRelayLocalReply | Promise<CorpusRelayLocalReply>,
+): Promise<HostReadRelay> {
 	let readerClient: Client | undefined;
-	const relay = await fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>(async (request) => {
+	const relay = await fakeRelay<CorpusReadLocalRequest | CorpusRelayLocalRequest, CorpusReadLocalReply | CorpusRelayLocalReply>(async (request) => {
+		if (!("type" in request)) {
+			if (onWrite === undefined) {
+				return {
+					relay: 1,
+					operationId: request.operationId,
+					sent: false,
+					result: {outcome: "error", code: "internal", message: "Smoke relay has no write handler"},
+				};
+			}
+			return onWrite(request);
+		}
 		if (readerClient === undefined) {
 			return {
 				relay: 1,

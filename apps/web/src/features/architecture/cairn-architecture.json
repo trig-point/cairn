@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; connector passes it to Codex lanes. Host and member agents forward corpus reads via their connector (except aidb_conventions); only the host reader and publisher read locally. Host writes pass a secret scan, then await approval or go live. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts) and read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks, ready tickets and fresh PR reads.",
+      "details": "Setup registers it; connector passes it to Codex lanes. Agents forward corpus reads via connector (except aidb_conventions); only the host reader and publisher read locally. Writes pass a secret scan, then await approval or go live; topicless ones ask the host reader for topics. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts), read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role/crew/endpoint changes (pane checked off Mac hosts), repo renames, CLI repairs, ready tickets, fresh PR reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -735,7 +735,7 @@
       "name": "Lane start relay",
       "technology": "TypeScript",
       "description": "Runs spawns asked for by cairn lane start, then delivers the brief.",
-      "details": "A cairn lane start request comes in over the connector uplink, not from a browser. It refuses a new managed start for a team in no connected Linear workspace. Else it runs it through the browser's spawn code and waits until the agent can receive text. It reports a login or trust prompt, typing nothing. Then it takes the input lease on the new pane and types the brief as the first prompt, with a line naming the report's parent, or none; a Windows lane also learns where its helper files go. The lane also gets its sender's name. It returns the outcome. The host's map lanes start this way too.",
+      "details": "A cairn lane start request comes over the connector uplink, not a browser. It refuses a new managed start for a team in no connected Linear workspace. Else it uses the browser's spawn code and waits until the agent can take text, reporting a login or trust prompt without typing. Then it claims the pane's input lease and types the brief as the first prompt, with its sender, the report's parent (or none), the role guide line for a fresh orchestrator, and on Windows its helper-file path. It returns the outcome. The host's map lanes start this way too.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -970,7 +970,7 @@
       "name": "Corpus reader",
       "technology": "MCP over stdio",
       "description": "On the host, keeps one MCP read helper running to answer host and member reads.",
-      "details": "On the corpus host, keeps one MCP read helper running over stdio to serve local host reads directly and member reads through the sidecar; non-hosts refuse reads. On startup or exit it restarts with growing backoff (reads wait up to 20 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time in memory (small wait queue), keep results of 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
+      "details": "On the corpus host, keeps one MCP read helper over stdio for local host reads and member reads via the sidecar; non-hosts refuse reads. On startup or exit it restarts with growing backoff (reads wait up to 20 s; topic suggestions skip that wait and time out after 4 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time (small wait queue), keep 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
       "parent": "connector",
       "pointers": [
         {

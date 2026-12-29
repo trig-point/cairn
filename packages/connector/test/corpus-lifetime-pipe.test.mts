@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { resolveCorpusRelaySocketPath } from "@cairn/contract/config";
+import { PENDING_TOPIC_SUGGESTIONS_LINE } from "@cairn/corpus-core";
 import { securePrivateDirectory } from "@cairn/host-service";
 import { createPublisherSandbox, SANDBOX_PAYLOADS, shortHostname } from "../scripts/corpus-publisher-sandbox.mts";
+import { startCorpusRelayListener } from "../src/corpus-relay/listener.ts";
 import { callPublisherTool } from "../src/corpus/mcp-stdio.ts";
 import { interpretPublisherReply, publisherToolCall } from "../src/corpus/publisher-reply.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
@@ -95,4 +99,67 @@ void test("the built publisher writes a new document live with the switch off on
   assert.equal(waits.staged, `_inbox/${waits.path}`, waits.text);
   assert.equal(existsSync(join(root, ...waits.staged.split("/"))), true);
   assert.equal(existsSync(join(root, ...waits.path.split("/"))), false);
+});
+
+void test("the built publisher never asks the reader for topic suggestions and does not wait on a hanging relay", {timeout: CONNECTOR_TEST_HANG_CEILING_MS}, async (context) => {
+  const sandbox = createPublisherSandbox();
+  context.after(() => sandbox.remove());
+  mkdirSync(join(sandbox.authoringRoot, "_topics"), { recursive: true });
+  writeFileSync(join(sandbox.authoringRoot, "_topics", "home.md"), "---\ntitle: Home\ndocs: []\ntickets: []\n---\n", "utf8");
+  const base = join(sandbox.authoringRoot, "..");
+  const home = join(base, "home");
+  const configDirectory = join(home, ".config", "cairn");
+  const stateRoot = mkdtempSync(join(tmpdir(), "cr-"));
+  context.after(() => rm(stateRoot, { recursive: true, force: true }));
+  mkdirSync(configDirectory, { recursive: true });
+  let readRequests = 0;
+  const listener = await startCorpusRelayListener({
+    socketPath: resolveCorpusRelaySocketPath(stateRoot),
+    relay: () => new Promise(() => undefined),
+    readRelay: () => {
+      readRequests += 1;
+      return new Promise(() => undefined);
+    },
+  });
+  context.after(() => listener.close());
+  const bundlePath = fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url));
+  writeFileSync(join(configDirectory, "config.json"), JSON.stringify({
+    sidecar: { bindHost: "127.0.0.1", port: 8420, helloTimeoutMilliseconds: 5_000, allowedOrigins: ["http://127.0.0.1:8421"], authToken: "publisher-test-token-0123456789" },
+    daemon: { baseUrl: "http://127.0.0.1:4000", stateFeedUrl: "unix:///daemon-socket", nodeId: "canonical-node" },
+    lease: { ttlMilliseconds: 30_000 },
+    attach: { maxQueueBytes: 262_144, stalledSendTimeoutMilliseconds: 15_000, maxFrameRingBytes: 524_288, rebaselineTimeoutMilliseconds: 5_000 },
+    input: { daemonCallDeadlineMilliseconds: 2_000, maxReplyFrameBytes: 1_048_576, deliveryTimeoutMilliseconds: 30_000, pollIntervalMilliseconds: 250, observationLines: 40 },
+    spawn: { startTimeoutMilliseconds: 60_000, readinessTimeoutMilliseconds: 30_000, daemonCallTimeoutMilliseconds: 10_000 },
+    kill: { deadlineMilliseconds: 10_000, daemonCallTimeoutMilliseconds: 5_000 },
+    feed: { heartbeatSilenceMilliseconds: 15_000, heartbeatIntervalMilliseconds: 5_000 },
+    corpus: { writeTimeoutMilliseconds: 2_000, canonicalNodeId: "canonical-node", authoringRoot: sandbox.authoringRoot },
+    paths: { sessionRoot: join(base, "sessions"), corpusRoot: join(base, "snapshots") },
+    tunnel: { name: "cairn" },
+    connector: {
+      paths: { stateRoot },
+      corpusPublisher: { nodePath: process.execPath, serverPath: bundlePath },
+      uplink: { url: "ws://127.0.0.1:4200/connector", bindHost: "127.0.0.1", port: 4200, credentialPath: join(base, "machine.json"), helloTimeoutMilliseconds: 5_000, keepaliveIntervalMilliseconds: 25_000, keepaliveTimeoutMilliseconds: 10_000, reconnectInitialDelayMilliseconds: 500, reconnectMaxDelayMilliseconds: 30_000 },
+      daemon: { clientSocketUrl: "unix:///daemon-client-socket", protocolVersion: 20, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8", helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
+      session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576, reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 5_000 },
+    },
+  }), "utf8");
+
+  const environment: NodeJS.ProcessEnv = {
+    ...sandbox.environment,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_STATE_HOME: join(home, ".local", "state"),
+    CAIRN_DISABLE_DENSE: "1",
+  };
+  const { toolName, toolArguments } = publisherToolCall(SANDBOX_PAYLOADS.write);
+  const reply = await callPublisherTool({ nodePath: process.execPath, serverPath: bundlePath }, toolName, toolArguments, new AbortController().signal, environment);
+
+  assert.equal(reply.isError, false, reply.text);
+  assert.equal(readRequests, 0);
+  const interpreted = interpretPublisherReply("write", reply);
+  assert.equal(interpreted.outcome, "written");
+  if (interpreted.outcome !== "written" || interpreted.written.kind !== "write") throw new Error("expected written");
+  assert.ok(interpreted.written.writeResult?.topicWarning?.includes(PENDING_TOPIC_SUGGESTIONS_LINE), reply.text);
+  assert.ok(interpreted.written.writeResult?.topicWarning?.includes("`home` | Home"), reply.text);
 });

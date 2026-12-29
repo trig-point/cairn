@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import type { AgentRole } from "./agent-role.ts";
 import { LINEAR_WEB_ORIGIN } from "./linear-team-keys.ts";
 
 export type Guide = Readonly<{
@@ -128,13 +129,55 @@ A review reads commits only. Never commit, stash or move the person's work for i
 ## Repair only a change you wrote yourself in this session, or one you were asked to repair
 Asked only to review: tell the person the findings too, then stop. Edit nothing and push nothing.
 Otherwise repair what you accepted, push, and say which findings you did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
-If it passed, don't review again. Run in the background: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <repaired commit> --author <model> --request-id <new ID>. Write the commit in full. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail, not-needed (nothing was changed) or not-checked: tell the person which, and why. Without a pull request, review the repaired commit instead. Do the same if the count was no-result.
+If it passed, don't review again. Run in the background: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <repaired commit> --author <model> --request-id <new ID>. Write the commit in full. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail, not-needed (the repaired commit already has a passed review) or not-checked: tell the person which, and why. Without a pull request, review the repaired commit instead. Do the same if the count was no-result.
+`;
+
+const ORCHESTRATOR_GUIDE = `# Run agents as an orchestrator
+
+You don't change code yourself: give every change to an agent. Reading, checking and merging are yours.
+You need the Orchestrator role: a name with "orch" as its own word, or ask the person to set it in Cairn. Without it, a start with a ticket is refused, and one without a ticket has no parent, so no notice comes back.
+When you start, finish or report any ticket you are already on, or ask the person what to work on.
+In Git Bash on Windows, type cairn.cmd for cairn.
+
+## Pick tickets
+- List projects for their item IDs with \`cairn tracked-work list\`, read one with \`cairn tracked-work show <item id>\`, then check a ticket with \`cairn tracked-work may-start <ticket key>\`.
+- Only plain "ready" is a yes.
+- "X comes first" or a named ticket it waits for: do that one first.
+- An event, or a task without a ticket: tell the person.
+- "Already started": look for its running agent or open pull request. "Finished": start nothing.
+- No plan or no Linear: start only the tickets the person named, in their order.
+- Anything else: show the person the answer.
+
+## Start and guide agents
+At most two at once unless the person says otherwise. Use your own kind, model and effort unless they say otherwise. Never pass \`--one-shot\`. Add \`--bypass\` at the start only with the person's yes.
+With a ticket:
+
+    cairn lane start <name> --ticket <KEY> --kind <kind> --cwd <dir> --brief <file> --model <model> --effort <effort>
+
+Without Linear:
+
+    cairn lane start <name> --kind <kind> --cwd <dir> --brief <file> --model <model> --effort <effort>
+
+In the brief, tell the agent to message you when its pull request opens, when it is blocked (with \`--question\`) and when it is finished (with the link), using:
+
+    cairn agent send --parent --file <path>
+
+End your turn. Cairn types a line to you when an agent stops, asks or reports.
+When an agent asks about its work, reply with \`cairn agent send <name> --file <path>\`.
+At a permission question the person answers in Cairn; tell them which agent waits.
+
+## Review, merge and stop
+1. Read the \`review\` guide (\`cairn guide review\`) and review the pull request, then check \`gh pr diff <number>\` and \`gh pr checks <number>\` at the current head.
+2. Pending isn't green; "no checks reported" isn't red. Send red checks or open findings back to the same agent.
+3. Merge with \`gh pr merge <number> --squash\` (or another method) only when the person allowed merging.
+4. The change counts once it is on the repository's default branch at GitHub. Then run \`cairn lane stop <name>\`.
 `;
 
 export const GUIDES = [
   { name: "ask", when: "Before you ask the person to decide something, or need them while they are away", text: ASK_GUIDE },
   { name: "plan", when: "When the person wants something new built, before you write tickets or code", text: PLAN_GUIDE },
   { name: "review", when: "Before you review a change or a pull request", text: REVIEW_GUIDE },
+  { name: "orchestrator", when: "When you are an orchestrator, or before you start agents with Cairn", text: ORCHESTRATOR_GUIDE },
 ] as const satisfies readonly Guide[];
 
 export type GuideName = (typeof GUIDES)[number]["name"];
@@ -142,6 +185,40 @@ export type GuideName = (typeof GUIDES)[number]["name"];
 export const GUIDE_NAMES = GUIDES.map(guide => guide.name) as readonly GuideName[] as readonly [GuideName, ...GuideName[]];
 
 export const guideReadToolInputSchema = z.object({ name: z.enum(GUIDE_NAMES) });
+
+export const ROLE_GUIDES = {
+  orchestrator: "orchestrator",
+} as const satisfies Partial<Record<AgentRole, GuideName>>;
+
+export function roleGuide(role: AgentRole | undefined): GuideName | undefined {
+  return role !== undefined && Object.hasOwn(ROLE_GUIDES, role)
+    ? ROLE_GUIDES[role as keyof typeof ROLE_GUIDES]
+    : undefined;
+}
+
+/** One line telling an agent its role and where to read its guide, or undefined when the role has none. */
+export function roleGuideLine(
+  role: AgentRole | undefined,
+  identity: Readonly<{ name?: string | null | undefined; nodeId: string }>,
+): string | undefined {
+  const guide = roleGuide(role);
+  if (guide === undefined) return undefined;
+  const trimmedName = identity.name?.trim() ?? "";
+  if (trimmedName === "") {
+    return `Your role is ${role} (machine ${identity.nodeId}). Ask the person to name this agent first, and read Cairn's \`${guide}\` guide: tool \`guide_read\` with \`${guide}\`, or \`cairn guide ${guide}\`.`;
+  }
+  return `Your role is ${role} (name ${trimmedName}, machine ${identity.nodeId}). Read Cairn's \`${guide}\` guide first: tool \`guide_read\` with \`${guide}\`, or \`cairn guide ${guide}\`.`;
+}
+
+export function guideVersionLine(build: string): string {
+  const normalized = build.trim();
+  const version = normalized === "" || normalized === "unknown" || normalized === "unreadable" ? "unknown" : normalized;
+  return `Cairn version ${version}`;
+}
+
+export function guideWithVersion(guide: Guide, build: string): string {
+  return `${guide.text.trimEnd()}\n\n${guideVersionLine(build)}\n`;
+}
 
 export const guideList = (guides: readonly Guide[] = GUIDES): string =>
   guides.map(guide => `- ${guide.name}: ${guide.when}`).join("\n");
@@ -155,6 +232,7 @@ export const INSTRUCTIONS_HEAD_LIMIT = 512;
 const INSTRUCTIONS_HEAD = [
   "Cairn runs and watches this person's coding agents. Read its guide first (tool `guide_read`): `plan` before you write code or tickets for something new, `ask` before you ask them to decide something, `review` before you review a change.",
   "Post a question when only the person can decide how your work goes on, even if they seem to be away.",
+  "Before you start agents with Cairn, read it with `orchestrator`.",
   "If another agent gave you this work, ask that agent instead.",
   "The person's own rules and skills come first.",
 ].join("\n");
