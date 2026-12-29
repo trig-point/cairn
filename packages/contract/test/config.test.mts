@@ -12,7 +12,16 @@ import {
   identityBearingConfigPaths,
   type CairnConfigInput,
 } from "../src/config-schema.ts";
-import { gatewayListenerPorts, HOST_INSTALL_SERVICE_PREFIX } from "../src/install-config.ts";
+import {
+  buildHostInstallConfig,
+  expectedHostCompletion,
+  gatewayListenerPorts,
+  HOST_INSTALL_COMPLETION,
+  HOST_INSTALL_MODES,
+  HOST_INSTALL_SERVICE_PREFIX,
+  hostInstallMode,
+  LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER,
+} from "../src/install-config.ts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import {
   configuredPageOrigin,
@@ -1524,4 +1533,88 @@ void test("an invalid sidecar.webhooks block never fails the root config", () =>
   const configInput = validConfigInput();
   const parsed = configSchema.safeParse({ ...configInput, sidecar: { ...configInput.sidecar, webhooks: { port: "not a port", bindHost: "0.0.0.0" } } });
   assert.equal(parsed.success, true);
+});
+
+void test("HOST_INSTALL_COMPLETION defines exact completion requirements for every host mode", () => {
+  const expected = {
+    local: {
+      requiredServices: ["sidecar", "herdr", "connector"],
+      requiredSetupParts: ["install", "agents"],
+      expectedAccessVerification: "local",
+      requiresCloudflared: false,
+      requiresCloudflareCleanup: false,
+    },
+    "web-address": {
+      requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
+      requiredSetupParts: ["install", "connect", "agents"],
+      expectedAccessVerification: "on",
+      requiresCloudflared: true,
+      requiresCloudflareCleanup: true,
+    },
+  } as const;
+  assert.deepEqual(Object.keys(HOST_INSTALL_COMPLETION).sort(), ["local", "web-address"]);
+  assert.deepEqual([...HOST_INSTALL_MODES], ["local", "web-address"]);
+  assert.deepEqual(expectedHostCompletion("local"), expected.local);
+  assert.deepEqual(expectedHostCompletion("web-address"), expected["web-address"]);
+});
+
+void test("hostInstallMode reads only sidecar.hostMode and never tunnel.name or missing hostnames", () => {
+  const existing = configSchema.parse(validConfigInput());
+  assert.equal(hostInstallMode(existing), "web-address");
+  const unconnectedWebAddress = configSchema.parse({
+    ...validConfigInput(),
+    sidecar: { ...validConfigInput().sidecar, access: undefined },
+    tunnel: { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER },
+  });
+  assert.equal(hostInstallMode(unconnectedWebAddress), "web-address");
+  const localWithCustomTunnel = configSchema.parse({
+    ...validConfigInput(),
+    sidecar: { ...validConfigInput().sidecar, hostMode: "local", access: undefined },
+    tunnel: { name: "custom-tunnel-name" },
+  });
+  assert.equal(hostInstallMode(localWithCustomTunnel), "local");
+});
+
+void test("sidecar.hostMode local refuses contradicting hostnames, tunnel fields and Access, naming both", () => {
+  const base = {
+    ...validConfigInput(),
+    sidecar: { ...validConfigInput().sidecar, hostMode: "local" as const, access: undefined },
+    tunnel: { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER },
+  };
+  assert.equal(configSchema.safeParse(base).success, true);
+  const cases = [
+    ["tunnel.browserHostname", { ...base, tunnel: { ...base.tunnel, browserHostname: "browser.example.test" } }, /sidecar\.hostMode "local".*tunnel\.browserHostname.*browser\.example\.test/u],
+    ["tunnel.uplinkHostname", { ...base, tunnel: { ...base.tunnel, uplinkHostname: "uplink.example.test" } }, /sidecar\.hostMode "local".*tunnel\.uplinkHostname.*uplink\.example\.test/u],
+    ["tunnel.relayHostname", { ...base, tunnel: { ...base.tunnel, relayHostname: "relay.example.test" } }, /sidecar\.hostMode "local".*tunnel\.relayHostname.*relay\.example\.test/u],
+    ["tunnel.webhookHostname", { ...base, tunnel: { ...base.tunnel, webhookHostname: "hooks.example.test" } }, /sidecar\.hostMode "local".*tunnel\.webhookHostname.*hooks\.example\.test/u],
+    ["tunnel.id", { ...base, tunnel: { ...base.tunnel, id: "00000000-0000-4000-8000-000000000001" } }, /sidecar\.hostMode "local".*tunnel\.id/u],
+    ["tunnel.credentialsFile", { ...base, tunnel: { ...base.tunnel, credentialsFile: "/tmp/tunnel.json" } }, /sidecar\.hostMode "local".*tunnel\.credentialsFile/u],
+    ["sidecar.access", { ...base, sidecar: { ...base.sidecar, access: validConfigInput().sidecar.access } }, /sidecar\.hostMode "local".*sidecar\.access/u],
+  ] as const;
+  for (const [field, candidate, pattern] of cases) {
+    const parsed = configSchema.safeParse(candidate);
+    assert.equal(parsed.success, false, field);
+    assert.match(issueMessages(parsed), pattern, field);
+    assert.throws(() => configModule.parseExistingConfig(JSON.stringify(candidate), "local-contradiction.json"), pattern, field);
+  }
+});
+
+void test("buildHostInstallConfig for a local host writes a valid localhost config without hostnames", () => {
+  const root = join(tmpdir(), "cairn-local-host-config");
+  const raw = buildHostInstallConfig({
+    hostMode: "local",
+    nodeId: "local-host",
+    reviewResearchHostNodeId: "local-host",
+    environment: { HOME: root },
+    repositoryRoot: root,
+    nodeProgram: process.execPath,
+    connectorLabel: `${HOST_INSTALL_SERVICE_PREFIX}connector`,
+    ports: { sidecar: 9420, uplink: 9422 },
+  });
+  const parsed = configSchema.parse(raw);
+  assert.equal(hostInstallMode(parsed), "local");
+  assert.deepEqual(parsed.sidecar.allowedOrigins, ["http://localhost:9420"]);
+  assert.equal(configuredPageOrigin(parsed.sidecar, parsed.tunnel.browserHostname), "http://localhost:9420");
+  assert.equal(parsed.sidecar.access, undefined);
+  assert.deepEqual(parsed.tunnel, { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER });
 });

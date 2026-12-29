@@ -8,7 +8,8 @@ import {
   resolveFleetStatePath,
   type ConfigEnvironment,
 } from "./config.ts";
-import { MODEL_BALANCER_IDS, type CairnConfigInput, type ModelBalancerId } from "./config-schema.ts";
+import { HOST_INSTALL_MODES, MODEL_BALANCER_IDS, type CairnConfigInput, type HostInstallMode, type ModelBalancerId } from "./config-schema.ts";
+export { HOST_INSTALL_MODES, type HostInstallMode };
 import { CONNECTOR_UPLINK_PATH } from "./config-values.ts";
 
 export { parseInstallLockHolder } from "./fleet/install-lock-holder.ts";
@@ -23,10 +24,18 @@ export type InstallPorts = Readonly<{ sidecar?: number; uplink?: number }>;
 export type InstallConfigInputs =
   | Readonly<{
       role: "host";
+      hostMode?: "web-address";
       nodeId: string;
       /** The browser hostname's origin, the only origin the host's sidecar accepts. */
       browserOrigin: string;
       tunnelName: string;
+      environment: ConfigEnvironment;
+      ports?: InstallPorts;
+    }>
+  | Readonly<{
+      role: "host";
+      hostMode: "local";
+      nodeId: string;
       environment: ConfigEnvironment;
       ports?: InstallPorts;
     }>
@@ -62,6 +71,46 @@ export const HOST_INSTALL_BUILT_FILES = [
  * records this name, which no member process reads.
  */
 export const MEMBER_TUNNEL_NAME_PLACEHOLDER = "cairn-member-no-tunnel";
+/**
+ * Fills the schema's required `tunnel.name` on a local-only host; nothing reads meaning from it
+ * (host mode comes solely from `sidecar.hostMode`).
+ */
+export const LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER = "cairn-host-no-tunnel";
+
+export const HOST_INSTALL_COMPLETION = {
+  local: {
+    requiredServices: ["sidecar", "herdr", "connector"],
+    requiredSetupParts: ["install", "agents"],
+    expectedAccessVerification: "local",
+    requiresCloudflared: false,
+    requiresCloudflareCleanup: false,
+  },
+  "web-address": {
+    requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
+    requiredSetupParts: ["install", "connect", "agents"],
+    expectedAccessVerification: "on",
+    requiresCloudflared: true,
+    requiresCloudflareCleanup: true,
+  },
+} as const satisfies Record<HostInstallMode, {
+  readonly requiredServices: readonly ("sidecar" | "herdr" | "connector" | "tunnel")[];
+  readonly requiredSetupParts: readonly ("install" | "connect" | "agents")[];
+  readonly expectedAccessVerification: "local" | "on";
+  readonly requiresCloudflared: boolean;
+  readonly requiresCloudflareCleanup: boolean;
+}>;
+
+export type HostCompletion = (typeof HOST_INSTALL_COMPLETION)[HostInstallMode];
+
+/** Reads only `sidecar.hostMode`; absent means `"web-address"`. */
+export function hostInstallMode(config: Readonly<{ sidecar: Readonly<{ hostMode?: HostInstallMode | undefined }> }>): HostInstallMode {
+  return config.sidecar.hostMode ?? "web-address";
+}
+
+/** What a finished host install of this mode requires, shared by install, setup, health and uninstall. */
+export function expectedHostCompletion(mode: HostInstallMode): HostCompletion {
+  return HOST_INSTALL_COMPLETION[mode];
+}
 
 export const LOOPBACK_BIND_HOST = "127.0.0.1";
 export const DEFAULT_INSTALL_SIDECAR_PORT = 8420;
@@ -134,6 +183,20 @@ export function buildInstallConfig(inputs: InstallConfigInputs): CairnConfigInpu
   const directories = resolveInstallDirectories(inputs.environment);
   if (inputs.role === "host") {
     const ports = requireInstallPorts(inputs.ports);
+    if (inputs.hostMode === "local") {
+      return {
+        ...sharedMachineConfig(inputs.nodeId, directories, ports.sidecar),
+        sidecar: {
+          ...loopbackSidecar([`http://localhost:${ports.sidecar}`], ports.sidecar),
+          hostMode: "local",
+          fleet: {
+            machines: [],
+            uplink: { bindHost: LOOPBACK_BIND_HOST, port: ports.uplink },
+          },
+        },
+        tunnel: { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER },
+      };
+    }
     return {
       ...sharedMachineConfig(inputs.nodeId, directories, ports.sidecar),
       sidecar: {
@@ -267,11 +330,8 @@ export function buildSnapshotProducerInvocation(inputs: Readonly<{
   };
 }
 
-export type HostInstallConfigInputs = Readonly<{
+type SharedHostInstallConfigInputs = Readonly<{
   nodeId: string;
-  browserOrigin: string;
-  uplinkHostname: string;
-  tunnelName: string;
   reviewResearchHostNodeId: string;
   environment: ConfigEnvironment;
   repositoryRoot: string;
@@ -281,8 +341,21 @@ export type HostInstallConfigInputs = Readonly<{
   ports?: InstallPorts;
 }>;
 
+export type HostInstallConfigInputs =
+  | (SharedHostInstallConfigInputs & Readonly<{
+      hostMode?: "web-address";
+      browserOrigin: string;
+      uplinkHostname: string;
+      tunnelName: string;
+    }>)
+  | (SharedHostInstallConfigInputs & Readonly<{
+      hostMode: "local";
+    }>);
+
 export function buildHostInstallConfig(inputs: HostInstallConfigInputs): CairnConfigInput {
-  const host = buildInstallConfig({ ...inputs, role: "host" });
+  const host = buildInstallConfig(inputs.hostMode === "local"
+    ? { role: "host", hostMode: "local", nodeId: inputs.nodeId, environment: inputs.environment, ...(inputs.ports === undefined ? {} : { ports: inputs.ports }) }
+    : { role: "host", nodeId: inputs.nodeId, browserOrigin: inputs.browserOrigin, tunnelName: inputs.tunnelName, environment: inputs.environment, ...(inputs.ports === undefined ? {} : { ports: inputs.ports }) });
   const uplinkPort = host.sidecar.fleet!.uplink!.port;
   const member = buildInstallConfig({
     role: "member", nodeId: inputs.nodeId, environment: inputs.environment,
@@ -306,11 +379,13 @@ export function buildHostInstallConfig(inputs: HostInstallConfigInputs): CairnCo
       fleet: { machines: [{ nodeId: inputs.nodeId, credentialPath: paths.credentialPath }], uplink: host.sidecar.fleet!.uplink },
     },
     fleet: { reviewResearchHostNodeId: inputs.reviewResearchHostNodeId },
-    tunnel: {
-      name: inputs.tunnelName,
-      browserHostname: new URL(inputs.browserOrigin).hostname,
-      uplinkHostname: inputs.uplinkHostname,
-    },
+    tunnel: inputs.hostMode === "local"
+      ? { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER }
+      : {
+          name: inputs.tunnelName,
+          browserHostname: new URL(inputs.browserOrigin).hostname,
+          uplinkHostname: inputs.uplinkHostname,
+        },
     connector: {
       ...member.connector,
       uplink: { ...member.connector.uplink, port: uplinkPort },

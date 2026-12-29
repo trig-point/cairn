@@ -29,6 +29,9 @@ import { isSafeLaneSkillName } from "./lane-skills.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 
+export const HOST_INSTALL_MODES = ["local", "web-address"] as const;
+export type HostInstallMode = (typeof HOST_INSTALL_MODES)[number];
+
 /**
  * The projects whose tracked state Cairn writes back to Linear, by the project ref each item stores, and the Linear
  * project status ID each tracked state maps to. A listed project with no mapping for its state is not synchronized.
@@ -483,6 +486,8 @@ export const configSchemaForHome = (home?: string) => zod
     sidecar: zod
       .object({
         providerUsage: providerUsageSourcesSchema.optional(),
+        // "local" serves only http://localhost:<port> without a domain or tunnel; absent means "web-address".
+        hostMode: zod.enum(HOST_INSTALL_MODES).optional(),
         // Retired: accepted so an older config file still loads, and never read.
         laneAutoClose: zod.unknown().optional(),
         bindHost: zod.string().min(1),
@@ -1013,6 +1018,7 @@ export const configSchemaForHome = (home?: string) => zod
   .superRefine((config, context) => {
     validateGatewayPorts(config.connector, context);
     validateLocalUsageGateway(config, context);
+    validateLocalHostMode(config, context);
     const reviewHistory = config.reviewHistory;
     if (reviewHistory !== undefined) {
       if (!isGatewayKeyNodeId(config.daemon.nodeId)) {
@@ -1067,6 +1073,31 @@ export const configSchemaForHome = (home?: string) => zod
   });
 
 export const configSchema = configSchemaForHome();
+
+function validateLocalHostMode(config: CairnConfig, context: zod.RefinementCtx): void {
+  if (config.sidecar.hostMode !== "local") return;
+  const hostnames = [
+    ["tunnel", "browserHostname", config.tunnel.browserHostname],
+    ["tunnel", "uplinkHostname", config.tunnel.uplinkHostname],
+    ["tunnel", "relayHostname", config.tunnel.relayHostname],
+    ["tunnel", "webhookHostname", config.tunnel.webhookHostname],
+  ] as const;
+  for (const [section, key, value] of hostnames) {
+    if (value === undefined) continue;
+    const rule = `sidecar.hostMode "local" cannot be combined with ${section}.${key} (${value})`;
+    context.addIssue({ code: "custom", path: [section, key], message: rule, params: { rule } });
+  }
+  const fields = [
+    ["tunnel", "id", config.tunnel.id],
+    ["tunnel", "credentialsFile", config.tunnel.credentialsFile],
+    ["sidecar", "access", config.sidecar.access],
+  ] as const;
+  for (const [section, key, value] of fields) {
+    if (value === undefined) continue;
+    const rule = `sidecar.hostMode "local" cannot be combined with ${section}.${key}`;
+    context.addIssue({ code: "custom", path: [section, key], message: rule, params: { rule } });
+  }
+}
 
 function validateGatewayPorts(connector: CairnConfig["connector"], context: zod.RefinementCtx): void {
   const review = connector?.yoAdapter;
