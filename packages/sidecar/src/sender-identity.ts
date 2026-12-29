@@ -12,7 +12,7 @@ import {
 import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
-import { hasJwt, SECRET_PATTERNS } from "@cairn/corpus-core/secret-shapes";
+import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -118,6 +118,14 @@ export function displayNameOf({ agentName, name, paneId }: AttributedAgentStateM
   return realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId }) ?? name;
 }
 
+const SETTLE_COMPACT_PRESSES = "UPDATE agent_commands SET press_open = 0, "
+  + "outcome = CASE press_step WHEN 'compacting' THEN 'not-confirmed' ELSE 'refused' END, "
+  + "reason = CASE press_step WHEN 'compacting' THEN 'compaction-unconfirmed' ELSE 'host-restarted' END WHERE press_open = 1";
+
+type CompactPressRecord = Readonly<{
+  pressId: string; nodeId: string; sessionId: string; occurrenceId: string; caller: AgentCommandRecord["caller"];
+}>;
+
 function openDatabase(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, "a", 0o600));
@@ -142,6 +150,12 @@ function openDatabase(path: string): DatabaseSync {
     if (!db.prepare("PRAGMA table_info(agent_roles)").all().some(column => column.name === "set_by")) {
       db.exec("ALTER TABLE agent_roles ADD COLUMN set_by TEXT");
     }
+    const commandColumns = new Set(db.prepare("PRAGMA table_info(agent_commands)").all().map(column => column.name));
+    for (const column of ["session_id TEXT", "press_step TEXT", "press_open INTEGER"]) {
+      if (!commandColumns.has(column.split(" ")[0])) db.exec(`ALTER TABLE agent_commands ADD COLUMN ${column}`);
+    }
+    // One open Compact press for a conversation, whichever process or page asks.
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS agent_commands_open_press ON agent_commands (node_id, session_id) WHERE press_open = 1");
     return db;
   } catch (error) {
     db.close();
@@ -151,8 +165,7 @@ function openDatabase(path: string): DatabaseSync {
 
 const isFromWebPage = (sender: PromptSender): boolean => sender.kind === "operator" && sender.via === "web";
 
-// The list's own JWT expression can stall on a long hyphenated word; hasJwt is the bounded form.
-export const holdsKey = (text: string): boolean => SECRET_PATTERNS.some(({ kind, re }) => kind !== "JWT" && re.test(text)) || hasJwt(text);
+export { holdsKey };
 
 /** The three text columns of a new row. A web page row that arrives without words was not confirmed as the operator's. */
 function textColumns({ sender, operatorText }: DeliveryRecord): [text: string | null, source: "sent" | null, missing: string | null] {
@@ -592,6 +605,38 @@ export class SenderIdentityStore {
       db.prepare("INSERT INTO agent_command_notices (request_id, node_id, session_id) VALUES (?, ?, ?) ON CONFLICT (request_id) DO NOTHING")
         .run(requestId, told.nodeId, told.sessionId);
     });
+  }
+
+  /** Replaces an interrupted press. The runner checks whether it still owns an open press. */
+  public beginCompactPress({ pressId, nodeId, sessionId, occurrenceId, caller }: CompactPressRecord): boolean {
+    const db = this.#store();
+    let inserted = 0;
+    inTransaction(db, () => {
+      db.prepare(SETTLE_COMPACT_PRESSES + " AND node_id = ? AND session_id = ?").run(nodeId, sessionId);
+      inserted = Number(db.prepare("INSERT INTO agent_commands (request_id, sender_json, command, node_id, occurrence_id, outcome, "
+        + "recorded_at, session_id, press_step, press_open) VALUES (?, ?, 'compact', ?, ?, 'not-confirmed', ?, ?, 'handoff', 1) ON CONFLICT DO NOTHING")
+        .run(`compact:${pressId}`, JSON.stringify(caller), nodeId, occurrenceId, this.#nowMs(), sessionId).changes);
+    });
+    return inserted > 0;
+  }
+
+  /** Saved before /compact is typed, so a restart never reads a sent one as nothing compacted. */
+  public markCompactSending(pressId: string): void {
+    this.#store().prepare("UPDATE agent_commands SET press_step = 'compacting' WHERE request_id = ?").run(`compact:${pressId}`);
+  }
+
+  public endCompactPress(pressId: string, outcome: AgentCommandOutcome["outcome"] | "sent", reason: string): void {
+    this.#store().prepare("UPDATE agent_commands SET outcome = ?, reason = ?, press_open = 0 WHERE request_id = ?")
+      .run(outcome, reason, `compact:${pressId}`);
+  }
+
+  /** Ends every press a stopped host left open and answers which conversations had one. */
+  public settleCompactPresses(): readonly Readonly<{ nodeId: string; sessionId: string; sent: boolean }>[] {
+    const db = this.#store();
+    const open = db.prepare("SELECT node_id, session_id, press_step FROM agent_commands WHERE press_open = 1").all()
+      .map(row => ({ nodeId: String(row.node_id), sessionId: String(row.session_id), sent: row.press_step === "compacting" }));
+    db.exec(SETTLE_COMPACT_PRESSES);
+    return open;
   }
 
   /** Marks a command as running in a session until the returned function is called. */

@@ -9,7 +9,7 @@ function rowCanRestart(row: AgentRow): boolean {
     && row.isParentStub !== true
     && row.feed === "live"
     && row.sessionId !== null
-    && (row.agentKind === "claude" || row.agentKind === "gemini");
+    && (row.agentKind === "claude" || row.agentKind === "gemini" || row.agentKind === "codex");
 }
 
 export function restartItem(
@@ -19,7 +19,8 @@ export function restartItem(
   choose: (bypass: boolean) => void,
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  const blockedBy = !rowCanRestart(row)
+  // A Codex agent is restarted for its role only.
+  const blockedBy = !rowCanRestart(row) || row.agentKind === "codex"
     ? "Not available for this agent"
     : restart.busy || isOpenSwitch(row.agentSwitch)
       ? "Restarting"
@@ -32,4 +33,9 @@ export function restartItem(
     disabled: blockedBy !== undefined,
     ...(blockedBy === undefined ? {} : { title: blockedBy }),
   };
+}
+
+/** Whether a click on the row can restart the agent for its role now. */
+export function canRestartForRole(row: AgentRow, restart: AgentRestartControl): boolean {
+  return rowCanRestart(row) && row.away !== true && !restart.busy && !isOpenSwitch(row.agentSwitch);
 }

@@ -13,12 +13,12 @@ import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract
 import {agentInstructions} from "@cairn/contract/guides";
 import type {Transport} from "@modelcontextprotocol/sdk/shared/transport.js";
 import {withReaderMemory} from "./reader-memory.ts";
-import {canonicalBrowserOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
+import {canonicalBrowserOrigin, configuredPageOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
 import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import {readDirectPublishAdmission, registerCorpusTools, searchHealthcheck, SERVER_VERSION} from "@cairn/corpus-core";
+import {createKeptSearchStore, readDirectPublishAdmission, registerCorpusTools, searchHealthcheck, SERVER_VERSION, type SuggestBridgesResult} from "@cairn/corpus-core";
 import {windowsPublishPrivacy} from "@cairn/connector/windows-publish-privacy";
 import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
 
@@ -28,9 +28,22 @@ import {registerDirectorTools} from "./director-tools.ts";
 import {registerGuideTool} from "./guide-tool.ts";
 import {createForwardWrite} from "./forward/forward-write.ts";
 import {createForwardRead} from "./forward/forward-read.ts";
+import {readLaneModelSettings} from "./lane-model-settings.ts";
 import {createPublicationReader} from "./publication.ts";
 import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
 import {createToolRegistrar} from "./tool-registrar.ts";
+
+if (process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings") {
+	const started = performance.now();
+	const progress = setInterval(() => {
+		const seconds = Math.floor((performance.now() - started) / 1000);
+		process.stderr.write(`cairn: Reading lane model settings (${seconds}s)\n`);
+	}, 2_000).unref();
+	const answer = await readLaneModelSettings(process.env, line => process.stderr.write(`${line}\n`))
+		.finally(() => clearInterval(progress));
+	await new Promise<void>(resolve => process.stdout.write(`${JSON.stringify(answer)}\n`, () => resolve()));
+	process.exit(answer.status === "unreadable" ? 1 : 0);
+}
 
 try {
 	await preflightCorpusHome(process.env);
@@ -64,15 +77,23 @@ async function resolveDocumentUrl(relativePath: string): Promise<string | undefi
 	if (process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) return undefined;
 	try {
 		const config = await loadConfig({onWarning: warnOncePerProcess});
-		const memberOrigin = config.sidecar.fleet === undefined ? config.connector?.uplink.browserOrigin : undefined;
-		const origin = memberOrigin === undefined
-			? configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname)
-			: canonicalBrowserOrigin(memberOrigin);
-		return origin?.startsWith("https:") === true ? `${origin}${corpusDocumentHref(sanitizeReadPath(relativePath))}` : undefined;
+		const host = config.sidecar.fleet?.machines.some(machine => machine.nodeId === config.daemon.nodeId) === true;
+		const memberOrigin = canonicalBrowserOrigin(config.connector?.uplink.browserOrigin ?? "");
+		const origin = host ? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
+			: memberOrigin?.startsWith("https:") === true ? memberOrigin
+			: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname);
+		return origin === undefined ? undefined : `${origin}${corpusDocumentHref(sanitizeReadPath(relativePath))}`;
 	} catch {
 		return undefined;
 	}
 }
+
+const keptBridgeSearches = createKeptSearchStore<SuggestBridgesResult>({
+	onBackgroundError: (error, source) => {
+		const label = source === "freshness-check" ? "bridge corpus-change check failed" : "background bridge search failed";
+		console.error(`[cairn-mcp] ${label}:`, error);
+	},
+});
 
 registerCorpusTools(server, {
 	buildHash: BUILD_HASH,
@@ -86,6 +107,7 @@ registerCorpusTools(server, {
 	resolveReadRoot: async () => ({...await resolveReadRoot(), forceFresh: server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME}),
 	resolveDocumentUrl,
 	publisherEnvironment: process.env,
+	keptBridgeSearch: () => (server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME ? keptBridgeSearches : undefined),
 });
 
 registerDirectorTools(registrar, {environment: process.env});

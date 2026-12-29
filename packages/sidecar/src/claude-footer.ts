@@ -1,6 +1,7 @@
 const CLAUDE_MODE_FOOTER = /^(?:⏵⏵ (?:bypass permissions|accept edits|auto mode)|⏸ (?:plan mode|manual mode)) on(?: \(shift\+tab to cycle\))?(?: · .*| {2,}.*)?$/u;
-// A narrow pane puts Claude's right-aligned notice on its own row. Only these may sit under the footer.
-const CLAUDE_NOTICE_ROW = /^ {3,}(?:auto-compact next|\d{1,3}% until auto-compact|✔ Update installed · (?:\/restart|Restart) to apply)\s*$/u;
+// A narrow pane puts Claude's right-aligned notice on its own row. Its place under the footer and its deep
+// indent mark it, whatever it says: the indented rows of a dialog stop short of this.
+const CLAUDE_NOTICE_ROW = /^ {10,}\S/u;
 
 /** The index of the mode footer among a screen's ANSI-free rows, trailing blank rows dropped, or -1. */
 export function claudeFooterIndex(rows: readonly string[]): number {

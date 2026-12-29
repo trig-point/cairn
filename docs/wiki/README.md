@@ -19,7 +19,8 @@ with it, the architecture map wins.
 | `Chat · unavailable` | [Features: Chat view](features.md#chat-view) (`apps/web/src/features/chat/availability.ts`) |
 | `waiting on run`, `in PR`, `paid`, `shared` | [Agent states](agent-states.md#the-words-on-a-row), [Fleet grouping](fleet-grouping.md#reading-a-group-in-the-rail) |
 | `N staged · review then promote or discard` | [Features: Corpus and agent documents](features.md#corpus-and-agent-documents) |
-| `Stuck starts`, `Recently closed`, `Templates` | [Features: Spawning and reopening lanes](features.md#spawning-and-reopening-lanes) |
+| `Stuck starts` | [Features: Settings](features.md#settings) |
+| `Recently closed`, `Templates` | [Features: Spawning and reopening lanes](features.md#spawning-and-reopening-lanes) |
 | `N asks waiting`, `N new answers` | [Features: Operator asks and answers](features.md#operator-asks-and-answers) |
 | `Needs you`, `Working`, `In review`, `Completed, not merged` | [Tracked work states](tracked-work-states.md) |
 | `Done`, `In flight`, `Ready`, `Waiting` on the Map tab | [Features: Keel wave map](features.md#keel-wave-map) |
@@ -31,6 +32,8 @@ with it, the architecture map wins.
   desktop, operator asks and answers, the model gateway, the keel wave map, managed lanes, spawning
   and reopening lanes, the corpus and its inbox, settings, releases and versions, Usage and Fleet
   Health.
+- [Messages between agents](agent-messages.md): `cairn agent send`, its five answers and who can
+  write to whom.
 - [Agent states](agent-states.md): how a pane on some machine becomes a `working` or `blocked`
   word in the rail, from herdr through the sidecar to the browser, the feed and transport
   labels, and what happens when an agent leaves.

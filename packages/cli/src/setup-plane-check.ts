@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { addAbortListener } from "node:events";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -79,8 +80,11 @@ async function readFleetSnapshot(endpoint: PlaneEndpoint, open: OpenPlaneConnect
   return statuses;
 }
 
+/** Not Gemini: a machine can have agy without a chosen Gemini, and would wait at every check. */
+const WAITED_FOR_AGENTS: readonly SetupFinalAgent[] = ["claude", "codex"];
+
 function toolMissing({ status, agentCliPresence, corpusTools }: AgentFeedStatusMessage): boolean {
-  return status === "feed-available" && SETUP_FINAL_AGENTS.some(kind => agentCliPresence?.[kind] === "present" && corpusTools?.[kind] === "missing");
+  return status === "feed-available" && WAITED_FOR_AGENTS.some(kind => agentCliPresence?.[kind] === "present" && corpusTools?.[kind] === "missing");
 }
 
 /** Setup registers the tools just before this check, so a machine that still says "missing" gets time for its next heartbeat. */
@@ -200,9 +204,13 @@ function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInv
 }
 
 /** A kind must answer with Cairn's tool only where the machine says a start gets the server. */
-function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" {
+function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | Exclude<SetupToolProof, "answered" | "answered-locally"> {
   const reported = status?.corpusTools?.[kind];
-  return reported === undefined ? "not-reported" : reported === "registered" ? "required" : "not-registered";
+  if (reported === undefined) return "not-reported";
+  if (reported === "registered") return "required";
+  if (reported === "disabled") return "disabled";
+  // A "missing" that was not waited for can be from before setup registered the tools.
+  return WAITED_FOR_AGENTS.includes(kind) ? "not-registered" : "none-reported-yet";
 }
 
 function toolNotices(results: SetupPlaneReport["results"]): string[] {
@@ -210,7 +218,42 @@ function toolNotices(results: SetupPlaneReport["results"]): string[] {
   return ([
     ["answered", "Cairn's tools answer", ""], ["answered-locally", "Cairn's tools answer on the host", ""],
     ["not-registered", "Cairn's tools not tried", " (not registered)"], ["not-reported", "Cairn's tools not tried", " (not reported)"],
+    ["disabled", "Cairn's tools not tried", " (switched off)"],
+    ["none-reported-yet", "Cairn's tools not tried", " (no registration reported yet)"],
   ] as const).flatMap(([proof, line, why]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}${why}.`]);
+}
+
+async function readGeminiAgain(statuses: Map<string, AgentFeedStatusMessage>, machine: string,
+  read: (until: AbortSignal) => Promise<Map<string, AgentFeedStatusMessage>>, signal: AbortSignal, clock = SYSTEM_TOOL_CLOCK): Promise<Error | undefined> {
+  const first = statuses.get(machine);
+  if (first?.corpusTools?.gemini !== "missing") return;
+  const limit = new AbortController();
+  const until = AbortSignal.any([signal, limit.signal]);
+  let listener: ReturnType<typeof addAbortListener> | undefined;
+  const stopped = new Promise<undefined>(resolve => {
+    listener = addAbortListener(until, () => resolve(undefined));
+  });
+  const timer = clock.set(() => limit.abort(), TOOL_REPORT_POLL_MILLISECONDS);
+  try {
+    const next = await Promise.race([stopped, Promise.resolve().then(() => read(until))]);
+    signal.throwIfAborted();
+    if (limit.signal.aborted) return new Error("Gemini tool registration refresh timed out.");
+    const gemini = next?.get(machine)?.corpusTools?.gemini;
+    if (gemini === "registered" || gemini === "disabled") {
+      statuses.set(machine, { ...first, corpusTools: { ...first.corpusTools, gemini } });
+    }
+    return undefined;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return new Error("Could not refresh Gemini tool registration.", { cause: error });
+  } finally {
+    listener?.[Symbol.dispose]();
+    clock.clear(timer);
+  }
+}
+
+function reportRefreshFailure(report: SetupPlaneReport, machine: string, failure: Error | undefined): void {
+  if (failure !== undefined) addNotice(report, `${machine}: ${failure.message}`);
 }
 
 // Expectations are held against the one named machine.
@@ -237,12 +280,14 @@ function passed(report: SetupPlaneReport): void {
 
 // A machine can drop off, or change its build or its tools, while its agents are checked.
 function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<string, AgentFeedStatusMessage>, after: Map<string, AgentFeedStatusMessage>, visit: (node: string) => void): void {
-  for (const { nodeId } of machines) {
+  for (const { nodeId, kinds } of machines) {
     if (after.get(nodeId)?.status !== "feed-available") {
       visit(nodeId);
       throw new SetupCheckFailure("uncertain", "machine-offline", "The machine went offline during the check.");
     }
-    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...SETUP_FINAL_AGENTS.map(kind => status?.corpusTools?.[kind])]);
+    // Gemini's report can still follow its registration here, so it counts only where its tools were tried.
+    const tried = kinds.includes("gemini") && before.get(nodeId)?.corpusTools?.gemini === "registered" ? SETUP_FINAL_AGENTS : WAITED_FOR_AGENTS;
+    const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...tried.map(kind => status?.corpusTools?.[kind])]);
     if (said(before.get(nodeId)) === said(after.get(nodeId))) continue;
     visit(nodeId);
     throw new SetupCheckFailure("uncertain", "build-changed", "The machine's build or tools changed during the check.");
@@ -317,6 +362,11 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
       for (const agentKind of [...target.kinds]) {
         machine = target.nodeId; kind = agentKind;
         signal.throwIfAborted();
+        if (kind === "gemini") {
+          await readGeminiAgain(statuses, machine, until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime.clock)
+            .then(refreshFailure => reportRefreshFailure(report, machine, refreshFailure));
+          signal.throwIfAborted();
+        }
         const nonce = randomUUID();
         name = planeAgentCheckName(nonce);
         runtime.progress?.({ machine, kind, name });

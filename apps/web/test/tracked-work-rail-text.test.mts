@@ -126,6 +126,19 @@ void test("a project's row counts its waiting tickets with the oldest time, and 
   assert.deepEqual([lines({ ...none, judged: "yes" }), lines({ ...none, judged: "no-plan" }), lines(undefined)], [[], [], []]);
 });
 
+void test("CAI-7813: a failed stops refresh marks folded Numbers while keeping the last reading", () => {
+  const list: BoardList = {
+    readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, stops: [],
+    projects: [{ itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 100, entries: [], leftOut: 0 }],
+  };
+  const reading = boardStopsText(list, true)!;
+  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { ...reading, detail: reading.detail?.join(" ") } }));
+  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 1 incomplete</u);
+  assert.match(markup, /<summary>Stops, 7 days: none seen \(100% recorded, last read failed\)<\/summary>/u);
+  assert.equal(boardStopsText(list, false)?.notRead, undefined);
+  assert.equal(boardStopsText({ ...list, projects: [] }, true)?.notRead, true);
+});
+
 void test("CAI-6971: the closed stops line is written out for every mix of stops, reading and gap", () => {
   const muse: BoardList["projects"][number] = { itemId: "muse", name: "Muse", named: true, recordedMs: 1, recordedPercent: 100, entries: [], leftOut: 0 };
   const list: BoardList = { readAt: "2026-12-25T18:06:00.000Z", unreadable: [], skipped: [], damaged: [], damagedLeftOut: 0, projects: [muse], stops: [] };
@@ -170,7 +183,7 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
     [[], true, damaged, "none seen (100% recorded, 1 cannot be read, last read failed)"],
   ];
   assert.deepEqual(rows.map(([stops, failed, change]) => boardStopsText({ ...list, stops, ...change }, failed)?.line), rows.map((row) => `Stops, 7 days: ${row[3]}`));
-  const notRead = { line: "Stops, 7 days: not read", detail: null };
+  const notRead = { line: "Stops, 7 days: not read", detail: null, notRead: true as const };
   assert.deepEqual([boardStopsText(null, true), boardStopsText({ ...list, unreadable: ["projects"], projects: [] }, false), boardStopsText(null, false),
     boardStopsText({ ...list, projects: [{ itemId: "muse", name: "Muse", named: false, overLimit: false }] }, false)], [notRead, notRead, null, null]);
   assert.deepEqual(boardStopsText({ ...list, stops: both, ...skipped }, false)?.detail,
@@ -179,6 +192,16 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
   const retry = createElement("button", null, "Retry");
   const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { ...notRead, action: retry } }));
   assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
+});
+
+void test("CAI-7813: the numbers start folded and count failed and incomplete reads", () => {
+  const stops = { line: "Stops, 7 days: not read", detail: null, notRead: true as const };
+  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: {
+    directorWait: { state: "not-read" },
+    openToMerge: { state: "measured", measured: 3, total: 4, medianMs: 1000, slowestTenthMs: 2000,
+      noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 1, incomplete: true, oldestReadAt: null },
+  }, stops }));
+  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 3 incomplete<\/button><ul[^>]*hidden=""/u);
 });
 
 type Status = RailEntry["status"];

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { parseBuildProof } from "../packages/contract/src/build-proof.ts";
 import { nativeRun } from "./bootstrap-tools.mts";
 import { factsFromCapabilities, privateRuns, proveBuild, readArchiveFacts } from "./build-proof.mts";
+import { KEEP_BUILDS } from "./release-builds.mts";
 import { addBuild, addProof, commit, digest, fakeGitHub, november, proofOf } from "./test-fixtures/fake-builds-release.mts";
 
 const OPS = "trig-point/cairn-install-ops", HARNESS = "c".repeat(40);
@@ -192,6 +193,20 @@ void test("a build older than the 10 kept proofs is not proven again", async () 
   assert.equal(job.published().length, 10);
 });
 
+void test("a build is proven while fewer than 150 newer ones are published, 30 before the clean-up may delete it", async () => {
+  const runs = [privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)];
+  const newest = setUp(runs), old = setUp(runs);
+  for (let index = 11; index <= 160; index += 1) {
+    if (index < 160) addBuild(newest.fake, index, 3);
+    addBuild(old.fake, index, 3);
+  }
+  assert.equal(await newest.prove(), commit(2));
+  assert.equal(await old.prove(), undefined);
+  assert.deepEqual(old.lines, [`Nothing to prove. ${commit(2).slice(0, 9)}: 150 or more newer builds are published, too old to prove.`]);
+  await assert.rejects(old.prove(commit(2)), /150 or more newer builds are published/u);
+  assert.deepEqual([old.published(), KEEP_BUILDS], [[], 180]);
+});
+
 void test("private runs or proofs that cannot be read fail the job and write nothing", async () => {
   const runs = [privateRun(install, 71, 2, 3), privateRun(start, 81, 2, 4)];
   for (const refuse of ["workflows/nightly-proof.yml", "workflows/install-runs.yml", "runs/81/artifacts"]) {
@@ -225,5 +240,13 @@ void test("the needs and the build's number come out of the archive itself, and 
   for (const [node, commitCount] of [["22.23.4", 7100], ["24.1.0", 7101], ["24.1.0", undefined]] as const) {
     const stamp = { build: commit(2), commitCount, node, herdr: "0.9.5", connectorProtocol: { min: 58, max: 61 }, reviewHistorySchema: 5 };
     assert.deepEqual(await readArchiveFacts(await pack("BUILD_CAPABILITIES.json", JSON.stringify(stamp)), commit(2)), { needs: { ...needs, node }, commitCount });
+  }
+});
+
+void test("a run counts under the next name of the install repository, and under no stranger's", async () => {
+  for (const [full_name, proven] of [["tidewaiter/cairn-install-ops", commit(2)], ["stranger/cairn-install-ops", undefined]] as const) {
+    const repository = { full_name };
+    const job = setUp([privateRun(install, 71, 2, 3, { repository }), privateRun(start, 81, 2, 4, { event: "workflow_run", repository })]);
+    assert.equal(await job.prove(), proven, full_name);
   }
 });

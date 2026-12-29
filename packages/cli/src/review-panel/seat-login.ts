@@ -81,7 +81,7 @@ function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): stri
  * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
  * or when that cannot be told. Reads which fields of the Claude account file are set, prints none of them and starts no process.
  */
-export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" }>, login: SeatLogin, codexCommand?: string,
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" | "claude" }>, login: SeatLogin, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
   if (login.kind === "unreadable") return undefined;
   // A review gateway in the config is set up, even when this run was given none of its settings.
@@ -98,10 +98,11 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "g
 }
 
 /** What this computer can say about each of these reviewers, by the same check that names one as not set up. */
-export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string) {
+export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string,
+  env: NodeJS.ProcessEnv = process.env, home: string = homedir()) {
   const login = readSeatLogin(seats, config);
   return seats.map(seat => ({ seatId: seat.id, state: login.kind === "unreadable" ? "unknown" as const
-    : seatNotSetUp(seat, login, codexCommand) === undefined ? "set-up" as const : "not-set-up" as const }));
+    : seatNotSetUp(seat, login, codexCommand, env, home) === undefined ? "set-up" as const : "not-set-up" as const }));
 }
 
 function company(seat: ReviewPanelSeat): string {
@@ -120,9 +121,9 @@ export function companyIsAlone(seat: ReviewPanelSeat, login: SeatLogin, codexCom
 /** The one read of this machine's config that a round makes. */
 export type ReviewConfig = Readonly<{ connector?: CairnConfig["connector"]; unreadable?: string }>;
 
-export function readReviewConfig(): ReviewConfig {
+export function readReviewConfig(environment?: NodeJS.ProcessEnv): ReviewConfig {
   try {
-    return { connector: loadConfigSync().connector };
+    return { connector: loadConfigSync(environment && { environment }).connector };
   } catch (error: unknown) {
     if (error instanceof ConfigResolutionError && error.failure === "missing") return {};
     // Field paths only: a parser's own message can quote the file, which can hold a key.

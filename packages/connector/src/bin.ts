@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
-import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
+import { followEndedMove } from "@cairn/contract/program-run";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -105,7 +106,8 @@ import { createSessionLister } from "./sessions/index.ts";
 import { createSessionTokensReader } from "./sessions/tokens.ts";
 import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
-import { createPaneReaders } from "./agent-readings.ts";
+import { agyHome, createPaneReaders } from "./agent-readings.ts";
+import { readGeminiNewestAnswer } from "./gemini-session-launch.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
 import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
@@ -137,6 +139,7 @@ import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
 import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
+import { MUSE_LIST_LAUNCH } from "./muse-launch-env.ts";
 import { machineDiskReader } from "./machine-disks.ts";
 import { updateNeedsPassword } from "./system-service.ts";
 import {
@@ -195,7 +198,7 @@ export function createTrustSeeder(
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
       : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
     // A missing end marker only shows this write's run as unfinished, so it is reported rather than failing the seed.
-    if (outcome === "seeded") {
+    if (outcome === "seeded" && request.checkOnly !== true) {
       await receipt.end()
         .catch((error: unknown) => { writeDiagnostic("could not end the connector's install receipt run", error); });
     }
@@ -218,6 +221,17 @@ export function providerAccountOptions(
       codex: open({ installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic }),
     }),
   } };
+}
+
+/** A machine that a move's last steps left out would refuse installs for good, so it asks the host how its running move ended. */
+export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void): NonNullable<FleetConnectorOptions["recordedMove"]> {
+  return {
+    open: () => {
+      const move = readRunningMoveSync(environment);
+      return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
+    },
+    ended: (move) => void followEndedMove(move, environment).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+  };
 }
 
 /**
@@ -426,6 +440,17 @@ export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[
     openCodexRoute, { diagnostic }) };
 }
 
+function createAgentProcessReader(
+  platform: ReturnType<typeof processTablePlatformFor>,
+  readProcessInfo: (paneId: string) => Promise<unknown>,
+  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>,
+  onDiagnostic: (message: string, error?: unknown) => void,
+): AgentProcessReader | undefined {
+  return platform === undefined ? undefined : new AgentProcessReader({
+    readProcessInfo, readStartedAtMs: platform === "windows" ? readers.windows : readers.posix, onDiagnostic,
+  });
+}
+
 /**
  * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
  * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
@@ -459,6 +484,7 @@ export async function buildConnector(
     prepareClaudeResume = prepareMemberClaudeResume,
     onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
+  const geminiHome = connectorConfig.transcript.geminiHome ?? agyHome();
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
   const credential = await readMachineCredential(connectorConfig.uplink.credentialPath);
@@ -516,7 +542,11 @@ export async function buildConnector(
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
-  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
+    readMuse: async (waitMs) => {
+      const reach = await modelGateway?.probe("muse", waitMs);
+      return reach?.reachable === true ? reach.models : undefined;
+    } });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
   const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);
@@ -637,6 +667,15 @@ export async function buildConnector(
     return result.process_info;
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
+  const processReader = createAgentProcessReader(processTablePlatform, readPaneProcessInfo, {
+    windows: async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
+      Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal),
+    posix: async (pid, bounds) => await readPosixProcessStartedAtMs({
+      pid, signal: bounds?.signal,
+      timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+      maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+    }),
+  }, onDiagnostic);
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -669,6 +708,7 @@ export async function buildConnector(
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+    mergedPulls: (repository, branches, signal) => connector.requestMergedPullRequests(repository, branches, signal),
     report: onDiagnostic,
   });
   const connector: FleetConnector = new FleetConnector({
@@ -871,6 +911,7 @@ export async function buildConnector(
       readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
+    codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
@@ -892,6 +933,8 @@ export async function buildConnector(
     switchGatewayReady: async (waitMs) => waitMs > 0 && fleetGateway.laneQualification("claude") === "allowed"
       && (await modelGateway?.probe("claude", waitMs))?.reachable === true,
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
+    geminiModels: async () => await launchModelProbe.freshGeminiModels(),
+    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome }),
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
@@ -914,6 +957,7 @@ export async function buildConnector(
       void leftovers.look();
     },
     gatewayMove: fleetGateway,
+    recordedMove: followHostOnMoves(environment, onDiagnostic),
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
@@ -926,6 +970,7 @@ export async function buildConnector(
       readers: {
         codex: new CodexTranscriptReader({
           server: sharedCodexAppServer,
+          codexSkills: slashCommands.codexSkillNamesForThread.bind(slashCommands),
           threadListed: threadListedThroughDaemon(
             (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),
             monotonicNowMs,
@@ -941,7 +986,7 @@ export async function buildConnector(
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
-      geminiHome: connectorConfig.transcript.geminiHome,
+      geminiHome,
     },
     sessionTokens: createSessionTokensReader({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -950,7 +995,9 @@ export async function buildConnector(
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
+      codexSkills: slashCommands.readCodexSkillNames.bind(slashCommands),
       startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
+      startMuseListServer: () => createMuseServeClient(homedir(), onDiagnostic, MUSE_LIST_LAUNCH),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
         onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
       startGeminiListServer: (directory, signal) => createGeminiAcpClient(directory, onDiagnostic, environment, undefined,
@@ -963,7 +1010,8 @@ export async function buildConnector(
     maxObservationActions: connectorConfig.uplink.maxObservationActions,
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
     ...createPaneReaders({
-      transcript: connectorConfig.transcript,
+      transcript: { ...connectorConfig.transcript, geminiHome },
+      readProcessStartedAt: async (pid) => (await processReader?.readBirth(pid))?.startedAtMs,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       spawnRoot: connectorConfig.paths.spawnRoot,
@@ -974,6 +1022,7 @@ export async function buildConnector(
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
+      readMuse: museSessions !== undefined,
     }),
     ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
@@ -991,20 +1040,7 @@ export async function buildConnector(
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       },
-      ...(processTablePlatform === undefined ? {} : {
-        processReader: new AgentProcessReader({
-          readProcessInfo: readPaneProcessInfo,
-          readStartedAtMs: processTablePlatform === "windows"
-            ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
-              Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
-            : async (pid, bounds) => await readPosixProcessStartedAtMs({
-              pid, signal: bounds?.signal,
-              timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
-              maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-            }),
-          onDiagnostic,
-        }),
-      }),
+      processReader,
       onDiagnostic,
     }),
     dispatchRoster: new DispatchRosterReader({

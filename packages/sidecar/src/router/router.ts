@@ -3,6 +3,7 @@ import {
   clientMessageSchema,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   GEMINI_KIND_CAPABILITY,
+  UPDATE_NOTICE_CAPABILITY,
   isUsageMessageType,
   MAX_TRACKED_WORK_REPLY_BYTES,
   MAX_USAGE_REPLY_BYTES,
@@ -30,6 +31,7 @@ import { isWebSpawnConnection, logWebSpawn, spawnLogRequestId, spawnLogTarget } 
 import { serverMessageForPeer } from "./agent-state-version.ts";
 import { isLiveAutomation, isLiveOperator, type VerifiedOperatorAccess } from "../access/index.ts";
 import type { SidecarConnection } from "../sidecar.ts";
+import type { HostUpdateNotice } from "../host-update-notice.ts";
 import type { PendingJoinStore } from "../connector-uplink/pending-joins.ts";
 
 export type RouterDiagnostics = (error: unknown) => void;
@@ -92,6 +94,7 @@ export type MessageRouterOptions = Readonly<{
   /** Asked before every handler; a returned refusal is sent instead of running it. */
   paneRefusal?: (message: ClientMessage, context: RouterHandlerContext) => Pick<ErrorMessage, "code" | "message"> | undefined;
   pendingJoins?: PendingJoinStore;
+  hostUpdate?: Pick<HostUpdateNotice, "subscribe">;
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
   /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
@@ -249,7 +252,8 @@ export class MessageRouter {
     const trackedConnection = { running: 0, context };
     this.sockets.set(connection.socket, trackedConnection);
     // Queued frames are dropped with the dispatcher, so nothing a revoked lane sent still runs.
-    connection.revoked?.addEventListener("abort", () => dispatcher.close(), { once: true });
+    const stopDispatching = (): void => dispatcher.close();
+    connection.revoked?.addEventListener("abort", stopDispatching, { once: true });
     connection.socket.on("message", (data, isBinary, bufferedReceivedAt?: number) => {
       // A frame that crossed the 1012 close is dropped; its client reconnects to the next sidecar.
       if (connection.revoked?.aborted === true || this.draining) {
@@ -314,6 +318,7 @@ export class MessageRouter {
       this.joinSubscriptions.get(dispatcher)?.();
       this.joinSubscriptions.delete(dispatcher);
       dispatcher.close();
+      connection.revoked?.removeEventListener("abort", stopDispatching);
       this.dispatchers.delete(dispatcher);
       try {
         this.options.onConnectionClose?.(context);
@@ -322,6 +327,10 @@ export class MessageRouter {
       }
     });
     this.options.onConnectionOpen?.(context);
+    if (connection.browserSocket === true && connection.peerCapabilities.includes(UPDATE_NOTICE_CAPABILITY)) {
+      const unsubscribe = this.options.hostUpdate?.subscribe((message) => { context.send(message); });
+      if (unsubscribe !== undefined) connection.socket.once("close", unsubscribe);
+    }
     if (eligibleJoinRecipient(connection) && this.options.pendingJoins !== undefined) {
       const unsubscribe = this.options.pendingJoins.subscribe((snapshot) => {
         if (!this.closed && eligibleJoinRecipient(connection)) {

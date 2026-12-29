@@ -1,4 +1,5 @@
 import type { ModelBalancerId } from "../model-balancer-ids.ts";
+import { GEMINI_HELIUM_MODELS } from "../agent-effort.ts";
 
 /**
  * Gateway client keys (CAI-2412): each fleet machine holds a key that both balancers on the gateway
@@ -7,6 +8,12 @@ import type { ModelBalancerId } from "../model-balancer-ids.ts";
  * labels. The gateway machine's connector mints a key, the sidecar carries it once in memory, and
  * the machine's connector stores it.
  */
+/** Named data volumes used by the default gateway install plan. */
+export const MODEL_GATEWAY_VOLUME_NAMES: Readonly<Record<ModelBalancerId, string>> = Object.freeze({
+  claude: "teamclaude-data",
+  codex: "codex-lb-data",
+  gemini: "cliproxyapi-data",
+});
 /** Container names reserved for each model gateway balancer. */
 export const MODEL_GATEWAY_CONTAINER_NAMES = { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" } as const;
 
@@ -62,7 +69,7 @@ export function isAcceptedGatewayImage(kind: ModelBalancerId, reported: Reported
 /** Models the Gemini gateway serves. The member listener refuses any other, and each upstream key is written with all of them. */
 export const GEMINI_GATEWAY_MODELS = [
   "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
-  "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium",
+  "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash", ...GEMINI_HELIUM_MODELS,
   "gemini-3.1-flash-lite",
 ] as const;
 

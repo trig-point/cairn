@@ -169,7 +169,7 @@ export function readClaudeStopScreen(screen: string): "approval" | "question" | 
   return turnWorking(lines, composer) ? "working" : "unclear";
 }
 
-const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
+export const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
 const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
 const GEMINI_QUEUED_ROW = /^▸\s/u;
 /** One row of agy's task strip. */
@@ -213,6 +213,28 @@ export function readGeminiSwitchScreen(screen: string): "ready" | "busy" | "draf
   const trimmed = rows.map((row) => row.trim());
   const { hasSpinner, hasQueuedRow } = geminiActivity(trimmed, box.topRuleIndex);
   return hasSpinner || hasQueuedRow || isGeminiTurnFooter(trimmed.findLast((row) => row !== "") ?? "") ? "busy" : "ready";
+}
+
+const GEMINI_STRIP_ROW = /^\s{2,}●\s/u;
+
+export type ModelSwitchRefusal = "working" | "question" | "draft" | "background-task" | "queued" | "screen-unread";
+
+/**
+ * Why an agy agent is not quiet enough to be ended for another model, from its listed status and its screen
+ * (with ANSI). The agent's machine alone asks this; a permission switch keeps its own rule.
+ */
+export function modelSwitchRefusal(status: unknown, screen: string): ModelSwitchRefusal | undefined {
+  if (status === "blocked") return "question";
+  const reading = readGeminiSwitchScreen(screen);
+  if (reading === "question" || reading === "draft") return reading;
+  const rows = plainRows(screen);
+  const box = rows === undefined ? undefined : lowestAgentBox(rows, "gemini");
+  const activity = rows === undefined || box === undefined ? undefined : geminiActivity(rows.map((row) => row.trim()), box.topRuleIndex);
+  if (activity?.hasQueuedRow === true) return "queued";
+  if (status !== "idle" && status !== "done" || reading === "busy") return "working";
+  if (rows === undefined || box === undefined || activity === undefined || reading !== "ready") return "screen-unread";
+  const below = rows.slice(box.bottomRuleIndex + 1);
+  return activity.hasTaskRow || below.some((row) => GEMINI_STRIP_ROW.test(row)) ? "background-task" : undefined;
 }
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";

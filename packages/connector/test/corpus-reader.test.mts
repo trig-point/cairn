@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
 import { parseConnectorFrame, serializeFrame, type CorpusReadResult } from "@cairn/contract/fleet";
+import { createKeptSearchStore } from "@cairn/corpus-core";
 import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { edgeShapedPeer, closePeer } from "./support/edge-shaped-peer.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -55,7 +56,7 @@ function fixture(nodeId = "host") {
 
 void test("a foreign connector starts no reader and refuses before process access", async () => {
   const world = fixture("member"); world.reader.start();
-  assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+  assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "member is not the canonical corpus host" });
   assert.equal(world.sessions.length, 0); await world.reader.stop();
 });
 
@@ -70,7 +71,7 @@ void test("one initialized reader serves ten calls, settles an exit, replaces it
   }
   assert.equal(world.sessions.length, 1);
   const pending = reader.call("aidb_search", {}); first.exit();
-  assert.deepEqual(await pending, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" });
+  assert.deepEqual(await pending, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
   await world.restart(1_000); const second = world.sessions[1]!;
   first.calls[10]!.resolve({ isError: false, text: "late" });
   second.ready.resolve(); await second.ready.promise;
@@ -138,8 +139,8 @@ const SERVED: ReadonlyArray<readonly [string, CorpusReaderPort | undefined, Corp
     call: (tool, args) => Promise.resolve({ outcome: "answered", isError: true, text: `${tool} ${JSON.stringify(args)} IS_INBOX` }) },
   { outcome: "answered", isError: true, text: "aidb_get {\"relative_path\":\"_inbox/a.md\"} IS_INBOX" }],
   ["names a failed reader call as restarting", { start: () => undefined, current: () => ({ state: "ready", exitsInWindow: 0 }), stop: () => Promise.resolve(),
-    call: () => Promise.reject(new Error("reader gone")) }, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" }],
-  ["refuses on a machine with no reader", undefined, { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" }],
+    call: () => Promise.reject(new Error("reader gone")) }, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on gateway is restarting" }],
+  ["refuses on a machine with no reader", undefined, { outcome: "refused", refusal: "not-canonical-host", message: "gateway is not the canonical corpus host" }],
 ];
 
 for (const [name, corpusReader, expected] of SERVED) {
@@ -294,7 +295,7 @@ void test("long searches that time out leave a helper that answers a ping", { ti
     const behind = world.reader.call("aidb_get", {});
     helper.calls[round * 2]!.reject(stalled());
     helper.calls[round * 2 + 1]!.reject(stalled());
-    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader did not answer in time" });
+    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host did not answer in time" });
     await behind;
     assert.equal(helper.pings.length, round + 1);
     helper.pings[round]!.resolve(); await helper.pings[round]!.promise;
@@ -337,4 +338,51 @@ void test("a helper over its limit for an hour waits for the last of two reads",
   helper.calls[2]!.resolve({ isError: false, text: "two", residentBytes: OVER }); await two;
   await helper.closeRequested.promise;
   helper.closed.resolve(); await world.reader.stop();
+});
+
+void test("a replacement during a kept bridge search drops it so the next ask starts a new one", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  let now = 0;
+  const readerTimer = new ManualTimer();
+  const helperTimer = new ManualTimer();
+  const sessions: { ready: ReturnType<typeof deferred<void>>; closed: ReturnType<typeof deferred<void>>; closeRequested: ReturnType<typeof deferred<void>> }[] = [];
+  const scans: ReturnType<typeof deferred<{ value: string; corpusId: number; cacheable: boolean }>>[] = [];
+  const reader = new CorpusReader({
+    nodeId: "host", canonicalNodeId: "host", command: { nodePath: "unused", serverPath: "unused" }, timer: readerTimer, now: () => now,
+    createSession: () => {
+      const ready = deferred<void>(), closed = deferred<void>(), closeRequested = deferred<void>();
+      // Each helper process owns its own in-memory kept searches; replacement drops them.
+      const kept = createKeptSearchStore<string>({ now: () => now, timer: helperTimer });
+      sessions.push({ ready, closed, closeRequested });
+      return {
+        pid: sessions.length, initialize: () => ready.promise, ping: () => Promise.resolve(),
+        call: async (tool, arguments_, signal) => {
+          const outcome = await kept.call({
+            corpusRoot: "/corpus", tool, args: arguments_, ...(signal === undefined ? {} : { signal }), checkCorpusId: () => Promise.resolve(1),
+            run: () => { const scan = deferred<{ value: string; corpusId: number; cacheable: boolean }>(); scans.push(scan); return scan.promise; },
+          });
+          const text = outcome.status === "searching" ? "Still searching. Ask again in a few minutes." : outcome.status === "result" ? outcome.value : "queue-full";
+          return { isError: false, text, residentBytes: OVER };
+        },
+        close: () => { closeRequested.resolve(); return closed.promise; }, onExit: () => undefined,
+      };
+    },
+  });
+  reader.start();
+  sessions[0]!.ready.resolve(); await sessions[0]!.ready.promise;
+  const firstAsk = reader.call("aidb_suggest_bridges", {});
+  assert.equal(await waitUntil(() => scans.length === 1 && helperTimer.countDelay(20_000) === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  now += 20_000; helperTimer.runDelay(20_000);
+  assert.deepEqual(await firstAsk, { outcome: "answered", isError: false, text: "Still searching. Ask again in a few minutes." });
+  // First search is still unfinished, yet it holds no read open so the quiet-minute replacement runs.
+  assert.equal(readerTimer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 1);
+  now += CORPUS_READER_REPLACE_QUIET_MS; readerTimer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);
+  await sessions[0]!.closeRequested.promise; sessions[0]!.closed.resolve();
+  assert.equal(await waitUntil(() => sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  sessions[1]!.ready.resolve(); await sessions[1]!.ready.promise;
+  const secondAsk = reader.call("aidb_suggest_bridges", {});
+  await settle(2);
+  assert.equal(scans.length, 2);
+  scans[1]!.resolve({ value: "fresh-bridge-result", corpusId: 1, cacheable: true });
+  assert.deepEqual(await secondAsk, { outcome: "answered", isError: false, text: "fresh-bridge-result" });
+  sessions[1]!.closed.resolve(); await reader.stop();
 });

@@ -40,7 +40,7 @@
       "name": "Agent CLIs",
       "technology": "Claude Code, Codex, Gemini, Muse",
       "description": "The coding agents themselves, each in a herdr pane, on its own login or the gateway.",
-      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's and Codex's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
+      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
       "parent": null,
       "pointers": [
         {
@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, and one pull request or commit on request. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host also reads Cairn's public build list and proof files hourly, without a token. Each repository owner has a token in the host's vault. Before recording a repository rename, the host asks both names with the new owner's token. Reads take up to 50 pull requests per call and a share of the hourly rate limit, smaller for repository maps.",
+      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, one pull request or commit on request, and merged pull requests by branch for the list of lanes' copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each repository owner has a token in the host's vault. Before recording a repository rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for repository maps.",
       "parent": null,
       "pointers": [
         {
@@ -134,7 +134,7 @@
       "name": "Web app",
       "technology": "React, static files",
       "description": "The page the operator uses: fleet rail, agent screens, terminal, Tracked Work, maps, settings, workflow changes.",
-      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
+      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. The browser keeps the local sign-in in local storage and keeps pending sign-outs separately until the host confirms. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract"
@@ -142,7 +142,7 @@
       "pointers": [
         {
           "path": "apps/web/src/main.tsx",
-          "symbol": "createRoot(rootElement).render("
+          "symbol": "createRoot(rootElement)"
         }
       ]
     },
@@ -151,7 +151,7 @@
       "kind": "program",
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
-      "description": "The one server on the host: serves the page, routes every action, holds leases.",
+      "description": "The host server serves the page, routes actions, holds leases and stores lane model settings.",
       "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
       "parent": "cairn",
       "libraries": [
@@ -175,7 +175,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The host and each agent machine run one, dialing the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces still showing their first shell text after a Herdr restart. For a saved switch it ends Claude or Gemini and starts it again. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports the last agent-config sync.",
+      "details": "The connector authenticates to the sidecar. Through Herdr it opens workspaces, runs agents, sends input and reads transcripts. It rejects stale writes, verifies Gemini launch models, resumes agents after restart and closes unused restored workspaces. It checks for merged work before removing its lane copies and records recovery in SQLite. It handles role, mode and model changes, corpus access, lane starts, gateway traffic and review rounds. It picks judges by gateway usage and reports agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup can confirm saved answers on update. It installs and uninstalls host and member services, admits and revokes machines, and starts lanes via the local connector. An install or revoke reports a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review-panel process runs the listeners pool Claude and Codex seats and the Gemini seat send model requests through.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the local connector. Install and revoke can report a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command and send, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, and reads such as ready tickets, usage, asks and machines.",
+      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record or pivot design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -287,7 +287,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "Docker containers on one machine: teamclaude and codex-lb for shared accounts, and optionally cliproxyapi for Gemini, on in a new setup; a new Antigravity lane uses it when the gateway serves Gemini; so does each Muse lane. cairn install uses pinned or your codex-lb images, makes a new codex-lb's logins, and records what it creates for uninstall. It also forwards to endpoints you add, holds paid OpenAI keys, and serves a pinned page locally. A new kind or pin leaves running ones alone. Commands refuse changes during a gateway move. Members reach it through the relay. Others keep their login.",
+      "details": "Docker containers on one machine: teamclaude and codex-lb for shared accounts, and optionally cliproxyapi for Gemini, on in a new setup; a new Antigravity lane uses it when the gateway serves Gemini; so does each Muse lane. cairn install uses pinned or your codex-lb images, makes a new codex-lb's logins, and records what uninstall removes or keeps. It also forwards to endpoints you add, holds paid OpenAI keys, and serves a pinned page locally. A new kind or pin leaves running ones alone. Commands refuse changes during a gateway move. Members reach it through the relay. Others keep their login.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -411,8 +411,8 @@
       "kind": "store",
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
-      "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, design decisions, the director inbox, agent messages and sender identity, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). They are JSON files, SQLite databases and folders. The lists in host-state-list.ts name their files and folders.",
+      "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
+      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -482,6 +482,10 @@
         {
           "path": "packages/contract/src/host-state-list.ts",
           "symbol": "export const HOST_STATE: readonly HostStateEntry[] = ["
+        },
+        {
+          "path": "packages/sidecar/src/lifted-stops.ts",
+          "symbol": "export class LiftedStopStore {"
         }
       ]
     },
@@ -521,7 +525,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, and workflow changes and their press. Other routes serve the built page, never paths outside its folder. Static HTML has a CSP. /ws upgrades pass the access check and hello handshake before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 if the host is unready or Access has no operator email. Routes serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists and PR lookup, maps, layouts, onboarding, provider, GitHub and Linear settings, /api/lanes/model-settings, sent images, sign-in, move plans and approvals, lifted stops, and workflow changes and their approval. Static files come only from the built page's folder. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -539,6 +543,10 @@
         {
           "path": "packages/sidecar/src/workflow-change-route.ts",
           "symbol": "export function createWorkflowChangeRoute("
+        },
+        {
+          "path": "packages/sidecar/src/lifted-stops-route.ts",
+          "symbol": "export function createLiftedStopsRoute("
         }
       ]
     },
@@ -567,7 +575,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every browser message arrives here after the hello. The router parses the JSON, checks it against the shared message schema, and looks up which handler owns that message type in a table, answering with an error for an unknown or unsupported type. Messages from one connection run one at a time in order, so a later frame cannot overtake an earlier one. Sockets that belong to lanes may only send a limited set of message types. It also sends replies and state updates back. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
+      "details": "Every browser message arrives here after the hello. The router parses JSON against the shared schema and dispatches each message type to its handler, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only a limited set of types. It also sends replies, state updates and host update notices from the host's notice file. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -582,7 +590,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "This starts an agent for a browser request. It checks the machine and working directory, refuses one a gateway has no account for, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass before creating a pane where it cannot show the mode, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -601,12 +609,16 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel.",
+      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel. The host asks for a handoff, checks the confirmation and sends Compact. When switched on, it prompts an agent stopped by an API error.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/input/index.ts",
           "symbol": "export class SessionInputHandler {"
+        },
+        {
+          "path": "packages/sidecar/src/compact-press.ts",
+          "symbol": "export class CompactPresses {"
         }
       ]
     },
@@ -631,7 +643,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "This keeps the page's agent list. It subscribes to each machine's pane feed, host and members alike, and maps every raw agent snapshot to an agent state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode, and Claude's and Codex's last turn end. It also sends agent gone messages, per-machine feed status and an availability flag when a feed is lost. The router sends these to browsers. Input and spawn use it to find a session's pane, and lane counts come from it.",
+      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on a Mac, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -646,7 +658,7 @@
       "name": "Host herdr reader",
       "technology": "@cairn/herdr-client",
       "description": "Reads the host machine's panes and agents directly, for the feed and input checks.",
-      "details": "This is the sidecar's own read-only link to the host machine's herdr. It connects to herdr's local socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. It never changes a pane. Paid-key panes are marked from the connector's files.",
+      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -669,12 +681,16 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question. Connectors dial this WebSocket server, on its own path and port. A connector must present a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, with time limits; pane states, spawn requests and replies come back. Registry and revocations are saved on the host. While the gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets one ask.",
+      "details": "Only an open move's two machines get its record question, and a pipe between them that stores nothing here but sees what passes. Connectors dial this server on its own port. A connector needs a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, time-limited; pane states, spawn requests and replies come back. Registry and revocations are saved. While gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
+        },
+        {
+          "path": "packages/sidecar/src/move-pipe.ts",
+          "symbol": "export function createMovePipe("
         },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
@@ -792,7 +808,7 @@
       "name": "Review risk",
       "technology": "TypeScript, data host",
       "description": "Calculates how much review a commit needs and records the answer.",
-      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. It records only: every review panel runs as before. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
+      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. With panel selection enabled on the host, a caller can ask for automatic selection. A known pull request can get a quick panel or skip the panel for text-only changes. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
       "pointers": [
         {
           "path": "packages/connector/src/review-risk.ts",
@@ -806,7 +822,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar with the machine credential and keeps the link alive.",
-      "details": "Uplink is the WebSocket client that dials the sidecar. It pings and sends heartbeats, so a dead link shows behind a proxy. Each heartbeat carries load, gateway health and which agents get Cairn's tools. Where usage is on, it reads each balancer's account limits every minute and publishes them. For Settings, as admin, it lists, adds, renames, removes and signs in codex-lb and TeamClaude accounts, edits CLIProxyAPI endpoints, adds Gemini and paid keys and signs a Google account in. On request it reads request counts of Google accounts and Gemini keys. A refused dial reports why; a close redials.",
+      "details": "Pings keep the WebSocket live behind a proxy. Heartbeats carry load, gateway health and agent tools, and ask how a locally open move ended. Usage reporting publishes balancer limits every minute. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request, the uplink reads Google and Gemini key counts and asks the balancer for Google limits. An unfinished limits request blocks further ones until the container restarts or google-limits.json is removed. Refused dials report why; closes redial.",
       "parent": "connector",
       "pointers": [
         {
@@ -821,7 +837,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings, gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks which model a Gemini start really runs and refuses another. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands; rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place; on Windows types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys (not during a move), lane worktrees, waiting sends, cancels, and Muse bypass preflight.",
       "parent": "connector",
       "pointers": [
         {
@@ -889,7 +905,7 @@
       "name": "Lane start socket",
       "technology": "Local socket or named pipe",
       "description": "Takes lane start requests from local commands that can read the credential.",
-      "details": "This is a local socket, or a named pipe on Windows, that only the machine's owner can use. The cairn lane start command connects, proves it holds the machine's credential through a challenge exchange, and sends a request line. The relay checks the request, passes it to the connector core to send up the uplink, and writes the sidecar's reply back. It also answers, without the sidecar, which agents a Herdr restart did not bring back, and why it restarts none where its Herdr check refuses. A request that takes too long is cut off.",
+      "details": "This is a local socket, or a named pipe on Windows, that only the machine's owner can use. The cairn lane start command connects, proves it holds the machine's credential through a challenge exchange, and sends a request line. The relay checks the request, passes it to the connector core to send up the uplink, and writes the sidecar's reply back. It also answers, without the sidecar, which agents a Herdr restart did not bring back, why it restarts none where its Herdr check refuses, and whether the connected host says that the gateways move. A request that takes too long is cut off.",
       "parent": "connector",
       "pointers": [
         {
@@ -919,7 +935,7 @@
       "name": "Corpus reader",
       "technology": "MCP over stdio",
       "description": "On the host, keeps one MCP read helper running to answer member reads.",
-      "details": "On the machine that holds the corpus, the reader keeps one MCP helper process running over stdio and uses it to answer corpus and knowledge reads that members ask for through the sidecar. A machine that is not the corpus host refuses reads. If the helper exits, it restarts it with a growing delay; a read waits up to 20 s for it. A helper over its memory limit is replaced between reads. So is one that stops answering. Its state (ready, restarting or failing) is reported to the sidecar.",
+      "details": "On the corpus host, keeps one MCP read helper running over stdio to serve member corpus and knowledge reads through the sidecar; non-hosts refuse reads. On exit it restarts with growing backoff (reads wait up to 20 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time in memory (small wait queue), keep results of 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
       "parent": "connector",
       "pointers": [
         {
@@ -1093,6 +1109,56 @@
         {
           "path": "apps/web/src/features/settings/github-access/GitHubAccessSection.tsx",
           "symbol": "queryFn: async ("
+        },
+        {
+          "path": "apps/web/src/features/lifted-stops/requests.ts",
+          "symbol": "const response = await fetch(path"
+        }
+      ]
+    },
+    {
+      "id": "web-profile-review",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Reads and confirms an agent profile review",
+      "pointers": [
+        {
+          "path": "apps/web/src/app/pages/ProfileReviewPage.tsx",
+          "symbol": "async function sendReviewRequest("
+        },
+        {
+          "path": "packages/sidecar/src/agent-profile.ts",
+          "symbol": "async #handleOperator("
+        }
+      ]
+    },
+    {
+      "id": "web-local-sign-in",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Checks, starts, reports use and ends local sign-ins",
+      "pointers": [
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export async function readHostSignIn("
+        },
+        {
+          "path": "apps/web/src/app/startSignIn.ts",
+          "symbol": "export function signedInAs("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export async function redeemSignInCode("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export function reportSignInUse("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "async function confirmSignOut("
         }
       ]
     },
@@ -1231,6 +1297,19 @@
       ]
     },
     {
+      "id": "router-reads-update-notice",
+      "from": "sidecar-router",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Watches host update notice file for open pages",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/host-update-notice.ts",
+          "symbol": "export class HostUpdateNotice {"
+        }
+      ]
+    },
+    {
       "id": "input-checks-lease",
       "from": "sidecar-input",
       "to": "sidecar-lease",
@@ -1274,7 +1353,7 @@
       "from": "sidecar-input",
       "to": "sidecar-uplink",
       "kind": "call",
-      "label": "pane.input, pane.keys, agent.prompt",
+      "label": "pane.input, pane.keys, agent.prompt, agent.compact.proof",
       "pointers": [
         {
           "path": "packages/sidecar/src/input/remote-port.ts",
@@ -1287,11 +1366,15 @@
       "from": "sidecar-uplink",
       "to": "sidecar-feed",
       "kind": "call",
-      "label": "Member pane states",
+      "label": "Member pane states, and the host's own Muse conversations",
       "pointers": [
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
+        },
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "class HostMuseConversations {"
         }
       ]
     },
@@ -1395,6 +1478,19 @@
       ]
     },
     {
+      "id": "uplink-checks-receipts",
+      "from": "sidecar-uplink",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Receipt checks: reads kept messages, stores ruling results",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "const receiptChecks = "
+        }
+      ]
+    },
+    {
       "id": "input-types-messages",
       "from": "sidecar-input",
       "to": "fleet-state",
@@ -1417,6 +1513,19 @@
         {
           "path": "packages/sidecar/src/input/index.ts",
           "symbol": "async #saveSentImages("
+        }
+      ]
+    },
+    {
+      "id": "input-counts-retries",
+      "from": "sidecar-input",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Counts retries after API errors",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/api-error-retries.ts",
+          "symbol": "export function apiErrorRetries("
         }
       ]
     },
@@ -1661,7 +1770,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, replies, feed, disk space",
+      "label": "Uplink: actions, feed, disks, lane copy merges by branch",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
@@ -2082,6 +2191,10 @@
         {
           "path": "packages/connector/src/uplink/gateway-endpoints.ts",
           "symbol": "export function createGatewayEndpoints("
+        },
+        {
+          "path": "packages/connector/src/uplink/google-limits.ts",
+          "symbol": "export function createGoogleLimits("
         }
       ]
     },
@@ -2193,7 +2306,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Tracked work, director, workflow, PR, decision calls; reads",
+      "label": "Tracked work, director, PR, decision, agent messages; reads",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2201,7 +2314,7 @@
         },
         {
           "path": "packages/host-service/src/plane-client.ts",
-          "symbol": "new URL(LANE_UPLINK_PATH, uplink.url)"
+          "symbol": "new URL(target, uplink.url)"
         }
       ]
     },
@@ -2244,7 +2357,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run and the decisions about it",
+      "label": "Reads risk and reviewers, stores review history and setup",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",
@@ -2347,11 +2460,45 @@
       ]
     },
     {
+      "id": "cli-agent-send",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn agent send: a message, and whether it arrived",
+      "pointers": [
+        {
+          "path": "packages/cli/src/agent-send.ts",
+          "symbol": "async function requestAgentMessage("
+        },
+        {
+          "path": "packages/sidecar/src/agent-message.ts",
+          "symbol": "export function agentMessageDisposition("
+        }
+      ]
+    },
+    {
+      "id": "cli-asks-gateways-move",
+      "from": "cli",
+      "to": "connector-spawn-relay",
+      "kind": "socket",
+      "label": "install and setup: do the gateways move?",
+      "pointers": [
+        {
+          "path": "packages/cli/src/install-move-refusal.ts",
+          "symbol": "const answer = hostSaysGatewaysMove(connector);"
+        },
+        {
+          "path": "packages/connector/src/gateway-move.ts",
+          "symbol": "export async function hostSaysGatewaysMove("
+        }
+      ]
+    },
+    {
       "id": "cli-design-decisions",
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn decision: records and lists design decisions",
+      "label": "cairn decision: records, lists and pivots design decisions",
       "pointers": [
         {
           "path": "packages/cli/src/decision-command.ts",
@@ -2369,6 +2516,19 @@
         {
           "path": "packages/cli/src/receipt-command.ts",
           "symbol": "const connection = await openPlaneConnection("
+        }
+      ]
+    },
+    {
+      "id": "cli-rulings",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn ruling: changes and lists rulings with their checks",
+      "pointers": [
+        {
+          "path": "packages/cli/src/ruling-command.ts",
+          "symbol": "const connection = await (io.open ?? openPlaneConnection)"
         }
       ]
     },
@@ -2493,6 +2653,23 @@
         {
           "path": "packages/cli/src/model-gateway-install.ts",
           "symbol": "const result = await runner(\"docker\", argumentsList"
+        }
+      ]
+    },
+    {
+      "id": "cli-asks-who-works",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Review panel: who works on the pull request?",
+      "pointers": [
+        {
+          "path": "packages/host-service/src/pull-request-agent-client.ts",
+          "symbol": "export async function findPullRequestAgentByHead("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-head.ts",
+          "symbol": "export function pullRequestFindDisposition("
         }
       ]
     },

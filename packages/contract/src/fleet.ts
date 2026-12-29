@@ -1,6 +1,7 @@
 export { MAX_LANE_EVIDENCE_BYTES, parseLaneCalibrationSample, type LaneCalibrationObservation, type LaneCalibrationReceipt, type LaneCalibrationSample } from "./fleet/lane-calibration.ts";
 export { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, localGitHubTokenRequestSchema, githubTokenResultSchema,
   type GitHubTokenRequestFrame, type GitHubTokenResult } from "./github-access.ts";
+export { mergedPullRequestSchema, type MergedPullRequest, type MergedPullRequestsReplyFrame, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult } from "./merged-pull-requests.ts";
 export {
   REVIEW_ACTIVITY_FRESHNESS_MS,
   reviewCapacitySampleForWire,
@@ -75,6 +76,7 @@ export { LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, LANE_UPLINK_PATH, MAX_PRO
 export {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
+  MODEL_GATEWAY_VOLUME_NAMES,
   MODEL_GATEWAY_IMAGES,
   MODEL_GATEWAY_STOP_SECONDS,
   findGatewayPin,
@@ -122,6 +124,7 @@ export { AGENT_REPORT_UPLINK_VERSION, MAX_AGENT_REPORT_BYTES, type AgentReportFr
 export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
+  LANE_COPY_REFUSALS,
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
@@ -166,6 +169,8 @@ export {
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
   type AgentCommandProof,
+  type AgentCompactProof,
+  handoffConfirmationLine,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
   MAX_SESSION_TOKENS_SESSIONS,
@@ -363,13 +368,14 @@ export {
   cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,
+  geminiModelMismatchLine,
   isCodexSemVer,
   isSupportedManagedCodexVersion,
 } from "./managed-cli.ts";
 export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRouteParse } from "./fleet/harness-routing.ts";
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
-export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
+export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type EndedMove, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,
@@ -411,7 +417,7 @@ export {
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
-export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,

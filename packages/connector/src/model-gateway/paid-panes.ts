@@ -191,6 +191,12 @@ function paidCodexKey(argv: readonly string[]): LaunchAccount | undefined {
   return name?.success ? name.data : undefined;
 }
 
+/** What `claudePaidKey` answers, for a Codex process. */
+export function codexPaidKey(info: unknown): LaunchAccount | undefined {
+  const argv = harnessArgv(info);
+  return argv === undefined || agentProcessId(info) === undefined ? undefined : paidCodexKey(argv);
+}
+
 export function settingsPaid(path: string): PaidPort | undefined {
   const settings = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   const [name, marker] = [settings[PAID_KEY_SETTING], settings[PAID_MARKER_SETTING]];

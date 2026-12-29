@@ -66,6 +66,11 @@ export class AnswerStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while any answer send is unsettled (in flight or dropped without a reply). */
+  public hasPending(): boolean {
+    return [...this.records.values()].some((record) => record.status === "sent" || record.status === "unknown");
+  }
+
   public latest(
     nodeId: string,
     sessionId: string,

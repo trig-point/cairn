@@ -6,6 +6,7 @@ import { Deadline, type MonotonicClock } from "@cairn/herdr-client";
 import { serializeFrame, type TranscriptItem } from "@cairn/contract/fleet";
 
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import { codexSkillPrompt } from "../../slash-commands.ts";
 import { boundedLine, outputSliceOf, SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
 import { maskedJson, type MaskedItem, type MaskedText, type OpenMask, type TextMask } from "../mask.ts";
 import {
@@ -48,12 +49,14 @@ const THREAD_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const ITEM_ID_SHAPE = /^cx-[A-Za-z0-9_-]{32}$/u;
 const BASE64URL_SHAPE = /^[A-Za-z0-9_-]+$/u;
 const VENDOR_KIND_SHAPE = /^[A-Za-z][A-Za-z0-9]{0,39}$/u;
-const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "declined"]);
+const FAILED_STATUSES: ReadonlySet<string> = new Set(["failed", "declined"]);
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", ...FAILED_STATUSES]);
 
 export type CodexTranscriptReaderOptions = Readonly<{
   server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
+  codexSkills?: ((threadId: string) => Promise<readonly string[]> | readonly string[]) | undefined;
   onDiagnostic: (message: string) => void;
   openMask: OpenMask;
   /** The executor's clip and frame limits, so repeats never push the anchor out of a reply. */
@@ -102,7 +105,7 @@ type TranscriptReadResultShape = Parameters<Parameters<typeof fitTranscriptPage>
 
 type VendorPage = Readonly<{ entries: readonly RawEntry[]; nextCursor: string | null }>;
 
-type ReadContext = Readonly<{ mask: TextMask; threadId: string; signal: AbortSignal; deadline: number }>;
+type ReadContext = Readonly<{ mask: TextMask; threadId: string; skills: readonly string[]; signal: AbortSignal; deadline: number }>;
 
 type LocatedItem = Readonly<{ page: VendorPage; from: string | null; index: number }>;
 
@@ -138,11 +141,21 @@ export class CodexTranscriptReader implements TranscriptReader {
     }
     const threadId = request.sessionId.toLowerCase();
     const cursor = request.cursor === undefined ? undefined : decodeCursor(request.cursor, threadId);
+    const deadline = this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS;
+    let skills: readonly string[] = [];
+    if (this.#options.codexSkills !== undefined) {
+      try {
+        skills = await this.#options.codexSkills(threadId);
+      } catch (error: unknown) {
+        this.#options.onDiagnostic(`codex skill lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     const context: ReadContext = {
       mask: this.#options.openMask(),
       threadId,
+      skills,
       signal: request.signal,
-      deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
+      deadline,
     };
     try {
       if (cursor === undefined) {
@@ -164,9 +177,11 @@ export class CodexTranscriptReader implements TranscriptReader {
     if (!THREAD_ID_SHAPE.test(request.sessionId)) {
       throw new Error("the codex session id is not a thread id");
     }
+    const threadId = request.sessionId.toLowerCase();
     const context: ReadContext = {
       mask: this.#options.openMask(),
-      threadId: request.sessionId.toLowerCase(),
+      threadId,
+      skills: [],
       signal: request.signal,
       deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
     };
@@ -514,7 +529,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       remainingMs: () => context.deadline - this.#now(),
       signal: context.signal,
     });
-    return parseVendorPage(result, from, context.mask);
+    return parseVendorPage(result, from, context.mask, context.skills);
   }
 
   async #notSupportedYet(context: ReadContext): Promise<TranscriptReaderPage> {
@@ -585,7 +600,7 @@ export function agentListNamesThread(result: Readonly<Record<string, unknown>>, 
 type MappedEntry = Readonly<{ item?: MaskedItem; unknownKind?: string }>;
 
 /** One vendor entry as a transcript item, or nothing; an unknown kind is named so it can be counted. */
-function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedEntry {
+function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask, skills: readonly string[]): MappedEntry {
   const { item } = entry;
   const base = {
     itemId: entry.itemId,
@@ -593,7 +608,7 @@ function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedE
   };
   switch (entry.kind) {
     case "userMessage": {
-      const text = mask(userText(item.content));
+      const text = mask(codexSkillPrompt(userText(item.content), skills, "display"));
       if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
         return {};
       }
@@ -629,6 +644,7 @@ function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedE
           text: finished ? mask(recordedOutput(entry.kind, item, false) ?? "") : null,
           clip: { clipped: false },
           abandoned: false,
+          ...(tool.status !== undefined && FAILED_STATUSES.has(tool.status) ? { failed: true as const } : {}),
         },
       };
     }
@@ -773,7 +789,7 @@ function codexItemId(vendorId: string): string {
   return `cx-${createHash("sha256").update(vendorId, "utf8").digest("base64url").slice(0, 32)}`;
 }
 
-function parseVendorPage(result: unknown, from: string | null, mask: TextMask): VendorPage {
+function parseVendorPage(result: unknown, from: string | null, mask: TextMask, skills: readonly string[]): VendorPage {
   if (!isRecord(result) || !Array.isArray(result.data)) {
     throw new Error("codex thread/items/list reply had no data list");
   }
@@ -797,7 +813,7 @@ function parseVendorPage(result: unknown, from: string | null, mask: TextMask): 
       startedAtMs: value.startedAtMs,
       completedAtMs: value.completedAtMs,
       position: { from, skip: index },
-      mapped: () => mapped ??= mapCodexEntry(entry, mask),
+      mapped: () => mapped ??= mapCodexEntry(entry, mask, skills),
     };
     return entry;
   });

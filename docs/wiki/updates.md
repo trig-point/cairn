@@ -33,6 +33,9 @@ If the update hangs, close its terminal, then click **Stop update**. If it fails
 Windows, PowerShell). If you see neither button,
 [upgrade by hand](install/day-two.md#upgrade).
 
+If the line says **A move is running**, the host or the gateways are moving to another computer.
+Update once the move is over. `cairn role-move status` on the host shows how far it is.
+
 ## What stops while it runs
 
 - While the host updates, the web app can stop answering briefly, and members reconnect

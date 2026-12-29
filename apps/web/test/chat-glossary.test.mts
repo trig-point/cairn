@@ -268,6 +268,34 @@ void test("each kind of agent text becomes what the ordered list says", () => {
   }), OUTCOMES);
 });
 
+void test("a Cairn command keeps its hover beside its links, and only its words leave the page", () => {
+  const marks = (node: TreeNode): unknown[] => [...(node.data?.["glossary"] === undefined ? [] : [node.data["glossary"]]), ...(node.children ?? []).flatMap(marks)];
+  const shown = (line: string): unknown[] => {
+    const tree = paragraph(element("code", [text(line)]), text(" then "), element("code", [text("EBUSY")]));
+    rehypeLocalLinksAsText({ agentNames: ["reviewer"], teamKeys: { incomplete: null, teams: [{ key: "CAI", workspace: "example", shared: false }] } })(tree);
+    return marks(tree);
+  };
+  const command = (line: string): unknown => (shown(line)[0] as { term: string }).term;
+  assert.deepEqual(["cairn lane start x --brief brief.md", "cairn tracked-work may-start CAI-123", "cairn lane stop reviewer"].map(command),
+    ["cairn lane start x", "cairn tracked-work may-start", "cairn lane stop reviewer"]);
+});
+
+void test("beside a mention of Cairn a term carries no context, so a made-up credential stays on the page", () => {
+  const secret = "made-up-credential-0123";
+  const lines = [
+    `cairn admit --review-research-host h \`\n -- m ${secret}`,
+    `cairn.cmd admit -- m ${secret}`,
+    `node D:\\apps\\Cairn\\bin.js admit -- m ${secret}`,
+    `cairn admit m ${secret}`,
+  ];
+  assert.deepEqual(lines.map((line) => {
+    const tree = paragraph(text(`Run ${line} and check `), element("code", [text("EBUSY")]));
+    rehypeLocalLinksAsText()(tree);
+    const marks = (node: TreeNode): unknown[] => [...(node.data?.["glossary"] === undefined ? [] : [node.data["glossary"]]), ...(node.children ?? []).flatMap(marks)];
+    return marks(tree);
+  }), lines.map(() => [{ term: "EBUSY", context: "EBUSY" }]));
+});
+
 const HASH = "0123456789abcdef0123456789abcdef01234567";
 const TEAMS: LinearTeamKeysResponse = {
   incomplete: null,
@@ -474,6 +502,17 @@ void test("a term that renders or scrolls under a still mouse opens nothing and 
   await entered(page, () => chat.evaluate((element) => { element.scrollTop = 150; }));
   await harness.advance(page, 60_000);
   assert.deepEqual(await openAndSent(page), [false, 0]);
+}));
+
+void test("selected text keeps the box shut, by click and by hover, and a cut term has no label", () => withPage(async (page) => {
+  await term(page, 2).evaluate((node) => {
+    window.getSelection()?.selectAllChildren(node);
+    (node as HTMLElement).click();
+  });
+  await term(page, 2).hover();
+  await harness.advance(page, 250);
+  assert.deepEqual(await openAndSent(page), [false, 0]);
+  assert.deepEqual([await term(page, 0).getAttribute("aria-label"), await term(page, 2).getAttribute("aria-label")], ["Define EBUSY", null]);
 }));
 
 void test("moving the mouse on a term that rendered under it opens the box once", () => withPage(async (page) => {

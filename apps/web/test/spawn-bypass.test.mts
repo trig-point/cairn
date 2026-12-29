@@ -34,6 +34,15 @@ void test("bypass is available only on a live machine that allows it, and says w
   });
 });
 
+void test("choosing Muse or loading a Muse template preserves bypass", () => {
+  const ticked: SpawnDraft = { ...emptySpawnDraft, machine: "mac", kind: "claude", bypass: true };
+  assert.equal(updateSpawnDraft(ticked, "kind", "muse").bypass, true);
+  assert.equal(updateSpawnDraft(ticked, "kind", "codex").bypass, true);
+  const template = { id: "lane", kind: "muse", folder: "/repo", bypass: true } as const;
+  assert.equal(draftFromTemplate(template).bypass, true);
+  assert.equal(draftFromTemplate({ ...template, kind: "claude" }).bypass, true);
+});
+
 const draft: SpawnDraft = {
   ...emptySpawnDraft,
   machine: "mac",
@@ -179,7 +188,7 @@ void test("the dashboard card and the list row mark a one-shot lane and no other
       railGroups: { snapshot: { read: { kind: "missing" }, writable: true, notSaved: false } } as unknown as FleetDashboardProps["railGroups"] })),
     renderToStaticMarkup(createElement(dashboardModule.FleetDashboard, { ...shared, variant: "list", creatingGroup: false, onCreatingGroupChange: () => undefined,
       railGroups: { snapshot: { read: { kind: "missing" }, writable: true, notSaved: false } } as unknown as FleetDashboardProps["railGroups"] })),
-    renderToStaticMarkup(createElement(overviewModule.FleetOverview, { ...shared, fragment: "" })),
+    renderToStaticMarkup(createElement(overviewModule.FleetOverview, { ...shared, fragment: "", railGroups: { read: { kind: "missing" }, writable: true, notSaved: false } })),
   ]) {
     assert.equal(markup.match(/>One-shot</gu)?.length, 1);
     assert.match(markup.slice(markup.indexOf("once-lane"), markup.indexOf("plain-lane")), />One-shot</u);

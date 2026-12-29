@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseRawFeedEvent } from "@cairn/contract/fleet";
 import fc from "fast-check";
 import {
   FeedConsumer,
@@ -1288,6 +1289,21 @@ void test("an agent away for its switch keeps its place and is no target, with a
   }
 });
 
+void test("an away agent's row says which model its switch starts", (context) => {
+  const rig = switchRig(context);
+  const launch = { to: { model: "gemini-4-neon", effort: null }, from: { model: "gemini-3.8-flash", effort: "low" } } as const;
+  const open = switchList(away.terminal_id, away);
+  assert.ok(open.event === "agent.list");
+  const list = { ...open, open_switches: open.open_switches!.map((entry) => ({ ...entry, launch })) };
+  const overTheWire = (event: unknown) => parseRawFeedEvent(JSON.parse(JSON.stringify(event)));
+  rig.emit(overTheWire(list));
+  rig.emit(overTheWire({ ...list, agents: [] }));
+  assert.deepEqual(rig.listed().map((message) => {
+    const page = parseServerMessage(JSON.parse(JSON.stringify(message)));
+    return page.type === "agent.state" ? [page.away, page.agentSwitch?.launch] : page.type;
+  }), [[true, launch]]);
+});
+
 void test("an away agent is still no target after the inventory session changes", (context) => {
   const rig = switchRig(context);
   rig.emit(switchList(away.terminal_id, away));
@@ -1539,4 +1555,13 @@ void test("agent.feed.status carries os from osFor when reported and omits it wh
   } finally {
     consumer.close();
   }
+});
+
+void test("an away agent's row keeps the mark of a restart for the role", (context) => {
+  const rig = switchRig(context);
+  rig.emit(switchList(away.terminal_id, away));
+  const restarting = switchList(away.terminal_id);
+  assert.ok(restarting.event === "agent.list");
+  rig.emit({ ...restarting, open_switches: restarting.open_switches!.map((open) => ({ ...open, forRole: true as const })) });
+  assert.deepEqual(rig.listed().map(({ agentSwitch }) => agentSwitch?.forRole), [true]);
 });

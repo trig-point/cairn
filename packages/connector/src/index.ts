@@ -225,6 +225,7 @@ export {
   checkRunTrust,
   type RunTrustOptions,
 } from "./trust/muse-trust.ts";
+export { withMuseSession } from "./muse-session-stamp.ts";
 export { MuseSessions } from "./muse-sessions.ts";
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";
@@ -235,7 +236,7 @@ export { fleetModeRecordPath, keepingRecorded, knownGateways, readFleetModeRecor
 export { PublicationJobReader } from "./corpus/publication-job.ts";
 
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
-export { askGatewaysMoving, type GatewaysMovingAnswer } from "./gateway-move.ts";
+export { askGatewaysMoving, hostSaysGatewaysMove, type GatewaysMovingAnswer } from "./gateway-move.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
 export { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
@@ -245,7 +246,7 @@ export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-re
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
 export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";
-export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts } from "./lane-attempts.ts";
+export { reopenAgentName, attemptEnded, readLaneAttempts, readLaneAttemptPage, SEEN_AGENTS_SCHEMA, SEEN_CURSOR_BASE, SEEN_KEPT_MS, type LaneAttempts } from "./lane-attempts.ts";
 
 export { probeBalancerPort, probeGeminiFilter, probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
 export { writeClientKey } from "./model-gateway/key-file.ts";
@@ -302,3 +303,5 @@ export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 export { recordedPaidKey, paidConversationsPath } from "./paid-conversations.ts";
 export { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 export { GIT_RELAY_PATH } from "./github-git-relay.ts";
+
+export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";

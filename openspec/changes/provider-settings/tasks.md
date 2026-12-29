@@ -3,9 +3,8 @@ Each unchecked build task covers one PR under about 800 hand-written lines, incl
 ## Order of work
 
 1. **The gateways move to the UM870 with one command** (operator, Dec 26, 2026): section 10, in the order of its numbers.
-2. **An uninstall that keeps the gateways, and an install that takes them over:** 13.3, then 13.4. Both come before Cairn's new name reaches the gateway machine. 13.5 follows.
-3. **Muse through the gateway like Gemini** (operator, Dec 27, 2026): 5.12, then 5.13.
-4. **Past Gemini conversations in the start form:** 6.14.
+2. **An uninstall that keeps the gateways, and an install that takes them over:** 13.3 and 13.10, then 13.9, then 13.4. All four come before Cairn's new name reaches the gateway machine. 13.5 follows.
+3. **The limits of the Gemini accounts, then of the Muse account, in the usage command:** 12.18, 12.19, 12.20.
 
 Everything else that is open says what it waits for.
 
@@ -203,6 +202,8 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 4.91 The connector's saved-port test no longer fails when the system hands out the same free port again (CAI-7130)
 
+- [ ] 4.92 A Gemini agent that Cairn starts through the gateway can run on Helium at every level, like one in a plain signed-in shell (CAI-7854)
+
 ## 5. Muse runs through the gateway
 
 - [x] 5.1 Carry Muse through relay and placement (CAI-4765, Cairn PR #2581)
@@ -219,9 +220,11 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 5.6 SPIKE (no PR): Muse Code runs through an isolated CLIProxyAPI, first without an account, then with a Meta plan sign-in (CAI-7311)
 
-- [ ] 5.12 Muse's requests pass the gateway: Gemini's local port and both ends of the relay let Muse's three paths through, for Muse models only (CAI-7320)
+- [x] 5.12 Muse's requests pass the gateway: Gemini's local port and both ends of the relay let Muse's three paths through, for Muse models only (CAI-7320)
 
-- [ ] 5.13 A Muse lane started by Cairn goes through the gateway without a Meta sign-in on the machine, and Muse never holds the gateway key (CAI-7321)
+- [x] 5.13 A Muse lane started by Cairn goes through the gateway without a Meta sign-in on the machine, and Muse never holds the gateway key (CAI-7321)
+
+- [x] 5.14 OPS (no PR): one real Muse start through the gateway on each Mac after the fleet update of Dec 28 (CAI-7763)
 
 ## 6. Gemini agents start and resume on every machine, as Claude and Codex do
 
@@ -333,7 +336,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Split from 7.34, whose patch is too large for one review. The usage part stays in the CLI. No behaviour changes, so no review panel.
 
-- [ ] 7.48 Cairn alerts the operator once when a Claude or Codex account of the gateway needs a sign-in or was switched off by its provider (CAI-3183)
+- [ ] 7.48 Cairn alerts the operator once when a Claude, Codex or Gemini account of the gateway needs a sign-in or was switched off by its provider (CAI-3183)
 
   Starts when an urgent Operator ask can reach the operator's phone (CAI-5134). One ask for each account until it works again, never for a used-up limit; "could not read" for a longer time is an ask of its own. Needs an account handle that stays the same across restarts, so an approach gate comes first.
 
@@ -447,6 +450,10 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   The gateways go to the UM870 (operator, Dec 26, 2026). Starts after 10.16, when it is clear whether they still run in WSL there. WSL on jetragon is kept awake until then.
 
+- [ ] 11.13 OPS (no PR): jetragon's WSL gives its file cache back before new connections from Windows fail (CAI-7720)
+
+  A timer on jetragon does it since Dec 28, 2026. It stays until the gateways have moved (10.16).
+
 ## 12. Usage and limits are visible, and agents go on at a limit
 
 - [x] 12.1 Report gateway-local Gemini usage by upstream credential (CAI-5976)
@@ -491,6 +498,18 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   Follows the choice made for 12.14.
 
+- [x] 12.16 The usage command prints a readable list of every AI account with one line per provider, and orchestrators get it as a tool too (CAI-7753)
+
+- [x] 12.17 Links to the three balancers' own pages replace the usage numbers in Settings and on the Usage page (CAI-7752)
+
+- [ ] 12.18 The gateway machine can read the Google accounts' five-hour and weekly limits through the balancer, and keeps the last reading and any refusal (CAI-7807)
+
+- [ ] 12.19 The usage command and the agents' tool show how much of the Gemini accounts' five hours and week is used (CAI-7430)
+
+- [ ] 12.20 The usage command and the agents' tool show how much of the Muse account's five hours and week is used, read through CLIProxyAPI (CAI-7632)
+
+- [ ] 12.21 OPS (no PR): every Codex request through the gateway runs on the normal tier, also when a lane asks for fast (CAI-7860)
+
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
 - [x] 13.1 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
@@ -501,7 +520,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   The volume goes with the container, because it holds the Google keys and the machine keys. Waits for 13.1.
 
-- [ ] 13.3 An uninstall can leave the model gateways standing, with every sign-in in them (CAI-7537)
+- [x] 13.3 An uninstall can leave the model gateways standing, with every sign-in in them (CAI-7537)
 
 - [ ] 13.4 A fresh install takes over the model gateways that an uninstall left standing, without a new sign-in (CAI-7538)
 
@@ -510,6 +529,10 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [x] 13.7 Setup finishes a Gemini gateway that an install left half done, and accepts a gateway with only Gemini (CAI-6713, cairn #440 merged, 7e9ea8820)
 
   Starts after 4.22, and comes before Gemini is turned on in the live fleet. Both cases stop setup today. Nothing is lost, and running the host install again finishes the first one.
+
+- [ ] 13.9 On Windows with Docker in WSL, an uninstall can leave the model gateways running too (CAI-7767)
+
+- [ ] 13.10 Every key an earlier install gave out can be deleted in all three model gateways, with proof that it no longer works (CAI-7768)
 
 ## 15. An agent uses a paid key only when asked
 
@@ -569,7 +592,7 @@ Their numbers are not used again.
 | 7.42 | It tied every machine's client key to an empty source in codex-lb (CAI-6941). The paid OpenAI key went into the Gemini balancer, so nothing has to be tied. |
 | 4.26 | The Claude port passes on listed targets only (CAI-6609). Claude reads any website through that port, so a list breaks lanes. CAI-6610 covers it. |
 | 3.3, 3.4 | One eligibility check and saved policy across upgrades. They need CAI-4763, which stands in Known issues. |
-| 5.3, 5.4 | Managed Muse. It waits for CAI-2684 in the project "Muse Code harness". One active Muse account stays a requirement in the spec. |
+| 5.3, 5.4 | Managed Muse. CAI-7316 places its starts; the rest of these tasks is open. One active Muse account stays a requirement in the spec. |
 | 4.60 | It repaired the WSL of one machine (CAI-7147, canceled). |
 | 5.5, 5.7 to 5.9, 5.11 | A Muse sign-in on each machine. Muse goes through CLIProxyAPI like Gemini (operator, Dec 27, 2026): 5.12 and 5.13. |
 | 6.3 | Antigravity's path in the Windows setup (CAI-4673, canceled). |
@@ -609,7 +632,7 @@ Their numbers are not used again.
     { "task": "4.21", "ticket": "CAI-5997", "noPr": null, "dependsOn": ["4.7", "6.6"], "complexity": "judgment", "gate": "none" },
     { "task": "4.22", "ticket": "CAI-6558", "noPr": null, "dependsOn": ["4.18", "13.2", "4.20", "4.21", "13.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.23", "ticket": "CAI-6553", "noPr": null, "dependsOn": ["4.17"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22", "4.45"], "waitsFor": "The operator decides whether the few tool keys stay on the machines.", "complexity": "judgment", "gate": "none" },
+    { "task": "4.24", "ticket": "CAI-5269", "noPr": null, "dependsOn": ["4.13", "4.17", "4.22", "4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.28", "ticket": "CAI-2483", "noPr": null, "dependsOn": ["4.22", "4.49"], "complexity": "judgment", "gate": "none" },
     { "task": "4.29", "ticket": "CAI-5461", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
     { "task": "4.33", "ticket": "CAI-2414", "noPr": "OPS", "dependsOn": ["4.28", "4.29"], "complexity": "judgment", "gate": "none" },
@@ -619,9 +642,9 @@ Their numbers are not used again.
     { "task": "4.39", "ticket": "CAI-6732", "noPr": null, "dependsOn": ["13.7", "4.38"], "complexity": "judgment", "gate": "none" },
     { "task": "4.40", "ticket": "CAI-6729", "noPr": "OPS", "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.41", "ticket": "CAI-6730", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
-    { "task": "4.43", "ticket": "CAI-6742", "noPr": "OPS", "dependsOn": ["4.38"], "waitsFor": "The operator says yes to 4.45; the line goes in with it.", "complexity": "standard", "gate": "none" },
+    { "task": "4.43", "ticket": "CAI-6742", "noPr": "OPS", "dependsOn": ["4.38"], "complexity": "standard", "gate": "none" },
     { "task": "4.44", "ticket": "CAI-6751", "noPr": null, "dependsOn": ["4.39"], "complexity": "standard", "gate": "none" },
-    { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.43", "4.44", "4.47", "4.50"], "waitsFor": "The operator says yes to turning Gemini on in the live gateway.", "complexity": "standard", "gate": "none" },
+    { "task": "4.45", "ticket": "CAI-6750", "noPr": "OPS", "dependsOn": ["4.39", "4.43", "4.44", "4.47", "4.50"], "complexity": "standard", "gate": "none" },
     { "task": "4.46", "ticket": "CAI-6755", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.47", "ticket": "CAI-6764", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
     { "task": "4.49", "ticket": "CAI-6834", "noPr": null, "dependsOn": ["4.22"], "complexity": "judgment", "gate": "none" },
@@ -633,12 +656,14 @@ Their numbers are not used again.
     { "task": "4.56", "ticket": "CAI-7027", "noPr": null, "dependsOn": ["4.45"], "complexity": "judgment", "gate": "none" },
     { "task": "4.65", "ticket": "CAI-7190", "noPr": null, "dependsOn": ["7.61"], "complexity": "standard", "gate": "none" },
     { "task": "4.91", "ticket": "CAI-7130", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.92", "ticket": "CAI-7854", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "5.1.1", "ticket": null, "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": null },
     { "task": "5.2", "ticket": null, "noPr": null, "dependsOn": ["5.1.1"], "complexity": "judgment", "gate": null },
-    { "task": "5.6", "ticket": "CAI-7311", "noPr": "SPIKE", "dependsOn": [], "waitsFor": "The operator signs in to Meta.", "complexity": "standard", "gate": "none" },
+    { "task": "5.6", "ticket": "CAI-7311", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.12", "ticket": "CAI-7320", "noPr": null, "dependsOn": ["5.6"], "complexity": "standard", "gate": "none" },
     { "task": "5.13", "ticket": "CAI-7321", "noPr": null, "dependsOn": ["5.12"], "complexity": "standard", "gate": "none" },
+    { "task": "5.14", "ticket": "CAI-7763", "noPr": "OPS", "dependsOn": ["5.13"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "6.2", "ticket": "CAI-4770", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
     { "task": "6.3.1", "ticket": "CAI-5235", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": null },
@@ -681,14 +706,14 @@ Their numbers are not used again.
     { "task": "10.3", "ticket": "CAI-7295", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.4", "ticket": "CAI-7297", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.5", "ticket": "CAI-7298", "noPr": null, "dependsOn": ["10.3", "10.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "10.6", "ticket": "CAI-7300", "noPr": null, "dependsOn": [], "waitsFor": "The operator's recorded yes (CAI-7287).", "complexity": "judgment", "gate": "none" },
+    { "task": "10.6", "ticket": "CAI-7300", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.7", "ticket": "CAI-7412", "noPr": null, "dependsOn": ["10.6"], "complexity": "standard", "gate": "none" },
     { "task": "10.8", "ticket": "CAI-7407", "noPr": null, "dependsOn": ["10.6"], "complexity": "judgment", "gate": "none" },
     { "task": "10.9", "ticket": "CAI-7417", "noPr": null, "dependsOn": ["10.6"], "complexity": "standard", "gate": "none" },
     { "task": "10.10", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.11", "ticket": "CAI-7600", "noPr": null, "dependsOn": ["10.10"], "complexity": "standard", "gate": "none" },
     { "task": "10.12", "ticket": "CAI-7660", "noPr": null, "dependsOn": ["10.9", "10.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "10.13", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.6", "10.8", "10.7", "10.9"], "waitsFor": "CAI-7307 and CAI-7386.", "complexity": "judgment", "gate": "none" },
+    { "task": "10.13", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.6", "10.8", "10.7", "10.9"], "waitsFor": "CAI-7307, CAI-7385, CAI-7650 and CAI-7651.", "complexity": "judgment", "gate": "none" },
     { "task": "10.14", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["10.13"], "complexity": "judgment", "gate": "none" },
     { "task": "10.15", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["10.14"], "complexity": "judgment", "gate": "none" },
     { "task": "10.16", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.12", "10.6", "10.13", "10.14", "10.15", "10.8", "10.7", "10.9"], "complexity": "judgment", "gate": "none" },
@@ -699,6 +724,7 @@ Their numbers are not used again.
     { "task": "11.5", "ticket": "CAI-5015", "noPr": null, "dependsOn": ["4.22", "11.4", "11.3"], "complexity": "standard", "gate": "none" },
     { "task": "11.6", "ticket": "CAI-7173", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.9", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.16"], "complexity": "judgment", "gate": "none" },
+    { "task": "11.13", "ticket": "CAI-7720", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.1", "ticket": "CAI-5976", "noPr": null, "dependsOn": ["4.8"], "complexity": "judgment", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-4530", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-4531", "noPr": "OPS", "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
@@ -710,12 +736,20 @@ Their numbers are not used again.
     { "task": "12.9", "ticket": "CAI-7562", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.14", "ticket": "CAI-4524", "noPr": null, "dependsOn": [], "waitsFor": "CAI-5016 decides which patched TeamClaude behaviours are kept.", "complexity": "judgment", "gate": "none" },
     { "task": "12.15", "ticket": "CAI-4525", "noPr": null, "dependsOn": ["12.14"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.16", "ticket": "CAI-7753", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.17", "ticket": "CAI-7752", "noPr": null, "dependsOn": ["12.16"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.18", "ticket": "CAI-7807", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "12.19", "ticket": "CAI-7430", "noPr": null, "dependsOn": ["12.16", "12.18"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.20", "ticket": "CAI-7632", "noPr": null, "dependsOn": ["12.19", "5.14"], "complexity": "standard", "gate": "none" },
+    { "task": "12.21", "ticket": "CAI-7860", "noPr": "OPS", "dependsOn": [], "complexity": "mechanical", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "13.4", "ticket": "CAI-7538", "noPr": null, "dependsOn": ["13.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "13.4", "ticket": "CAI-7538", "noPr": null, "dependsOn": ["13.3", "13.9", "13.10"], "complexity": "judgment", "gate": "none" },
     { "task": "13.5", "ticket": "CAI-7576", "noPr": null, "dependsOn": ["13.3", "13.4"], "complexity": "judgment", "gate": "none" },
     { "task": "13.7", "ticket": "CAI-6713", "noPr": null, "dependsOn": ["4.22"], "complexity": "standard", "gate": "none" },
+    { "task": "13.9", "ticket": "CAI-7767", "noPr": null, "dependsOn": ["13.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "13.10", "ticket": "CAI-7768", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "15.1", "ticket": "CAI-6926", "noPr": null, "dependsOn": ["7.31", "7.34"], "complexity": "judgment", "gate": "none" },
     { "task": "15.2", "ticket": "CAI-6927", "noPr": null, "dependsOn": ["7.34", "15.1"], "complexity": "judgment", "gate": "none" },
     { "task": "15.3", "ticket": "CAI-6943", "noPr": null, "dependsOn": ["15.1"], "complexity": "judgment", "gate": "none" },

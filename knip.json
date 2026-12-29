@@ -51,6 +51,7 @@
         "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
+        "test-support/remove-scratch.mts",
         "scripts/assert-web-static-build.mts",
         "scripts/check-config-guard.mts",
         "scripts/check-depcruise-baseline.mts",
@@ -95,6 +96,7 @@
         "src/host-record.ts",
         "src/host-move.ts",
         "src/host-move-view.ts", // The web app imports it by this subpath.
+        "src/lifted-stops.ts", // The web app and the host import it by this subpath.
         "src/workflow-change-view.ts", // The sidecar and, later, the web app import it by this subpath.
         "src/program-run.ts",
         "src/notification-event.ts",
@@ -105,6 +107,7 @@
         "src/review-report.ts",
         "src/architecture.ts", // The host and the web app import the model check by this subpath.
         "src/guides.ts", // The CLI and the MCP server import it by this subpath.
+        "src/command-help.ts", // The CLI and the sidecar import it by this subpath.
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",
         "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.
@@ -210,9 +213,11 @@
       "entry": [
         "src/index.ts",
         "src/native-file.testing.ts",
+        "src/cliproxy-google-quota.ts",
         "src/cliproxy-paid-keys.ts", // The connector loads it on first use, through the package export.
         "src/cliproxy-page-asset.ts", // The CLI loads it through the package export.
         "src/workflow-change-checkout.ts", // The CLI and the MCP server load it through the package export.
+        "src/move-pipe-client.ts", // CAI-7651 loads it through the package export.
         "src/pull-request-agent-client.ts", // The CLI, the connector and the MCP server load it through the package export.
         "scripts/**/*.mts",
         "test/**/*.test.mts",

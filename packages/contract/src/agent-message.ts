@@ -1,4 +1,80 @@
+import { z } from "zod";
+
+export const AGENT_MESSAGE_ID_CONFLICT = "this ID was used before, by another message or from another pane, and that one may have arrived; nothing was typed now; to send this text, leave the ID out";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
+
+export const agentSendToolInputSchema = z.object({
+  agent: z.string().min(1).optional(),
+  parent: z.boolean().optional(),
+  machine: z.string().min(1).optional(),
+  question: z.boolean().optional(),
+  id: z.string().min(1).optional(),
+  text: z.string(),
+});
+
+const quotePosix = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
+
+type AgentSendCommandTarget = Readonly<{
+  agent?: string | undefined;
+  machine?: string | undefined;
+  question?: boolean | undefined;
+  id?: string | undefined;
+}>;
+
+/** Builds the `cairn agent send` shell line with safe quoting, shared by the command and MCP tool. */
+export function formatAgentSendCommand(
+  target: AgentSendCommandTarget,
+  file: string,
+  quote: (word: string) => string = quotePosix,
+): string {
+  return [
+    "cairn agent send",
+    ...(target.agent === undefined ? ["--parent"] : []),
+    quote(`--file=${file}`),
+    ...(target.machine === undefined ? [] : [quote(`--machine=${target.machine}`)]),
+    ...(target.question === true ? ["--question"] : []),
+    ...(target.id === undefined ? [] : [quote(`--id=${target.id}`)]),
+    ...(target.agent === undefined ? [] : ["--", quote(target.agent)]),
+  ].join(" ");
+}
+
+export type AgentMessageAnswer = Readonly<{
+  outcome: "delivered" | "refused" | "pending" | "not-confirmed";
+  reason?: string | undefined;
+  target?: Readonly<{ name: string; machine: string }> | undefined;
+  unsearched?: readonly string[] | undefined;
+}>;
+
+type AgentMessageTarget = Readonly<{
+  agent?: string | undefined;
+  machine?: string | undefined;
+}>;
+
+type AgentMessageFollowUp = Readonly<{
+  pending: string;
+  notConfirmed: string;
+}>;
+
+/** Shared wording for the command and MCP tool: who, why, unsearched machines, and no repeat advice on ID conflict. */
+export function formatAgentMessageAnswer(
+  answer: AgentMessageAnswer,
+  askedTarget: AgentMessageTarget,
+  followUp: AgentMessageFollowUp,
+): string {
+  const asked = askedTarget.agent === undefined
+    ? "your parent"
+    : `${askedTarget.agent}${askedTarget.machine === undefined ? "" : ` on ${askedTarget.machine}`}`;
+  const who = answer.target === undefined ? asked : `${answer.target.name} on ${answer.target.machine}`;
+  const missed = answer.unsearched ?? [];
+  const unsearched = missed.length === 0 || answer.reason?.includes("not searched:") ? "" : `; not searched: ${missed.join(", ")}`;
+  const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
+  if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
+  if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
+  if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}`;
+  return answer.outcome === "pending"
+    ? `pending for ${who}${why}${unsearched}. The host has it and delivers it; don't send it again. ${followUp.pending}`
+    : `not confirmed for ${who}${why}${unsearched}. ${followUp.notConfirmed}`;
+}
 
 // `isWellFormed` is newer than the lib of some packages that compile this file.
 const LONE_SURROGATE = /\p{Cs}/u;

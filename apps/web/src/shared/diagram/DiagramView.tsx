@@ -4,7 +4,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 
-import "./diagram.css";
+import { DiagramCardFace } from "./DiagramCardFace.tsx";
 import type { LayoutOutcome } from "./layout-client.ts";
 import type { DiagramEdge, DiagramNode, DiagramPreset, DiagramProps, Point } from "./model.ts";
 import { DiagramStatus } from "./status.tsx";
@@ -23,31 +23,12 @@ const CardAction = createContext<((id: string) => void) | undefined>(undefined);
 
 const DiagramCard = memo(function DiagramCard({ data: { node } }: NodeProps<CardNode>) {
   const onAction = useContext(CardAction);
-  const title = <div className="diagram-card-title" title={node.title}>{node.label}</div>;
   return (
-    <div className="diagram-card" title={node.hover} data-kind={node.kind ?? "card"} data-muted={node.muted === true ? "" : undefined}>
-      <Handle type="target" position={Position.Left} isConnectable={false} />
-      {node.action === undefined || onAction === undefined ? title : (
-        <div className="diagram-card-head">
-          {title}
-          {/* The click must not reach the node, which would open it too. */}
-          <button
-            type="button" className="diagram-card-action nodrag nopan" data-card-action="" data-touch-exempt="diagram-node"
-            aria-label={node.action.label} title={node.action.label}
-            onClick={(event) => { event.stopPropagation(); onAction(node.id); }}
-          >
-            {node.action.text}
-          </button>
-        </div>
-      )}
-      {node.description === undefined ? null : <p className="diagram-card-description">{node.description}</p>}
-      {node.chips === undefined ? null : (
-        <div className="diagram-card-chips">
-          {node.chips.map((chip) => <span key={`${chip.tone}:${chip.text}`} className="diagram-chip" data-tone={chip.tone} title={chip.title}>{chip.text}</span>)}
-        </div>
-      )}
-      <Handle type="source" position={Position.Right} isConnectable={false} />
-    </div>
+    <DiagramCardFace
+      node={node} onAction={onAction}
+      before={<Handle type="target" position={Position.Left} isConnectable={false} />}
+      after={<Handle type="source" position={Position.Right} isConnectable={false} />}
+    />
   );
 });
 const nodeTypes = { card: DiagramCard };
@@ -81,12 +62,13 @@ export function diagramKeyHandler(onOpen: (id: string) => void, focusCanvas: () 
 }
 
 function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], positions: ReadonlyMap<string, Point>, routes: ReadonlyMap<string, readonly Point[]> | undefined, preset: DiagramPreset) {
-  const middle = preset.nodeHeight / 2;
   const flowNodes = nodes.flatMap((node): CardNode[] => {
     const position = positions.get(node.id);
+    const height = node.height ?? preset.nodeHeight;
+    const middle = height / 2;
     return position === undefined ? [] : [{
       id: node.id, type: "card", data: { node }, position, ariaLabel: node.ariaLabel,
-      width: preset.nodeWidth, height: preset.nodeHeight, draggable: false, connectable: false,
+      width: preset.nodeWidth, height, draggable: false, connectable: false,
       domAttributes: { "data-touch-exempt": "diagram-node" } as NonNullable<CardNode["domAttributes"]>,
       handles: [
         { type: "target", position: Position.Left, x: 0, y: middle, width: 1, height: 1 },
@@ -110,26 +92,27 @@ function toFlow(nodes: readonly DiagramNode[], edges: DiagramProps["edges"], pos
  * The padding of a full fit, in screen pixels. The fit frames only the cards, so each side also gets the room the routes
  * need beyond them at the largest zoom the fit can choose.
  */
-function fitPaddings(positions: ReadonlyMap<string, Point>, routes: ReadonlyMap<string, readonly Point[]> | undefined, preset: DiagramPreset) {
+function fitPaddings(nodes: readonly DiagramNode[], positions: ReadonlyMap<string, Point>, routes: ReadonlyMap<string, readonly Point[]> | undefined, preset: DiagramPreset) {
+  const heights = new Map(nodes.map((node) => [node.id, node.height ?? preset.nodeHeight]));
   const cards = [...positions.values()];
   const points = [...(routes?.values() ?? [])].flat();
   const side = (beyond: number) => `${String(Math.max(Math.floor(preset.fitPadding), Math.ceil(beyond * preset.maxZoom)))}px` as `${number}px`;
   return {
     top: side(Math.min(...cards.map((card) => card.y)) - Math.min(...points.map((point) => point.y))),
-    bottom: side(Math.max(...points.map((point) => point.y)) - Math.max(...cards.map((card) => card.y + preset.nodeHeight))),
+    bottom: side(Math.max(...points.map((point) => point.y)) - Math.max(...[...positions].map(([id, card]) => card.y + (heights.get(id) ?? preset.nodeHeight)))),
     left: side(Math.min(...cards.map((card) => card.x)) - Math.min(...points.map((point) => point.x))),
     right: side(Math.max(...points.map((point) => point.x)) - Math.max(...cards.map((card) => card.x + preset.nodeWidth))),
   };
 }
 
-function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, positions, routes }: DiagramProps & { readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> | undefined }) {
+function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, refitIfOffscreen, positions, routes }: DiagramProps & { readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> | undefined }) {
   const canvas = useRef<HTMLDivElement>(null);
   const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, routes, preset), [nodes, edges, positions, routes, preset]);
   const onKey = useMemo(() => diagramKeyHandler(onOpen, () => canvas.current?.focus()), [onOpen]);
   // React Flow applies this once the pane has a size; a focused node is framed alone at the preset's reading zoom.
   const fit = useMemo((): FitViewOptions<CardNode> => (focusId !== undefined && positions.has(focusId)
     ? { nodes: [{ id: focusId }], minZoom: preset.focusZoom, maxZoom: preset.focusZoom }
-    : { padding: fitPaddings(positions, routes, preset) }), [focusId, positions, routes, preset]);
+    : { padding: fitPaddings(nodes, positions, routes, preset) }), [focusId, nodes, positions, routes, preset]);
   const flow = useRef<ReactFlowInstance<CardNode, Edge> | null>(null);
   const requests = useRef(0);
   const fitAgain = useCallback(() => {
@@ -150,6 +133,22 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, r
     observer.observe(element);
     return () => { observer.disconnect(); };
   }, [refit, positions, fitAgain]);
+  const previousPositions = useRef(positions);
+  useEffect(() => {
+    const changed = previousPositions.current !== positions;
+    previousPositions.current = positions;
+    const element = canvas.current;
+    const instance = flow.current;
+    if (!changed || refitIfOffscreen !== true || element === null || instance === null) return;
+    const { x, y, zoom } = instance.getViewport();
+    const visible = flowNodes.some(({ position, width, height }) => {
+      const left = position.x * zoom + x;
+      const top = position.y * zoom + y;
+      return left < element.clientWidth && top < element.clientHeight
+        && left + (width ?? preset.nodeWidth) * zoom > 0 && top + (height ?? preset.nodeHeight) * zoom > 0;
+    });
+    if (!visible) fitAgain();
+  }, [positions, flowNodes, preset, refitIfOffscreen, fitAgain]);
   return (
     <div ref={canvas} tabIndex={-1} role="group" aria-label={label} className="diagram" onKeyDown={(event) => { onKey({ key: event.key, target: event.target as Element, preventDefault: () => { event.preventDefault(); } }); }}>
       <CardAction.Provider value={onAction}>

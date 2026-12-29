@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,7 +9,7 @@ import { vitestFileReport } from "./test-file-telemetry.mts";
 
 /** Runs the given files through the package runner, as a CI job does. */
 function run(context: TestContext, files: Record<string, string>, prepare: (runnerTemp: string) => void = () => undefined) {
-  const root = mkdtempSync(join(tmpdir(), "test-file-junit-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "test-file-junit-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [name, body] of Object.entries(files)) writeFileSync(join(root, name), `import { describe, it, test } from "node:test";\n${body}\n`);
   const runnerTemp = join(root, "runner");

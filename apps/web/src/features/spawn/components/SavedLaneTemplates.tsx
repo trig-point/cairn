@@ -90,6 +90,11 @@ function SaveTemplateField({ disabled, isSaving, saveError, onSave }: Readonly<{
   disabled: boolean; isSaving: boolean; saveError: string | null; onSave: (id: string) => void;
 }>): React.JSX.Element {
   const [id, setId] = useState("");
+  const [saving, setSaving] = useState(isSaving);
+  if (saving !== isSaving) {
+    setSaving(isSaving);
+    if (saving && !isSaving && saveError === null) setId("");
+  }
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (id.trim() !== "") onSave(id.trim());

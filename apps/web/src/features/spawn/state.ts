@@ -357,7 +357,7 @@ export function draftFromRecentLane(lane: RecentClosedLane): SpawnDraft {
     ...emptySpawnDraft,
     machine: lane.machine, name: lane.name, kind: lane.kind,
     workingDirectory: lane.workingDirectory ?? "", model: lane.model ?? "", effort,
-    ...(lane.kind !== "muse" && lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
+    ...(lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
     ...(lane.sessionId !== null && resumesAtSessionSettings(lane.kind) ? { model: "", effort: "" } : {}),
   };
 }
@@ -414,6 +414,16 @@ export function isPaidKeyKind(kind: string): kind is PaidKeyKind {
   return kind === "claude" || kind === "codex";
 }
 
+function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
+  // A level the new harness does not accept would be refused at the connector, so it is
+  // dropped here rather than left in a picker that no longer offers it.
+  const keepsEffort = currentDraft.effort === ""
+    || kindAcceptsEffort(nextKind, currentDraft.effort);
+  // A model belongs to the kind it was picked for.
+  const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
+  return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
+}
+
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
   fieldName: SpawnDraftField,
@@ -433,16 +443,8 @@ export function updateSpawnDraft(
     }
     case "name":
       return { ...currentDraft, name: fieldValue ?? "", ...(currentDraft.numberTakenName === true ? { numberTakenName: false } : {}) };
-    case "kind": {
-      const nextKind = fieldValue ?? "";
-      // A level the new harness does not accept would be refused at the connector, so it is
-      // dropped here rather than left in a picker that no longer offers it.
-      const keepsEffort = currentDraft.effort === ""
-        || kindAcceptsEffort(nextKind, currentDraft.effort);
-      // A model belongs to the kind it was picked for.
-      const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
-    }
+    case "kind":
+      return draftForKind(currentDraft, fieldValue ?? "");
     case "ticket":
       return { ...currentDraft, ticket: fieldValue ?? "" };
     case "model":
@@ -536,7 +538,7 @@ export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: 
   return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
-function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
+export function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
   return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
@@ -589,7 +591,7 @@ export function agentSpawnMessage(
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
     ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
-  if (draft.kind === "gemini" && draft.machine !== "") {
+  if ((draft.kind === "gemini" || draft.kind === "muse") && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
   }
   const placement = { version: "1", startId, ...(confirmation === undefined ? {} : { confirmation }) } as const;
@@ -661,6 +663,12 @@ export class SpawnStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while the latest spawn request is in flight or dropped without a reply. */
+  public hasPending(): boolean {
+    const status = this.latest === null ? undefined : this.records.get(this.latest)?.status;
+    return status === "pending" || status === "unknown";
+  }
+
   public get activeRequestId(): string | null {
     const record = this.latest === null ? undefined : this.get(this.latest);
     if (record === undefined || record.status === "acknowledged" || record.status === "failed") return null;
@@ -675,7 +683,10 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const chosen = continuing ?? draft;
+    // Confirmation and a reusable request can drop an unsupported effort before dispatch.
+    const chosen = (continuing?.status === "confirm" || continuing?.status === "reusable") && continuing.kind === "codex" && draft.effort === ""
+      ? { ...continuing, effort: "" }
+      : continuing ?? draft;
     // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
     const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
-import {agentInstructions} from "@cairn/contract/guides";
+import {agentInstructions, GUIDES} from "@cairn/contract/guides";
 
 import {cairnConfig} from "../test/support.mts";
 import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
@@ -15,6 +15,7 @@ import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
 	["agent_command", ["agent", "command"]],
+	["agent_send", ["text"]],
 	["agents_not_back_dismiss", ["machine", "agentId"]],
 	["agents_not_back_read", []],
 	["aidb_backlinks", ["relative_path"]],
@@ -47,6 +48,9 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_read", ["topic"]],
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 	["lane_copies_read", []],
+	["lane_model_settings_read", []],
+	["lane_model_settings_write", ["revision", "document"]],
+	["lifted_stops", []],
 	["machines_read", []],
 	["paid_agents_read", []],
 	["pull_request_agent", ["number"]],
@@ -54,6 +58,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_findings_record", ["findings", "runId"]],
+	["review_repair", ["repo", "repository", "pr", "head", "authors", "requestId"]],
 	["review_report_read", ["date"]],
 	["review_risk_read", ["repo", "commit"]],
 	["review_risk_wrong", ["number"]],
@@ -83,10 +88,13 @@ const HIDDEN_FROM_LANES = [
 	"gateway_endpoints_read",
 	"gateway_keys_read",
 	"lane_copies_read",
+	"lane_model_settings_write",
+	"lifted_stops",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",
+	"review_repair",
 	"review_report_read",
 	"review_risk_read",
 	"review_risk_wrong",
@@ -126,6 +134,11 @@ try {
 		report("LANE TOOLS", names);
 		assert.deepEqual(names, EXPECTED.map(([name]) => name).filter((name) => !HIDDEN_FROM_LANES.includes(name)));
 	} finally { await lane.close(); }
+	const orchestrator = await connectBundle({...environment, CAIRN_AGENT_KIND: "orchestrator"});
+	try {
+		const names = (await orchestrator.listTools()).tools.map(tool => tool.name).sort();
+		assert.deepEqual(names, EXPECTED.map(([name]) => name));
+	} finally { await orchestrator.close(); }
 	const {tools} = await client.listTools();
 	const names = tools.map((tool) => tool.name).sort();
 	report("TOOLS", names);
@@ -138,8 +151,8 @@ try {
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
 				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
-				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" ? "integer"
-				: name === "review_findings_record" && field === "findings" ? "array" : "string";
+				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
+				: name === "review_repair" && field === "authors" || name === "review_findings_record" && field === "findings" ? "array" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
@@ -147,6 +160,12 @@ try {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "object", required: ["question", "answer", "reason"]}]});
 			} else if (name === "tracked_work_set_orchestrator" && field === "name") {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: ["string", "null"]});
+			} else if (name === "lane_model_settings_write" && field === "document") {
+				const document: unknown = schema.properties?.[field];
+				assert.ok(typeof document === "object" && document !== null && "anyOf" in document);
+				const options = document.anyOf;
+				assert.ok(Array.isArray(options) && options.some((entry: unknown) =>
+					typeof entry === "object" && entry !== null && "type" in entry && entry.type === "null"));
 			} else {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: fieldType}, `${name}.${field}`);
 			}
@@ -168,8 +187,10 @@ try {
 	report("SCHEMAS", "PASS");
 
 	assert.equal(client.getInstructions(), agentInstructions());
-	const guide = await client.callTool({name: "guide_read", arguments: {name: "ask"}});
-	assert.match(JSON.stringify(guide.content), /cairn ask post/u);
+	for (const {name, text} of GUIDES) {
+		const guide = await client.callTool({name: "guide_read", arguments: {name}});
+		assert.deepEqual(guide.content, [{type: "text", text}], name);
+	}
 	report("GUIDES", "start text and guide_read passed");
 
 	const conventions = await client.callTool({name: "aidb_conventions", arguments: {}});

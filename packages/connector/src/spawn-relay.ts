@@ -77,9 +77,9 @@ function bareRequestType(value: unknown): unknown {
 }
 
 function replyToStateQuestion(type: unknown,
-  options: Readonly<{ resumeReady?: () => boolean; gatewaysMoving?: () => boolean }>, resumes: boolean): { ready: boolean } | { moving: boolean } | { error: string } {
+  options: Readonly<{ resumeReady?: () => boolean; gatewaysMoving?: () => boolean; hostSaysMoving?: () => boolean | "move-unknown" }>, resumes: boolean): { ready: boolean } | { moving: boolean; hostSays: boolean | "move-unknown" } | { error: string } {
   if (type === LOCAL_RESUME_READY) return { ready: resumes && options.resumeReady?.() === true };
-  return options.gatewaysMoving === undefined ? { error: "Not supported" } : { moving: options.gatewaysMoving() };
+  return options.gatewaysMoving === undefined ? { error: "Not supported" } : { moving: options.gatewaysMoving(), hostSays: options.hostSaysMoving?.() ?? false };
 }
 
 export async function startSpawnRelayListener(options: Readonly<{
@@ -87,6 +87,7 @@ export async function startSpawnRelayListener(options: Readonly<{
   resumeInPane?: ResumeInPane;
   resumeReady?: () => boolean;
   gatewaysMoving?: () => boolean;
+  hostSaysMoving?: () => boolean | "move-unknown";
   startOnlyReady?: StartOnlyReadiness;
   checkSpawnReadiness?: () => Promise<SpawnReadiness>;
   readGitHubToken?: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;

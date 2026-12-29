@@ -143,7 +143,7 @@ void test("sends the client hello with the contract protocol range", () => {
     requestId: helloPayload.requestId,
     protocolVersions: clientVersions,
     // Test contract corrected because: CAI-2351 has the browser offer prompt images in its hello.
-    capabilities: [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role", "agent.kind.gemini", LEASE_RENEW_CAPABILITY],
+    capabilities: [PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role", "agent.kind.gemini", LEASE_RENEW_CAPABILITY, "update.notice"],
   });
   assert.deepEqual(harness.failures, []);
   assert.deepEqual(harness.closeCount(), 0);
@@ -298,6 +298,7 @@ void test("builds the sidecar auth protocol list from UTF-8 token bytes", () => 
     `cairn-token.${Buffer.from(token, "utf8").toString("base64url")}`,
   ]);
   assert.deepEqual(createSidecarSocketProtocols(undefined), ["cairn-auth-v1"]);
+  assert.deepEqual(createSidecarSocketProtocols(token, "the-sign-in"), ["cairn-auth-v1", "cairn.sign-in.the-sign-in"], "the host takes one credential");
 });
 
 type HookCleanup = () => void;

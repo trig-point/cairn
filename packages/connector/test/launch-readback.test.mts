@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile, appendFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
 import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
@@ -339,6 +340,7 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
       readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
         foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: ["claude", "--settings", settingsFile], cwd }] }),
       onDiagnostic: () => undefined,
+      readMuse: false,
     });
     const list: RawFeedEvent = { event: "agent.list", agents: [lane({ cwd })] };
     launchReadback.apply(list);
@@ -553,6 +555,45 @@ void test("gemini LaunchReadback reads settings before the first answer and upda
   const fromTranscript = agentsOf(readback.apply(list))[0]?.observed_launch;
   assert.deepEqual(fromTranscript, { source: "observed", model: "gemini-4-neon", effort: "high" });
   assert.deepEqual(agentsOf(readback.apply(list))[0]?.live_launch, { model: "gemini-4-neon", effort: "high" });
+});
+
+void test("Gemini reads the process start once per terminal and PID", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  let pid = 200;
+  let version = 0;
+  let startKnown = false;
+  const birthReads: number[] = [];
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      shell_pid: 1, foreground_process_group_id: pid, foreground_processes: [{ pid, argv: ["agy"] }],
+    }),
+    readGeminiSessionVersion: () => Promise.resolve(String(version)),
+    readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-test-" + version }),
+    readProcessStartedAt: (processId) => {
+      birthReads.push(processId);
+      return Promise.resolve(startKnown ? 1_000 : undefined);
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy",
+    agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: "conversation" } })] };
+  const readNext = async () => {
+    version += 1;
+    const model = "gemini-test-" + version;
+    while (agentsOf(readback.apply(list))[0]?.observed_launch?.model !== model) await settle();
+  };
+  await readNext();
+  startKnown = true;
+  await readNext();
+  assert.deepEqual(birthReads, [200, 200]);
+  birthReads.length = 0;
+  await readNext();
+  await readNext();
+  assert.deepEqual(birthReads, []);
+  pid = 201;
+  await readNext();
+  assert.deepEqual(birthReads, [201]);
+  readback.apply({ event: "agent.list", agents: [] });
+  await readNext();
+  assert.deepEqual(birthReads, [201, 201]);
 });
 
 void test("a gemini legacy readback reads the --conversation that follows a --settings file path", () => {
@@ -1039,4 +1080,34 @@ void test("a failed transcript read is tried again without a change of the file"
     await settle();
   }
   assert.equal(agentsOf(readback.apply(list))[0]?.live_launch?.effort, "high");
+});
+
+void test("a gemini answer given before the running process started does not name its model", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "cairn-launch-since-"));
+  context.after(() => rm(geminiHome, { recursive: true, force: true }));
+  const sessionId = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
+  const logs = join(geminiHome, "brain", sessionId, ".system_generated", "logs");
+  await mkdir(logs, { recursive: true });
+  await writeFile(join(logs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-low",
+    created_at: "2026-10-01T10:00:00Z" }));
+  for (const [startedAt, model, effort] of [["2026-10-01T09:00:00Z", "gemini-4-neon", "low"], ["2026-10-01T11:00:00Z", "gemini-4-neon", "high"]] as const) {
+    const { launchReadback } = createPaneReaders({
+      transcript: { geminiHome } as Parameters<typeof createPaneReaders>[0]["transcript"],
+      readMuse: false,
+      stateRoot: geminiHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+      claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined, codexServer: undefined, claudeProcesses: undefined,
+      readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
+        foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-4-neon-high", "--conversation", sessionId] }] }),
+      readProcessStartedAt: () => Promise.resolve(Date.parse(startedAt)),
+      onDiagnostic: () => undefined,
+    });
+    const list: RawFeedEvent = { event: "agent.list", agents: [lane({ pane_id: "pane-g", agent: "agy",
+      agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: sessionId } })] };
+    let observed: RawAgentSnapshot["observed_launch"];
+    while (observed === undefined) {
+      observed = agentsOf(launchReadback.apply(list))[0]?.observed_launch;
+      if (observed === undefined) await settle();
+    }
+    assert.deepEqual(observed, { source: "observed", model, effort }, startedAt);
+  }
 });

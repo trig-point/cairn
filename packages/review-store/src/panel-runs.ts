@@ -1,12 +1,12 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { DatabaseSync } from "node:sqlite";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
-import { runDecisionsInput, storedFindingMarks, type PanelRunRead, type PanelRunRecord } from "@cairn/contract/review-history-tools";
+import { runDecisionsInput, storedFindingMarks, type CompaniesNow, type PanelRunRead, type PanelRunRecord, type PanelSetUpRecord } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
@@ -41,7 +41,7 @@ const pageSize = 20;
 const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...seats.map((seat) => Date.parse(seat.startedAt)))).toISOString();
 
 /** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
-function runRepositories(database: DatabaseSync, repo: string): string[] {
+export function runRepositories(database: DatabaseSync, repo: string): string[] {
   const stored = tableExists(database)
     ? database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[] : [];
   const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
@@ -72,12 +72,7 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?)`),
     nodeId, run.runId, run.repository, run.commit, receivedAt, body, gzipSync(brief.text));
   if (run.setUp !== undefined && run.seats.length > 0) {
-    if (!setUpExists(database)) {
-      database.exec(setUpDefinition);
-      database.exec(`CREATE INDEX ${setUpTable}_ran ON ${setUpTable} (ran_at)`);
-    }
-    changeOneReviewRow(database.prepare(`INSERT INTO main.${setUpTable} VALUES (?, ?, ?, ?, ?)`),
-      nodeId, run.runId, ranAt(run.seats), receivedAt, JSON.stringify(run.setUp));
+    insertSetUp(database, nodeId, run.runId, run.setUpAt === undefined ? ranAt(run.seats) : new Date(run.setUpAt).toISOString(), receivedAt, run.setUp);
   }
   return { ok: true, status: "recorded", runId: run.runId };
 }
@@ -117,6 +112,10 @@ const activeRounds = (database: DatabaseSync, repository: string, commit: string
     AND repo IN (SELECT value FROM json_each(?)) AND ${activeReviewRoundClause("round")}`)
     .all(commit, JSON.stringify(runRepositories(database, repository))) as RoundRow[];
 
+/** The round payloads for this commit that no later record replaced. */
+export const roundPayloads = (database: DatabaseSync, repository: string, commit: string) =>
+  activeRounds(database, repository, commit).map(({ payload_json }) => JSON.parse(payload_json) as Record<string, unknown>);
+
 type RecordedRound = Readonly<{ key: string; at: string; payloadJson: string;
   payload: ReviewRoundInput & { readonly declinedHolds?: readonly StampedHold[] } }>;
 /** The one active round of a run, or why its decisions can't be told apart from another round's or run's. */
@@ -155,12 +154,42 @@ function roundsOf(database: DatabaseSync, repository: string, commit: string, in
   }), ...(instead ? [instead.round] : [])];
 }
 
+/** Asked for now, unlike a count, so a company set up since a run shows beside that run too. */
+function companiesNow(database: DatabaseSync): CompaniesNow {
+  try {
+    // A computer whose clock runs ahead still counts.
+    return companiesNowOf(setUpReports(database, new Date().toISOString(), "9999"));
+  } catch (error) {
+    console.error("Reviewer companies could not be read:", error instanceof Error ? error.message : error);
+    return { state: "not-read" };
+  }
+}
+
+function insertSetUp(database: DatabaseSync, nodeId: string, runId: string, at: string, receivedAt: string, reviewers: unknown): void {
+  if (!setUpExists(database)) {
+    database.exec(setUpDefinition);
+    database.exec(`CREATE INDEX ${setUpTable}_ran ON ${setUpTable} (ran_at)`);
+  }
+  changeOneReviewRow(database.prepare(`INSERT INTO main.${setUpTable} VALUES (?, ?, ?, ?, ?)`),
+    nodeId, runId, at, receivedAt, JSON.stringify(reviewers));
+}
+
+export type PanelSetUpWriteResult = { readonly ok: true; readonly companies: CompaniesNow };
+
+export function recordPanelSetUpWithin(database: DatabaseSync, nodeId: string, { runId, at, setUp }: PanelSetUpRecord,
+  receivedAt: string): PanelSetUpWriteResult {
+  const stored = setUpExists(database)
+    && database.prepare(`SELECT 1 FROM main.${setUpTable} WHERE node_id = ? AND run_id = ?`).get(nodeId, runId) !== undefined;
+  if (!stored) insertSetUp(database, nodeId, runId, new Date(at).toISOString(), receivedAt, setUp);
+  return { ok: true, companies: companiesNow(database) };
+}
+
 /** The reports of the 30 days up to a run's time. */
-function setUpReports(database: DatabaseSync, at: string): CountSetUp[] {
+function setUpReports(database: DatabaseSync, at: string, until = at): CountSetUp[] {
   if (!setUpExists(database)) return [];
   const from = new Date(Date.parse(at) - 30 * 86_400_000).toISOString();
   const rows = database.prepare(`SELECT node_id, ran_at, received_at, set_up_json FROM main.${setUpTable} WHERE ran_at BETWEEN ? AND ?`)
-    .all(from, at) as { node_id: string; ran_at: string; received_at: string; set_up_json: string }[];
+    .all(from, until) as { node_id: string; ran_at: string; received_at: string; set_up_json: string }[];
   return rows.map((row) => ({ machine: row.node_id, at: row.ran_at, receivedAt: row.received_at,
     reviewers: JSON.parse(row.set_up_json) as CountSetUp["reviewers"] }));
 }
@@ -215,25 +244,29 @@ export function countOrNotRead(database: DatabaseSync, asked: Counted, required:
   }
 }
 
+function withAskedEffort<Seat extends { askedEffort?: string | undefined }>(seat: Seat) {
+  return { ...seat, askedEffort: seat.askedEffort ?? "not recorded" };
+}
+
 /** A page of the runs of one commit without their texts and the count of the commit, or one run with its texts and brief. */
 export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, required: readonly ReviewCompany[] = []) {
   const exists = tableExists(database);
   if ("runId" in asked) {
     const row = exists ? database.prepare(`SELECT * FROM main.${table} WHERE node_id = ? AND run_id = ?`)
       .get(asked.machine, asked.runId) as Row | undefined : undefined;
-    if (row === undefined) return { run: null };
+    if (row === undefined) return { run: null, companies: companiesNow(database) };
     const { brief, ...body } = JSON.parse(row.body_json) as Body;
-    return { run: { machine: row.node_id, receivedAt: row.received_at, ...body,
+    return { companies: companiesNow(database), run: { machine: row.node_id, receivedAt: row.received_at, ...body, seats: body.seats.map(withAskedEffort),
       brief: { ...brief, text: gunzipSync(row.brief_gzip).toString("utf8") } },
       ...runDecisions(database, { brief, ...body, machine: row.node_id }) };
   }
   const page = asked.page ?? 1;
   const rows = commitRows(database, asked);
   const count = countOrNotRead(database, asked, required, undefined, rows);
-  return { page, more: rows.length > page * pageSize, count, runs: rows.slice((page - 1) * pageSize, page * pageSize).map((row) => {
+  return { page, more: rows.length > page * pageSize, count, companies: companiesNow(database), runs: rows.slice((page - 1) * pageSize, page * pageSize).map((row) => {
     const { seats, brief, changedFiles, filesNotInPatch, ...body } = JSON.parse(row.body_json) as Body;
     return { machine: row.node_id, receivedAt: row.received_at, ...body, brief, changedFiles: changedFiles.length, filesNotInPatch,
-      seats: seats.map(seat => ({ ...seat, text: undefined })) };
+      seats: seats.map(seat => ({ ...withAskedEffort(seat), text: undefined })) };
   }) };
 }
 
@@ -241,4 +274,21 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
 export function storedRunCommits(database: DatabaseSync): { repository: string; commit: string }[] {
   if (!tableExists(database)) return [];
   return database.prepare(`SELECT DISTINCT repository, commit_id AS "commit" FROM main.${table}`).all() as { repository: string; commit: string }[];
+}
+
+/** Stored runs received in the window that started without knowing who works on the pull request, and those that say nothing. */
+export function unknownWorkerRuns(database: DatabaseSync, from: number, to: number) {
+  const reasons = new Map<string, number>();
+  let noAnswer = 0;
+  const rows = tableExists(database) ? database.prepare(`SELECT body_json FROM main.${table} WHERE received_at >= ? AND received_at < ?`)
+    .all(new Date(from).toISOString(), new Date(to).toISOString()) as Pick<Row, "body_json">[] : [];
+  for (const { body_json } of rows) {
+    const answer = (JSON.parse(body_json) as Body).pullRequestAgent;
+    if (answer === undefined) noAnswer += 1;
+    else if (answer.state === "not-known" || answer.state === "not-open") {
+      const reason = answer.reason ?? "no reason given";
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    }
+  }
+  return { reasons: [...reasons].map(([reason, runs]) => ({ reason, runs })).sort((left, right) => right.runs - left.runs), noAnswer };
 }

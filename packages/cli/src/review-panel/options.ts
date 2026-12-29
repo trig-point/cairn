@@ -1,11 +1,12 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { apiStageBudgetMs, defaultReviewPanelSeats, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { apiStageBudgetMs, defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
 const windowsCredentialOwner = "cairn-review-credential-owner.cmd";
 
-export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path> --request-id <id> [options]
+export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --request-id <id> [options]
        cairn review-panel --mode approach --help
        cairn review-panel activate
        cairn review-panel store <run-id>
@@ -16,21 +17,24 @@ export const REVIEW_PANEL_USAGE = `usage: cairn review-panel --prompt-file <path
 First review, on macOS or Windows with Claude signed in:
 
   cairn review-panel activate
-  cairn review-panel --prompt-file brief.md --request-id my-first-review
+  cairn review-panel --request-id my-first-review
 
-Run activate once on each computer. End brief.md with this line:
-  End with one line, VERDICT: SHIP or VERDICT: HOLD.
+Run activate once on each computer. The reviewers get a standard brief.
 
   --request-id <id>                 Caller-chosen start ID: lowercase letters, digits, '.', '_' or '-',
                                     8 to 128 characters. A retry with the same ID returns that run.
 
+  --prompt-file <path>              Your own brief instead of the standard one. It must ask each reviewer to end
+                                    with one line, VERDICT: SHIP or VERDICT: HOLD.
   --repo <path>                     Checkout under review (default: cwd)
   --target-branch <name>            Base branch (default: main)
   --base-remote <name>              Base remote (default: origin)
   --include <ids>                   Select caller-facing seat IDs
   --exclude <ids>                   Omit caller-facing seat IDs
+  --panel auto                      Let the commit's risk level pick no panel, the quick or the full one, where the
+                                    host's setting allows it; otherwise the full panel. Not with --include or --exclude
   --timeout-ms <number>             Review budget (default: 1200000)
-  --expected-head <sha>             Require this exact commit and a clean checkout
+  --expected-head <sha>             Require this exact commit and a clean checkout; exit 2 otherwise, also with --panel auto
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
   --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
                                     name both paths of a renamed file
@@ -49,7 +53,8 @@ Muse also runs on Windows when named: --include musewonder-1.0.
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
 enough reviewers answered, not that they approved. Each reviewer's verdict is in the result.
 A seat that isn't set up on this machine is marked notSetUp and isn't counted.
-The prompt must ask each seat to end with one line, VERDICT: SHIP or VERDICT: HOLD; an answer without exactly one such line does not count.
+When --panel auto skips a review, panelStatus is not-needed.
+An answer without exactly one line VERDICT: SHIP or VERDICT: HOLD does not count.
 
 After the run, record what you decided about its findings:
   cairn review-panel record <run-id> --file decisions.json
@@ -79,8 +84,11 @@ const aloneSeats = reviewPanelRoster.filter(seat => seat.whenAlone && runsByDefa
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
 
+/** Aliases for a seat, mapped to the caller name it is listed under. */
+const seatAliases: ReadonlyMap<string, string> = new Map([["glm-5.4", "glm-5.3"]]);
+
 function seatFilters(options: readonly string[] | undefined, name: "include" | "exclude"): Set<string> {
-  const filters = new Set(options?.flatMap(option => option.split(",").map(id => id.trim())));
+  const filters = new Set(options?.flatMap(option => option.split(",").map(id => seatAliases.get(id.trim()) ?? id.trim())));
   for (const id of filters) {
     if (name === "exclude" && retired.has(id)) continue;
     if (!reviewPanelRoster.some(seat => seat.callerId === id)) throw new Error(`Unknown or retired seat in --${name}: ${id || "(empty)"}`);
@@ -90,7 +98,8 @@ function seatFilters(options: readonly string[] | undefined, name: "include" | "
 
 interface PanelOptions {
   readonly repo: string;
-  readonly promptFile: string;
+  /** Absent for the standard brief. */
+  readonly promptFile?: string;
   readonly requestId: string;
   readonly expectedHead?: string;
   readonly baseRemote: string;
@@ -105,6 +114,10 @@ interface PanelOptions {
   readonly aloneSeats?: readonly ReviewPanelSeat[];
   /** Second models that --exclude took out, so that such a request has a name of its own. */
   readonly excludedSecondSeats?: readonly string[];
+  /** The risk level picks the seats; `seats` holds the full panel until it has. */
+  readonly panel?: "auto";
+  /** What the level said, for the stored run. */
+  readonly panelChoice?: PanelRunWrite["panelChoice"];
   readonly toolCapability: PanelEnvelope["toolCapability"];
   readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
 }
@@ -121,6 +134,18 @@ export function reviewHeadOption(value: string | undefined): string {
 
 function optionalReviewHead(value: string | undefined): { expectedHead?: string } {
   return value === undefined ? {} : { expectedHead: reviewHeadOption(value) };
+}
+
+function promptFileOption(value: string | undefined): { promptFile?: string } {
+  if (value === undefined) return {};
+  if (!value.trim()) throw new Error("--prompt-file is empty");
+  return { promptFile: resolve(value) };
+}
+
+/** For the callers that must name their own brief. */
+export function requiredPromptFile({ promptFile }: PanelOptions): string {
+  if (promptFile === undefined) throw new Error("--prompt-file is required");
+  return promptFile;
 }
 
 function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<string>): ReviewPanelSeat[] {
@@ -145,12 +170,31 @@ function leftOutOption(values: readonly string[] | undefined): { leftOutPaths?: 
   return paths.length ? { leftOutPaths: paths } : {};
 }
 
+function autoPanelOption(value: string | undefined, named: boolean): { panel?: "auto" } {
+  if (value === undefined) return {};
+  if (value !== "auto") throw new Error("--panel takes only auto");
+  if (named) throw new Error("--panel auto cannot be combined with --include or --exclude");
+  return { panel: value };
+}
+
+/** The named seats, for a quick panel, or why this machine can't run them. */
+export function quickPanelSeats(ids: readonly string[]): readonly ReviewPanelSeat[] | string {
+  const seats: ReviewPanelSeat[] = [];
+  for (const id of ids) {
+    const seat = reviewPanelRoster.find(known => known.id === id);
+    if (!seat || !runsByDefaultHere(seat)) return `quick reviewer ${id} does not run here`;
+    if (pausedSeatIds.includes(seat.callerId)) return `quick reviewer ${id} is paused`;
+    seats.push(seat);
+  }
+  return seats;
+}
+
 export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const { values } = parseArgs({ args, options: {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
     "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
     "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
-    "leave-out": { type: "string", multiple: true },
+    "leave-out": { type: "string", multiple: true }, panel: { type: "string" },
     "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
     "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
@@ -159,9 +203,9 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   } });
   if (values.help) return "help";
   const leftOutPaths = leftOutOption(values["leave-out"]);
-  const promptFile = values["prompt-file"];
-  if (!promptFile?.trim()) throw new Error("--prompt-file is required");
+  const promptFile = promptFileOption(values["prompt-file"]);
   const requestId = requestIdOption(values["request-id"]);
+  const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
   const include = seatFilters(values.include, "include");
   refusePausedSeats(include);
   const exclude = seatFilters(values.exclude, "exclude");
@@ -194,8 +238,8 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    promptFile: resolve(promptFile), requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
-    ...secondSeatOptions(include, exclude),
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    ...secondSeatOptions(include, exclude), ...auto,
     targetBranch, baseRemote,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),

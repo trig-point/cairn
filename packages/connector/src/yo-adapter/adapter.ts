@@ -3,7 +3,7 @@ import { request, type IncomingMessage, type ServerResponse, type Server } from 
 import type { Socket } from "node:net";
 
 import { createRequestPolicyServer, EXCHANGE_TIMEOUT, GATEWAY_UNAVAILABLE, YO_LOGIN_REQUIRED, type Clock } from "./request-policy.ts";
-import { createSseJudge, judgeBuffered, judgeHead, responseAbort, responseFailure, SSE_HEADERS, RESPONSE_LIMITS, type FailureCode } from "./response-policy.ts";
+import { createSseJudge, judgeBuffered, judgeHead, refusalReason, responseAbort, responseFailure, SSE_HEADERS, RESPONSE_LIMITS, type FailureCode } from "./response-policy.ts";
 import { createYoCredential, YO_COMMAND } from "./yo-credential.ts";
 
 import type { createLoginAlert } from "./login-alert.ts";
@@ -16,6 +16,7 @@ export const RESPONSE_DEADLINES = { headerMilliseconds: 1_200_000, idleMilliseco
 export const STOP_MILLISECONDS = 5_000;
 export const STOP_TIMEOUT = new Error("adapter-stop-timeout");
 export const ABORT_FLUSH_MILLISECONDS = 500;
+const ERROR_BODY_BYTES = 64 * 1_024;
 
 export interface AdapterClock extends Clock {
   now: () => number;
@@ -34,10 +35,10 @@ function trackSocket(sockets: Set<Socket>, socket: Socket) {
   socket.once("close", () => sockets.delete(socket));
 }
 
-function sendFailure(response: ServerResponse, code: FailureCode, clock: Clock) {
+function sendFailure(response: ServerResponse, code: FailureCode, clock: Clock, reason?: string) {
   if (response.destroyed) return;
   if (!response.headersSent) {
-    const failure = responseFailure(code);
+    const failure = responseFailure(code, reason);
     response.writeHead(failure.status, { Connection: "close", ...failure.headers }).end(failure.body);
     return;
   }
@@ -58,18 +59,30 @@ async function readBuffered(source: IncomingMessage, limit: number = RESPONSE_LI
   return Buffer.concat(chunks, bytes);
 }
 
-async function requiresYoLogin(source: IncomingMessage, clock: Clock) {
-  if (source.headers["x-yo-llm-error"] === "login_required") return true;
-  if (!/^application\/json(?:\s*;|$)/iu.test(source.headers["content-type"] ?? "")) return false;
+type ErrorBody = { code?: unknown; error?: { code?: unknown; type?: unknown } | null } | null;
+
+/** Undefined when yo's error response is not JSON, is too large, or does not finish within a second. */
+async function readErrorBody(source: IncomingMessage, clock: Clock): Promise<ErrorBody | undefined> {
+  if (!/^application\/json(?:\s*;|$)/iu.test(source.headers["content-type"] ?? "")) return undefined;
   const cancel = clock.after(1_000, () => source.destroy());
   try {
-    const body = JSON.parse((await readBuffered(source, 4_096)).toString("utf8")) as { code?: unknown; error?: { code?: unknown } } | null;
-    return body?.error?.code === "login_required" || body?.code === "login_required";
+    return JSON.parse((await readBuffered(source, ERROR_BODY_BYTES)).toString("utf8")) as ErrorBody;
   } catch {
-    return false;
+    return undefined;
   } finally {
     cancel();
   }
+}
+
+async function requiresYoLogin(source: IncomingMessage, clock: Clock) {
+  if (source.headers["x-yo-llm-error"] === "login_required") return true;
+  const body = await readErrorBody(source, clock);
+  return body?.error?.code === "login_required" || body?.code === "login_required";
+}
+
+async function sendRefusal(response: ServerResponse, code: FailureCode, source: IncomingMessage, clock: Clock) {
+  const reason = code === "yo-refused" ? refusalReason(source.statusCode ?? 0, await readErrorBody(source, clock)) : undefined;
+  sendFailure(response, code, clock, reason);
 }
 
 async function streamCompletion(source: IncomingMessage, response: ServerResponse, clock: AdapterClock, signal: AbortSignal) {
@@ -161,7 +174,7 @@ async function exchangeWithYo(
     const head = { status: source.statusCode ?? 0, rawHeaders: source.rawHeaders };
     const refused = judgeHead(head, completion?.stream ? "sse" : "json");
     if (refused) {
-      if (completion) sendFailure(completion.response, refused.code, clock);
+      if (completion) await sendRefusal(completion.response, refused.code, source, clock);
       return undefined;
     }
     cancel = clock.after(RESPONSE_DEADLINES.idleMilliseconds, timeout);

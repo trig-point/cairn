@@ -1,11 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ReviewHistoryResult } from "@cairn/contract/fleet";
 import {
   easternDay, reportTimeZone, shiftDay, reviewLineStateSchema, reviewReportFiguresSchema, type ReviewLineState, type ReviewReportFigures,
 } from "@cairn/contract/review-report";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
-import { reviewStoreAnswer } from "./host-review-reads.ts";
+import { reviewStoreAnswer, type HostReviewResult } from "./host-review-reads.ts";
 import type { NoticeTarget, ReportPrompts } from "./router/report-prompts.ts";
 
 /** Also the start-up delay: machines need this long to reconnect after a restart, as for keel notices. */
@@ -14,6 +13,7 @@ const DUE_HOUR = 6;
 const FIRST_DAY = "2026-12-17";
 const OLDEST_DAYS_BACK = 30;
 const SEATS_NAMED = 5;
+const REASONS_NAMED = 5;
 
 const easternHour = new Intl.DateTimeFormat("en-US", { timeZone: reportTimeZone, hour: "2-digit", hourCycle: "h23" });
 const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
@@ -21,7 +21,7 @@ const named = (day: string): string => shortDate.format(Date.parse(`${day}T12:00
 
 type DayAnswer = Readonly<{ date: string }> & (Readonly<{ report: ReviewReportFigures }> | Readonly<{ reason: string }>);
 
-function readAnswer(date: string, answer: ReviewHistoryResult): DayAnswer {
+function readAnswer(date: string, answer: HostReviewResult): DayAnswer {
   const stored = reviewStoreAnswer(answer);
   if ("reason" in stored) return { date, reason: stored.reason };
   const report = reviewReportFiguresSchema.safeParse(stored.body);
@@ -57,6 +57,22 @@ function tokenText(reports: readonly ReviewReportFigures[]): string | undefined 
   return `Tokens: ${[...bills].map(([billing, sum]) => `${billing} ${sum.atLeast ? "at least " : ""}${sum.tokens}`).join(", ")}.`;
 }
 
+function workerText(reports: readonly ReviewReportFigures[]): string | undefined {
+  const reasons = new Map<string, number>();
+  let noAnswer = 0;
+  for (const { day } of reports) {
+    noAnswer += day.unknownWorker?.noAnswer ?? 0;
+    for (const { reason, runs } of day.unknownWorker?.reasons ?? []) reasons.set(reason, (reasons.get(reason) ?? 0) + runs);
+  }
+  const listed = [...reasons].sort((left, right) => right[1] - left[1]).slice(0, REASONS_NAMED).map(([reason, runs]) => `${reason}: ${runs}`);
+  if (reasons.size > REASONS_NAMED) listed.push(`${reasons.size - REASONS_NAMED} more`);
+  const parts = [
+    listed.length === 0 ? undefined : `Started without knowing who works on the pull request: ${listed.join("; ")}.`,
+    noAnswer === 0 ? undefined : `Rounds with no answer on who works: ${noAnswer}.`,
+  ].filter((part) => part !== undefined);
+  return parts.length === 0 ? undefined : parts.join(" ");
+}
+
 function heading(dates: readonly string[]): string {
   const first = dates[0]!;
   const last = dates.at(-1)!;
@@ -72,6 +88,7 @@ function figures(reports: readonly ReviewReportFigures[], single: boolean): stri
     rounds > 0 ? `${rounds} panel rounds.` : undefined,
     rounds > 0 ? seatText(reports) : undefined,
     rounds > 0 ? tokenText(reports) : undefined,
+    workerText(reports),
     empty.length === 0 ? undefined : single ? "No panel rounds recorded." : `No panel rounds recorded: ${empty.join(", ")}.`,
   ].filter((part) => part !== undefined);
 }
@@ -103,7 +120,7 @@ function reportMorning(at: number): Readonly<{ hour: number; morning: string }> 
 
 export type DailyReviewLineOptions = Readonly<{
   statePath: string;
-  read: (date: string) => Promise<ReviewHistoryResult>;
+  read: (date: string) => Promise<HostReviewResult>;
   /** The designated director's live pane, or undefined when there is none. */
   director: () => NoticeTarget | undefined;
   reports: Pick<ReportPrompts, "submitNotice">;

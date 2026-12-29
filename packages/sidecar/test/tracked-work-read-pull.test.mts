@@ -1,0 +1,418 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
+import type { HostReviewRead } from "../src/host-review-reads.ts";
+import { GitHubMergeReader } from "../src/tracked-work-github.ts";
+import { KeptReads } from "../src/operator-lookup.ts";
+import { membersToRead } from "../src/tracked-work-pr-status.ts";
+import { createReadPullNow } from "../src/tracked-work-read-pull.ts";
+import { openFastStore } from "./support/tracked-work-fast-store.mts";
+
+const REPO = "trig-point/cairn";
+const HEAD = "a".repeat(40);
+const OTHER = "b".repeat(40);
+const STORED_AT = "2026-12-28T00:00:00.000Z";
+const LIVE_TIME = Date.parse(STORED_AT) + 60_000;
+const PROJECT = { connectionId: "linear", externalId: "project" };
+const ISSUE = { connectionId: "linear", externalId: "issue" };
+const REQUIRED = { name: "ci-result", app: null, sources: ["rule"] as const };
+const TICKET = { key: "CAI-1", title: "Ticket", url: new URL("/cai/issue/CAI-1", LINEAR_GRAPHQL_ENDPOINT).href,
+  project: null, updatedAt: STORED_AT, status: { name: "Done", category: "completed" } } as const;
+
+function trackedStore(context: TestContext, linkCount: number) {
+  const opened = openFastStore(":memory:", { busyTimeoutMs: 0 });
+  assert.equal(opened.kind, "opened");
+  const { store } = opened;
+  context.after(() => store.close());
+  const put = (subject: ExternalRef, scope: RefreshScope, snapshot: object, readAt = STORED_AT) => {
+    const started = store.beginRefresh(subject, scope, readAt);
+    assert.equal(started.kind, "begun");
+    assert.equal(store.commitRefresh(started.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot } as never).kind, "accepted");
+  };
+  assert.equal(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const issues = Array.from({ length: linkCount }, (_unused, index) => ({ ...ISSUE, externalId: `${ISSUE.externalId}-${index}` }));
+  put(PROJECT, { role: "membership" }, { members: issues.map((issueRef, index) => ({ issueRef, presence: "present", identifier: `CAI-${index + 1}`,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null })) });
+  for (const issue of issues) put(issue, { role: "open-links" }, { links: [{ prRef: { connectionId: "github", externalId: `${REPO}#1` } }] });
+  assert.equal(store.saveRequiredChecks(REPO, { branches: new Map([["main", { checks: [REQUIRED] }]]) }, STORED_AT).kind, "saved");
+  return { store, put, issues };
+}
+
+function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean } = {}) {
+  const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
+  const deadlines = new Map<() => void, number>();
+  const accessEntered = Promise.withResolvers<void>();
+  const releaseAccess = Promise.withResolvers<void>();
+  let accesses = 0;
+  const verified = Promise.withResolvers<void>();
+  const rulesEntered = Promise.withResolvers<void>();
+  const ticketEntered = Promise.withResolvers<void>();
+  const releaseTicket = Promise.withResolvers<void>();
+  const releaseVerification = Promise.withResolvers<void>();
+  const advance = (elapsed: number) => {
+    clock = LIVE_TIME + elapsed;
+    for (const [expire, due] of deadlines) if (due <= elapsed) expire();
+  };
+  const enteredBoard = Promise.withResolvers<void>();
+  const releaseBoard = Promise.withResolvers<Response>();
+  let heads = 0;
+  let clock = LIVE_TIME;
+  const now = () => new Date(clock++);
+  const review: HostReviewRead = async (operation) => {
+    assert.deepEqual(operation.arguments, { pullRequests: [{ repository: REPO, number: 1, head: HEAD, targetBranch: "main" }], tickets: [] });
+    if (options.hangReview) return new Promise(() => undefined);
+    if (options.reviewBusy) return { outcome: "busy" };
+    if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
+    const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? HEAD, at: STORED_AT, worst: "none", touches: [] };
+    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: [],
+      pullRequests: [{ repository: REPO, number: 1, round }] }) }] } };
+  };
+  const answerHead = async () => {
+    heads++;
+    const final = heads > 1;
+    if (final) {
+      verified.resolve();
+      if (options.holdVerification) await releaseVerification.promise;
+    }
+    return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : HEAD,
+      baseRefName: options.retargeted && final ? "next" : "main" } };
+  };
+  const answerRules = async (signal: AbortSignal | null | undefined) => {
+    rulesEntered.resolve();
+    if (options.hangRules) return new Promise<Response>((_resolve, reject) => {
+      assert.ok(signal);
+      signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
+    });
+    if (options.rulesDown) return Response.json({}, { status: 503 });
+    const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
+      .map((check) => ({ context: check, integrationId: null }));
+    const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: "main",
+      baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
+        repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
+    return Response.json({ data: { repository } });
+  };
+  const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
+    access: async () => {
+      if (++accesses === 2 && options.holdAccess) {
+        accessEntered.resolve();
+        await releaseAccess.promise;
+      }
+      return { kind: "ready", generation: "fixture", token: "fixture" };
+    },
+    fetchRequest: async (url, init) => {
+      const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
+      if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
+      const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
+      if (query === "board" && options.holdBoard) {
+        enteredBoard.resolve();
+        return releaseBoard.promise;
+      }
+      let repository: object;
+      if (query.includes("ReadinessHead")) {
+        repository = await answerHead();
+      } else if (query.includes("RequiredChecks")) {
+        return answerRules(init?.signal);
+      } else {
+        assert.match(query, /object\(expression: \$head\)/u);
+        assert.equal(variables.head, HEAD);
+        const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
+          nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
+        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: "MERGEABLE", isMergeQueueEnabled: false,
+          potentialMergeCommit: null }, object: { oid: HEAD, statusCheckRollup: { contexts } } };
+      }
+      return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
+        resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
+    } });
+  const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
+    schedule: (delay, callback) => { deadlines.set(callback, delay); return () => { deadlines.delete(callback); }; },
+    linkScopesToRead: (project) => {
+      const membership = store.readObservation(project, { role: "membership" });
+      const scopes: { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[] =
+        membersToRead(membership, new Set()).map((issueRef) => ({ issueRef, scope: { role: "open-links" } }));
+      if ("confirmed" in membership) {
+        for (const member of membership.confirmed?.snapshot?.members ?? []) {
+          if (member.presence === "present" && member.completion !== null) {
+            scopes.push({ issueRef: member.issueRef, scope: { role: "links", completion: member.completion } });
+          }
+        }
+      }
+      return scopes;
+    },
+    ticketReads: new KeptReads(0),
+    choose: () => ({ scope: { holder: "linear", context: "fixture" }, reader: {
+      readTicket: async () => {
+        ticketEntered.resolve();
+        if (options.lateTicket) await releaseTicket.promise;
+        return { kind: "read", ticket: TICKET, earlierKeys: [], project: null };
+      } } }),
+    shutdown: new AbortController().signal, diagnostics: assert.ifError,
+  });
+  return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
+    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess };
+}
+
+void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
+  const world = fixture(context, { holdBoard: true });
+  const board = world.github.sendCall("trig-point", { query: "board", variables: {} }, new AbortController().signal);
+  try {
+    await world.enteredBoard.promise;
+    const answer = await world.read();
+    assert.equal(answer.kind, "reading");
+    assert.equal(answer.commit, HEAD);
+    assert.equal(answer.branch, "main");
+    assert.ok(answer.verifiedAt > answer.headReadAt);
+    assert.equal(answer.required.kind, "read");
+    assert.deepEqual(answer.required.value, [REQUIRED]);
+    assert.equal(answer.checks.kind, "read");
+    assert.equal(answer.checks.value.answer, "passed");
+    assert.ok(answer.checks.readAt > answer.required.readAt);
+    assert.equal(answer.review.kind, "read");
+    assert.equal(answer.review.value.kind, "round");
+    assert.ok(answer.review.readAt > STORED_AT);
+    assert.equal(answer.ticket.kind, "read");
+    assert.equal(answer.ticket.value.kind, "linked");
+    assert.deepEqual(answer.ticket.value.link, { key: TICKET.key, readAt: STORED_AT });
+    assert.equal(answer.ticket.value.state.kind, "read");
+    assert.equal(answer.ticket.value.state.value.status.category, "completed");
+    assert.ok(answer.ticket.value.state.readAt > STORED_AT);
+  } finally {
+    world.releaseBoard.resolve(Response.json({ data: {} }));
+    await board;
+  }
+});
+
+void test("Names the failed review source and keeps the other facts", async (context) => {
+  const answer = await fixture(context, { reviewDown: true }).read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "data-host-unavailable" });
+  assert.equal(answer.checks.kind, "read");
+  assert.equal(answer.ticket.kind, "read");
+});
+
+void test("Returns both commits and no facts when the head changes", async (context) => {
+  assert.deepEqual(await fixture(context, { changed: true }).read(),
+    { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
+});
+
+void test("Keeps a late ticket when the review hangs and verifies within ten seconds", async (context) => {
+  const world = fixture(context, { hangReview: true, lateTicket: true });
+  const pending = world.read();
+  await world.ticketEntered.promise;
+  assert.deepEqual([...world.deadlines.values()], [10_000, 8_000]);
+  world.advance(7_900);
+  world.releaseTicket.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  world.advance(8_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "Read timed out" });
+  assert.equal(answer.checks.kind, "read");
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.ticket.value.kind, "linked");
+  assert.equal(answer.ticket.value.state.kind, "read");
+  assert.equal(world.deadlines.size, 0);
+});
+
+void test("Verifies the head even when the required check list hangs", async (context) => {
+  const world = fixture(context, { hangRules: true });
+  const pending = world.read();
+  await world.rulesEntered.promise;
+  world.advance(8_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.required, { kind: "not-read", reason: "Read timed out" });
+  assert.deepEqual(answer.checks, answer.required);
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.review.kind, "read");
+});
+
+void test("Returns changed when final verification sees a push in the last second", async (context) => {
+  const world = fixture(context, { hangReview: true, holdVerification: true, changed: true });
+  const pending = world.read();
+  await world.rulesEntered.promise;
+  world.advance(8_000);
+  await world.verified.promise;
+  world.advance(9_500);
+  world.releaseVerification.resolve();
+  assert.deepEqual(await pending, { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
+});
+
+void test("Names an older reviewed commit without using its result for the head", async (context) => {
+  const answer = await fixture(context, { reviewCommit: OTHER }).read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.review.kind, "read");
+  assert.deepEqual(answer.review.value, { kind: "none-for-this-commit", olderCommit: OTHER });
+});
+
+void test("Reports a newly required check as missing", async (context) => {
+  const world = fixture(context, { missingCheck: true });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.checks.kind, "read");
+  assert.equal(answer.checks.value.answer, "missing");
+  assert.deepEqual(answer.checks.value.checks.find(({ name }) => name === "new-required"),
+    { name: "new-required", app: null, answer: "missing" });
+  const stored = world.store.requiredChecks(REPO, "main");
+  assert.equal(stored.answer, "listed");
+  assert.deepEqual(stored.current.checks, [REQUIRED]);
+});
+
+void test("Refuses a third reading while two are in flight", async (context) => {
+  const world = fixture(context, { hangReview: true });
+  const first = world.read();
+  const second = world.read();
+  assert.equal(world.deadlines.size, 4);
+  assert.deepEqual(await world.read(), { kind: "not-read", reason: "busy" });
+  for (const expire of world.deadlines.keys()) expire();
+  await Promise.all([first, second]);
+  assert.equal(world.deadlines.size, 0);
+});
+
+void test("Returns a change when the target moves with the head unchanged", async (context) => {
+  assert.deepEqual(await fixture(context, { retargeted: true }).read(),
+    { kind: "changed", firstCommit: HEAD, lastCommit: HEAD, firstBranch: "main", lastBranch: "next" });
+});
+
+void test("Names an unreadable required list without falling back to the stored list", async (context) => {
+  const answer = await fixture(context, { rulesDown: true }).read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.required, { kind: "not-read", reason: "http-503" });
+  assert.deepEqual(answer.checks, { kind: "not-read", reason: "http-503" });
+});
+
+void test("Names a busy review store without claiming the commit has no review", async (context) => {
+  const answer = await fixture(context, { reviewBusy: true }).read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "busy" });
+});
+
+void test("Distinguishes no tracked ticket from two tracked tickets", async (context) => {
+  const unlinked = await fixture(context, { linkCount: 0 }).read();
+  assert.equal(unlinked.kind, "reading");
+  assert.equal(unlinked.ticket.kind, "read");
+  assert.deepEqual(unlinked.ticket.value, { kind: "no-stored-link" });
+  const shared = await fixture(context, { linkCount: 2 }).read();
+  assert.equal(shared.kind, "reading");
+  assert.deepEqual(shared.ticket, { kind: "not-read", reason: "Two tracked tickets link the pull request" });
+});
+
+void test("Reports unread membership alongside a stored ticket match", async (context) => {
+  const world = fixture(context);
+  world.store.register({ projectRef: { ...PROJECT, externalId: "unread" }, words: "unread", tier: "now", doneCheck: { kind: "merged-prs" } });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.ticket.value.kind, "linked");
+  assert.equal(answer.ticket.value.otherLinksNotRead, "Membership of unread was not read");
+});
+
+void test("Reports unread membership instead of saying there is no stored link", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  world.store.register({ projectRef: { ...PROJECT, externalId: "unread" }, words: "unread", tier: "now", doneCheck: { kind: "merged-prs" } });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Membership of unread was not read" });
+});
+
+void test("Reports a started ticket whose latest link read failed", async (context) => {
+  const world = fixture(context);
+  const started = world.store.beginRefresh(world.issues[0]!, { role: "open-links" }, new Date(LIVE_TIME).toISOString());
+  assert.equal(started.kind, "begun");
+  world.store.commitRefresh(started.ticket, { outcome: "failed", readAt: new Date(LIVE_TIME).toISOString(), failure: "quota" });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.ticket.value.kind, "linked");
+  assert.equal(answer.ticket.value.otherLinksNotRead, "Pull request links of CAI-1 were not read");
+});
+
+void test("Uses the newest link row and dates no stored link from the oldest evidence", async (context) => {
+  const world = fixture(context);
+  world.put(world.issues[0]!, completedScope, { links: [] }, new Date(LIVE_TIME).toISOString());
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: STORED_AT });
+});
+
+
+void test("Refuses to infer no stored link from a started ticket that has never been read", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null }] });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
+});
+
+const completedScope = { role: "links", completion: { sourceChangedAt: STORED_AT, sequence: 1, startedAt: STORED_AT } } as const;
+
+void test("Requires current completion links and includes their read time in an absence", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  const later = new Date(LIVE_TIME).toISOString();
+  world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "Done",
+    category: "completed", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: STORED_AT }] }, later);
+  const membership = world.store.readObservation(PROJECT, { role: "membership" });
+  assert.ok("confirmed" in membership);
+  const member = membership.confirmed?.snapshot?.members[0];
+  assert.ok(member?.presence === "present" && member.completion !== null);
+  const scope = { role: "links", completion: member.completion } as const;
+  const missing = await world.read();
+  assert.equal(missing.kind, "reading");
+  assert.deepEqual(missing.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
+  world.put(ISSUE, scope, { links: [] });
+  const confirmed = await world.read();
+  assert.equal(confirmed.kind, "reading");
+  assert.deepEqual(confirmed.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: STORED_AT });
+  const failed = world.store.beginRefresh(ISSUE, scope, later);
+  assert.equal(failed.kind, "begun");
+  world.store.commitRefresh(failed.ticket, { outcome: "failed", readAt: later, failure: "quota" });
+  const after = await world.read();
+  assert.equal(after.kind, "reading");
+  assert.deepEqual(after.ticket, missing.ticket);
+});
+
+void test("A reopened ticket needs open links even if completed links were read", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null }] });
+  world.put(ISSUE, completedScope, { links: [] });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
+});
+
+void test("Final verification bypasses a late key lookup and another reading for the same owner", async (context) => {
+  const world = fixture(context, { holdAccess: true });
+  const first = world.read();
+  await world.accessEntered.promise;
+  const second = world.read();
+  try {
+    world.advance(8_000);
+    const reading = await first;
+    assert.equal(reading.kind, "reading");
+    assert.deepEqual(reading.required, { kind: "not-read", reason: "Read timed out" });
+    assert.equal((await second).kind, "not-read");
+  } finally {
+    world.releaseAccess.resolve();
+  }
+});
+
+void test("Dates no stored link from a deleted project and a fully read project", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  const deleted = { ...PROJECT, externalId: "deleted" };
+  assert.equal(world.store.register({ projectRef: deleted, words: "deleted", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const older = new Date(Date.parse(STORED_AT) - 1_000).toISOString();
+  const started = world.store.beginRefresh(deleted, { role: "membership" }, older);
+  assert.equal(started.kind, "begun");
+  assert.equal(world.store.commitRefresh(started.ticket, { outcome: "absent", readAt: older, sourceChangedAt: null }).kind, "accepted");
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: older });
+});

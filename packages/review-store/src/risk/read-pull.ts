@@ -21,7 +21,7 @@ export type PullMissing = "target" | "no-base" | "pull-request" | "comparison" |
 export type PullReading =
   | Readonly<{
     read: true; headSha: string; pr: number | undefined; files: readonly ChangedFile[];
-    /** Unknown for a commit that is already in the base. */
+    /** The merge base of the comparison that supplied the files. */
     mergeBaseSha: string | undefined;
     inBase?: true;
   }>
@@ -159,7 +159,7 @@ async function readChange(target: PullTarget, request: GitHubRequest, headSha: s
   const { mergeBaseSha } = comparison;
   if (comparison.files.length < COMPARE_FILES_CAP) return { pr, mergeBaseSha, files: comparison.files };
   need(route !== undefined, "file-limit");
-  return { pr, mergeBaseSha, files: await readList(request, route, headSha, await branch(route)) };
+  return { pr, mergeBaseSha: undefined, files: await readList(request, route, headSha, await branch(route)) };
 }
 
 /** The change's files at exactly `headSha`, or what could not be read. Never a partial list. */

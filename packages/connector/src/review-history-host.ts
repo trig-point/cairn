@@ -123,7 +123,7 @@ export function createReviewHistoryHost(
   configPath: string,
   dispatch?: (operation: ReviewHistoryServeOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
   readCanonical: CanonicalDocumentRead = noCanonicalRead,
-  riskAccess?: Omit<ReviewRiskOptions, "read" | "write">,
+  riskAccess?: Omit<ReviewRiskOptions, "read" | "write" | "picksPanel">,
 ): ReviewHistoryRoute {
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
   if (dataHostNodeId !== config.daemon.nodeId) throw new Error("Review history is assigned to another node");
@@ -142,6 +142,7 @@ export function createReviewHistoryHost(
     databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
     requiredCompanies: config.reviewHistory?.requiredCompanies,
   });
+  const picksPanel = config.reviewHistory?.riskPicksPanel === true;
   let risk: ReturnType<typeof createReviewRisk> | undefined;
   const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {
     const held = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result): Result => {
@@ -154,7 +155,7 @@ export function createReviewHistoryHost(
       }
     };
     return risk ??= createReviewRisk({
-      ...access,
+      ...access, picksPanel,
       read: (run) => held((opened) => {
         const reader = store.openReviewHistory(opened);
         try {
@@ -269,6 +270,7 @@ export function createReviewHistoryHost(
         queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
         queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
+        startRepair: (asked) => read((reader) => reader.startRepair(asked)),
         queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
         changeRepositoryLink: (change) => write(writer => writer.changeRepositoryLink(change)),
         write(request) {
@@ -281,6 +283,7 @@ export function createReviewHistoryHost(
       });
       try {
         if (operation.name === "review_risk_read") return await answerRisk(store, operation.arguments);
+        if (operation.name === "review_no_panel_record" && !picksPanel) return hostToolError("The risk level picks no panel on this host", "PANEL_NEEDED");
         if (requiresJudgeWriter(operation)) return serveJudge();
         if (operation.name === "review_scorecard_markdown") {
           const result = await serveMarkdownScorecard(operation.arguments, store.dispatchScorecardMarkdown, readCanonical,
