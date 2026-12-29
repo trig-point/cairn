@@ -2350,19 +2350,40 @@ void test("each attempt state gives one answer for workedOn and sessionWorkedOn"
     }, "no", undefined],
     ["sent, then proved exited, not managed", (rig, pool) => {
       const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      rig.setTime(1_000_050);
       hold.closed({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed",
         settlement: { kind: "ready", attemptId: hold.id, process: "exited" } }, isCurrent: () => true });
       hold.finish();
-    }, "no", undefined],
-    ["sent, then proved exited, managed", (_rig, pool) => {
+    }, "yes", "yes"],
+    ["sent, then proved exited, managed", (rig, pool) => {
       const claimed = pool.claim({ ...request, requestId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" }, { ...caller, ticket: "CAI-1" }, true);
       assert.ok(claimed !== undefined && "reserve" in claimed);
       const hold = claimed.reserve(nodeId, managedRoute);
       hold.beforeCreate({ name: request.name, parentAgentId: null });
       hold.bind(paneOf("req"));
       hold.beforeStart({ resumeSessionId: "conv-1" });
+      rig.setTime(1_000_050);
       hold.closed({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed",
         settlement: { kind: "ready", attemptId: hold.id, process: "exited" } }, isCurrent: () => true });
+      hold.finish();
+    }, "yes", "yes"],
+    ["proved exited after acceptance, made before it", (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      rig.setTime(1_000_250);
+      hold.closed({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed",
+        settlement: { kind: "ready", attemptId: hold.id, process: "exited" } }, isCurrent: () => true });
+      hold.finish();
+    }, "unread", "unread"],
+    ["its pane gone before the start was confirmed", async (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      hold.finish();
+      await pool.recover(() => Promise.resolve({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed" },
+        paneGone: true, isCurrent: () => true }));
+    }, "unread", "unread"],
+    ["sent, then proved never launched", (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      hold.closed({ outcome: { kind: "bound", pane: paneOf("req"), start: "revoked",
+        settlement: { kind: "no-write", attemptId: hold.id } }, isCurrent: () => true });
       hold.finish();
     }, "no", undefined],
     ["being started by this host", (rig, pool) => {
