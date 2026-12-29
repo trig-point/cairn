@@ -1,5 +1,5 @@
 import { dirname, join, win32 } from "node:path";
-import { readConnectorRuntimeDigest, readModelRelayRuntimeDigest, readNotificationRuntimeDigest, readSidecarRuntimeDigest, type CairnConfig } from "@cairn/contract/config";
+import { readConnectorRuntimeDigest, readModelRelayRuntimeDigest, readNotificationRuntimeDigest, readSidecarRuntimeDigest, type CairnConfig, type ReleaseDigests } from "@cairn/contract/config";
 import {
   connectorServiceSpec, headlessHerdrServiceSpec,
   planeServiceSpecs, type ServiceSpec, type ServiceTarget,
@@ -36,7 +36,7 @@ export async function requiredHostServices(config: CairnConfig, configText: stri
     homeDirectory: common.homeDirectory, configHome: common.configHome, stateHome: common.stateHome, logPath: pathsFor.join(paths.logDirectory, "herdr.log") }), record);
   const connector = withInstalledAgentCommands(connectorServiceSpec({ ...common, ...pairing, target: target("connector"), logPath: pathsFor.join(paths.logDirectory, "connector.log"), installedAgentKinds: record.agentKinds, modelGatewayMode: config.connector?.modelGateway?.mode }), record);
   const services = [
-    { spec: withReleaseLink(plane.sidecar, link), digest: digest(JSON.stringify({ config: planeConfigDigest(configText), release: (context.releaseDigest ?? readSidecarRuntimeDigest)(context.repositoryRoot) })) },
+    { spec: withReleaseLink(plane.sidecar, link), digest: digest(JSON.stringify({ config: planeConfigDigest(configText), release: (context.releaseDigest ?? context.release?.sidecar ?? readSidecarRuntimeDigest)(context.repositoryRoot) })) },
     { spec: herdrSpec, digest: digest(JSON.stringify(herdrSpec)) },
     { spec: withReleaseLink(connector, link), digest: digest(JSON.stringify({ config: planeConfigDigest(configText), agentKinds: record.agentKinds, antigravityPaths, release: connectorReleaseDigest(context, problems) })) },
   ];
@@ -46,13 +46,14 @@ export async function requiredHostServices(config: CairnConfig, configText: stri
 }
 
 /** The connector's build identity, on a host and on a member, so a code-only upgrade restarts it (CAI-3237). */
-export function connectorReleaseDigest(context: Readonly<{ repositoryRoot: string; connectorDigest?: ((repositoryRoot: string) => string) | undefined }> & Pick<HostInstallContext, "phases">, problems: string[]): string | null {
+export function connectorReleaseDigest(context: Readonly<{ repositoryRoot: string; connectorDigest?: ((repositoryRoot: string) => string) | undefined; release?: ReleaseDigests }> & Pick<HostInstallContext, "phases">, problems: string[]): string | null {
+  const known = context.connectorDigest ?? context.release?.connector;
   const started = Date.now();
   const clock = performance.now();
   let details = "";
   let exit = "error";
   try {
-    const release = context.connectorDigest !== undefined ? context.connectorDigest(context.repositoryRoot)
+    const release = known !== undefined ? known(context.repositoryRoot)
       : readConnectorRuntimeDigest(context.repositoryRoot, (reading) => {
         details = ` path-ms=${Math.round(reading.pathMs)} read-ms=${Math.round(reading.readMs)} hash-ms=${Math.round(reading.hashMs)} files=${reading.files} bytes=${reading.bytes} skipped-files=${reading.skippedFiles} skipped-bytes=${reading.skippedBytes}`;
       });
@@ -60,7 +61,7 @@ export function connectorReleaseDigest(context: Readonly<{ repositoryRoot: strin
     return release;
   } catch { problems.push("connector runtime release closure unreadable or invalid"); return null; }
   finally {
-    try { context.phases?.record?.(`connector release-files${details}`, started, performance.now() - clock, exit); } catch { /* Timing is advisory. */ }
+    if (known === undefined) try { context.phases?.record?.(`connector release-files${details}`, started, performance.now() - clock, exit); } catch { /* Timing is advisory. */ }
   }
 }
 
@@ -86,9 +87,9 @@ export function sidecarServiceSpec(context: DefinitionContext, paths: HostPaths,
  * The relay's own inputs only: its config block, the revocation document it follows, and its own
  * runtime closure. A sidecar-only deploy changes none of these, so it never restarts the relay.
  */
-function modelRelayDigest(configText: string, context: Pick<HostInstallContext, "repositoryRoot" | "modelRelayDigest">): string {
+function modelRelayDigest(configText: string, context: Pick<HostInstallContext, "repositoryRoot" | "modelRelayDigest" | "release">): string {
   const raw = JSON.parse(configText) as { modelRelay?: unknown; sidecar?: { fleet?: { statePath?: unknown } } };
-  const release = (context.modelRelayDigest ?? readModelRelayRuntimeDigest)(context.repositoryRoot);
+  const release = (context.modelRelayDigest ?? context.release?.modelRelay ?? readModelRelayRuntimeDigest)(context.repositoryRoot);
   return digest(JSON.stringify({ modelRelay: raw.modelRelay, statePath: raw.sidecar?.fleet?.statePath, release }));
 }
 
@@ -100,7 +101,7 @@ export function notificationHostService(config: CairnConfig, configText: string,
     tunnel: { program: "cloudflared", configPath: paths.tunnelConfigPath, name: config.tunnel.id ?? config.tunnel.name },
   });
   const raw = JSON.parse(configText) as { notifications?: unknown; daemon: { nodeId: string } };
-  return { spec: withReleaseLink(plane.notify!, definitionRoot(context).link), digest: digest(JSON.stringify({ notifications: raw.notifications, nodeId: raw.daemon.nodeId, release: readNotificationRuntimeDigest(context.repositoryRoot) })) };
+  return { spec: withReleaseLink(plane.notify!, definitionRoot(context).link), digest: digest(JSON.stringify({ notifications: raw.notifications, nodeId: raw.daemon.nodeId, release: (context.release?.notification ?? readNotificationRuntimeDigest)(context.repositoryRoot) })) };
 }
 
 export function hostServiceTarget(context: Pick<HostInstallContext, "platform" | "servicePrefix">, name: string): ServiceTarget {

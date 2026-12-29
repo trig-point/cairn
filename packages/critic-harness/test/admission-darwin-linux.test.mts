@@ -639,6 +639,18 @@ void test("a store of the version before is read as it is, and a judge's open up
   assert.equal(database.prepare("SELECT 1 FROM panels WHERE id='old'").get(), undefined);
 });
 
+void test("a store with rows but no table for request notes opens, keeps its rows and keeps the first note", posix, async context => {
+  const { directory, database } = await paidFixture(context);
+  const owner = await panelAdmission(context, directory, panelHost());
+  owner.admit("kept", "fixture:fixture", "request");
+  database.exec("DROP TABLE request_notes");
+  const next = await panelAdmission(context, directory, panelHost());
+  assert.deepEqual(next.lookup("kept", "request"), { kind: "wait" });
+  next.keepNote("kept", "request", "first");
+  next.keepNote("kept", "request", "second");
+  assert.deepEqual([next.note("kept", "request"), next.note("kept", "other")], ["first", undefined]);
+});
+
 for (const entry of ["reserve", "admit then grant"] as const) {
   void test(`an ordinary panel through ${entry} is admitted after a connector dies before recording its launch`, noLaunchOptions, async context => {
     const fixture = await paidFixture(context);
