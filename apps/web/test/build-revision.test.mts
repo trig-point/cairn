@@ -6,8 +6,10 @@ import { SOURCE_REVISION_URL_PATH } from "@cairn/contract/config-values";
 import {
   applyBuildRevisionResult,
   checkServedBuildRevision,
+  createBuildRevisionRunner,
   createReconnectBuildCheck,
   dismissBuildRevisionNotice,
+  type BuildRevisionCheckResult,
   type BuildRevisionFetcher,
 } from "../src/app/buildRevision.ts";
 
@@ -116,4 +118,56 @@ void test("a new revision restores a notice dismissed for the previous revision"
   assert.deepEqual(sameRevisionNotice, { revision: deployedRevision, dismissed: true });
   assert.deepEqual(changedRevisionNotice, { revision: replacementRevision, dismissed: false });
   assert.equal(matchingNotice, null);
+});
+
+void test("a regular build check in flight at reconnect still reloads, and a failed read keeps reload permission until one succeeds", async () => {
+  const reloaded: string[] = [];
+  const results: BuildRevisionCheckResult[] = [];
+  let hold: ((result: BuildRevisionCheckResult) => void) | undefined;
+  const scripted: Array<BuildRevisionCheckResult | "hold"> = [
+    "hold",
+    { kind: "update", revision: "rev-2" },
+    "hold",
+    { kind: "unavailable" },
+    { kind: "update", revision: "rev-4" },
+    { kind: "unavailable" },
+    { kind: "match", revision: currentRevision },
+    { kind: "update", revision: "rev-5" },
+  ];
+  const runner = createBuildRevisionRunner({
+    check: () => {
+      const next = scripted.shift();
+      return next === "hold"
+        ? new Promise<BuildRevisionCheckResult>((resolve) => { hold = resolve; })
+        : Promise.resolve(next ?? { kind: "unavailable" });
+    },
+    onReconnectUpdate: (revision) => { reloaded.push(revision); return true; },
+    onResult: (result) => { results.push(result); },
+  });
+
+  // Periodic check in flight fails while reconnect lands -> fresh check runs and reloads.
+  const first = runner(false);
+  void runner(true);
+  hold?.({ kind: "unavailable" });
+  await first;
+  assert.deepEqual(reloaded, ["rev-2"], "queued reconnect runs a fresh check and reloads");
+
+  // Periodic check in flight observes update while reconnect lands -> reloads immediately.
+  const second = runner(false);
+  void runner(true);
+  hold?.({ kind: "update", revision: "rev-3" });
+  await second;
+  assert.deepEqual(reloaded, ["rev-2", "rev-3"]);
+
+  // Reconnect read fails -> permission stays until the next read succeeds with an update.
+  await runner(true);
+  await runner(false);
+  assert.deepEqual(reloaded, ["rev-2", "rev-3", "rev-4"], "a failed reconnect read keeps reload permission");
+
+  // Reconnect read fails, then a match succeeds -> permission is consumed, later update shows banner only.
+  await runner(true);
+  await runner(false);
+  await runner(false);
+  assert.deepEqual(reloaded, ["rev-2", "rev-3", "rev-4"]);
+  assert.deepEqual(results.at(-1), { kind: "update", revision: "rev-5" });
 });
