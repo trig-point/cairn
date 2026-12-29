@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import fc from "fast-check";
 import { SPAWN_RELAY_TIMEOUT_MS, type ManagedRoute } from "@cairn/contract/fleet";
 import { PROTOCOL_VERSION_MAX, type AgentSpawnedMessage, type AgentSpawnReleaseMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
@@ -57,6 +57,83 @@ function beginStart(pool: LaneReservations, requestId?: string, identity: Parame
   hold.beforeStart(identity);
   return hold;
 }
+
+async function reservationDatabase(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-reservation-lock-"));
+  const path = join(directory, "attempts.sqlite");
+  const connections: { pool?: LaneReservations; locker?: DatabaseSync } = {};
+  context.after(async () => {
+    connections.locker?.close();
+    connections.pool?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const pool = connections.pool = LaneReservations.open(path, { ...policy, ceilings: { [nodeId]: 1 } }, () => reading(connections.pool, 0));
+  const locker = connections.locker = new DatabaseSync(path);
+  return { pool, locker };
+}
+
+function assertDatabaseLocked(error: unknown): void {
+  assert.ok(error instanceof Error && "code" in error && "errcode" in error);
+  assert.equal(error.code, "ERR_SQLITE_ERROR");
+  assert.equal(error.errcode, 5);
+}
+
+function isBusyRefusal(error: unknown): boolean {
+  assert.ok(error instanceof ReservationRefused);
+  assert.match(error.message, /storage (?:busy|unavailable)/i);
+  assertDatabaseLocked(error.cause);
+  return true;
+}
+
+void test("a reservation retries after SQLite releases a write lock", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const run = StatementSync.prototype.run;
+  let contention: unknown;
+  locker.exec("BEGIN IMMEDIATE");
+  context.mock.method(StatementSync.prototype, "run", function (this: StatementSync, ...args: Parameters<typeof run>) {
+    try { return run.apply(this, args); }
+    catch (error) {
+      if (this.sourceSQL.startsWith("INSERT INTO lane_attempts") && locker.isTransaction) {
+        contention = error;
+        locker.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  });
+  const held = claim(pool).reserve();
+  assertDatabaseLocked(contention);
+  assert.equal(locker.prepare("SELECT request_id FROM lane_attempts").get()?.request_id, request.requestId);
+  held.finish();
+});
+
+void test("a reservation refused under a persistent SQLite lock leaves the next start writable", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const first = claim(pool);
+  locker.exec("BEGIN IMMEDIATE");
+  assert.throws(() => first.reserve(), isBusyRefusal);
+  first.finish();
+  locker.exec("ROLLBACK");
+  assert.equal(locker.prepare("SELECT count(*) AS total FROM lane_attempts").get()?.total, 0);
+  const next = beginStart(pool, "next-start");
+  assert.equal(next.dispatched(), true);
+  next.finish();
+});
+
+void test("a busy create and cleanup leave room for the next management start", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const launch = { target: { nodeId, generation: 7, management: true }, record: { agentName: request.name, harness: request.kind } };
+  const held = claim(pool).reserve();
+  locker.exec("BEGIN IMMEDIATE");
+  assert.throws(() => held.beforeCreate(undefined, undefined, undefined, launch), isBusyRefusal);
+  assert.equal(held.dispatched(), false);
+  assert.throws(() => held.finish(), isBusyRefusal);
+  locker.exec("ROLLBACK");
+  const next = claim(pool, "next-management-start").reserve();
+  next.beforeCreate(undefined, undefined, undefined, launch);
+  assert.equal(next.dispatched(), true);
+  assert.deepEqual(locker.prepare("SELECT request_id FROM lane_attempts").all().map(row => row.request_id), ["next-management-start"]);
+  next.finish();
+});
 
 void test("a changed launch leaves management starts and member release available", () => {
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
