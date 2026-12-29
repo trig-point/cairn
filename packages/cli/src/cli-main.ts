@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
-import { readReleaseBuild } from "@cairn/contract/config";
+import { processReleaseBuild } from "@cairn/contract/config";
 import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
@@ -483,7 +483,7 @@ async function runCli(): Promise<number> {
       process.stdout.write(`${USAGE}\n\nwhat each command does:\n${COMMAND_HELP}\n`);
       return 0;
     case "--version":
-      process.stdout.write(`cairn ${readReleaseBuild(fileURLToPath(new URL("../../../", import.meta.url)), () => undefined)}\n`);
+      process.stdout.write(`cairn ${processReleaseBuild()}\n`);
       return 0;
   }
   if (argumentList[0] === "lane") {
