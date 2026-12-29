@@ -106,7 +106,7 @@ type Sweep = { readonly remote: boolean; readonly refused: Set<string>; readonly
 export type HandMadeKeys = Readonly<{ names: readonly string[]; unnamed: number; keyless: boolean; cairn: readonly string[] }>;
 export type MachineKeySweep = Readonly<{
   passes: readonly BalancerKeyOutcome<GatewayKeysReconcileActionResult>[];
-  expired: boolean;
+  expiredAt?: ModelBalancerId;
   absent: readonly ModelBalancerId[];
   left: Readonly<Partial<Record<Balancer, HandMadeKeys | undefined>>>;
 }>;
@@ -205,7 +205,8 @@ export class BalancerKeyAdmin {
       progressed = open && gone.size + sweep.refused.size > before;
     }
     const left: Partial<Record<Balancer, HandMadeKeys | undefined>> = {};
-    for (const balancer of this.#served()) {
+    const served = this.#served();
+    for (const balancer of served) {
       const read = await this.#serially(budget => this.#handMade(balancer, budget), deadline);
       left[balancer] = read.kind === "ok" ? read.value : undefined;
     }
@@ -214,7 +215,8 @@ export class BalancerKeyAdmin {
       ? last?.kind === "ok" && last.value.expected !== undefined && !last.value.expected.includes("gemini")
       : this.#options.ports[balancer] === undefined);
     const absent = unchecked.length === 0 ? [] : await this.#absentGateways(unchecked, limit);
-    return { passes, left, absent, expired: limit.allow(Infinity) <= 0 };
+    const expiredAt = limit.allow(Infinity) <= 0 ? unchecked.at(-1) ?? served.at(-1) ?? "gemini" : undefined;
+    return { passes, left, absent, ...(expiredAt === undefined ? {} : { expiredAt }) };
   }
 
   async #absentGateways(unchecked: readonly ModelBalancerId[], budget: Budget): Promise<readonly ModelBalancerId[]> {
@@ -475,8 +477,10 @@ export class BalancerKeyAdmin {
     const expected: readonly ModelBalancerId[] = gemini === undefined ? served : [...served, "gemini"];
     if (expected.length === 0 && sweep === undefined) return refused("not-gateway");
     if (gemini !== undefined) result.gemini = gemini;
+    const receipt = cleanupResult(expected, result, targets);
+    if (sweep !== undefined) return { kind: "ok", value: receipt };
     return await this.#finishReconcile({ records, admitted, listings, expected, confirmations, generation },
-      cleanupResult(expected, result, targets), storage, gemini, budget);
+      receipt, storage, gemini, budget);
   }
 
   async #recordForSweep(records: readonly GatewayKeyRecord[], sweep: Sweep | undefined, install: Promise<GeminiInstall | null | undefined>,

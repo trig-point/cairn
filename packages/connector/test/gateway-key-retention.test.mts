@@ -1168,6 +1168,62 @@ void test("a sweep that spends its remaining time on the final read cannot repor
     return noContainers;
   } });
   assert.equal(result.complete, false);
+  assert.deepEqual(result.gateways.gemini, { state: "unconfirmed", reason: "deadline-expired", keys: [] });
+});
+
+void test("a partial sweep retains the raw key for a later refusal from Codex", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  const name = earlierKey(fixture, raw.nodeId, KEY);
+  const partial = await takeOver(fixture, { ports: { claude: 3456 }, docker: async (...args) =>
+    args[0][1] === "ls" ? { exitCode: 0, stdout: NAMES.codex } : await fixture.balancers.docker(...args) });
+  assert.equal(partial.complete, false);
+  assert.equal(fixture.read().keys.some(entry => "key" in entry && fingerprintOf(String(entry.key)) === fingerprint), true);
+  const complete = await takeOver(fixture);
+  assert.equal(complete.complete, true);
+  assert.deepEqual(complete.gateways.codex, { state: "cleared", removed: [{ name, proof: "refused" }], left: [], unnamedLeft: 0 });
+});
+
+void test("a sweep with no ports or install record preserves the key record", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  fixture.seed();
+  const before = readFileSync(fixture.path);
+  await takeOver(fixture, { ports: {} });
+  assert.equal(readFileSync(fixture.path).equals(before), true);
+});
+
+void test("Codex request evidence wins over an alias without a raw copy in either order", options, async context => {
+  const runSweep = BalancerKeyAdmin.prototype.removeAllMachineKeys;
+  let reverse = false;
+  context.mock.method(BalancerKeyAdmin.prototype, "removeAllMachineKeys", async function (
+    this: BalancerKeyAdmin, ...args: Parameters<typeof runSweep>
+  ) {
+    const sweep = await runSweep.apply(this, args);
+    const passes = sweep.passes.slice(0, 1);
+    if (!reverse) return { ...sweep, passes };
+    return { ...sweep, passes: passes.map(pass => {
+      if (pass.kind !== "ok" || pass.value.codex?.cleanup === undefined) return pass;
+      return { ...pass, value: { ...pass.value, codex: { ...pass.value.codex, cleanup: [...pass.value.codex.cleanup].reverse() } } };
+    }) };
+  });
+  const fixture = await setup(context, scratchReplace);
+  for (const reversed of [false, true]) {
+    reverse = reversed;
+    fixture.seed({ ...raw, nodeId: "earlier-install" });
+    fixture.balancers.codexRows.push({ name: gatewayKeyName(raw.nodeId, fingerprint), key: KEY, active: true });
+    fixture.balancers.codexAuth = true;
+    const result = await takeOver(fixture, { rejectionProbes: { codex: () => Promise.resolve("accepted" as const) } });
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.gateways.codex, { state: "unconfirmed", reason: "key-accepted", keys: [gatewayKeyName("earlier-install", fingerprint)] });
+  }
+});
+
+void test("a key record refuses the same fingerprint under two real owners", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  fixture.seed();
+  writeFileSync(fixture.path, JSON.stringify({ version: 1, keys: [raw, { ...raw, nodeId: "another-owner" }] }));
+  const result = await new BalancerKeyAdmin(fixture.configuration).reconcile(["gateway"], "gateway", 41);
+  assert.deepEqual(result, { kind: "refused", code: "gateway-key-unwritable" });
+  assert.equal(fixture.balancers.calls.length, 0);
 });
 
 void test("the running connector's own pass neither asks for hand-made keys nor touches them", options, async context => {
