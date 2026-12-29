@@ -144,7 +144,7 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function saveStores(root: string, statePath: string, lanes: readonly (object | undefined)[] = [], messages?: readonly NewAgentMessage[]): Promise<void> {
   const savedLanes = lanes.filter(row => row !== undefined);
   if (savedLanes.length > 0) {
-    await mkdir(join(root, "state"));
+    await mkdir(join(root, "state"), { recursive: true });
     const database = new DatabaseSync(`${statePath}.lane-attempts.sqlite`);
     try {
       database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
@@ -1325,6 +1325,41 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   // The parent's notices are typed in order, so one about a missing report would stand before this one.
   await waitFor(() => typed().some((text) => text.includes("lane reopen")), "the parent hears that the lane closed");
   assert.equal(typed().length, 2, typed().join("\n---\n"));
+});
+
+void test("a lane's message to its parent goes through the composed host and is typed with the lane's name", async (context) => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "lane-message", parent: true, question: false,
+    text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+  await waitFor(() => replyTo(rig.lane.messages, "lane-message", "agent.message.result") !== undefined, "the host answers");
+  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "lane-message", "agent.message.result"),
+    { outcome: "delivered", target: { name: "lane-target", machine: LANE_NODE_ID } });
+  const typed = rig.world.actionRequests.flatMap((request) => (request.action === "agent.prompt" ? [request.payload.text] : []));
+  assert.match(typed.join(""), /^\[cairn-sender: [^\n]*name=completing-lane[^\n]*\]\nhello$/u);
+});
+
+/** Sends to the parent once the host knows the sender, and gives back the answer. */
+async function answerToParent(rig: Awaited<ReturnType<typeof autoCloseHost>>) {
+  rig.world.control.send(agentList("idle", [completingLane]));
+  const answers = () => rig.lane.messages.filter((message) => message.type === "agent.message.result");
+  let asked = 0;
+  // The list arrives on its own; until it has, the host knows no agent in the sender's pane.
+  await waitFor(() => {
+    const last = answers().at(-1);
+    if (last !== undefined && last.reason !== "your pane does not hold exactly one agent") return true;
+    if (answers().length === asked) {
+      rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: `to-terminal-${String(asked += 1)}`, parent: true,
+        question: false, text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    }
+    return false;
+  }, "the host knows the sender");
+  return answers().at(-1);
+}
+
+void test("a message to a parent in a recorded terminal's pane is refused by the composed host", async (context) => {
+  const rig = await autoCloseHost(context, { terminalPane: true });
+  assert.partialDeepStrictEqual(await answerToParent(rig), { outcome: "refused", reason: "your parent can't be reached" });
+  assert.deepEqual(rig.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
 });
 
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {

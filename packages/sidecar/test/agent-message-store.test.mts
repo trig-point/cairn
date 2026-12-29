@@ -69,6 +69,8 @@ void test("a repeated ID answers from the saved state, and anything changed is r
   store.move("a", "proven");
   const saved = { kind: "saved", state: "delivered", reason: undefined };
   assert.deepEqual(store.accept(message("a")), saved);
+  // A row that is gone names no target.
+  assert.deepEqual(store.targetOf("purged"), {});
   // The target and sender are looked up again on a repeat, and may read differently by then.
   assert.deepEqual(store.answered(message("a", { targetKey: "moved", sender: {}, target: {} })), saved);
   for (const changed of [{ senderKey: "m5:p2" }, { written: "--parent" }, { text: "DONE." }, { question: true }]) {

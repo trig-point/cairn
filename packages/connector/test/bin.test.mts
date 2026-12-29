@@ -449,7 +449,8 @@ void test("a Windows restart ends the previous connector before its replacement 
 }, async (context) => withSharedPowerShell(async () => {
   const probe = await runScript(undefined, "session-probe", "Emit @{ session = (Get-Process -Id $PID).SessionId }"); if ("answer" in probe && probe.answer.session === 0) return context.skip("session 0 (the cairn-ci runner service) has no desktop session, so the fixture's InteractiveToken task never starts");
   const directory = await mkdtemp(join(tmpdir(), "cairn-restart-job-"));
-  const taskName = parseWindowsTaskName(basename(directory).toLowerCase());
+  // A real connector task's name ending, which gives it the same task priority.
+  const taskName = parseWindowsTaskName(`${basename(directory).toLowerCase()}.connector`);
   if (typeof taskName !== "string") throw new Error(taskName.message);
   const target = { kind: "windows-task", taskName } as const;
   const manager = createWindowsTaskServiceManager({ launcherDirectory: join(directory, "launchers") });
@@ -467,12 +468,15 @@ void test("a Windows restart ends the previous connector before its replacement 
     const pipeName = `${taskName}-ready`;
     const pipePath = `//./pipe/${pipeName}`;
     const sockets = new Set<Socket>();
+    const reported = { waiting: 0, ready: 0 };
     const readiness = createUnixServer((socket) => {
       let message = ""; sockets.add(socket); socket.once("close", () => sockets.delete(socket)); socket.on("error", () => undefined);
       socket.setEncoding("utf8");
       socket.on("data", (chunk: string) => {
         message += chunk;
-        if (message === "ready\n" || message === "waiting\n") readiness.emit(message.trimEnd(), socket);
+        if (message !== "ready\n" && message !== "waiting\n") return;
+        reported[message === "ready\n" ? "ready" : "waiting"] += 1;
+        readiness.emit(message.trimEnd(), socket);
       });
     });
     context.after(() => closeUnixServer({ server: readiness, sockets }));
@@ -506,10 +510,19 @@ Start-ScheduledTask -TaskName ${quote(taskName)}
 Emit @{ status = 'registered' }`).then((result) => assert.ok(!("failure" in result), JSON.stringify(result)));
     const [[waitingLauncher]] = await Promise.all([waiting, registration]);
     assert.ok(!previousProbe.destroyed && !waitingLauncher.destroyed, "both original processes must be connected before restart");
+    const before = { ...reported };
+    // Tells "nothing started" from "started but recorded no owner", which the restart's own message cannot.
+    const explain = async (error: Error): Promise<never> => {
+      const task = await runScript(undefined, "restart-failure-facts", `$task = Get-ScheduledTask -TaskName ${quote(taskName)}; $info = $task | Get-ScheduledTaskInfo
+Emit @{ state = [string]$task.State; lastRun = $info.LastRunTime.ToString('o'); result = $info.LastTaskResult }`);
+      const log = await readFile(join(directory, "connector.log"), "utf8").catch((failure: Error) => `unreadable: ${failure.message}`);
+      throw new Error(`${error.message}; after the restart began: ${reported.waiting - before.waiting} launchers and ${reported.ready - before.ready} probes reported; `
+        + `task ${JSON.stringify("answer" in task ? task.answer : task)}; connector.log: ${log.slice(-2000)}`, { cause: error });
+    };
     assert.equal(await restartConnector(configSchema.parse(config), {
       platform: "win32", nodeId: taskName, isSupervisorAvailable: () => Promise.resolve(true),
       isProcessAlive: (owner) => { try { process.kill(owner.pid, 0); return Promise.resolve(true); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return Promise.resolve(false); throw error; } }, startConnector: () => { assert.fail("the installed task must restart"); },
-    }), "supervisor");
+    }).catch(explain), "supervisor");
     const replacement = JSON.parse(await readFile(ownerPath, "utf8")) as { pid: number; ownerId: string };
     assert.notEqual(replacement.pid, previous.pid);
     assert.notEqual(replacement.ownerId, previous.ownerId);
@@ -1444,7 +1457,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
   assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
-  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing" });
+  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing", gemini: "missing" });
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
   assert.deepEqual(await parts(), whole("gateway-a", 4));
@@ -1474,9 +1487,9 @@ void test("the connector finishes an unfinished move at start, follows the host'
     assert.equal(connector.gatewaysMoving(), moving);
   }
   for (const [content, expected] of [
-    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing" }],
-    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing" }],
-    ["{", { codex: "missing" }],
+    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing", gemini: "missing" }],
+    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing", gemini: "missing" }],
+    ["{", { codex: "missing", gemini: "missing" }],
   ] as const) {
     await writeFile(join(root, ".claude.json"), content);
     const before = heartbeats.length;
