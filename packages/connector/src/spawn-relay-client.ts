@@ -53,6 +53,12 @@ export async function loadSpawnRelayKey(
   return withNativeFileHelper(() => readSpawnRelayIdentity(credentialPath, stateRoot, options));
 }
 
+/** The same checks in the PowerShell session that is open anyway, so a question in passing starts none of its own. */
+export async function loadSpawnRelayKeyInOpenSession(credentialPath: string, stateRoot: string): Promise<Buffer> {
+  const identity = await readSpawnRelayIdentity(credentialPath, stateRoot);
+  return "key" in identity ? identity.key : identity;
+}
+
 async function readSpawnRelayIdentity(credentialPath: string, stateRoot: string, options?: { includeCredential: true }) {
   for (const [path, kind] of [[stateRoot, "directory"], [dirname(credentialPath), "directory"], [credentialPath, "file"]] as const) await requirePrivateRelayPath(path, kind);
   const handle = await open(credentialPath, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK));

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./gateway-key-removal": {
+      "types": "./dist/model-gateway/all-machine-keys.d.ts",
+      "import": "./dist/model-gateway/all-machine-keys.js"
+    },
     "./gateway-key-records": {
       "types": "./dist/model-gateway/key-records.d.ts",
       "import": "./dist/model-gateway/key-records.js"

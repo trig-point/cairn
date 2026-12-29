@@ -98,6 +98,11 @@ export class FleetGatewayFollower {
     return this.#hostMove || this.#options.recordedMove?.() === true;
   }
 
+  /** The host's word alone. The caller knows whether the host is connected. */
+  public hostSaysMoving(): boolean {
+    return this.#hostMove;
+  }
+
   /** The host's flag has arrived and no start of this machine's own is still running. */
   public moveHeard(): boolean {
     return this.#hostMove && this.#starting === 0;
