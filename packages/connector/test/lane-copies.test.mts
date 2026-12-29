@@ -424,7 +424,7 @@ void describe("a lane's own copy", () => {
     assert.deepEqual(reported.map(String), ["Error: the folder is open"]);
     assert.deepEqual(await copies().others(other, running(), unreported), []);
     const listed = (await copies().list([{ folders: [copy.root], agent: false }], running()))[0]!;
-    assert.deepEqual([listed.why, listed.push], [`The copy is gone; its empty folder is left: ${copy.root}`, undefined]);
+    assert.deepEqual([listed.why, listed.push], [`The copy is gone; its empty folder is left: ${copy.root} Kept: Its empty folder could not be taken away.`, undefined]);
     assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
     assert.equal(existsSync(copy.root), false);
     assert.equal(git(main, "branch", "--list", copy.branch), "");
@@ -471,7 +471,7 @@ void describe("a lane's own copy", () => {
     const copy = await made(copies(), main);
     store.write({ ...copy, phase: "adding" });
     await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
-    assert.equal((await copies().list([], running()))[0]!.why, `The copy is gone; its empty folder is left: ${copy.root}`);
+    assert.equal((await copies().list([], running()))[0]!.why, `The copy is gone; its empty folder is left: ${copy.root} Kept: Its empty folder could not be taken away.`);
   });
 
   void test("that cannot be checked stays named beside the other copies of its ticket", async context => {
@@ -766,8 +766,23 @@ void describe("what would be lost with a lane's copy", () => {
       return runGit(process.execPath, ["-e", "process.stderr.write('cannot read\\n')"], cwd, environment,
         undefined, undefined, undefined, undefined, options?.rejectStderr);
     };
-    const [line] = await describeCopies([store.read(copy.attemptId)!], injected, { panes: [], signal: running(), windows: false });
+    const errors: unknown[] = [];
+    const [line] = await describeCopies([store.read(copy.attemptId)!], injected, { panes: [], signal: running(), windows: false,
+      report: (_line, error) => { errors.push(error); } });
+    assert.match(String(errors[0]), /cannot read/u);
     assert.match(line!.why, /could not be read/u);
+  });
+
+  void test("a failed operation marker read keeps the copy and reports the error", {
+    skip: process.platform === "win32",
+  }, async context => {
+    const { copy, copies } = await worked(context);
+    const marker = join(git(copy.root, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD");
+    await symlink(marker, marker);
+    const errors: unknown[] = [];
+    const [line] = await copies().list([], running(), { report: (_line, error) => { errors.push(error); } });
+    assert.match(line!.why, /could not be read \(ELOOP\)/u);
+    assert.match(String(errors[0]), /ELOOP/u);
   });
 
   void test("an unreadable folder keeps the copy even when Git exits successfully", {
@@ -791,6 +806,7 @@ void describe("what would be lost with a lane's copy", () => {
     const removed = await copies().remove(copy.attemptId, free, running());
     assert.equal(removed.removed, false);
     assert.equal(await why(), `${SAFE} Kept: ${removed.kept}`);
+    assert.equal(await why(null), `${NOWHERE} Merge not read. Kept: ${removed.kept}`);
   });
 
   void test("a copy whose pane never opened keeps ignored files", async context => {

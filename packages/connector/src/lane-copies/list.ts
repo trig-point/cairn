@@ -198,11 +198,12 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   if (copy.phase === "adding") {
     // Only a copy whose removal was tried can have been emptied; a start may still be making the others.
     const left = copy.kept === undefined ? undefined : await lookInto(copy, git, machine);
-    return { line: { ...listed, why: left?.gone === true ? left.why : `Half made: its start did not finish making it.${kept}` } };
+    const why = left?.gone === true ? left.why : "Half made: its start did not finish making it.";
+    return { line: { ...listed, why: `${why}${kept}` } };
   }
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
   const { why, branch, unproved, gone } = await lookInto(copy, git, machine);
-  if (gone === true) return { line: { ...listed, why } };
+  if (gone === true) return { line: { ...listed, why: `${why}${kept}` } };
   const line = { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
   // An open terminal keeps it here, so GitHub is not asked.

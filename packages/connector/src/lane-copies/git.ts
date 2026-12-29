@@ -11,7 +11,7 @@ export function runGit(program: string, args: readonly string[], cwd: string, en
     signal?.throwIfAborted();
     const child = execFile(program, [...args], { cwd, env, encoding, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       signal?.removeEventListener("abort", end);
-      if (error === null && rejectStderr && stderr !== "") reject(Object.assign(new Error("Git wrote to stderr."), { stderr }));
+      if (error === null && rejectStderr && stderr !== "") reject(Object.assign(new Error(stderr.trimEnd() || "Git wrote to stderr."), { stderr }));
       else if (error === null) resolve(stdout);
       else reject(Object.assign(error as Error, { stderr }));
     });

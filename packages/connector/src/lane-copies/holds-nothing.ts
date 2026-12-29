@@ -17,11 +17,14 @@ const HOLDS_CHANGES = "It holds changes or files.";
 const HOLDS_CHECKOUT = "It holds another checkout or repository.";
 const NO_HISTORY = "Its history cannot be read.";
 
-/** Anything but a plain "not there" counts as under way. */
 async function underWay(gitDirectory: string): Promise<boolean> {
   for (const name of OPERATIONS) {
-    const absent = await stat(join(gitDirectory, name)).then(() => false, (error: NodeJS.ErrnoException) => error.code === "ENOENT");
-    if (!absent) return true;
+    try {
+      await stat(join(gitDirectory, name));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
   return false;
 }
