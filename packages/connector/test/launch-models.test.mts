@@ -216,8 +216,11 @@ void test("each refresh replaces the codex list with the catalog codex printed l
 
 void test("a failed or unrecognised refresh keeps the last good codex list", async () => {
   const diagnostics: string[] = [];
+  // A whole catalog names effort levels; this older capture was stored without them.
+  const complete = JSON.parse(capturedCatalog("mac")) as { models: Array<Record<string, unknown>> };
+  for (const model of complete.models) model.supported_reasoning_levels = [{ effort: "low" }];
   const runs: CodexCatalogRun[] = [
-    { kind: "output", stdout: capturedCatalog("mac") },
+    { kind: "output", stdout: JSON.stringify(complete) },
     { kind: "failed", reason: "no answer within 10000 ms" },
     { kind: "output", stdout: "not json" },
   ];
