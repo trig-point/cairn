@@ -1,6 +1,6 @@
 /*
  * CAI-2142: key descriptors captured on the Windows host from the elevated ssh shell (High integrity,
- * SeBackupPrivilege enabled), each read back through readKeyDescriptor and judged by the same gate
+ * SeBackupPrivilege enabled), each read back through readWindowsFileDescriptor and judged by the same gate
  * init runs. The ssh-keygen outcome is replayed from the capture. Expected refusals are written by
  * hand from the ACL each case built; the ones after a repair are the capture's rereads. The
  * capture's scratch folder under the user's profile is rewritten to C:\scratch\acl-capture
@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { readKeyDescriptor } from "@cairn/host-service";
+import { readWindowsFileDescriptor } from "@cairn/host-service";
 import { judgeWindowsKey, type KeyLoad } from "../src/backup/key-acl.ts";
 
 const FIXTURES = join(import.meta.dirname, "fixtures", "windows-key-acl");
@@ -57,7 +57,7 @@ void test("every recorded key descriptor has a hand-written expectation, and not
 for (const [name, expectation] of Object.entries(expected)) {
   void test(`the recorded ${name} descriptor is ${expectation === ACCEPTED ? "accepted" : "refused with its repair"}`, async () => {
     const { keyPath, refusal: capturedRefusal, load, exitCode, stdout, stderr } = recorded(name);
-    const reading = readKeyDescriptor({ exitCode, stdout, stderr });
+    const reading = await readWindowsFileDescriptor(keyPath, () => Promise.resolve({ exitCode, stdout, stderr }));
     const refusal = await judgeWindowsKey(keyPath, reading, () => (load === null ? assert.fail("the capture never loaded this key") : Promise.resolve(load)));
     if (expectation === ACCEPTED) assert.equal(refusal, undefined);
     else assert.match(refusal ?? "(accepted)", expectation);
