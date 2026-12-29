@@ -47,8 +47,12 @@ function pullNode(
   options: Readonly<{
     branch?: string;
     head?: string;
+    commitOid?: string;
     base?: string;
     mergeable?: string;
+    rollupState?: string;
+    checkRunCounts?: readonly Readonly<{ state: string; count: number }>[];
+    statusCounts?: readonly Readonly<{ state: string; count: number }>[];
     contexts?: readonly unknown[];
     totalCount?: number;
     hasNextPage?: boolean;
@@ -65,10 +69,13 @@ function pullNode(
     commits: {
       nodes: [{
         commit: {
-          oid: head,
+          oid: options.commitOid ?? head,
           statusCheckRollup: {
+            state: options.rollupState ?? "SUCCESS",
             contexts: {
               totalCount: options.totalCount ?? nodes.length,
+              checkRunCountsByState: options.checkRunCounts ?? [{ state: "SUCCESS", count: nodes.length }],
+              statusContextCountsByState: options.statusCounts ?? [],
               pageInfo: { hasNextPage: options.hasNextPage ?? false, endCursor: null },
               nodes,
             },
@@ -82,7 +89,7 @@ function pullNode(
 function pageReply(
   repository: string,
   pulls: readonly unknown[],
-  page: Readonly<{ defaultBranch?: string; hasNextPage?: boolean; endCursor?: string | null }> = {},
+  page: Readonly<{ defaultBranch?: string; hasNextPage?: boolean; endCursor?: string | null; errors?: readonly Record<string, unknown>[] }> = {},
 ) {
   return Response.json({
     data: {
@@ -96,6 +103,7 @@ function pageReply(
         },
       },
     },
+    ...(page.errors === undefined ? {} : { errors: page.errors }),
   });
 }
 
@@ -169,6 +177,8 @@ void test("compareOpenPull counts each change, keeps last conflict on unknown, c
   const buildPass: OpenPullCheck = { name: "build", app: 15368, run: 10, attempt: 1, result: "passed" };
   const lintPass: OpenPullCheck = { name: "lint", app: 15368, run: 10, attempt: 1, result: "passed" };
   const ownCheck: OpenPullCheck = { name: READINESS_CHECK_NAMES[0], app: 777, run: 50, attempt: null, result: "failed" };
+  const baseCounts = { state: "SUCCESS", checkRuns: [{ state: "SUCCESS", count: 1 }], statuses: [] };
+  const changedCounts = { state: "PENDING", checkRuns: [{ state: "PENDING", count: 1 }], statuses: [] };
   const baseRead: ReadOpenPull = {
     number: 42,
     branch: "feature/a",
@@ -177,6 +187,7 @@ void test("compareOpenPull counts each change, keeps last conflict on unknown, c
     conflict: "none",
     checks: [buildPass],
     checksComplete: true,
+    checkCounts: baseCounts,
     bundle: false,
   };
   const baseStored: StoredOpenPull = {
@@ -197,6 +208,7 @@ void test("compareOpenPull counts each change, keeps last conflict on unknown, c
     ["unknown keeps none", baseStored, { ...baseRead, conflict: "unknown" }, null, false, "none"],
     ["unknown keeps conflict", { ...baseStored, conflict: "conflict" }, { ...baseRead, conflict: "unknown" }, null, false, "conflict"],
     ["unknown stays null", { ...baseStored, conflict: null }, { ...baseRead, conflict: "unknown" }, null, false, null],
+    ["unknown first then no conflict", { ...baseStored, conflict: null }, baseRead, null, true, "none"],
     ["new check", baseStored, { ...baseRead, checks: [lintPass, buildPass] }, null, true, "none"],
     ["gone check", baseStored, { ...baseRead, checks: [] }, null, true, "none"],
     ["rerun same result new attempt", baseStored, { ...baseRead, checks: [{ ...buildPass, attempt: 2 }] }, null, true, "none"],
@@ -205,6 +217,9 @@ void test("compareOpenPull counts each change, keeps last conflict on unknown, c
     ["own ledger check ignored", baseStored, { ...baseRead, checks: [buildPass, ownCheck] }, 777, false, "none"],
     ["ledger name from another app counts", baseStored, { ...baseRead, checks: [buildPass, { ...ownCheck, app: 888 }] }, 777, true, "none"],
     ["null ownApp leaves nothing out", baseStored, { ...baseRead, checks: [buildPass, ownCheck] }, null, true, "none"],
+    ["counts ignored when complete", baseStored, { ...baseRead, checkCounts: changedCounts }, null, false, "none"],
+    ["counts change when incomplete", { ...baseStored, checksComplete: false }, { ...baseRead, checksComplete: false, checkCounts: changedCounts }, null, true, "none"],
+    ["counts unchanged when incomplete", { ...baseStored, checksComplete: false }, { ...baseRead, checksComplete: false, checkCounts: baseCounts }, null, false, "none"],
   ];
   for (const [label, stored, read, ownApp, changed, conflict] of cases) {
     const outcome = compareOpenPull(stored, read, "trig-point/cairn", nextAt, ownApp);
@@ -283,8 +298,8 @@ void test("keeps rows, last good time, failing since, and reason across consecut
   let round = 1;
   const world = await createWorld(context, () => {
     if (round === 1) return pageReply("trig-point/cairn", [pullNode(10), pullNode(11)]);
-    if (round === 2) return new Response("down", { status: 503 });
-    if (round === 3) return Promise.reject(new TypeError("network lost"));
+    if (round === 2 || round === 3) return new Response("down", { status: 503 });
+    if (round === 4) return Promise.reject(new TypeError("network lost"));
     return pageReply("trig-point/cairn", [pullNode(10)]);
   });
   const store = world.openStore();
@@ -295,6 +310,11 @@ void test("keeps rows, last good time, failing since, and reason across consecut
   await world.stepTick(loop);
   round = 3;
   await world.stepTick(loop);
+  assert.equal(world.diagnostics.length, 1);
+
+  round = 4;
+  await world.stepTick(loop);
+  assert.equal(world.diagnostics.length, 2);
   assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
     repository: "trig-point/cairn",
     lastGoodAt: "2026-12-29T12:00:00.000Z",
@@ -303,15 +323,110 @@ void test("keeps rows, last good time, failing since, and reason across consecut
   });
   assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [10, 11]);
 
-  round = 4;
+  round = 5;
   await world.stepTick(loop);
   assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
     repository: "trig-point/cairn",
-    lastGoodAt: "2026-12-29T12:06:00.000Z",
+    lastGoodAt: "2026-12-29T12:08:00.000Z",
     failingSince: null,
     failure: null,
   });
   assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [10]);
+});
+
+void test("saves private repository pulls with refused checks on default and other branches and tracks check_counts changes while incomplete", async (context) => {
+  let round = 1;
+  const refusedError = (pullIndex: number) => ({
+    type: "FORBIDDEN",
+    message: "Resource not accessible by personal access token",
+    path: ["repository", "pullRequests", "nodes", pullIndex, "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0],
+  });
+  const world = await createWorld(context, () => {
+    const counts = round === 3
+      ? [{ state: "SUCCESS", count: 1 }]
+      : [{ state: "PENDING", count: 1 }];
+    const rollupState = round === 3 ? "SUCCESS" : "PENDING";
+    const statusCounts = [{ state: "SUCCESS", count: 1 }];
+    const errors = round === 4
+      ? [refusedError(0), { type: "SERVICE_UNAVAILABLE", message: "transient", path: ["repository", "pullRequests"] }]
+      : [refusedError(0), refusedError(1)];
+    return pageReply(
+      "trig-point/agent-config",
+      [
+        pullNode(7, {
+          rollupState,
+          checkRunCounts: counts,
+          statusCounts,
+          contexts: [null, statusNode("deploy", "SUCCESS")],
+          totalCount: 2,
+        }),
+        pullNode(8, {
+          base: "develop",
+          rollupState: "FAILURE",
+          checkRunCounts: [{ state: "FAILURE", count: 1 }],
+          contexts: [null],
+          totalCount: 1,
+        }),
+      ],
+      { errors },
+    );
+  });
+  const store = world.openStore();
+  const loop = world.startLoop(store, () => ["trig-point/agent-config"]);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/agent-config")?.map(({ number, checksComplete, checks, changedAt }) => ({
+      number,
+      checksComplete,
+      names: checks.map((check) => check.name),
+      changedAt,
+    })),
+    [{ number: 7, checksComplete: false, names: ["deploy"], changedAt: "2026-12-29T12:00:00.000Z" }],
+  );
+
+  // Same counts: no change.
+  round = 2;
+  await world.stepTick(loop);
+  assert.equal(store.list("trig-point/agent-config")?.[0]?.changedAt, "2026-12-29T12:00:00.000Z");
+
+  // Counts change while checksComplete is false: counts as a change.
+  round = 3;
+  await world.stepTick(loop);
+  assert.equal(store.list("trig-point/agent-config")?.[0]?.changedAt, "2026-12-29T12:04:00.000Z");
+  assert.deepEqual(store.list("trig-point/agent-config")?.[0]?.checkCounts, {
+    state: "SUCCESS",
+    checkRuns: [{ state: "SUCCESS", count: 1 }],
+    statuses: [{ state: "SUCCESS", count: 1 }],
+  });
+
+  // Any non-refused error alongside refused checks still fails the read and preserves stored rows.
+  round = 4;
+  await world.stepTick(loop);
+  assert.equal(store.repositoryStatus("trig-point/agent-config")?.failure, "read-error");
+  assert.equal(store.list("trig-point/agent-config")?.length, 1);
+});
+
+void test("saves a pull request with mismatched head commit as incomplete with no checks instead of failing the list", async (context) => {
+  const world = await createWorld(context, () => pageReply("trig-point/cairn", [
+    pullNode(20, { head: HEAD_TWO, commitOid: HEAD_ONE }),
+    pullNode(21),
+  ]));
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/cairn")?.map(({ number, head, checksComplete, checks }) => ({
+      number,
+      head,
+      checksComplete,
+      checks,
+    })),
+    [
+      { number: 20, head: HEAD_TWO, checksComplete: false, checks: [] },
+      { number: 21, head: HEAD_ONE, checksComplete: true, checks: [{ name: "build", app: 15368, run: 10, attempt: 1, result: "passed" }] },
+    ],
+  );
+  assert.equal(store.repositoryStatus("trig-point/cairn")?.failure, null);
 });
 
 void test("preserves change times across a host restart and shares the file across readiness tables", async (context) => {
@@ -364,16 +479,19 @@ void test("keeps rows, reports one diagnostic when the file is locked during a w
 });
 
 void test("runs one call at a time per repository and writes nothing after the host stops during a call", async (context) => {
-  const held = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
-  let holdCall = false;
+  let activeHold: PromiseWithResolvers<void> | undefined;
+  let activeStart: PromiseWithResolvers<void> | undefined;
   let head = HEAD_ONE;
   const world = await createWorld(context, async (call) => {
-    if (holdCall) {
-      started.resolve();
+    if (activeHold !== undefined) {
+      const hold = activeHold;
+      const start = activeStart;
+      activeHold = undefined;
+      activeStart = undefined;
+      start?.resolve();
       await new Promise<void>((resolve, reject) => {
         call.signal?.addEventListener("abort", () => reject(call.signal?.reason as Error), { once: true });
-        void held.promise.then(resolve);
+        void hold.promise.then(resolve);
       });
     }
     return pageReply("trig-point/cairn", [pullNode(5, { head })]);
@@ -383,22 +501,33 @@ void test("runs one call at a time per repository and writes nothing after the h
   await loop.settled();
   assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_ONE);
 
+  // Overlapping tick while a call is held must not queue a second call once the first resolves.
   const beforeHold = world.calls.length;
-  holdCall = true;
-  head = HEAD_TWO;
+  activeHold = Promise.withResolvers<void>();
+  activeStart = Promise.withResolvers<void>();
+  const releaseFirst = activeHold;
+  const startedFirst = activeStart;
   const inFlightTick = world.stepTick(loop);
-  await started.promise;
-  assert.equal(world.calls.length, beforeHold + 1);
+  await startedFirst.promise;
   const overlappingTick = world.stepTick(loop);
+  releaseFirst.resolve();
+  await Promise.all([inFlightTick, overlappingTick]);
   assert.equal(world.calls.length, beforeHold + 1);
 
+  // Stopping during a second held call aborts it and writes nothing after the stop.
+  activeHold = Promise.withResolvers<void>();
+  activeStart = Promise.withResolvers<void>();
+  const startedSecond = activeStart;
+  head = HEAD_TWO;
+  const stoppedTick = world.stepTick(loop);
+  await startedSecond.promise;
   loop.stop();
-  await Promise.all([inFlightTick, overlappingTick]);
+  await stoppedTick;
   assert.equal(world.hasPendingTick(), false);
   assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_ONE);
   assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
     repository: "trig-point/cairn",
-    lastGoodAt: "2026-12-29T12:00:00.000Z",
+    lastGoodAt: "2026-12-29T12:04:00.000Z",
     failingSince: null,
     failure: null,
   });

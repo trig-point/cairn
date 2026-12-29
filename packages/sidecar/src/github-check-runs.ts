@@ -56,8 +56,11 @@ function newestContexts(contexts: readonly Fields[]): Fields[] {
 }
 
 /** GitHub refuses a fine-grained key each single check of a private repository, and still gives the state and the counts. */
-export const isRefusedCheck = ({ type, path }: Fields): boolean =>
-  type === "FORBIDDEN" && Array.isArray(path) && path[6] === "statusCheckRollup" && path[7] === "contexts" && path[8] === "nodes";
+export const isRefusedCheck = ({ type, path }: Fields): boolean => {
+  if (type !== "FORBIDDEN" || !Array.isArray(path)) return false;
+  const rollup = path.indexOf("statusCheckRollup");
+  return rollup >= 0 && path[rollup + 1] === "contexts" && path[rollup + 2] === "nodes";
+};
 
 /** GitHub's combined state, and its counts when they add up to every check and status. Replaced runs are in both. */
 function combinedChecks(statusCheckRollup: unknown): HeadChecks {

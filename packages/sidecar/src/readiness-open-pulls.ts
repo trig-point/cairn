@@ -1,9 +1,17 @@
 /** Periodically reads each watched repository's open pull requests and tracks what changed on each one. */
 import { READINESS_CHECK_NAMES } from "@cairn/contract";
+import { isRefusedCheck } from "./github-check-runs.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
-import { addContexts, CONTEXTS, refusesChecks } from "./readiness-checks-reader.ts";
+import { addContexts, CONTEXTS } from "./readiness-checks-reader.ts";
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
-import type { OpenPullCheck, OpenPullConflict, ReadinessOpenPullsStore, StoredOpenPull } from "./readiness-open-pulls-store.ts";
+import type {
+  OpenPullCheck,
+  OpenPullCheckCounts,
+  OpenPullConflict,
+  OpenPullStateCount,
+  ReadinessOpenPullsStore,
+  StoredOpenPull,
+} from "./readiness-open-pulls-store.ts";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { PR_STATUS_INTERVAL_MS } from "./tracked-work-limits.ts";
 
@@ -29,7 +37,12 @@ const OPEN_PULLS_QUERY = `query ReadinessOpenPulls($owner: String!, $name: Strin
             commit {
               oid
               statusCheckRollup {
-                contexts(first: 100) { ${CONTEXTS} }
+                state
+                contexts(first: 100) {
+                  checkRunCountsByState { state count }
+                  statusContextCountsByState { state count }
+                  ${CONTEXTS}
+                }
               }
             }
           }
@@ -49,6 +62,7 @@ export type ReadOpenPull = Readonly<{
   conflict: ReadOpenPullConflict;
   checks: readonly OpenPullCheck[];
   checksComplete: boolean;
+  checkCounts: OpenPullCheckCounts | null;
   bundle: boolean;
 }>;
 
@@ -93,9 +107,33 @@ function sameChecks(left: readonly OpenPullCheck[], right: readonly OpenPullChec
   });
 }
 
+function canonicalStateCounts(counts: readonly OpenPullStateCount[]): readonly OpenPullStateCount[] {
+  return counts.toSorted((left, right) => compareText(left.state, right.state) || left.count - right.count);
+}
+
+function canonicalCheckCounts(counts: OpenPullCheckCounts | null): OpenPullCheckCounts | null {
+  return counts === null
+    ? null
+    : { state: counts.state, checkRuns: canonicalStateCounts(counts.checkRuns), statuses: canonicalStateCounts(counts.statuses) };
+}
+
+function sameStateCounts(left: readonly OpenPullStateCount[], right: readonly OpenPullStateCount[]): boolean {
+  return left.length === right.length
+    && left.every((entry, index) => entry.state === right[index]!.state && entry.count === right[index]!.count);
+}
+
+function sameCheckCounts(left: OpenPullCheckCounts | null, right: OpenPullCheckCounts | null): boolean {
+  if (left === null || right === null) return left === right;
+  return left.state === right.state
+    && sameStateCounts(left.checkRuns, right.checkRuns)
+    && sameStateCounts(left.statuses, right.statuses);
+}
+
 /**
  * Pure comparison of a stored open pull request row and a fresh read. Unknown keeps the last known
- * conflict state and is never a change; the ledger's own checks from its own app do not count.
+ * conflict state and is never a change; resolving from no known state yet (null) to none or conflict
+ * is a change because the state is known for the first time. Own-app ledger checks do not count, and
+ * check counts trigger a change only while checksComplete is false on the stored or new row.
  */
 export function compareOpenPull(
   stored: StoredOpenPull | undefined,
@@ -105,12 +143,17 @@ export function compareOpenPull(
   ownApp: number | null,
 ): Readonly<{ row: StoredOpenPull; changed: boolean }> {
   const checks = canonicalChecks(read.checks, ownApp);
+  const checkCounts = canonicalCheckCounts(read.checkCounts);
   const conflict: OpenPullConflict | null = read.conflict === "unknown" ? (stored?.conflict ?? null) : read.conflict;
+  const countsChanged = stored !== undefined
+    && (!stored.checksComplete || !read.checksComplete)
+    && !sameCheckCounts(canonicalCheckCounts(stored.checkCounts), checkCounts);
   const changed = stored === undefined
     || stored.head !== read.head
     || stored.base !== read.base
     || stored.conflict !== conflict
     || stored.checksComplete !== read.checksComplete
+    || countsChanged
     || !sameChecks(canonicalChecks(stored.checks, ownApp), checks);
   return {
     changed,
@@ -123,6 +166,7 @@ export function compareOpenPull(
       conflict,
       checks,
       checksComplete: read.checksComplete,
+      checkCounts,
       bundle: read.bundle,
       changedAt: changed || stored === undefined ? readAt : stored.changedAt,
     },
@@ -136,16 +180,37 @@ function parseConflict(mergeable: unknown): ReadOpenPullConflict | undefined {
   return undefined;
 }
 
-function parseCheckContexts(rollup: unknown): Readonly<{ checks: readonly OpenPullCheck[]; checksComplete: boolean }> | undefined {
-  if (rollup === null) return { checks: [], checksComplete: true };
-  const contexts = record(record(rollup)?.contexts);
+function parseStateCounts(value: unknown): readonly OpenPullStateCount[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parsed: OpenPullStateCount[] = [];
+  for (const item of value) {
+    const entry = record(item);
+    if (typeof entry?.state !== "string" || typeof entry.count !== "number" || !Number.isSafeInteger(entry.count) || entry.count < 0) {
+      return undefined;
+    }
+    parsed.push({ state: entry.state, count: entry.count });
+  }
+  return canonicalStateCounts(parsed);
+}
+
+type ParsedChecks = Readonly<{ checks: readonly OpenPullCheck[]; checksComplete: boolean; checkCounts: OpenPullCheckCounts | null }>;
+
+function parseCheckContexts(rollupValue: unknown, refused: boolean): ParsedChecks | undefined {
+  if (rollupValue === null) return { checks: [], checksComplete: !refused, checkCounts: null };
+  const rollup = record(rollupValue);
+  const contexts = record(rollup?.contexts);
   const pageInfo = record(contexts?.pageInfo);
-  if (!Array.isArray(contexts?.nodes) || typeof contexts.totalCount !== "number" || typeof pageInfo?.hasNextPage !== "boolean") {
+  if (typeof rollup?.state !== "string" || !Array.isArray(contexts?.nodes)
+    || typeof contexts.totalCount !== "number" || typeof pageInfo?.hasNextPage !== "boolean") {
     return undefined;
   }
+  const checkRuns = parseStateCounts(contexts.checkRunCountsByState);
+  const statusCounts = parseStateCounts(contexts.statusContextCountsByState);
+  if (checkRuns === undefined || statusCounts === undefined) return undefined;
+  const readableNodes = refused ? contexts.nodes.filter((node) => node !== null) : contexts.nodes;
   const runs: CommitCheckRun[] = [];
   const statuses: CommitStatus[] = [];
-  if (!addContexts(contexts.nodes, runs, statuses)) return undefined;
+  if (!addContexts(readableNodes, runs, statuses)) return undefined;
   const checks: OpenPullCheck[] = [
     ...runs.map((check): OpenPullCheck => ({
       name: check.name,
@@ -162,15 +227,17 @@ function parseCheckContexts(rollup: unknown): Readonly<{ checks: readonly OpenPu
       result: status.answer,
     })),
   ];
-  const checksComplete = contexts.totalCount <= MAX_INLINE_CHECKS
+  const checksComplete = !refused
+    && contexts.totalCount <= MAX_INLINE_CHECKS
     && !pageInfo.hasNextPage
     && runs.length + statuses.length === contexts.totalCount;
-  return { checks, checksComplete };
+  return { checks, checksComplete, checkCounts: { state: rollup.state, checkRuns, statuses: statusCounts } };
 }
 
 function parsePullNode(
   node: unknown,
   defaultBranch: string | null,
+  refused: boolean,
 ): Readonly<{ kind: "pull"; pull: ReadOpenPull }> | Readonly<{ kind: "skip" | "malformed" }> {
   const pull = record(node);
   if (pull === undefined) return { kind: "malformed" };
@@ -184,7 +251,10 @@ function parsePullNode(
   if (defaultBranch === null || baseRefName !== defaultBranch) return { kind: "skip" };
   const commitNodes = record(pull.commits)?.nodes;
   const commit = Array.isArray(commitNodes) && commitNodes.length === 1 ? record(record(commitNodes[0])?.commit) : undefined;
-  const parsedChecks = commit !== undefined && commit.oid === headRefOid ? parseCheckContexts(commit.statusCheckRollup) : undefined;
+  if (commit === undefined) return { kind: "malformed" };
+  const parsedChecks: ParsedChecks | undefined = commit.oid === headRefOid
+    ? parseCheckContexts(commit.statusCheckRollup, refused)
+    : { checks: [], checksComplete: false, checkCounts: null };
   if (parsedChecks === undefined) return { kind: "malformed" };
   return {
     kind: "pull",
@@ -196,29 +266,48 @@ function parsePullNode(
       conflict,
       checks: parsedChecks.checks,
       checksComplete: parsedChecks.checksComplete,
+      checkCounts: parsedChecks.checkCounts,
       bundle: headRefName.startsWith(MERGE_QUEUE_BUNDLE_PREFIX),
     },
   };
 }
 
-function parsePullList(nodes: readonly unknown[], defaultBranch: string | null): readonly ReadOpenPull[] | undefined {
+function parsePullList(
+  nodes: readonly unknown[],
+  defaultBranch: string | null,
+  refusedPulls: ReadonlySet<number>,
+): readonly ReadOpenPull[] | undefined {
   const pulls: ReadOpenPull[] = [];
-  for (const node of nodes) {
-    const parsed = parsePullNode(node, defaultBranch);
+  for (const [index, node] of nodes.entries()) {
+    const parsed = parsePullNode(node, defaultBranch, refusedPulls.has(index));
     if (parsed.kind === "malformed") return undefined;
     if (parsed.kind === "pull") pulls.push(parsed.pull);
   }
   return pulls;
 }
 
+function refusedPullIndexes(errors: readonly Fields[]): ReadonlySet<number> | undefined {
+  const indexes = new Set<number>();
+  for (const error of errors) {
+    if (!isRefusedCheck(error) || !Array.isArray(error.path)) return undefined;
+    const path: readonly unknown[] = error.path;
+    const pullIndex = path[3];
+    if (path[0] !== "repository" || path[1] !== "pullRequests" || path[2] !== "nodes" || typeof pullIndex !== "number") {
+      return undefined;
+    }
+    indexes.add(pullIndex);
+  }
+  return indexes;
+}
+
 function parsePage(data: Fields, errors: readonly Fields[], repository: string): PageResult {
-  if (errors.some(refusesChecks)) return { failure: "checks-refused" };
   const repo = record(data.repository);
   if (repo === undefined) {
     return { failure: errors.some((error) => error.type === "FORBIDDEN") ? "forbidden" : "repository-unreadable" };
   }
   if (String(repo.nameWithOwner).toLowerCase() !== repository) return { failure: "repository-mismatch" };
-  if (errors.length > 0) return { failure: "read-error" };
+  const refusedPulls = refusedPullIndexes(errors);
+  if (refusedPulls === undefined) return { failure: "read-error" };
   const defaultBranch = repo.defaultBranchRef === null ? null : record(repo.defaultBranchRef)?.name;
   if (defaultBranch !== null && (typeof defaultBranch !== "string" || defaultBranch.length === 0)) {
     return { failure: "malformed-response" };
@@ -229,7 +318,7 @@ function parsePage(data: Fields, errors: readonly Fields[], repository: string):
   if (!Array.isArray(list?.nodes) || (next !== null && typeof next !== "string")) {
     return { failure: "malformed-response" };
   }
-  const pulls = parsePullList(list.nodes, defaultBranch);
+  const pulls = parsePullList(list.nodes, defaultBranch, refusedPulls);
   return pulls === undefined ? { failure: "malformed-response" } : { defaultBranch, pulls, next };
 }
 
@@ -343,7 +432,10 @@ export class ReadinessOpenPullsLoop {
       if (this.#stopped || this.#stopping.signal.aborted) return;
       const readAt = new Date((this.#options.now ?? (() => Date.now()))()).toISOString();
       if ("failure" in read) {
-        this.#options.store.recordFailure(repository, read.failure, readAt);
+        const saved = this.#options.store.recordFailure(repository, read.failure, readAt);
+        if (saved.kind === "saved" && saved.changed) {
+          this.#options.onDiagnostic?.(`Open pull requests for ${repository} could not be read: ${read.failure}`);
+        }
         return;
       }
       const ownApp = this.#options.ownApp ?? null;

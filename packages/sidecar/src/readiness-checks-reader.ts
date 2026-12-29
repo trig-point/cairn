@@ -139,7 +139,7 @@ function newCursor(value: unknown, seen: Set<string>): string | undefined {
 }
 
 /** A private repository's key is given the counts and refused each single check. */
-export const refusesChecks = ({ type, path }: Fields): boolean => isRefusedCheck({ type, path }) || (type === "FORBIDDEN" && list(path).includes("contexts"));
+const refusesChecks = ({ type, path }: Fields): boolean => isRefusedCheck({ type, path }) || (type === "FORBIDDEN" && list(path).includes("contexts"));
 
 /** The pull request and its head commit, if it still has that commit and still targets that branch. */
 function headCommit(data: Fields, { head, base }: CommitAddress): Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit {

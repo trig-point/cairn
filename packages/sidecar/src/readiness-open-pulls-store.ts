@@ -17,6 +17,14 @@ export type OpenPullCheck = Readonly<{
   result: RequiredCheckAnswer;
 }>;
 
+export type OpenPullStateCount = Readonly<{ state: string; count: number }>;
+
+export type OpenPullCheckCounts = Readonly<{
+  state: string;
+  checkRuns: readonly OpenPullStateCount[];
+  statuses: readonly OpenPullStateCount[];
+}>;
+
 export type StoredOpenPull = Readonly<{
   repository: string;
   number: number;
@@ -27,6 +35,7 @@ export type StoredOpenPull = Readonly<{
   conflict: OpenPullConflict | null;
   checks: readonly OpenPullCheck[];
   checksComplete: boolean;
+  checkCounts: OpenPullCheckCounts | null;
   bundle: boolean;
   changedAt: string;
 }>;
@@ -39,6 +48,7 @@ type OpenPullRepositoryStatus = Readonly<{
 }>;
 
 type WriteOutcome = "saved" | "busy" | "unavailable";
+type FailureWriteOutcome = Readonly<{ kind: "saved"; changed: boolean }> | Readonly<{ kind: "busy" | "unavailable" }>;
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS open_pulls (
   repository TEXT NOT NULL,
@@ -49,6 +59,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS open_pulls (
   conflict TEXT CHECK (conflict IN ('none', 'conflict')),
   checks TEXT NOT NULL,
   checks_complete INTEGER NOT NULL CHECK (checks_complete IN (0, 1)),
+  check_counts TEXT,
   bundle INTEGER NOT NULL CHECK (bundle IN (0, 1)),
   changed_at TEXT NOT NULL,
   PRIMARY KEY (repository, number)
@@ -61,8 +72,8 @@ CREATE TABLE IF NOT EXISTS open_pull_repositories (
 ) STRICT;`;
 
 const UPSERT_PULL = `INSERT INTO open_pulls
-  (repository, number, branch, head, base, conflict, checks, checks_complete, bundle, changed_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  (repository, number, branch, head, base, conflict, checks, checks_complete, check_counts, bundle, changed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(repository, number) DO UPDATE SET
     branch = excluded.branch,
     head = excluded.head,
@@ -70,6 +81,7 @@ const UPSERT_PULL = `INSERT INTO open_pulls
     conflict = excluded.conflict,
     checks = excluded.checks,
     checks_complete = excluded.checks_complete,
+    check_counts = excluded.check_counts,
     bundle = excluded.bundle,
     changed_at = excluded.changed_at`;
 
@@ -153,6 +165,7 @@ export class ReadinessOpenPullsStore {
           row.conflict,
           JSON.stringify(row.checks),
           row.checksComplete ? 1 : 0,
+          row.checkCounts === null ? null : JSON.stringify(row.checkCounts),
           row.bundle ? 1 : 0,
           row.changedAt,
         );
@@ -165,11 +178,16 @@ export class ReadinessOpenPullsStore {
     });
   }
 
-  /** Keeps existing pull request rows and records when the repository started failing and why. */
-  public recordFailure(repository: string, failure: string, failedAt: string): WriteOutcome {
-    return this.#write((database) => {
+  /** Keeps existing pull request rows, records when the repository started failing, and reports if the reason changed. */
+  public recordFailure(repository: string, failure: string, failedAt: string): FailureWriteOutcome {
+    let changed = false;
+    const outcome = this.#write((database) => {
+      const previous = database.prepare("SELECT failure FROM open_pull_repositories WHERE repository = ?").get(repository);
+      const previousFailure = previous === undefined || previous.failure === null ? null : String(previous.failure);
+      changed = previousFailure !== failure;
       database.prepare(RECORD_FAILURE).run(repository, failedAt, failure);
     });
+    return outcome === "saved" ? { kind: "saved", changed } : { kind: outcome };
   }
 
   /** Stored open pull requests, ordered by repository and number; undefined if the store is unavailable. */
@@ -259,6 +277,7 @@ function selectPulls(database: DatabaseSync, repository?: string): StoredOpenPul
     conflict: row.conflict === null ? null : String(row.conflict) as OpenPullConflict,
     checks: JSON.parse(String(row.checks)) as OpenPullCheck[],
     checksComplete: row.checks_complete === 1,
+    checkCounts: row.check_counts === null ? null : JSON.parse(String(row.check_counts)) as OpenPullCheckCounts,
     bundle: row.bundle === 1,
     changedAt: String(row.changed_at),
   }));
