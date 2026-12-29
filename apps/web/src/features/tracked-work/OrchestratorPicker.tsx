@@ -35,21 +35,25 @@ const byName = (left: string, right: string) => left.localeCompare(right);
 export type OrchestratorPick =
   | { readonly kind: "none" }
   | { readonly kind: "saving"; readonly name: string | null }
-  | { readonly kind: "saved" | "unknown"; readonly name: string | null; readonly over: RailEntry }
+  | { readonly kind: "saved" | "saved-role-missing" | "unknown"; readonly name: string | null; readonly over: RailEntry }
   | { readonly kind: "refused" };
 
 /** What the menu shows; a save that was refused or not confirmed goes back to the stored name. */
 export function orchestratorMenu(entry: RailEntry, names: readonly string[], pick: OrchestratorPick) {
   const { namedOrchestrator: named, orchestrator } = entry;
   const stored = named?.name ?? null;
-  const value = pick.kind === "saving" || (pick.kind === "saved" && pick.over === entry) ? pick.name : stored;
+  const value = pick.kind === "saving" || ((pick.kind === "saved" || pick.kind === "saved-role-missing") && pick.over === entry) ? pick.name : stored;
   const running = orchestrator?.node ?? null;
   return {
     value,
     names: [...new Set([...names, ...[stored, value].filter((name) => name !== null)])].sort(byName),
     notSet: named === undefined && orchestrator !== null ? `Not set: ${orchestrator.name} (from lanes)` : "Not set",
     state: value !== stored || named === undefined ? null : named.state === "running" ? running : ORCHESTRATOR_STATE_TEXT[named.state],
-    problem: pick.kind === "refused" || (pick.kind === "unknown" && pick.over === entry) ? SAVE_TEXT[pick.kind] : null,
+    problem: pick.kind === "refused"
+      || (pick.kind === "unknown" && pick.over === entry)
+      || (pick.kind === "saved-role-missing" && (pick.over === entry || stored === pick.name))
+      ? SAVE_TEXT[pick.kind]
+      : null,
   };
 }
 

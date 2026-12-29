@@ -87,7 +87,7 @@ export type TrackedWorkRegisterOutcome =
   | Readonly<{ kind: "invalid-input" | "failed" | "unknown" }>;
 
 /** `refused` also covers a save that was never sent. `unknown` was sent and got no answer, so it may have been stored. */
-export type OrchestratorSave = "saved" | "refused" | "unknown";
+export type OrchestratorSave = "saved" | "saved-role-missing" | "refused" | "unknown";
 
 export interface TrackedWorkReader {
   read: () => TrackedWorkReading;
@@ -166,6 +166,12 @@ function decodeSummaryReply(frame: unknown) {
 function deletedItems(frame: unknown): readonly string[] | null {
   const reply = trackedWorkRemovedSchema.safeParse(frame);
   return reply.success ? reply.data.itemIds : null;
+}
+
+function orchestratorSaveOutcome(frame: unknown): OrchestratorSave {
+  const parsed = trackedWorkOrchestratorSavedSchema.safeParse(frame);
+  if (!parsed.success) return "refused";
+  return parsed.data.roleMissing === true ? "saved-role-missing" : "saved";
 }
 
 export function createTrackedWorkReader(send: (text: string) => boolean, now = () => performance.now()) {
@@ -444,7 +450,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       return true;
     }
     if ((frame.type === "tracked-work.orchestrator.saved" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${orchestratorPrefix}-`)) {
-      settleOrchestrator(requestId, trackedWorkOrchestratorSavedSchema.safeParse(frame).success ? "saved" : "refused");
+      settleOrchestrator(requestId, orchestratorSaveOutcome(frame));
       return true;
     }
     if ((frame.type === "tracked-work.slice.snapshot" || frame.type === "error") && typeof requestId === "string" && requestId.startsWith(`web-${slicePrefix}-`)) {

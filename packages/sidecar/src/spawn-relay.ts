@@ -48,6 +48,7 @@ type Options = Readonly<{
   schedule?: (callback: () => void, milliseconds: number) => () => void;
   onDiagnostic?: (error: Error) => void;
   onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief | undefined) => void;
+  onBriefRoleGuideDelivered?: (nodeId: string, occurrenceId: string, role: AgentRole) => void;
   /** False for a plain terminal's pane, and then it logs that itself. */
   parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
   senders?: BriefSenders | undefined;
@@ -390,10 +391,13 @@ export class SpawnRelay {
     if (!("type" in spawned)) return spawned;
     // Written before the brief, so the new agent has its role when it first acts.
     const facts = { ...spawnFacts(spawned), ...this.recordDirectorStart(request, spawned, director) };
+    const guideRole = startGuideRole(request, facts.orchestratorRole);
+    const guideLines = roleGuideText(guideRole, request.name, spawned.nodeId);
+    const deliveredGuideRole = guideLines.length > 0 ? guideRole : undefined;
     const extraLines = [
       ...ownCopyText(spawned),
       ...fleet.lines(spawned.nodeId),
-      ...roleGuideText(startGuideRole(request, facts.orchestratorRole), request.name, spawned.nodeId),
+      ...guideLines,
     ];
     const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: buildStartBrief(request, spawned, extraLines) };
     const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
@@ -439,7 +443,7 @@ export class SpawnRelay {
         sent = true;
         if (sender !== undefined) this.bindToFirstSession(source, frame, spawned);
       });
-      return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal));
+      return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal), deliveredGuideRole);
     } catch (cause: unknown) {
       const diagnosis = await this.startupFailure(gateReason,
         () => !reachedWaiting && startupTimedOut(cause, sent, timeout, sourceSignal, leaseLost.signal), frame.nodeId, spawned.paneId);
@@ -495,11 +499,14 @@ export class SpawnRelay {
         (error: unknown) => { this.logNoSender(source, nodeId, `the start ended without a session: ${String(error)}`); });
   }
 
-  private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply): SpawnRelayReply {
+  private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply, guideRole?: AgentRole): SpawnRelayReply {
     if ("outcome" in reply) {
       const lost = reply.outcome === "started-not-delivered" || reply.outcome === "delivery-unconfirmed" ? reply.outcome : undefined;
       // A delivered brief is reported too: it replaces what was kept for an earlier start in the terminal.
       this.#options.onBriefLost?.(nodeId, occurrenceId, lost);
+      if (reply.outcome === "started" && guideRole !== undefined) {
+        this.#options.onBriefRoleGuideDelivered?.(nodeId, occurrenceId, guideRole);
+      }
     }
     return reply;
   }

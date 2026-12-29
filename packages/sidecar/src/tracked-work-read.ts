@@ -22,7 +22,10 @@ import {
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
+import type { BoardOrchestratorRoleOutcome } from "./director-role.ts";
+import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorCheck, NamedDirector } from "./named-director.ts";
+import type { RoleSetter } from "./sender-identity.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
@@ -425,7 +428,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -844,10 +847,21 @@ export function createTrackedWorkDispositions(
     }
   }
 
+  function namedOrchestratorOutcome(name: string, changed: boolean, director?: RoleSetter): Readonly<{ state: ReturnType<typeof findOrchestrator>["state"]; roleMissing?: true }> {
+    const found = findOrchestrator(name, readFleet());
+    if (found.state !== "running") return { state: found.state };
+    const outcome = options.onOrchestratorNamed?.(found.agent, changed, director);
+    return outcome?.roleMissing === true ? { state: found.state, roleMissing: true } : { state: found.state };
+  }
+
   function directorSetOrchestrator(store: TrackedWorkStore, { itemId, name }: Extract<DirectorOperation, { action: "set-orchestrator" }>, director: NamedDirector): DirectorResult {
     const result = store.setOrchestratorName(itemId, name, { kind: "director", ref: director.ref, name: director.name });
     switch (result.kind) {
-      case "saved": return name === null ? { kind: "orchestrator-cleared", itemId } : { kind: "orchestrator-set", itemId, state: findOrchestrator(name, readFleet()).state };
+      case "saved": {
+        if (name === null) return { kind: "orchestrator-cleared", itemId };
+        const outcome = namedOrchestratorOutcome(name, result.unchanged !== true, { ref: director.ref, name: director.name });
+        return { kind: "orchestrator-set", itemId, state: outcome.state, ...(outcome.roleMissing === true ? { roleMissing: true } : {}) };
+      }
       case "not-found": return refuseDirector("project-not-found");
       case "invalid": return refuseDirector("invalid-name");
       case "busy": return refuseDirector("busy");
@@ -900,7 +914,10 @@ export function createTrackedWorkDispositions(
     try {
       const result = store.setOrchestratorName(itemId, name, OPERATOR);
       switch (result.kind) {
-        case "saved": return { type: "tracked-work.orchestrator.saved", requestId, itemId };
+        case "saved": {
+          const outcome = name === null ? undefined : namedOrchestratorOutcome(name, result.unchanged !== true);
+          return { type: "tracked-work.orchestrator.saved", requestId, itemId, ...(outcome?.roleMissing === true ? { roleMissing: true } : {}) };
+        }
         case "not-found": return refuse(requestId, "not-found", "No tracked project has this ID", "itemId");
         case "invalid": return refuse(requestId, "validation-failed", "Not an agent name", "name");
         case "busy": return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");

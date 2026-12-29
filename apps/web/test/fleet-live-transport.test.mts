@@ -2512,6 +2512,17 @@ void test("CAI-5428: naming an orchestrator reads the page again once saved or u
   assert.match(requestId, /^web-tracked-orchestrator-/u);
 });
 
+void test("naming an orchestrator carries roleMissing as saved-role-missing and still refreshes the page", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const tracked = connectedTrackedWork();
+  tracked.deliver(trackedReply(tracked.requestId(), trackedWorkSamplePage()));
+  const reads = () => tracked.sent.filter((payload) => payload.includes('"tracked-work.page.get"')).length;
+  const saved = tracked.reader.setOrchestrator("tracker", "saved-lane");
+  const sent = lastSent(tracked.sent, "tracked-work.orchestrator.set");
+  tracked.deliver(JSON.stringify({ type: "tracked-work.orchestrator.saved", requestId: sent.requestId, itemId: "tracker", roleMissing: true }));
+  assert.deepEqual([await saved, reads()], ["saved-role-missing", 2]);
+});
+
 void test("CAI-6971: a board read outlives a change of selection, and ends with null on an error reply, a lost connection or a left page", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();

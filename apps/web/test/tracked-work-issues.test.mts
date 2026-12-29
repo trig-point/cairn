@@ -341,6 +341,18 @@ void test("CAI-5428: the menu holds a choice while it saves, goes back with Coul
   assert.match(header, /<option value="providers-orch" selected="">providers-orch<\/option><option value="web-orch">/u);
 });
 
+void test("orchestrator menu shows Saved, but its role isn't Orchestrator for saved-role-missing until another name is stored", () => {
+  const guessed = trackedWorkSamplePage().rail[0]!;
+  const entry = { ...guessed, orchestrator: null, namedOrchestrator: { name: "saved-lane", state: "running" as const } };
+  const pick = { kind: "saved-role-missing" as const, name: "saved-lane", over: entry };
+  const expectedProblem = "Saved, but its role isn't Orchestrator";
+  assert.equal(orchestratorMenu(entry, ["saved-lane"], pick).problem, expectedProblem);
+  // Stays visible after the refresh returns a new entry with the same stored name, and clears once another name is stored.
+  assert.equal(orchestratorMenu({ ...entry }, ["saved-lane"], pick).problem, expectedProblem);
+  const replaced = { ...entry, namedOrchestrator: { name: "other-orch", state: "running" as const } };
+  assert.equal(orchestratorMenu(replaced, ["saved-lane", "other-orch"], pick).problem, null);
+});
+
 void test("CAI-5428: choosing a name on the page sends it, disables the menu until the answer, and then shows the stored name, also when the project is too large to show", ceiling, async () => {
   await withBrowser(async (browser) => {
     for (const project of ["review-service", "tracker"]) {

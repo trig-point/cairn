@@ -197,7 +197,7 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "already-tracked": return line(`Already on the board as item ${result.itemId}.`);
 		case "initiative-added": return line(`Added initiative ${result.initiativeId}; Linear is not read yet.`);
 		case "initiative-already-tracked": return line(`Initiative already on the board as ${result.initiativeId}.`);
-		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}.`);
+		case "orchestrator-set": return line(`Orchestrator set; ${ORCHESTRATOR_STATE[result.state]}${result.roleMissing === true ? ", but its Orchestrator role is missing" : ""}.`);
 		case "orchestrator-cleared": return line("Orchestrator cleared.");
 		case "directed-crews": return line(JSON.stringify(result.crews));
 		case "paid-agents": return line(JSON.stringify(result.agents));

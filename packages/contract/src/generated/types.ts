@@ -1864,6 +1864,7 @@ export type TrackedWorkOrchestratorSavedMessage = {
   type: "tracked-work.orchestrator.saved";
   requestId: string;
   itemId: string;
+  roleMissing?: true | undefined;
 };
 
 export type TrackedWorkLiftedStopsGetMessage = {
@@ -2077,6 +2078,7 @@ export type TrackedWorkDirectorResultMessage = {
     kind: "orchestrator-set";
     itemId: string;
     state: "running" | "ambiguous" | "unknown" | "not-running";
+    roleMissing?: true | undefined;
   } | {
     kind: "orchestrator-cleared";
     itemId: string;
