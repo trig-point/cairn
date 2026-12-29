@@ -37,7 +37,7 @@ function runOf(context: Fields): Readonly<{ workflow: string; check: string; id:
 }
 
 /** The newest run of each workflow and event. A replaced run's jobs may not exist yet in its successor, so names cannot decide. */
-function newestRunIds(runs: readonly (Readonly<{ workflow: string; id: number }> | undefined)[]): ReadonlySet<number> {
+export function newestRunIds(runs: readonly (Readonly<{ workflow: string; id: number }> | undefined)[]): ReadonlySet<number> {
   const newest = new Map<string, number>();
   for (const run of runs) if (run !== undefined) newest.set(run.workflow, Math.max(run.id, newest.get(run.workflow) ?? 0));
   return new Set(newest.values());

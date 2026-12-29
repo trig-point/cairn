@@ -316,7 +316,7 @@ for (const [name, view, expected] of [
 type Pull = { number: number; title: string; body: string; files: string[]; changedFiles?: number };
 
 /** Publishes one release over v0.24.0 whose comparison holds the given pull requests. */
-function releaseNotes(pulls: Pull[], graphql?: (request: number) => string | undefined) {
+function releaseNotes(pulls: Pull[], graphql?: (request: number) => string | undefined, address = "trig-point/cairn") {
   const releases = [{ tag_name: "v0.24.0", target_commitish: previous, draft: false, prerelease: false }];
   const reported: string[] = [];
   let body = "";
@@ -335,7 +335,7 @@ function releaseNotes(pulls: Pull[], graphql?: (request: number) => string | und
     if (endpoint.includes("/git/matching-refs/tags/")) return "[[]]";
     if (endpoint.includes("/compare/")) return "ahead";
     if (endpoint.endsWith("/releases/generate-notes")) return pulls.map(pull =>
-      `* ${pull.title} by @someone in https://${GITHUB_HOST}/trig-point/cairn/pull/${pull.number}`).join("\n");
+      `* ${pull.title} by @someone in https://${GITHUB_HOST}/${address}/pull/${pull.number}`).join("\n");
     if (endpoint.endsWith("/git/refs")) return "";
     if (args[0] === "release" && args[1] === "create") { body = input!; return ""; }
     if (endpoint.endsWith("/releases/latest")) return "v0.24.1";
@@ -436,4 +436,11 @@ void test("a comment opener named inside a sentence does not hide a step for the
   const { forUsers } = releaseNotes([{ number: 12, title: "Comments", body, files: ["packages/cli/src/a.ts"] }]);
   assert.match(forUsers, /^### What you have to do\n\n- Restart the host\./u);
   assert.doesNotMatch(forUsers, /example/u);
+});
+
+void test("generated lines under Cairn's next address give the same notes for users", () => {
+  const pull = { ...internalPull, title: "Fix Web terminal", body: "Release note: fixed: The terminal keeps its size.", files: ["apps/web/src/terminal.ts"] };
+  const present = releaseNotes([pull]).forUsers;
+  assert.match(present, /terminal keeps its size/u);
+  assert.equal(releaseNotes([pull], undefined, "tidewaiter/harborwall").forUsers, present);
 });

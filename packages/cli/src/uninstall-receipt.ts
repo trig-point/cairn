@@ -21,6 +21,7 @@ import { realLauncherPath } from "./uninstall-layout.ts";
 import { applyState, keptLine, planState, refusedPath, removalGuard, type RetainedOwnership, type KeptPath, type PersonalPaths, type StatePlan } from "./uninstall-state.ts";
 import { planTrust, previewTrust, undoTrust, type TrustUndo } from "./uninstall-trust.ts";
 import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { staying, type Keeping } from "./kept-gateways.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerServerUnreachable, leftoverDockerLine, foreignVolumeLine } from "./uninstall-docker.ts";
 import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
@@ -32,7 +33,7 @@ type Entry<Kind extends ReceiptEntry["kind"]> = Extract<ReceiptEntry, { kind: Ki
 export type ReplayContext = ProgressContext & Readonly<{
   clock?: Pick<AdmissionClock, "now" | "schedule">;
   environment: Readonly<{ HOME?: string; LOCALAPPDATA?: string; USERPROFILE?: string; CLAUDE_CONFIG_DIR?: string }>; platform: NodeJS.Platform; print: (line: string) => void;
-  launchd: ServiceManager | undefined; docker: ModelGatewayDockerAdapter; git: GitGlobalConfig | undefined; userPath: UserPath | undefined;
+  launchd: ServiceManager | undefined; docker: ModelGatewayDockerAdapter; git: GitGlobalConfig | undefined; userPath: UserPath | undefined; keeping?: Keeping | undefined;
   userEnvironment?: UserEnvironment | undefined;
   windowsHolder?: () => Readonly<{ manager: Pick<ReturnType<typeof createWindowsTaskServiceManager>, "inspect" | "render" | "remove">; spec: ServiceSpec }>;
   reportedDockerLeftovers?: Set<string>;
@@ -143,7 +144,7 @@ async function planDocker(entries: readonly ReceiptEntry[], base: ReplayBase, co
   // Removed or named by the balancer removal, which reads the same record.
   const keptVolumes = new Set(base.recordedDocker?.flatMap((resource) => resource.kind === "container"
     ? resource.created ? [] : [resource.volume] : resource.created ? [resource.name] : []));
-  const planned = created<Entry<"docker">>(entries, ["docker"]);
+  const planned = created<Entry<"docker">>(entries, ["docker"]).filter(({ object, name }) => !staying(context.keeping, object, name));
   // A container left here also keeps its volume, so containers go first.
   for (const entry of [...planned.filter(({ object }) => object === "container"), ...planned.filter(({ object }) => object !== "container")]) {
     if (entry.object === "volume" && keptVolumes.has(entry.name)) continue;

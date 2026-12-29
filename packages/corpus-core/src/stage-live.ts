@@ -53,7 +53,7 @@ function wrapIo(err: unknown): WriteError {
 async function assertAdmittedRoot(liveRoot: string, admission: DirectPublishAdmission | undefined): Promise<void> {
 	if (admission === undefined) return;
 	const {root, identity} = admission;
-	const current = await lstat(liveRoot);
+	const current = await lstat(liveRoot, {bigint: true});
 	if (liveRoot !== root || current.dev !== identity.dev || current.ino !== identity.ino) {
 		throw new WriteError("ESCAPES_ROOT", "The authorized corpus root changed before publication");
 	}
