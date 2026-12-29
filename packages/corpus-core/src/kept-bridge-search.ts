@@ -98,7 +98,6 @@ interface ActiveJob<Value> {
 	readonly key: string;
 	readonly run: () => Promise<KeptSearchRunResult<Value>>;
 	readonly waiters: Set<(outcome: JobOutcome<Value>) => void>;
-	startedAt?: number;
 }
 
 type FinishedEntry<Value> =
@@ -185,7 +184,6 @@ export class KeptSearchStore<Value> {
 
 	#startJob(job: ActiveJob<Value>): void {
 		const startedAt = this.#now();
-		job.startedAt = startedAt;
 		void Promise.resolve().then(() => job.run()).then(
 			(result) => {
 				const madeAt = this.#now();

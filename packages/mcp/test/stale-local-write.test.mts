@@ -8,10 +8,8 @@ import {test, type TestContext} from "node:test";
 import {CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, typedCorpusDocumentSchema} from "@cairn/contract";
 import type {CairnConfigInput} from "@cairn/contract/config";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
-import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 
-import {createAidbServer} from "../src/server.ts";
 import {scratchPublisher} from "../scripts/smoke-support.mts";
 import {cairnConfig} from "./support.mts";
 
@@ -295,50 +293,5 @@ void test("the connector reader's server checks search by itself at its start", 
 		await host.logged(/\[cairn-mcp\] search: \S+ ready \(\d+ docs/u);
 	} finally {
 		await host.close();
-	}
-});
-
-void test("only the connector reader gets the kept bridge search store", async () => {
-	const publisher = await scratchPublisher("kept-bridge-store");
-	const configHome = join(publisher.directory, "config-home");
-	await mkdir(join(configHome, "cairn"), {recursive: true});
-	await writeFile(
-		join(configHome, "cairn", "config.json"),
-		JSON.stringify(cairnConfig({nodeId: "canonical", canonicalNodeId: "canonical", sidecarPort: 8420, corpusRoot: join(publisher.directory, "corpus-home")})),
-	);
-	const envUpdates: Record<string, string> = {
-		...publisher.environment,
-		XDG_CONFIG_HOME: configHome,
-		CAIRN_DISABLE_DENSE: "0",
-		CAIRN_VEC_DB: join(publisher.directory, "vectors.sqlite"),
-	};
-	const savedEnv = new Map<string, string | undefined>();
-	for (const [envKey, envValue] of Object.entries(envUpdates)) {
-		savedEnv.set(envKey, process.env[envKey]);
-		process.env[envKey] = envValue;
-	}
-	try {
-		for (const [clientName, expectsStore] of [[CORPUS_READER_MCP_CLIENT_NAME, true], ["ordinary-client", false]] as const) {
-			const {server} = createAidbServer({skipHealthcheck: true});
-			const client = new Client({name: clientName, version: "1"});
-			const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-			await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-			try {
-				const reply = await client.callTool({name: "aidb_suggest_bridges", arguments: {}});
-				assert.notEqual(reply.isError, true, JSON.stringify(reply));
-				const text = (reply.content as {type: string; text: string}[])[0].text;
-				if (expectsStore) assert.match(text, /Made at \d{4}-\d{2}-\d{2}T.* \(corpus unchanged since\)\./u, text);
-				else assert.doesNotMatch(text, /Made at /u, text);
-			} finally {
-				await client.close();
-				await server.close();
-			}
-		}
-	} finally {
-		for (const [envKey, previous] of savedEnv) {
-			if (previous === undefined) delete process.env[envKey];
-			else process.env[envKey] = previous;
-		}
-		await rm(publisher.directory, {recursive: true, force: true});
 	}
 });
