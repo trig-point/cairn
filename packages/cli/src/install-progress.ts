@@ -28,6 +28,11 @@ export function installPhases(prefix: string, write: (line: string) => void, now
     record: (label, started, milliseconds, exit) => { try { write(`[timing] ${new Date(started).toISOString()} exit=${exit} ms=${Math.round(milliseconds)} ${prefix} ${label}`); } catch { /* Timing is advisory. */ } } };
 }
 
+/** A redirected stdout is an install log, which gets the timing lines; a terminal gets none. */
+export function installTiming(output: Pick<NodeJS.WriteStream, "isTTY" | "write"> = process.stdout): ((line: string) => void) | undefined {
+  return output.isTTY === true ? undefined : (line) => { output.write(`${line}\n`); };
+}
+
 export async function timeInstallOperation<Result>(context: ProgressContext, label: string, operation: () => Promise<Result>, details: () => string = () => ""): Promise<Result> {
   if (context.phases?.record === undefined) return operation();
   const started = Date.now();

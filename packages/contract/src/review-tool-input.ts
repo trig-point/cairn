@@ -221,14 +221,29 @@ export type PanelStopCode = (typeof panelStopCodes)[number];
 
 /** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
 const storedSeat = z.object({
-  seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
+  seatId, askedModel: text, askedEffort: trimmedText.optional(), observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
   status: text, text: z.string(), startedAt: dateTime, durationMs: count,
   /** Runs stored by an older Cairn have none of these. The billing rules of a round's usage are left out: they must not cost the run. */
   reason: text.optional(), durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
   usage: usageFields.optional(),
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
+/** Who worked on the reviewed pull request when the round was asked for. */
+export const pullRequestAgentRecord = z.strictObject({
+  commit: z.string(), askedAt: z.string(),
+  state: z.enum(["worker", "orchestrator", "not-open", "not-known"]),
+  repository: z.string().optional(), number: z.number().int().positive().optional(),
+  agent: z.string().optional(), machine: z.string().optional(),
+  // The ticket through which the agent was found; without it the agent was named.
+  ticket: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
+
+const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+
 export const panelRunInput = z.strictObject({
+  pullRequestAgent: pullRequestAgentRecord.optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
@@ -238,11 +253,23 @@ export const panelRunInput = z.strictObject({
   seats: z.array(storedSeat).min(1).max(40)
     .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
-  setUp: z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100).optional(),
+  setUp: setUpReviewers.optional(),
+  setUpAt: dateTime.optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+/** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
+export const companiesNowSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("one"), line: z.string() }),
+  z.strictObject({ state: z.enum(["none", "several", "unknown", "not-read"]) }),
+]);
+export type CompaniesNow = z.output<typeof companiesNowSchema>;
+
+/** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
+export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 
 const decidedFinding = {
   summary: trimmedText, severity: z.enum(["high", "medium", "low"]), locations: z.array(text).default([]),

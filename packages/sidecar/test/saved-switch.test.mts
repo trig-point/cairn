@@ -24,7 +24,7 @@ type Refusal = Readonly<{ kind: "refused"; code: string }>;
 function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   submission?: "confirmed" | "held" | "unconfirmed"; keyRefusal?: string;
   saves?: readonly (Answer | AgentSwitch["state"])[]; end?: Answer; cancel?: "refused";
-  startRefusal?: () => string | undefined; kind?: "gemini";
+  startRefusal?: () => string | undefined; kind?: "codex" | "gemini";
 }> = {}) {
   let agent = {
     terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace", agent: "claude", name: "lane", agent_status: "idle", ...initial,
@@ -93,7 +93,7 @@ function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
     },
   };
   const outcome = runSavedSwitch({
-    kind: options.kind ?? "claude", switchId: "switch", nodeId: NODE, agentId: "terminal", occurrenceId: "occurrence", permissionMode: "bypass",
+    kind: options.kind ?? "claude", switchId: "switch", nodeId: NODE, agentId: "terminal", occurrenceId: "occurrence", aim: { permissionMode: "bypass" },
     caller: {
       sessionKey: { nodeId: NODE, sessionId: "session" }, ownerId: "operator", epoch: 1,
       operatorCurrent: () => operator,
@@ -517,4 +517,22 @@ void test("text in agy's box stops the switch before anything is typed", async (
   rig.seen.box = agyScreen({ box: "> half a thought", footer: "                         Gemini 4 · high" });
   await next(rig);
   assert.deepEqual([await rig.outcome, rig.seen.writes], [stoppedBy("unsent-text"), ["cancel"]]);
+});
+
+const CODEX_AT_REST = { agent: "codex", agent_status: "idle" } as const;
+const codexBox = (line: string) => ["─".repeat(60), `\x1b[1m› \x1b[0m${line}`, "─".repeat(60), "  GPT-6-Luna low · /work"].join("\n");
+
+void test("a resting Codex agent is ended with no message, and a question or typed text stops the switch", async () => {
+  for (const [status, box, outcome, writes] of [
+    ["idle", codexBox("\x1b[2mAsk Codex to do anything\x1b[0m"), "end-requested", ["end"]],
+    ["blocked", codexBox("\x1b[2mAsk Codex to do anything\x1b[0m"), stoppedBy("question"), ["cancel"]],
+    ["idle", codexBox("half a thought"), stoppedBy("unsent-text"), ["cancel"]],
+  ] as const) {
+    const rig = await started(world({ ...CODEX_AT_REST, agent_status: status }, { kind: "codex" }));
+    rig.seen.box = box;
+    await next(rig);
+    if (status === "idle" && outcome === "end-requested") await next(rig);
+    const settled = await rig.outcome;
+    assert.deepEqual([outcome === "end-requested" ? settled.kind : settled, rig.seen.writes], [outcome, writes], box);
+  }
 });

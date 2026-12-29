@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
-import type { PanelRunWrite, PanelStopCode } from "@cairn/contract/review-history-tools";
+import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
 import { repositoryOf } from "./repository-of.ts";
@@ -11,7 +11,7 @@ import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 /** Leaves room in the frame for the request around the write. */
 const PANEL_WRITE_LIMIT = MAX_REVIEW_HISTORY_FRAME_BYTES - 1024 * 1024;
 /** One limit for this run and every waiting one, so a slow host delays a command only this long. */
-const DELIVERY_LIMIT_MILLISECONDS = 20_000;
+export const DELIVERY_LIMIT_MILLISECONDS = 20_000;
 // Not ending in ".json", so no run ID can name a waiting file like a set-aside one.
 const REFUSED = ".json.refused";
 
@@ -30,8 +30,10 @@ export interface PanelRunFacts {
   readonly cleanBefore: boolean;
   readonly filesNotInPatch: readonly string[];
   readonly brief: string;
+  readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
-  readonly seats: readonly { readonly askedModel: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
+  readonly setUpAt: string;
+  readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
 export interface PanelRunEnd {
@@ -49,10 +51,10 @@ export async function singleMergeBase(git: Git, base: string, head: string): Pro
   return bases[0]!;
 }
 
-function storedSeat({ askedModel, votes, cannotRunHere, result }: PanelRunFacts["seats"][number]): PanelRunWrite["seats"][number] {
+function storedSeat({ askedModel, askedEffort, votes, cannotRunHere, result }: PanelRunFacts["seats"][number]): PanelRunWrite["seats"][number] {
   const { outcome } = result;
   const observedModel = "observedModel" in outcome ? outcome.observedModel : undefined;
-  return { seatId: result.seat.id, askedModel, ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
+  return { seatId: result.seat.id, askedModel, askedEffort, ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
     status: outcome.status, text: "text" in outcome ? outcome.text ?? "" : "", startedAt: result.startedAt, durationMs: result.durationMs,
     durationSource: result.durationSource, timedOut: result.timedOut, ...("reason" in outcome && outcome.reason && { reason: outcome.reason }),
     ...("usage" in outcome && outcome.usage && { usage: outcome.usage }) };
@@ -69,7 +71,8 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     filesNotInPatch: [...facts.filesNotInPatch], cleanBefore: facts.cleanBefore,
     brief: { text: brief, bytes: Buffer.byteLength(brief), sha256: createHash("sha256").update(brief).digest("hex") },
     seats: facts.seats.map(storedSeat),
-    setUp: facts.setUp,
+    ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
+    setUp: facts.setUp, setUpAt: facts.setUpAt,
   };
 }
 
@@ -117,9 +120,9 @@ function unsentRunIds(): string[] {
 
 /**
  * This run first, then the waiting ones, until the host cannot be reached or the time is up.
- * Answers whether this run is stored or waiting; undefined where no saved copy of it was found.
+ * `kept`: this run is stored or waiting; undefined where no saved copy of it was found. `reached`: the host answered.
  */
-export async function deliverPanelRuns(runId: string, send: PanelSend = sendPanelRun): Promise<boolean | undefined> {
+export async function deliverPanelRuns(runId: string, send: PanelSend = sendPanelRun): Promise<{ kept: boolean | undefined; reached: boolean }> {
   const signal = AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS);
   const saved = unsentRunIds();
   let kept: boolean | undefined;
@@ -130,7 +133,7 @@ export async function deliverPanelRuns(runId: string, send: PanelSend = sendPane
       if (answer.kind === "refused") warn(`The review store refused run ${id}, so it is not sent again: ${answer.why}`);
       if (answer.kind !== "unreached") continue;
       warn(`Run ${id} is not stored yet: ${answer.why}\nStore it with: cairn review-panel store ${id}`);
-      return kept;
+      return { kept, reached: false };
     } catch (error) {
       // Another panel on this machine sent it first.
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -138,16 +141,20 @@ export async function deliverPanelRuns(runId: string, send: PanelSend = sendPane
       warn(`Saved run ${id} could not be sent: ${words(error)}`);
     }
   }
-  return kept;
+  return { kept, reached: true };
 }
 
 /** Says how to record the findings, once the run is stored or waiting. The host is asked where no saved copy was found: an earlier call or another one may have sent it. */
-export async function nameRecordCommand(runId: string, kept: boolean | undefined, isStored = isRunStored): Promise<void> {
+export async function nameRecordCommand(runId: string, kept: boolean | undefined, isStored = isRunStored): Promise<boolean> {
   try {
-    if (!(kept ?? await isStored(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)))) return;
+    if (!(kept ?? await isStored(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)))) return true;
     process.stderr.write(`Record what you decided about the findings: cairn review-panel record ${runId} --file <path>\n` +
       "The file's form is in cairn review-panel --help.\n");
-  } catch (error) { warn(`It is not known whether run ${runId} is stored: ${words(error)}`); }
+    return true;
+  } catch (error) {
+    warn(`It is not known whether run ${runId} is stored: ${words(error)}`);
+    return false;
+  }
 }
 
 /** Sends a run that is still waiting here, before its findings are recorded. A run without a saved copy is the host's to judge. */

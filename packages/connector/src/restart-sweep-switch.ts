@@ -7,7 +7,9 @@ import { shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, t
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
-import { agentProcessId, claudeArgvBypass, geminiArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
+import { renameUnnamed } from "./gemini-session-sync.ts";
+import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 /** A switch to default says so. A restart for the role names what ran, and nothing where that was unread. */
@@ -28,10 +30,14 @@ export type SwitchStartOptions = Readonly<{
   read(switchId: string): Promise<SavedSwitch | undefined>;
   /** One pane as Herdr holds it now; undefined where it has none. */
   readPane(paneId: string): Promise<ListedPane | undefined>;
+  listedAgent(paneId: string): Promise<Readonly<{ name?: string; sessionId?: string }> | undefined>;
+  rename(paneId: string, name: string): Promise<void>;
   /** Whether the shell of this pane reading stands at its prompt. */
   shellPrompt(processInfo: unknown): Promise<PromptState>;
   /** The mode the session recorded since this process started; Claude records none before its first prompt. */
   readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
+  /** The mode a Codex session's newest record says; undefined where none is read. */
+  readCodexMode(sessionId: string): Promise<string | undefined>;
   /** Whether the settings these arguments and this folder give Claude start it in bypass. */
   settingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass>;
 }>;
@@ -269,17 +275,34 @@ export class SwitchStarts {
     }
     const argv = harnessArgv(info);
     if (argv === undefined) return await this.stop(saved, "mode-unread");
-    const bypass = record.agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
-    if ((bypass ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
+    if (otherArgvMode(record.agentKind, argv, saved.permissionMode)) return await this.close(saved, "other-mode");
+    if (saved.launch !== undefined) {
+      const runs = geminiPair(geminiLaunch(argv));
+      if (runs === undefined || !sameGeminiPair(runs, saved.launch.to)) return await this.close(saved, "other-model");
+    }
     // Ready once Herdr lists it in the pane.
-    if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) {
+    const listed = lists.agents.find((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId);
+    if (listed === undefined) {
       progress.look = waited;
       return;
     }
-    // agy has no other record of its mode than the arguments just read.
-    if (record.agentKind === "claude" && !await this.runsInWantedMode(saved, progress, info, argv, birth.startedAtMs)) return;
+    if (!await this.recordsWantedMode(record.agentKind, saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
+    await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  /** A start names its agent only once it confirms it, so one cut short by a connector restart has no name. */
+  private async nameAgain(saved: SavedSwitch, paneId: string, listed: string | null | undefined, name: string | undefined): Promise<void> {
+    if (listed || name === undefined) return;
+    try {
+      // The lists are old by now: only a reading taken here says whose pane this is and whether it has a name.
+      const current = await this.sweep.switches.listedAgent(paneId);
+      await renameUnnamed({ stillThat: () => Promise.resolve(current?.sessionId === saved.sessionId),
+        listedName: () => Promise.resolve(current?.name), rename: async () => await this.sweep.switches.rename(paneId, name) });
+    } catch (error: unknown) {
+      this.sweep.log(`switch ${saved.id}: name not restored`, error);
+    }
   }
 
   /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */
@@ -300,6 +323,28 @@ export class SwitchStarts {
     return !other;
   }
 
+  /** agy has no other record of its mode than the arguments just read. */
+  private async recordsWantedMode(agentKind: string, saved: SavedSwitch, progress: Progress, info: unknown, argv: readonly string[],
+    startedAtMs: number): Promise<boolean> {
+    if (agentKind === "codex") return await this.codexRunsInWantedMode(saved, progress);
+    return agentKind !== "claude" || await this.runsInWantedMode(saved, progress, info, argv, startedAtMs);
+  }
+
+  /** Codex brings its own mode back, so its record says which one that is. */
+  private async codexRunsInWantedMode(saved: SavedSwitch, progress: Progress): Promise<boolean> {
+    const mode = await this.sweep.switches.readCodexMode(saved.sessionId).catch((error: unknown) => {
+      this.sweep.log(`switch ${saved.id}: Codex mode unread`, error);
+      return undefined;
+    });
+    if (mode !== "default" && mode !== "bypass") {
+      progress.look = { reason: "mode-unread" };
+      return false;
+    }
+    const other = mode !== saved.permissionMode;
+    if (other) await this.close(saved, "other-mode");
+    return !other;
+  }
+
   private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
     epoch: number): Promise<void> {
     const { paneId, terminalId } = pane;
@@ -311,12 +356,14 @@ export class SwitchStarts {
     const claude = record.agentKind === "claude";
     try {
       // A Gemini start takes its route from the conversation's own record.
+      // A Codex start takes the machine's own route, as after a Herdr restart.
       const way = !claude ? {} : saved.expectedRoute === undefined ? { ownLogin: true as const } : { expectedRoute: saved.expectedRoute };
-      await this.sweep.resume({ type: "session.resume", kind: claude ? "claude" : "gemini", unasked: true, switchId: saved.id,
+      await this.sweep.resume({ type: "session.resume", kind: resumeKind(record.agentKind), unasked: true, switchId: saved.id,
         name: record.lastName!, paneId, terminalId,
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
+        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.
@@ -340,17 +387,17 @@ export class SwitchStarts {
         this.pause(progress);
         return await this.takeBack(saved, held);
       }
-      await this.refusedStart(saved, progress, error, held, claude);
+      await this.refusedStart(saved, progress, error, held, record.agentKind === "gemini");
     }
   }
 
   private async refusedStart(saved: SavedSwitch, progress: Progress, error: unknown, held: string | undefined,
-    claude: boolean): Promise<void> {
+    gemini: boolean): Promise<void> {
     // Anything that may have reached the pane is looked for, never typed again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
     progress.failures = (progress.failures ?? 0) + 1;
     // A Gemini refusal that passes by itself is judged as for a restart.
-    const verdict = claude ? undefined : geminiRefusalVerdict(error.code, error.refusalCause);
+    const verdict = !gemini ? undefined : geminiRefusalVerdict(error.code, error.refusalCause);
     const passes = verdict?.retry ?? this.sweep.passes(error);
     if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
       return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? verdict?.reason ?? this.sweep.refusalWords(error));
@@ -439,6 +486,16 @@ export class SwitchStarts {
   private pause(progress: Progress): void {
     progress.until = this.sweep.now() + FIRST_PAUSE_MS * 2 ** Math.min(progress.failures ?? 0, 5);
   }
+}
+
+function resumeKind(agentKind: string): LocalResume["kind"] {
+  return agentKind === "claude" || agentKind === "codex" ? agentKind : "gemini";
+}
+
+function otherArgvMode(agentKind: string, argv: readonly string[], wanted: SavedSwitch["permissionMode"]): boolean {
+  if (agentKind === "codex") return false;
+  const bypass = agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
+  return (bypass ? "bypass" : "default") !== wanted;
 }
 
 /** Why the pane is another agent's now, going by a list. */

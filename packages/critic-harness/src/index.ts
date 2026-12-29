@@ -30,7 +30,7 @@ export type { SeatLaunchRecord, SeatProcessGate, SignedInReviewResult } from "./
 export { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, runReviewPreparation, stopReviewGroup } from "./seat-cli-process.ts";
 export { classifyCompletedReview, limitResetTime } from "./seat-cli-output.ts";
 export { checkoutGit, checkoutGitEnvironment } from "./seat-checkout.ts";
-export { resolvePatchExclusion, snapshotGitEnvironment, type PatchExclusion } from "./seat-snapshot.ts";
+export { resolvePatchExclusion, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "./seat-snapshot.ts";
 export { discoverSeatTools, externalToolPath, trustedSeatPath, unofferedSeatTools } from "./seat-tools.ts";
 export { installedAdmissionDirectory, privateReviewFile, reviewBootIdentity, reviewProcessIdentity } from "./review-admission/admission-host.ts";
 export { apiStageBudgetMs, reviewSlotWaitMs } from "./review-time-limits.ts";
@@ -39,7 +39,7 @@ export type { RecoverySample, ReviewAdmissionService, ReviewCapacitySnapshot, Re
 export { observeCalibrationProcesses } from "./review-admission/calibration-processes.ts";
 export type { CalibrationLaunch } from "./review-admission/calibration-processes.ts";
 export { validCalibrationThresholds } from "./review-admission/calibration-recovery.ts";
-export { launchNeonReviewSeat } from "./seat-neon.ts";
+export { launchNeonReviewSeat, neonReviewEffort } from "./seat-neon.ts";
 export { defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
 export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";

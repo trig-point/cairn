@@ -14,7 +14,7 @@ import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-s
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -34,6 +34,7 @@ import { INSTALL_OPTIONS } from "./install-command.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { AGENT_SEND_USAGE, runAgentSendCommand } from "./agent-send.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
@@ -85,6 +86,7 @@ const USAGE = [
   LANE_COPIES_USAGE,
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
+  AGENT_SEND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
@@ -340,6 +342,16 @@ async function reviewPanel(args: string[]): Promise<number> {
   return runReviewPanelCommand(args);
 }
 
+/** The `cairn agent` commands that open the plane; `agent report` starts in bin.ts. */
+function runAgentVerb(verb: "command" | "send", args: readonly string[], signal: AbortSignal | undefined): Promise<number> {
+  const runtime = {
+    progress: bindInstallProgress(), signal, environment: process.env,
+    print: (line: string) => { process.stdout.write(`${line}\n`); }, warn: (line: string) => { process.stderr.write(`${line}\n`); },
+  };
+  if (verb === "command") return runAgentCommand(args, runtime);
+  return runAgentSendCommand(args, { ...runtime, stdin: process.stdin, connect: (budget, report) => connectLanePlane(process.env, budget, report) });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -462,10 +474,9 @@ async function runCli(): Promise<number> {
       ?? (laneArgs[0] === "direct" ? runLaneDirectCommand(laneArgs.slice(1), options) : undefined)
       ?? runLaneStartCommand(laneArgs, { ...options, heartbeat: true });
   }
-  if (argumentList[0] === "agent" && argumentList[1] === "command") return runAgentCommand(argumentList.slice(2), {
-    progress: bindInstallProgress(), signal: commandContext.signal, environment: process.env,
-    print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
-  });
+  if (argumentList[0] === "agent" && (argumentList[1] === "command" || argumentList[1] === "send")) {
+    return runAgentVerb(argumentList[1], argumentList.slice(2), commandContext.signal);
+  }
   if (argumentList[0] === "profile") return runProfileCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), heartbeat: true, signal: commandContext.signal,
     environment: process.env, print: line => { process.stdout.write(`${line}\n`); },
@@ -529,6 +540,7 @@ function isLaneHelp(args: readonly string[]): boolean {
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
+  let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
     let request: ParsedInstallRequest;
@@ -542,6 +554,8 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       }
       throw error;
     }
+    const timing = request.role === "host" ? installTiming() : undefined;
+    if (timing !== undefined) phases = installPhases("install", timing);
     const outcome = await runInstallCommand(request, {
       environment: process.env,
       platform: process.platform,
@@ -551,6 +565,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       warn: (line) => process.stderr.write(`${line}\n`),
       stdoutIsTerminal: process.stdout.isTTY === true,
       progress: bindInstallProgress(),
+      ...(phases === undefined ? {} : { phases }),
       docker: createConfiguredGatewayDockerAdapter(process.platform, process.env),
       userEnvironment: windowsUserEnvironment,
       modelGatewayRuntime: { dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }) },
@@ -570,6 +585,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
     }
     throw error;
   } finally {
+    phases?.end(String(exitCode));
     await emitCommandRun("install.ts", started, exitCode, process.env);
   }
 }

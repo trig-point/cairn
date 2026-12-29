@@ -1,10 +1,15 @@
+import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { dirname, join } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
-import { readHostFile, removeHostFile, UnreadableHostFile } from "./host-record.ts";
+import type { UpdateHold } from "./machine-update.ts";
+import type { EndedMove } from "./fleet/role-number.ts";
+import { endRunningMove, movingLine, readHostFile, readRunningMove, readRunningMoveSync, removeHostFile, resolveHostRecordPaths, UnreadableHostFile, type HostRecordEntry } from "./host-record.ts";
 import { isJournalName, isRunJournal, journalSeenAt, saveRunJournal, setJournalDirection, showJournalAlive,
   type JournalAhead, type JournalReading, type JournalWriter, type RunJournal } from "./run-journal.ts";
+
+import { PROGRAM_RUN_SILENT_AFTER_MILLISECONDS } from "./run-journal.ts";
 
 export { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress,
   type ProgramRunProgress } from "./run-journal.ts";
@@ -58,6 +63,54 @@ async function readMoveJournal(path: string): Promise<ProgramRunReading> {
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return { kind: "unreadable", path, cause: error.reason };
+  }
+}
+
+/** For a machine whose record has a move running and no journal of it. */
+export const endMoveByHand = (environment: ConfigEnvironment = process.env): string =>
+  `If that move is over, connect this machine to the host, or set its outcome in ${resolveHostRecordPaths(environment).recordPath} to done if the new machine took over, or went-back if it did not. Remove receiverKey from that entry.`;
+
+/** Why no install or update may begin on this machine, in one line, or undefined: a move is open here, or nobody can tell. */
+export async function readInstallMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+  let move: HostRecordEntry | undefined;
+  try { move = await readRunningMove(environment); } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    return error.message;
+  }
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  const isOpen = journal.kind === "run" && journal.run.end === null;
+  if (journal.kind === "unreadable") return `Can't read ${journal.path}: ${journal.cause}. See: cairn role-move status`;
+  if (move !== undefined) return movingLine(move, isOpen ? undefined : endMoveByHand(environment));
+  return isOpen ? `The move ${journal.run.id} isn't over. See: cairn role-move status` : undefined;
+}
+
+/** Follows the host's word on how a move ended, for a machine that the move's last steps left out. With a journal here, the program ends it. */
+export async function followEndedMove(ended: EndedMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<boolean> {
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (journal.kind === "unreadable" || (journal.kind === "run" && journal.run.end === null)) return false;
+  return endRunningMove(ended, environment, operations);
+}
+
+/** Why the host holds back a click on Update, or undefined. On the way back the record says "went-back" before the move is over, so the journal counts too, from "open" on: a plan that waits for its yes holds nothing back. */
+export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined, now = Date.now()): UpdateHold | undefined {
+  const recorded = readRunningMoveSync(environment, onUnreadable);
+  if (recorded === "unread") return "move-unknown";
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isRunJournal(value) || !isMoveJournal(value)) throw new Error("Invalid move journal");
+    const { id, end, steps } = value;
+    const recordHold = recorded === undefined ? undefined : "moving";
+    if (end !== null) return recordHold;
+    const matches = recorded === undefined
+      ? steps.some(({ name, state }) => name === "open" && state !== "waiting")
+      : id === `${recorded.role}-${String(recorded.number)}`;
+    if (!matches) return recordHold;
+    return Math.abs(now - statSync(path).mtimeMs) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return recorded === undefined ? undefined : "moving";
+    onUnreadable(new UnreadableHostFile(path, error));
+    return "move-unknown";
   }
 }
 

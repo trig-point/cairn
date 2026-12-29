@@ -52,11 +52,11 @@ export class DraftImageList {
   };
 
   /** Resolves with the error string for the first rejected file, or null if all files were added. */
-  public add(files: readonly ImageFile[]): Promise<string | null> {
+  public add(files: readonly ImageFile[], onAdded?: () => void): Promise<string | null> {
     const generation = this.#generation;
     this.#pendingReads += 1;
     this.#publish(this.#snapshot.drafts);
-    const added = this.#queue.then(() => this.#readEach(files, generation));
+    const added = this.#queue.then(() => this.#readEach(files, generation, onAdded));
     this.#queue = added.catch(() => undefined);
     return added.then(
       (refusal) => this.#readSettled(refusal),
@@ -97,7 +97,7 @@ export class DraftImageList {
     this.discard(this.release());
   }
 
-  async #readEach(files: readonly ImageFile[], generation: number): Promise<string | null> {
+  async #readEach(files: readonly ImageFile[], generation: number, onAdded?: () => void): Promise<string | null> {
     for (const file of files) {
       if (generation !== this.#generation) {
         return null;
@@ -111,6 +111,7 @@ export class DraftImageList {
         return null;
       }
       this.#publish([...this.#snapshot.drafts, draft]);
+      onAdded?.();
     }
     return null;
   }

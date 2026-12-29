@@ -1,5 +1,5 @@
 import type { SlashCommand, SupportedAgentKind } from "@cairn/contract";
-import { isSlashPrompt } from "@cairn/contract";
+import { CODEX_SLASH_COMMANDS, isSlashPrompt } from "@cairn/contract";
 
 export const AGENT_SLASH_COMMANDS = {
   claude: [
@@ -98,20 +98,22 @@ export const AGENT_SLASH_COMMANDS = {
     "/web-setup",
     "/workflows",
   ],
-  codex: [
-    "/model",
-    "/approvals",
-    "/new",
-    "/diff",
-    "/compact",
-    "/exit",
-    "/status",
-    "/mention",
-    "/init",
+  codex: CODEX_SLASH_COMMANDS,
+  muse: [
+    "/clear",
+    "/export",
+    "/help",
     "/mcp",
-    "/review",
+    "/name",
+    "/new",
+    "/permissions",
+    "/quit",
+    "/rules",
+    "/skills",
+    "/status",
+    "/tasks",
+    "/usage",
   ],
-  muse: [],
   gemini: [
     "/help",
     "/clear",

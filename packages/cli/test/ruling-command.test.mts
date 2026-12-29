@@ -10,6 +10,7 @@ import { type OperatorRulingRequestMessage, type OperatorRulingResultMessage } f
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
+import { cardDigest } from "@cairn/contract/operator-ruling";
 import { RULING_EXIT, runRulingCommand, type RulingIo } from "../src/ruling-command.ts";
 import { openPlaneConnection } from "@cairn/host-service/plane-client";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
@@ -235,4 +236,81 @@ void test("the cairn entry exits with the refusal JSON when the stdin writer nev
   })]);
   assert.deepEqual({ ended, output: JSON.parse(stdout) as unknown },
     { ended: { code: 2, signal: null }, output: { ok: false, code: "invalid", message: "Timed out reading stdin" } });
+});
+
+void test("ruling list without --json asks for the messages and prints each of the operator's texts first", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const receipts: Extract<Result, { kind: "list" }>["entries"][number]["receipts"] =
+    { raw: { result: "found", how: "said", text: "please, no merges on friday" }, earlier: [] };
+  const { requests, environment } = await rulingHost(context, () => ({ kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
+    entries: [{ entry, origin, receipts }, { entry: { ...entry, id: "second", retired: words }, origin, textsLeftOut: true }] }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(requests.map(request => request.operation), [{ action: "list", includeEnded: false, withTexts: true }]);
+  assert.equal(printed.join(""), [
+    "no-merge-friday (standing)",
+    '  Words: "no merges on friday"',
+    '  Rule: "Do not merge on Fridays"',
+    "  Check: found (said)",
+    '  Whole message: "please, no merges on friday"',
+    "",
+    "second (standing, ended)",
+    "  Messages left out: too long for one reply (cairn receipt check shows one)",
+    '  Words: "no merges on friday"',
+    '  Rule: "Do not merge on Fridays"',
+    "  Check: not checked",
+    '  Ended with: "done with it"',
+    "  Check: not checked",
+  ].join("\n") + "\n");
+});
+
+void test("plain ruling list withholds key-shaped text in each ruling field", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const key = ["ghp", "a".repeat(36)].join("_");
+  const card = { ...entry, rule: key, raw: { ...entry.raw, words: key } };
+  const scoped = { ...card, scope: ["crew"] };
+  const keyed = {
+    ...scoped, confirmed: { ...words, words: key, card: cardDigest(scoped) },
+    earlierScopes: [{ confirmed: { ...words, words: key, card: cardDigest(card) } }],
+    retired: { ...words, words: key },
+  };
+  const { environment } = await rulingHost(context, () => ({
+    kind: "list", storeId: "store-1", revision: 4, nextOffset: null, entries: [{ entry: keyed, origin }],
+  }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  const output = printed.join("");
+  assert.equal(output.includes(key), false);
+  for (const label of ["Words", "Rule", "Yes to the card", "Earlier yes", "Ended with"]) {
+    assert.equal(output.includes(`  ${label}: withheld, it holds a key\n`), true, label);
+  }
+});
+
+void test("plain ruling list says when clearing words were not stored", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { environment } = await rulingHost(context, () => ({
+    kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
+    entries: [{ entry: { ...entry, clearedAt: words.at }, origin,
+      receipts: { raw: { result: "not-checked" }, ended: { result: "not-checked" }, earlier: [] } }],
+  }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  assert.match(printed.join(""), /^ {2}Ended with: not stored$/mu);
+});
+
+void test("plain ruling list distinguishes clearing words left out from words not stored", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const cleared = { entry: { ...entry, clearedAt: words.at }, origin,
+    receipts: { raw: { result: "not-checked" }, ended: { result: "not-checked" }, earlier: [] } } satisfies Extract<Result, { kind: "list" }>["entries"][number];
+  const { environment } = await rulingHost(context, () => ({
+    kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
+    entries: [{ ...cleared, textsLeftOut: true }, { ...cleared, entry: { ...cleared.entry, id: "second" } }],
+  }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(printed.join("").match(/^ {2}Ended with: .*$/gmu), ["  Ended with: left out", "  Ended with: not stored"]);
 });

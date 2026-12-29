@@ -84,6 +84,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "agent.settings.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.paid-model.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.command.proof", mutation: false, scope: "read", evidence: "none" },
+  { action: "agent.compact.proof", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.key.issue", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.key.store", mutation: false, scope: "read", evidence: "none" },
   { action: "gateway.keys.reconcile", mutation: false, scope: "read", evidence: "none" },

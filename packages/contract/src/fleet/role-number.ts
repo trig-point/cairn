@@ -18,6 +18,13 @@ export type RoleNumber = Readonly<z.infer<typeof roleNumberSchema>>;
 const recordedRoleSchema = roleNumberSchema.extend({ machine: machineSchema });
 export type RecordedRole = Readonly<z.infer<typeof recordedRoleSchema>>;
 
+/** The host's word on how one move ended. After a restore a number can be given twice; `at` tells the two moves apart. */
+const endedMoveSchema = recordedRoleSchema.extend({ at: z.iso.datetime(), outcome: z.enum(["done", "went-back"]) });
+export type EndedMove = Readonly<z.infer<typeof endedMoveSchema>>;
+
+export const openMoveOf = (value: unknown): RoleNumber | undefined => roleNumberSchema.safeParse(value).data;
+export const endedMoveOf = (value: unknown): EndedMove | undefined => endedMoveSchema.safeParse(value).data;
+
 export const recordedRolesSchema = z.array(recordedRoleSchema).min(1)
   .refine((known) => new Set(known.map(({ role }) => role)).size === known.length);
 

@@ -4,6 +4,7 @@ import type { MuseSessions } from "../src/muse-sessions.ts";
 import { fakeHerdr, museRow } from "./support/fake-herdr.mts";
 import type { MachineDisks } from "@cairn/contract";
 import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import type { EndedMove } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -449,7 +450,8 @@ void test("a Windows restart ends the previous connector before its replacement 
 }, async (context) => withSharedPowerShell(async () => {
   const probe = await runScript(undefined, "session-probe", "Emit @{ session = (Get-Process -Id $PID).SessionId }"); if ("answer" in probe && probe.answer.session === 0) return context.skip("session 0 (the cairn-ci runner service) has no desktop session, so the fixture's InteractiveToken task never starts");
   const directory = await mkdtemp(join(tmpdir(), "cairn-restart-job-"));
-  const taskName = parseWindowsTaskName(basename(directory).toLowerCase());
+  // A real connector task's name ending, which gives it the same task priority.
+  const taskName = parseWindowsTaskName(`${basename(directory).toLowerCase()}.connector`);
   if (typeof taskName !== "string") throw new Error(taskName.message);
   const target = { kind: "windows-task", taskName } as const;
   const manager = createWindowsTaskServiceManager({ launcherDirectory: join(directory, "launchers") });
@@ -467,12 +469,15 @@ void test("a Windows restart ends the previous connector before its replacement 
     const pipeName = `${taskName}-ready`;
     const pipePath = `//./pipe/${pipeName}`;
     const sockets = new Set<Socket>();
+    const reported = { waiting: 0, ready: 0 };
     const readiness = createUnixServer((socket) => {
       let message = ""; sockets.add(socket); socket.once("close", () => sockets.delete(socket)); socket.on("error", () => undefined);
       socket.setEncoding("utf8");
       socket.on("data", (chunk: string) => {
         message += chunk;
-        if (message === "ready\n" || message === "waiting\n") readiness.emit(message.trimEnd(), socket);
+        if (message !== "ready\n" && message !== "waiting\n") return;
+        reported[message === "ready\n" ? "ready" : "waiting"] += 1;
+        readiness.emit(message.trimEnd(), socket);
       });
     });
     context.after(() => closeUnixServer({ server: readiness, sockets }));
@@ -506,10 +511,19 @@ Start-ScheduledTask -TaskName ${quote(taskName)}
 Emit @{ status = 'registered' }`).then((result) => assert.ok(!("failure" in result), JSON.stringify(result)));
     const [[waitingLauncher]] = await Promise.all([waiting, registration]);
     assert.ok(!previousProbe.destroyed && !waitingLauncher.destroyed, "both original processes must be connected before restart");
+    const before = { ...reported };
+    // Tells "nothing started" from "started but recorded no owner", which the restart's own message cannot.
+    const explain = async (error: Error): Promise<never> => {
+      const task = await runScript(undefined, "restart-failure-facts", `$task = Get-ScheduledTask -TaskName ${quote(taskName)}; $info = $task | Get-ScheduledTaskInfo
+Emit @{ state = [string]$task.State; lastRun = $info.LastRunTime.ToString('o'); result = $info.LastTaskResult }`);
+      const log = await readFile(join(directory, "connector.log"), "utf8").catch((failure: Error) => `unreadable: ${failure.message}`);
+      throw new Error(`${error.message}; after the restart began: ${reported.waiting - before.waiting} launchers and ${reported.ready - before.ready} probes reported; `
+        + `task ${JSON.stringify("answer" in task ? task.answer : task)}; connector.log: ${log.slice(-2000)}`, { cause: error });
+    };
     assert.equal(await restartConnector(configSchema.parse(config), {
       platform: "win32", nodeId: taskName, isSupervisorAvailable: () => Promise.resolve(true),
       isProcessAlive: (owner) => { try { process.kill(owner.pid, 0); return Promise.resolve(true); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return Promise.resolve(false); throw error; } }, startConnector: () => { assert.fail("the installed task must restart"); },
-    }), "supervisor");
+    }).catch(explain), "supervisor");
     const replacement = JSON.parse(await readFile(ownerPath, "utf8")) as { pid: number; ownerId: string };
     assert.notEqual(replacement.pid, previous.pid);
     assert.notEqual(replacement.ownerId, previous.ownerId);
@@ -1392,7 +1406,7 @@ void test("a configured canonical connector opens its durable store and recovers
 });
 
 // One connector also shows the live tool report: another one passes this file's PowerShell start allowance.
-void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
+void test("the connector finishes an unfinished move at start, follows the host's next one, answers why it refused another and takes the end of one it was left out of, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";
   const credentialPath = join(root, "machine.json");
@@ -1416,15 +1430,15 @@ void test("the connector finishes an unfinished move at start, follows the host'
   let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
   let socketSend: (modelGateway: ReturnType<typeof choice> & { gatewaysMoving?: true }) => void = () => undefined;
   const heartbeats: Readonly<Record<string, unknown>>[] = [];
-  let echo: (moving: boolean) => void = () => undefined;
+  let echo: (moving: boolean, endedMove?: EndedMove) => void = () => undefined;
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
     socketSend = ({ gatewaysMoving, ...modelGateway }) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway,
       ...(gatewaysMoving === true ? { gatewaysMoving } : {}) })); };
     answered = () => { socket.ping(); return once(socket, "pong"); };
-    echo = (moving) => { socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(heartbeats.at(-1)!.nonce),
-      ...(moving ? { gatewaysMoving: true as const } : {}) })); };
+    echo = (moving, endedMove) => { socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(heartbeats.at(-1)!.nonce),
+      ...(moving ? { gatewaysMoving: true as const } : {}), ...(endedMove === undefined ? {} : { endedMove }) })); };
     if (frame.type === "connector.hello") hello.resolve(frame);
     if (frame.type === "connector.heartbeat") { heartbeat.resolve(frame); heartbeats.push(frame); }
   }));
@@ -1471,7 +1485,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   for (const moving of [true, false]) {
     echo(moving);
     await uplink.waitFor(answered!());
-    assert.equal(connector.gatewaysMoving(), moving);
+    assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [moving, moving]);
   }
   for (const [content, expected] of [
     [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing", gemini: "missing" }],
@@ -1486,6 +1500,29 @@ void test("the connector finishes an unfinished move at start, follows the host'
     echo(false);
     await uplink.waitFor(answered!());
   }
+  // Left out of a move's last steps, this machine asks for its end at every heartbeat until the host reports it.
+  await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
+  const move = await recordOpenMove({ role: "gateways", machine: "gateway-b", previousMachine: "gateway-a", by: "test", how: "terminal" }, environment);
+  const openMove = async () => {
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    return heartbeats.at(-1)!.openMove;
+  };
+  assert.deepEqual(await openMove(), { role: "gateways", number: move.number });
+  echo(false);
+  await uplink.waitFor(answered!());
+  assert.deepEqual(await openMove(), { role: "gateways", number: move.number });
+  echo(false, { role: "gateways", number: move.number, machine: "gateway-b", at: move.at, outcome: "went-back" });
+  await uplink.until(() => readFileSync(resolveHostRecordPaths(environment).recordPath, "utf8").includes("went-back"));
+  assert.equal(await openMove(), undefined);
+  // Without the host its last word still holds back a start, but no longer an install that repairs this machine.
+  echo(true);
+  await uplink.waitFor(answered!());
+  for (const socket of server.clients) socket.terminate();
+  // The guard ends a wait at a closed connection, which is what this one waits for.
+  await assert.rejects(uplink.waitFor(Promise.withResolvers<never>().promise), /^Error: connector uplink closed/u);
+  assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [true, false]);
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

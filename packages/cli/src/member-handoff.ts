@@ -6,11 +6,12 @@ import type { CairnConfigInput, ConfigEnvironment } from "@cairn/contract/config
 import { MEMBER_INSTALL_SERVICE_PREFIX, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { parseMachineCredential } from "@cairn/contract/fleet";
 import { readCurrentProcessRecord } from "@cairn/connector";
-import { createLaunchdServiceManager, darwinProcessGone, protectInstallLock, qualifyDarwinConnector, tryTakeRunLock,
+import { createLaunchdServiceManager, darwinProcessGone, protectInstallLock, qualifyDarwinConnector, tryTakeRunLock, type RunLock,
   type DarwinConnectorQualification, type DarwinConnectorQualificationRequest, type QualifiedDarwinConnector } from "@cairn/host-service";
 import { fleetGatewayChangePath, fleetModeRecordPath, keepingRecorded, readFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { ROLES, applyMemberHandoff, readFileIdentity, readMemberHandoffJournal } from "./member-handoff-transaction.ts";
 import { memberHandoffPath } from "./member-handoff-guard.ts";
+import { installMoveRefusal } from "./install-move-refusal.ts";
 import { handoffLaunchd } from "./member-handoff-launchd.ts";
 import { handoffDeadline, prepareHandoffCa, probeMemberQualification, waitForHandoff } from "./member-handoff-readiness.ts";
 import { retainGatewayClientPorts, parseSetupAnswers, type SetupAnswers } from "./setup-answer-schema.ts";
@@ -76,11 +77,19 @@ async function readLegacyCredential(path: string) {
   } catch { throw Error("Cannot read the legacy credential."); }
 }
 
-async function privateLock<Value>(path: string, work: () => Promise<Value>): Promise<Value> {
+async function privateLock<Value>(path: string, work: (lock: RunLock) => Promise<Value>): Promise<Value> {
   const attempt = await tryTakeRunLock(path);
   need(attempt.kind === "held", "Cannot lock connector handoff.");
-  try { await protectInstallLock(path); return await work(); }
+  try { await protectInstallLock(path); return await work(attempt.lock); }
   finally { attempt.lock.release(); }
+}
+
+/** Recovery runs under both locks. A new handoff checks for a move before it writes. */
+export async function underHandoffLocks<Value>(environment: ConfigEnvironment, installLockPath: string, work: (checkForMove: () => Promise<void>) => Promise<Value>): Promise<Value> {
+  return privateLock(resolveSetupLockPath(environment), () => privateLock(installLockPath, (lock) => work(async () => {
+    const moving = await installMoveRefusal(environment, lock, installLockPath);
+    if (moving !== undefined) throw new Error(moving);
+  })));
 }
 
 type Paths = ReturnType<typeof resolveMemberInstallPaths>;
@@ -139,12 +148,12 @@ export async function runMemberHandoff(request: Request): Promise<"committed" | 
   need(problems.length === 0, "Unsafe member paths.");
   const deadline = handoffDeadline(request.clock);
   try {
-    return await privateLock(resolveSetupLockPath(request.environment),
-      () => privateLock(paths.lockPath, () => handoffLocked(request, answers, paths, deadline.signal)));
+    return await underHandoffLocks(request.environment, paths.lockPath, (checkForMove) =>
+      handoffLocked(request, answers, paths, deadline.signal, checkForMove));
   } finally { deadline.cancel(); }
 }
 
-async function handoffLocked(request: Request, answers: SetupAnswers, paths: Paths, signal: AbortSignal) {
+async function handoffLocked(request: Request, answers: SetupAnswers, paths: Paths, signal: AbortSignal, checkForMove: () => Promise<void>) {
   const problems: string[] = [];
   const journalPath = memberHandoffPath(request.environment);
   const journal = await readMemberHandoffJournal(journalPath);
@@ -162,6 +171,7 @@ async function handoffLocked(request: Request, answers: SetupAnswers, paths: Pat
       confirmManaged: () => Promise.reject(Error("Handoff readiness unavailable during recovery.")) });
   }
 
+  await checkForMove();
   await checkMemberPaths(paths, "darwin", problems);
   need(problems.length === 0, "Unsafe member paths.");
   const repositoryRoot = resolve(request.repositoryRoot);

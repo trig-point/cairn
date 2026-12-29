@@ -9,7 +9,7 @@ import type { RetryClock } from "@cairn/contract/connect-retry";
 import { readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
 import { MachineNotReached } from "../src/move-record.ts";
-import { remoteRecordCopy } from "../src/move-record-remote.ts";
+import { askReceiverKey, remoteRecordCopy } from "../src/move-record-remote.ts";
 
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
 
@@ -26,7 +26,7 @@ async function program(context: TestContext, turn: (question: MoveQuestion) => M
     const answer = turn(question);
     if (answer !== undefined) await saveMoveAnswer(answer, environment);
   } };
-  return { environment, asked, copy: remoteRecordCopy("new", environment, clock) };
+  return { environment, asked, clock, copy: remoteRecordCopy("new", environment, clock) };
 }
 
 const answer = ({ question, machine }: MoveQuestion, entries: HostRecordEntry[]): MoveAnswer => ({ question, machine, entries });
@@ -62,4 +62,21 @@ void test("a save returns only once the machine confirms the host's entry", asyn
 void test("a machine that says why it can't answer is reached", async (context) => {
   const { copy } = await program(context, ({ question, machine }) => ({ question, machine, failed: "its record can't be read" }));
   await assert.rejects(copy.read(), (error) => !(error instanceof MachineNotReached) && (error as Error).message === "its record can't be read");
+});
+
+void test("a machine's answer names what installs there, and an answer that doesn't say so is no \"nothing\"", async (context) => {
+  const says = async (installing: MoveAnswer["installing"]) => (await program(context, (question) => ({ ...answer(question, [ENTRY]), installing }))).copy.installing();
+  assert.equal(await says({ running: "cairn install" }), "cairn install");
+  assert.equal(await says({ running: null }), undefined);
+  await assert.rejects(says({ failed: "its install lock can't be read" }), /^Error: its install lock can't be read$/u);
+  await assert.rejects(says(undefined), /didn't say/u);
+});
+
+void test("the new machine is asked for a key and the program gets its fingerprint, and an answer without one is a fault", async (context) => {
+  const receiverKey = "c".repeat(64);
+  const made = await program(context, (question) => ({ ...answer(question, [ENTRY]), receiverKey }));
+  assert.equal(await askReceiverKey("new", made.environment, made.clock), receiverKey);
+  assert.deepEqual(made.asked.map(({ save, makeKey }) => ({ save, makeKey })), [{ save: null, makeKey: true }]);
+  const none = await program(context, (question) => answer(question, [ENTRY]));
+  await assert.rejects(askReceiverKey("new", none.environment, none.clock), /new made no key/u);
 });

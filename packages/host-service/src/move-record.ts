@@ -1,7 +1,8 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
+import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
+import { readRunningInstall } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
@@ -18,11 +19,14 @@ export type RecordCopy = Readonly<{
   read(): Promise<Entries>;
   /** Follows the host's entries (`followRecord`) in one write, and returns only once that machine confirmed it. */
   save(target: Entries, move: MoveReference): Promise<void>;
+  /** What installs or updates Cairn there now, in words, or undefined. A throw means "can't tell". */
+  installing(): Promise<string | undefined>;
 }>;
 
 /** The copy on the machine the program runs on. */
 export const localRecordCopy = (machine: string, environment: ConfigEnvironment): RecordCopy =>
-  ({ machine, read: () => readRecordEntries(environment), save: (target, move) => saveRecordCopy(target, move, environment) });
+  ({ machine, read: () => readRecordEntries(environment), save: (target, move) => saveRecordCopy(target, move, environment),
+    installing: () => readRunningInstall(environment) });
 
 /** `host` keeps the record that decides; in a move of the host it is the old machine. */
 export type RecordCopies = Readonly<{ host: RecordCopy; old: RecordCopy; new: RecordCopy }>;
@@ -34,7 +38,9 @@ export type RoleMoveParts = Readonly<{
   entry(): Promise<MoveEntry>;
   /** Everything up to the yes, the wait for it included. Nothing stops here. */
   prepare: readonly ProgramStep[];
-  /** Lets the old side start again. Called on the way back only, after every record says "went back". */
+  /** Whether all of the old side runs. A throw means "can't tell", and the way back then waits. */
+  isOldRunning(): Promise<boolean>;
+  /** Lets the old side start again. Called on the way back only, after every record says "went back", and only if it doesn't run. */
   startOldAgain(): Promise<void>;
   /** From the first stop to the last check before the new machine may start. */
   move: readonly ProgramStep[];
@@ -81,9 +87,35 @@ async function askAll({ copies, reference, report }: RoleMoveParts, target: Entr
   return answered;
 }
 
+async function requireNoInstall(asked: readonly RecordCopy[]): Promise<void> {
+  for (const copy of once(asked)) {
+    let running: string | undefined;
+    try { running = await copy.installing(); } catch (error) { throw new Error(`Can't tell whether Cairn is being installed on ${copy.machine}: ${text(error)}`, { cause: error }); }
+    if (running !== undefined) throw new Error(`${running} is running on ${copy.machine}.`);
+  }
+}
+
+const followHost = (copy: RecordCopy, decided: Entries, reference: MoveReference) => ask(copy, async () => {
+  followRecord(await copy.read(), decided, reference);
+  await copy.save(decided, reference);
+});
+
+/**
+ * Writes the key of a new transfer attempt into the open entry of this move, on the host first and then on the old
+ * machine, which seals only to that key. It replaces the key of an earlier attempt, which ends a pipe with that one within 5 seconds.
+ */
+export async function recordReceiverKey({ copies: { host, old }, reference, entry }: Pick<RoleMoveParts, "copies" | "reference" | "entry">, receiverKey: string): Promise<void> {
+  const entries = await ask(host, host.read);
+  const own = findMove(entries, reference);
+  if (own === undefined || !isSameMove(own, await entry())) throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
+  if (own.outcome !== "open") throw new Error(`${nameOf(reference)} is ${own.outcome}, so it takes no key.`);
+  const decided = entries.map((one) => one === own ? { ...one, receiverKey } : one);
+  for (const copy of once([host, old])) await followHost(copy, decided, reference);
+}
+
 /** The steps of one move in the order the record needs; the parts say what is moved. */
 export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
-  const { copies, reference, entry, isOldGivenUp, prepare, startOldAgain, move, start, forgetPlan } = parts;
+  const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
   const { host } = copies;
 
   /** The host's entries of both roles, with this move's own word as it is to be. */
@@ -92,7 +124,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     const own = findMove(entries, reference);
     if (own !== undefined) {
       if (!isSameMove(own, await entry())) throw new Error(`The host's record has another move as ${nameOf(reference)}.`);
-      return entries.map((one) => one === own ? { ...one, outcome } : one);
+      return entries.map((one) => one === own ? withOutcome(one, outcome) : one);
     }
     // The host is written first, so without its entry no copy may have one either.
     if (outcome === "went-back") return entries;
@@ -101,10 +133,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     if (running !== undefined) throw new Error(`Moving ${running.role} to ${running.machine} (number ${String(running.number)}).`);
     return [...entries, { ...await entry(), outcome }];
   }
-  const follow = (copy: RecordCopy, decided: Entries) => ask(copy, async () => {
-    followRecord(await copy.read(), decided, reference);
-    await copy.save(decided, reference);
-  });
+  const follow = (copy: RecordCopy, decided: Entries) => followHost(copy, decided, reference);
 
   let isAnyAhead = false;
   const openEverywhere: ProgramStep = {
@@ -121,11 +150,23 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     },
   };
 
+  /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
+  const nothingInstalls = (name: string, asked: readonly RecordCopy[]): ProgramStep => repeatable(name, () => requireNoInstall(asked));
+
   return [
+    // Only the host: another machine is asked through the plan or the entry, and there is neither yet.
+    nothingInstalls("check-host-installs", [host]),
     ...prepare,
     // Before "open", so that on the way back its undo comes after every record says "went back".
-    { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo, undo: startOldAgain },
+    { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo,
+      // The way back can begin before anything stopped, and a restart would stop a side that runs.
+      undo: async () => {
+        if (await ask(copies.old, isOldRunning)) return;
+        await requireNoInstall([copies.old]);
+        await startOldAgain();
+      } },
     openEverywhere,
+    nothingInstalls("check-installs", [host, copies.old, copies.new]),
     ...move,
     {
       name: "started",
@@ -210,7 +251,8 @@ async function checkJournal(run: ProgramRun, parts: RoleMoveParts): Promise<bool
     if (isPastStarted && stateOf("started") === "waiting") throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
     if (own.outcome === "went-back" ? run.direction === "forward" : stateOf(own.outcome) === "waiting") throw new Error(reason);
   }
-  if (!canStillStartASide(run)) return false;
+  // Until "open" begins, no other machine may be admitted yet. "open" itself asks them all before it writes.
+  if (stateOf("open") === "waiting" || !canStillStartASide(run)) return false;
   const staysOff = run.direction === "back" ? copies.new : isPastStarted ? copies.old : undefined;
   // One that is known to be ahead may run by now, so its silence is no yes.
   const isKnownAhead = run.steps.some(({ ahead }) => ahead !== undefined && ahead.machine === staysOff?.machine);

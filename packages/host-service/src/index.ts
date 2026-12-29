@@ -22,8 +22,8 @@ export type {
   ServiceTarget,
   VerifiedAntigravityPaths,
 } from "./service.ts";
-export { continueRoleMove, localRecordCopy, MachineNotReached, roleMoveSteps, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
-export { remoteRecordCopy } from "./move-record-remote.ts";
+export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
+export { askReceiverKey, remoteRecordCopy } from "./move-record-remote.ts";
 export { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
 export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 export { serviceName, servicePathLead } from "./service.ts";
@@ -76,7 +76,7 @@ export { quote, readWindowsBootIdentity, readWindowsCliVersion, runScript, userE
 export type { LauncherPauses, RunJobAnswer, RunJobScript, RunLauncher } from "./windows-run-job.ts";
 export { readRunJobAnswer, runJobName, runJobScriptInvocation, runLauncherInvocation } from "./windows-run-job.ts";
 export type { AccessEntry, KeyDescriptor, KeyDescriptorReading } from "./windows-key-acl.ts";
-export { WINDOWS_SECURITY_DESCRIPTOR_TYPE, ACCESS_ALLOWED_ACE_TYPE, keyDescriptorInvocation, readKeyDescriptor, readWindowsFileDescriptor } from "./windows-key-acl.ts";
+export { WINDOWS_SECURITY_DESCRIPTOR_TYPE, ACCESS_ALLOWED_ACE_TYPE, WINDOWS_FILE_DESCRIPTOR_OPERATION, WINDOWS_FILE_DESCRIPTOR_LIMIT_MS, readWindowsFileDescriptor } from "./windows-key-acl.ts";
 export type { PlaneService, PlaneServiceOptions } from "./plane-services.ts";
 export { PLANE_SERVICES, planeServiceSpecs, tunnelProgramArguments } from "./plane-services.ts";
 export { launcherLineValue, recordedLaunchCommand, recordedProgramArguments, runsThroughServiceLog, systemdCommandWords } from "./recorded-arguments.ts";

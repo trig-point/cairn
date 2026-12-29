@@ -203,3 +203,31 @@ void test("a /clear keeps the Bypass mark on the same process, across repeated l
     }
   });
 });
+
+void test("a Muse bypass start or resume is refused before a pane where the machine's hello does not say it reads Muse", async () => {
+  const requester = { ...REQUESTER, profile: null, profileException: "muse" as const };
+  for (const museRead of [false, true]) {
+    const harness = await identityHarness({ allowBypass: true, ...(museRead ? { museRead } : {}) });
+    try {
+      assert.equal(harness.museReadFor(IDENTITY_NODE_ID), museRead);
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port,
+        directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+        startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+        bypassFor: (nodeId) => harness.bypassFor(nodeId), museReadFor: (nodeId) => harness.museReadFor(nodeId),
+        resumeFor: (nodeId) => harness.resumeFor(nodeId) });
+      const start: AgentSpawnMessage = { ...spawnMessage("claude", "bypass-muse", "bypass"), kind: "muse" };
+      const refusal = `Muse can't run in bypass on ${IDENTITY_NODE_ID} yet: Cairn can't show its Bypass mark there.`;
+      for (const message of museRead ? [start] : [start, { ...start, resumeSessionId: "01a2b7ab-ba3f-7e12-a717-10302d75fe46" }]) {
+        const response = await handler.handleClientMessage(message, requester);
+        const said = response.type === "error" ? response.message : response.type;
+        if (museRead) assert.notEqual(said, refusal);
+        else {
+          assert.equal(said, refusal);
+          assert.deepEqual(harness.world.methods.filter((method) => method === "workspace.create" || method === "pane.split"), []);
+        }
+      }
+    } finally {
+      await harness.stop();
+    }
+  }
+});

@@ -1233,6 +1233,23 @@ const AGY_RECORD = { cairnAgentId: KEPT_ID, herdrSession: "default", agentKind: 
 const agyTarget = (directory: string) => ({ ...restoreTarget(directory), kind: "gemini" as const, sessionId: SESSION,
   unasked: true as const, name: "lane" });
 
+void test("a model switch's start names its pair alone and leaves the record on the old one", async (context) => {
+  const old = { model: "gemini-4-neon", effort: "low", permissionMode: "default" } as const;
+  for (const [launch, named] of [
+    [{ model: "gemini-4-neon", effort: "high" }, ["--model", "gemini-4-neon-high"]],
+    [{ model: "gemini-3.8-flash", effort: null }, ["--model", "gemini-3.8-flash"]],
+  ] as const) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    await recordAgentIdentity(harness.path, { ...AGY_RECORD, launchSettings: old }, []);
+    harness.daemon.cwd = harness.directory;
+    await harness.resume({ ...agyTarget(harness.directory), launch }, 0);
+    const args = harness.daemon.starts.flatMap((start) => (start as { args?: readonly string[] }).args ?? []);
+    assert.deepEqual([args.slice(args.indexOf("--model"), args.indexOf("--model") + 2), args.includes("--effort")], [named, false]);
+    const stored = await readAgentIdentities(harness.path);
+    assert.partialDeepStrictEqual(stored.kind === "ok" && stored.records.map((entry) => entry.launchSettings), [old]);
+  }
+});
+
 void test("a Gemini record that says default was chosen resumes without Claude's mode option", async (context) => {
   const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
   await recordAgentIdentity(harness.path, { ...AGY_RECORD, defaultModeSession: SESSION }, []);
@@ -4052,4 +4069,17 @@ void test("a restart for the role starts with it in the kept mode, and leaves a 
   await completeAgentSwitch(harness.path, "switch-1", { paneId: "w1:p1", terminalId: "term-old", process: { pid: 2, startedAtMs: 2 } });
   const stored = await readAgentIdentities(harness.path);
   assert.deepEqual(stored.kind === "ok" && stored.records.map((entry) => [entry.switch, entry.defaultModeSession]), [[undefined, SESSION]]);
+});
+
+void test("a Codex resumed for a new role is recorded as started with that role", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  const reads = harness.executor as unknown as Record<"checkCodexVersion" | "resolvePaneExecutable" | "paneReadingTarget", () => Promise<unknown>>;
+  const read = { executable: "codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } };
+  context.mock.method(reads, "checkCodexVersion", () => Promise.resolve(undefined));
+  context.mock.method(reads, "resolvePaneExecutable", () => Promise.resolve(read));
+  context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(read));
+  await harness.resume({ ...restoreTarget(harness.directory), unasked: true, agentRole: "orchestrator" }, 0);
+  assert.equal((await harness.records())[0]?.launchSettings?.startedRole, "orchestrator");
 });

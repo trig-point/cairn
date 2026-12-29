@@ -41,7 +41,8 @@ export type MessageAgent = Readonly<{
 /** `wait` says the fleet can't be read now; `refused` ends the message. */
 export type MayWrite = "yes" | "wait" | Readonly<{ refused: string }>;
 
-export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused" | "differs"; reason?: string }>;
+export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused"; reason?: string }>
+  | Readonly<{ state: "differs" }>;
 
 type Options = Readonly<{
   store: AgentMessageStore;

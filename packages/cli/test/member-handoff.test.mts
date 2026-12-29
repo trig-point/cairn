@@ -5,12 +5,15 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
-import { createLaunchdServiceManager, LAUNCHD_SYSTEM_PATH, resolveDarwinExecutable, type QualifiedDarwinConnector, type ServiceManager, type ToolRunner } from "@cairn/host-service";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { endMoveByHand } from "@cairn/contract/program-run";
+import { installMoveRefusal } from "../src/install-move-refusal.ts";
+import { createLaunchdServiceManager, LAUNCHD_SYSTEM_PATH, resolveDarwinExecutable, tryTakeRunLock, type QualifiedDarwinConnector, type ServiceManager, type ToolRunner } from "@cairn/host-service";
 import { digest, type InstallRecord } from "../src/host-install-record.ts";
 import { handoffLaunchd } from "../src/member-handoff-launchd.ts";
 import { handoffDeadline, prepareHandoffCa, probeMemberQualification, waitForHandoff } from "../src/member-handoff-readiness.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
-import { adoptedMemberConfig, handoffAnswersIdentity, handoffSavedAnswers, runMemberHandoff } from "../src/member-handoff.ts";
+import { adoptedMemberConfig, handoffAnswersIdentity, handoffSavedAnswers, runMemberHandoff, underHandoffLocks } from "../src/member-handoff.ts";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import { prepareAdoptedMemberRecord } from "../src/adopted-member-record.ts";
 import { effectiveMemberConfigText, parseEffectiveMemberConfigText, renderMemberConfig } from "../src/member-config-render.ts";
@@ -20,7 +23,7 @@ import { memberFixture, memberRequest, memberVersionCliFixture } from "./member-
 import { runMemberInstall } from "./support/isolated-install-commands.mts";
 import { memberHandoffPath } from "../src/member-handoff-guard.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
-import { resolveMemberInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { resolveInstallLockPath, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { isDeepStrictEqual } from "node:util";
 import { checkSetupMember, type SetupMemberRuntime } from "../src/setup-member-runtime.ts";
 import { setupMemberSteps } from "../src/setup-member.ts";
@@ -49,6 +52,28 @@ void test("handoff on an unqualified platform refuses before opening a lock", as
     await assert.rejects(runMemberHandoff({ ...handoffRequest(state.root), platform: "linux" }), /requires macOS/u);
     await assert.rejects(readFile(join(state.root, ".local/state/cairn/setup-lock.db")), { code: "ENOENT" });
   } finally { await rm(state.root, { recursive: true, force: true }); }
+});
+
+void test("a handoff looks at the move under both locks and runs only while none is open", async (context) => {
+  const { root } = await fixture();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const setup = resolveSetupLockPath(environment), install = resolveInstallLockPath(environment);
+  const isBusy = async (path: string) => { const attempt = await tryTakeRunLock(path); if (attempt.kind === "held") attempt.lock.release(); return attempt.kind === "busy"; };
+  const handoff = (recovering = false) => underHandoffLocks(environment, install, async (checkForMove) => {
+    if (!recovering) await checkForMove();
+    return Promise.all([setup, install].map(isBusy));
+  });
+  assert.deepEqual(await handoff(), [true, true]);
+  const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: "desk", by: "operator", how: "button" }, environment);
+  await assert.rejects(handoff(), { message: `Gateways are moving to studio. ${endMoveByHand(environment)}` });
+  assert.deepEqual(await handoff(true), [true, true]);
+  const attempt = await tryTakeRunLock(install);
+  assert.ok(attempt.kind === "held", "the refused handoff gave its locks back");
+  attempt.lock.release();
+  await assert.rejects(installMoveRefusal(environment, attempt.lock, install), { message: "Install lock is not held" });
+  await recordMoveOutcome(move, "went-back", environment);
+  assert.deepEqual(await handoff(), [true, true]);
 });
 
 void test("launchd handoff waits for the qualified legacy birth and checks the staged definition", { skip: process.platform === "win32" }, async (context) => {

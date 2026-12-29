@@ -34,6 +34,15 @@ void test("bypass is available only on a live machine that allows it, and says w
   });
 });
 
+void test("choosing Muse or loading a Muse template preserves bypass", () => {
+  const ticked: SpawnDraft = { ...emptySpawnDraft, machine: "mac", kind: "claude", bypass: true };
+  assert.equal(updateSpawnDraft(ticked, "kind", "muse").bypass, true);
+  assert.equal(updateSpawnDraft(ticked, "kind", "codex").bypass, true);
+  const template = { id: "lane", kind: "muse", folder: "/repo", bypass: true } as const;
+  assert.equal(draftFromTemplate(template).bypass, true);
+  assert.equal(draftFromTemplate({ ...template, kind: "claude" }).bypass, true);
+});
+
 const draft: SpawnDraft = {
   ...emptySpawnDraft,
   machine: "mac",

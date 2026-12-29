@@ -13,14 +13,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseExistingConfig, resolveConfigFilePath, resolveCorpusSyncPaths, SOURCE_REVISION_URL_PATH, type ConfigEnvironment } from "@cairn/contract/config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, SNAPSHOT_PRODUCER_LABEL } from "@cairn/contract/install-config";
+import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, launcherLineValue, readTaskJobProcesses, recordedProgramArguments, runWindowsServiceTool, taskProgramProcessId,
   windowsCommandLineArguments, windowsTaskFields, type ServiceDefinition, type TaskJobReading } from "@cairn/host-service";
 import { readInstallRecord } from "../src/host-install-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { readReleaseLink } from "../src/release-link.ts";
 import { configFile } from "../src/mcp-registration-record.ts";
-import { CORPUS_SYNC_WINDOWS_PREFIX, createCorpusSyncWindowsServiceManager } from "../src/uninstall-legacy-corpus.ts";
+import { CORPUS_SYNC_WINDOWS_PREFIX, createCorpusSyncWindowsServiceManager, retiredTaskMayBeAbsent } from "../src/uninstall-legacy-corpus.ts";
 
 const RELEASE_NAME = /^cairn-[0-9a-f]{40}$/u;
 const STAGE_ROOT_PATTERN = (process.env.CAIRN_DEPLOY_STAGING_ROOT || "C:\\work")
@@ -38,7 +38,7 @@ export const hasTaskPrefix = (taskName: string, prefix: string) => taskName.toLo
 /** The listing's filter: every task under a product prefix, in any case. */
 export const TASK_FILTER = TASK_PREFIXES.map((prefix) => `$_.TaskName.StartsWith('${prefix}', [StringComparison]::OrdinalIgnoreCase)`).join(" -or ");
 /** The only recorded tasks that may be missing from Task Scheduler: the retired snapshot producer and corpus sync tasks. */
-export const mayBeAbsent = (taskName: string) => taskName.toLowerCase() === SNAPSHOT_PRODUCER_LABEL.toLowerCase() || hasTaskPrefix(taskName, CORPUS_SYNC_WINDOWS_PREFIX);
+export const mayBeAbsent = retiredTaskMayBeAbsent;
 const ALWAYS_RUN_TRIGGER = "Task/Triggers/LogonTrigger/UserId";
 const CURRENT_ARGUMENT = /[\\/]releases[\\/]+current(?:[\\/]|$)/iu;
 const STAGE_FOLDER = new RegExp(`^${STAGE_ROOT_PATTERN}[\\\\/]+(cairn-stage-[a-z0-9._-]*)[\\\\/]`, "iu");

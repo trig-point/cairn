@@ -40,6 +40,10 @@
       "types": "./dist/pull-request-agent-client.d.ts",
       "import": "./dist/pull-request-agent-client.js"
     },
+    "./move-pipe-client": {
+      "types": "./dist/move-pipe-client.d.ts",
+      "import": "./dist/move-pipe-client.js"
+    },
     "./plane-client": {
       "types": "./dist/plane-client.d.ts",
       "import": "./dist/plane-client.js"
@@ -79,6 +83,10 @@
     "./cliproxy-gemini-usage": {
       "types": "./dist/cliproxy-gemini-usage.d.ts",
       "import": "./dist/cliproxy-gemini-usage.js"
+    },
+    "./cliproxy-google-quota": {
+      "types": "./dist/cliproxy-google-quota.d.ts",
+      "import": "./dist/cliproxy-google-quota.js"
     },
     "./cliproxy-google": {
       "types": "./dist/cliproxy-google.d.ts",

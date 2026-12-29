@@ -113,7 +113,9 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
   const machine = machineFeed.machine;
   const cli = CLI_NAMES[agentKind];
   const apiKey = agentKind === "claude" ? apiKeyView(machine, machineFeed.launchEnvironment) : null;
-  const reported = machineFeed.launchRoutes?.[agentKind];
+  const read = machineFeed.launchRoutes?.[agentKind];
+  // Muse starts only through the gateway, so no route is a missing route, never the CLI's own login.
+  const reported = agentKind === "muse" && read?.route === "none" ? { route: "unusable" as const, reason: "route-missing" as const } : read;
   if (reported === undefined) {
     return {
       routeState: "unknown",
@@ -161,7 +163,7 @@ export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineF
   const reported = agentKind === undefined ? undefined : live?.launchRoutes?.[agentKind];
   const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
     || preview?.routeState === "configured" && reported?.route === "configured" && offer.route.label === reported.label;
-  const view: LaunchRouteView = matches ? preview : {
+  const view: LaunchRouteView = matches ? { ...preview, route: { ...preview.route, value: offer.route.label } } : {
     routeState: "unknown",
     route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },
     billing: { value: "Unknown", detail: "Billing was not reported for the offered route." },

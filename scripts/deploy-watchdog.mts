@@ -13,7 +13,8 @@ import type { FleetHealthSnapshotMessage } from "../packages/contract/src/genera
 import { DISK_NAMES, diskSpaceText } from "../packages/contract/src/machine-disk.ts";
 import { REPOSITORY } from "./archive-names.mts";
 import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
-import { heldPath, hostJson, isStopped, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
+import { heldPath, hostJson, isStopped, judgeWaitMs, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
+import type { JudgeWait } from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
 const UPDATE_WINDOW_MS = 20 * 60_000;
@@ -26,7 +27,7 @@ type Deploy = { release: string; previous: string; mode: string; goDigest?: stri
 type State = { expected: string; deploy: Deploy | null };
 type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
-export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null };
+export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null; wait?: JudgeWait | null };
 export type AddressReading = { status: number; open: boolean };
 export type Deps = {
   now: () => number;
@@ -100,8 +101,11 @@ function updateToRead(state: State, remembered: Update | undefined): Update | un
   return remembered ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
 }
 
-/** What happened to the update itself. `running` means it is inside its window, so nothing else is judged. */
-function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | undefined {
+/**
+ * What happened to the update itself. `waiting` means it waits for a review judge and has stopped nothing, so Cairn is
+ * judged as always; `running` means it is inside its window, so nothing else is judged.
+ */
+function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | "waiting" | undefined {
   if (host.receipt) {
     const outcome = receiptOutcome(host.receipt);
     return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release) : undefined;
@@ -110,7 +114,7 @@ function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined
   const lost = (kind: string, what: string): Incident =>
     ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release });
   if (host.claimed === true && isStopped(host.taskState)) return lost("dead", "Cairn update runner died without a result");
-  if (now - Date.parse(String(installing.startedAt)) < UPDATE_WINDOW_MS) return "running";
+  if (now - Date.parse(String(installing.startedAt)) - judgeWaitMs(host.wait, now) < UPDATE_WINDOW_MS) return host.wait?.since === undefined ? "running" : "waiting";
   return lost("unfinished", `Cairn update has not finished after ${String(UPDATE_WINDOW_MS / 60_000)} min`);
 }
 
@@ -185,7 +189,7 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
   const judged = judgeUpdate(installing, updated, host, deps.now());
   // The host was read, so an earlier outage is over even though only the disks are being judged.
   if (judged === "running") return { events: [], conditions: disks.low, unjudged: (key) => key.startsWith(DISK_KEY) ? disks.stands(key) : key !== "unreachable" && key !== BLIND };
-  const event = judged ?? held;
+  const event = judged === "waiting" ? undefined : judged ?? held;
   const up = host.health === "ok";
   const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps), ...disks.low];
   const addressUnread = conditions.some((incident) => incident.key === "address-unchecked");

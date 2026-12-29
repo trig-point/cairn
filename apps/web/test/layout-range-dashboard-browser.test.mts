@@ -4,6 +4,9 @@ import test from "node:test";
 import type { createElement as CreateElement, ComponentType } from "react";
 import type { Page } from "playwright";
 
+import type { ProjectDetail, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+
 import type { FleetOverviewProps } from "../src/features/fleet/overview/FleetOverview.tsx";
 import { overviewBoard } from "../src/features/fleet/overview/overviewModel.ts";
 import type { RailGroupsDocument } from "../src/features/fleet/railGroups.ts";
@@ -162,5 +165,204 @@ void test("a reader who scrolls before the linked card exists is not pulled to i
     await page.evaluate((rows) => (window as unknown as OverviewWindow).showOverview(null, rows), scrollRows);
     await twoFrames(page);
     assert.equal(await page.locator("#overview-box").evaluate((box) => box.scrollTop), chosen);
+  });
+});
+
+const selected = (page: TrackedWorkPage): ProjectDetail => (page.selection.kind === "project" ? page.selection.detail : assert.fail("the sample selects a project"));
+
+/** One box with one short task, and one with four tasks whose titles each need more than one line. */
+function unevenKeel(): ProjectDetail {
+  const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
+  const task = (number: string, wave: number, title: string, dependsOn: string[]) => ({ ...base, task: number, section: 1, wave, title, dependsOn, state: "ready" as const, ticket: null });
+  const long = [1, 2, 3, 4].map((index) => task(`2.${index}`, 2,
+    `Step ${index} reads every field of the saved records again, compares each field with the last successful response, and names the records that the host could not read after the connection returned`, ["1.1"]));
+  return { ...selected(trackedWorkSamplePage("antigravity")), keel: { sections: [{ section: 1, title: "Build" }], criticalPath: [], openCriticalPath: [], tasks: [task("1.1", 1, "Start", []), ...long] } };
+}
+
+/** Opens the map at this size and reads what is cut, how tall the boxes are, and where the map and the boxes stand. */
+async function readUnevenMap(viewport: { readonly width: number; readonly height: number }) {
+  let reading!: Readonly<{ cut: (string | null)[]; heights: number[]; below: boolean; mapTop: number }>;
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, viewport, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: unevenKeel() });
+    await page.getByRole("tab", { name: "Map" }).click();
+    await page.locator(".react-flow__node .diagram-card").nth(1).waitFor();
+    reading = await page.evaluate(() => {
+      const drawn = [...document.querySelectorAll<HTMLElement>(".react-flow__node .diagram-card")];
+      const texts = [...document.querySelectorAll<HTMLElement>(".react-flow__node :is(.diagram-card, .diagram-card-title, .diagram-card-line, .diagram-chip)")];
+      const boxes = drawn.map((card) => card.getBoundingClientRect()).sort((left, right) => left.height - right.height);
+      return {
+        cut: texts.filter((text) => text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1).map((text) => text.textContent),
+        heights: drawn.map((card) => card.offsetHeight).sort((left, right) => left - right),
+        below: boxes[1]!.top >= boxes[0]!.bottom,
+        mapTop: document.querySelector(".tracked-map__canvas")!.getBoundingClientRect().top,
+      };
+    });
+    await closeDashboardPage(page);
+  });
+  assert.deepEqual(reading.cut, []);
+  assert.ok(reading.heights[1]! > reading.heights[0]! * 2, `the boxes are ${reading.heights.join(" and ")} tall`);
+  return reading;
+}
+
+void test("CAI-7813: on a wide screen the map starts high, each box is as tall as its own text, and nothing is cut", ceiling, async () => {
+  const { mapTop } = await readUnevenMap({ width: 1920, height: 1080 });
+  assert.ok(mapTop <= 270, `the map starts at ${String(mapTop)}`);
+});
+
+void test("CAI-7813: on a phone the boxes are stacked, each as tall as its own text, and nothing is cut", ceiling, async () => {
+  const { below } = await readUnevenMap({ width: 390, height: 844 });
+  assert.ok(below, "the second box stands under the first");
+});
+
+void test("CAI-7813: the numbers row opens as it was left on this computer, and keeps the next choice", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkNumbers: { directorWait: { state: "not-read" } },
+      prepare: async (context) => { await context.addInitScript(() => { localStorage.setItem("cairn.trackedWork.numbersOpen", "1"); }); },
+    });
+    const row = page.getByRole("button", { name: /^Numbers/u });
+    assert.equal(await row.getAttribute("aria-expanded"), "true");
+    await row.click();
+    assert.deepEqual([await row.getAttribute("aria-expanded"), await page.evaluate(() => localStorage.getItem("cairn.trackedWork.numbersOpen"))], ["false", "0"]);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: at 1280 four warnings are only a count, and the project's name stands whole", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const detail = { ...unevenKeel(), noAccess: ["acme", "example-org", "third-org", "fourth-org"] };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail });
+    await page.locator(".tracked-work-project__warnings").waitFor();
+    const reading = await page.evaluate(() => {
+      const name = document.querySelector<HTMLElement>(".tracked-work-project__name")!;
+      (name.querySelector("a") ?? name).textContent = "Web fleet pages, asks and alerts";
+      const row = document.querySelector<HTMLElement>(".tracked-work-project__row")!;
+      const warnings = row.querySelector<HTMLElement>(".tracked-work-project__warnings")!;
+      const edges = [...row.children].map((part) => part.getBoundingClientRect());
+      return {
+        warnings: warnings.innerText, warningsCut: warnings.scrollWidth > warnings.clientWidth,
+        rows: new Set(edges.map((box) => Math.round((box.top + box.bottom) / 2 / 20))).size,
+        out: edges.some((box) => box.right > row.getBoundingClientRect().right + 1),
+        // The link cuts its own text, so the heading alone would read as whole.
+        nameCut: [name, ...name.children].some((part) => part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1),
+        headerHeight: row.offsetHeight,
+      };
+    });
+    assert.match(reading.warnings, /^\d+ warnings$/u);
+    assert.deepEqual([reading.warningsCut, reading.out, reading.nameCut], [false, false, false]);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: at 1280 a missing map keeps its own words beside the counted warnings, and the name stands whole", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const detail = { ...unevenKeel(), keel: null, noAccess: ["acme"] };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, { trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail });
+    await page.locator(".tracked-work-project__warnings").waitFor();
+    const reading = await page.evaluate(() => {
+      const name = document.querySelector<HTMLElement>(".tracked-work-project__name")!;
+      (name.querySelector("a") ?? name).textContent = "Web fleet pages, asks and alerts";
+      const row = document.querySelector<HTMLElement>(".tracked-work-project__row")!;
+      const note = row.querySelector<HTMLElement>(".tracked-work-project__map-note")!;
+      return {
+        said: [note.innerText, row.querySelector<HTMLElement>(".tracked-work-project__warnings")!.innerText],
+        noteCut: note.scrollWidth > note.clientWidth,
+        nameCut: [name, ...name.children].some((part) => part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1),
+        out: [...row.children].some((part) => part.getBoundingClientRect().right > row.getBoundingClientRect().right + 1),
+      };
+    });
+    assert.deepEqual(reading, { said: ["Keel not set up", "1 warning"], noteCut: false, nameCut: false, out: false });
+    const heard = await page.locator(".tracked-work-project__header").ariaSnapshot();
+    assert.equal(heard.split("acme").length - 1, 0, heard);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: touch can reach the Numbers and Details buttons at 390 pixels", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, { width: 390, height: 844 }, {
+      context: { hasTouch: true, isMobile: true }, trackedWork: true, route: "/tracked-work?project=antigravity",
+      trackedWorkDetail: { ...unevenKeel(), noAccess: ["acme"] }, trackedWorkNumbers: { directorWait: { state: "not-read" } },
+    });
+    const numbers = page.getByRole("button", { name: /^Numbers/u });
+    const details = page.getByRole("button", { name: "Details" });
+    await numbers.waitFor();
+    await details.waitFor();
+    for (const button of [numbers, details]) {
+      const box = await button.boundingBox();
+      assert.ok(box !== null && box.height >= 44, `${await button.innerText()} is ${String(box?.height)} px tall`);
+    }
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: finishing the last task preserves the map viewport with finished groups open", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const base = unevenKeel();
+    const keel = base.keel!;
+    const detail: ProjectDetail = {
+      ...base,
+      keel: { ...keel, tasks: keel.tasks.map((task, index) => ({ ...task, state: index === 0 ? "done" : "ready" })) },
+    };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail,
+    });
+    await page.getByRole("tab", { name: "Map" }).click();
+    await page.getByLabel("1 done, open to show the finished groups", { exact: true }).click();
+    await page.locator(".react-flow__node").nth(1).waitFor();
+    const viewport = page.locator(".react-flow__viewport");
+    const transform = () => viewport.evaluate((element) => (element as HTMLElement).style.transform);
+    const beforeZoom = await transform();
+    await page.getByRole("button", { name: /^zoom out$/iu }).click();
+    await page.waitForFunction((before) => document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== before, beforeZoom);
+    const zoomed = await transform();
+    const finished: ProjectDetail = {
+      ...detail, keel: { ...keel, tasks: keel.tasks.map((task) => ({ ...task, state: "done" })) },
+    };
+    await page.evaluate((next) => window.refreshTrackedWork!(next), finished);
+    await page.getByText("All 5 tasks done").waitFor();
+    await page.getByRole("button", { name: "Fold 5 done" }).waitFor();
+    await page.locator(".react-flow__node .diagram-chip").getByText("4 of 4 done", { exact: true }).waitFor();
+    assert.equal(await transform(), zoomed);
+    assert.equal(await page.locator(".react-flow__viewport").evaluate((view) => {
+      const canvas = view.closest(".diagram")!.getBoundingClientRect();
+      return [...view.querySelectorAll(".diagram-card")].some((card) => {
+        const box = card.getBoundingClientRect();
+        return box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
+      });
+    }), true);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: the map wraps task chips and fits them inside the measured card", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const base = unevenKeel();
+    const keel = base.keel!;
+    const waitsFor = "The operator to confirm the recorded ticket details and choose which of the outstanding work items can proceed";
+    const detail: ProjectDetail = {
+      ...base, keel: { ...keel, tasks: keel.tasks.map((task) => task.task === "2.1" ? { ...task, waitsFor } : task) },
+    };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail,
+    });
+    await page.getByRole("tab", { name: "Map" }).click();
+    await page.locator(".tracked-map__choose select").selectOption({ label: "1. Build" });
+    const card = page.locator(".react-flow__node[data-id='task:2.1'] .diagram-card");
+    await card.waitFor();
+    const dimensions = await card.evaluate((element) => {
+      const drawn = element as HTMLElement;
+      const chip = drawn.querySelector<HTMLElement>(".diagram-chip:last-child")!;
+      const measured = [...document.querySelectorAll<HTMLElement>(".diagram-measure .diagram-card")]
+        .find((candidate) => candidate.textContent === drawn.textContent)!;
+      return {
+        cuts: [drawn, chip].some((part) => part.scrollHeight > part.clientHeight + 1 || part.scrollWidth > part.clientWidth + 1),
+        drawnHeight: drawn.offsetHeight,
+        measuredHeight: measured.offsetHeight,
+      };
+    });
+    assert.equal(dimensions.cuts, false);
+    assert.equal(dimensions.drawnHeight, dimensions.measuredHeight);
+    await closeDashboardPage(page);
   });
 });

@@ -5,7 +5,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
-import { PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
+import { PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
+import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
 import { applyGoogleModelNames, GOOGLE_MODEL_NAMES } from "@cairn/host-service/cliproxy-google";
 import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
@@ -42,6 +43,7 @@ function fakeGateway(platform: "darwin" | "win32") {
   const engine = {
     live: `${CONTAINER}|${IMAGE}|true|bridge`,
     name: "/cliproxyapi",
+    startedAt: "2026-12-28T10:00:00.000000001Z",
     replies: [] as Array<{ stdout: string; stderr?: string; exitCode?: number }>,
     /** What the account list answers. It takes no queued reply and is left out of `requests`. */
     accounts: reply(200, '{"files":[]}'),
@@ -53,8 +55,10 @@ function fakeGateway(platform: "darwin" | "win32") {
       result = platform === "win32" && program === "docker" ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: "29.5.2" };
     } else {
       inspections.push([...args]);
-      const live = command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}")
-        ? `${engine.live}|${engine.name}` : engine.live;
+      const live = command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}|{{.State.StartedAt}}")
+        ? `${engine.live}|${engine.name}|${engine.startedAt}`
+        : command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}")
+          ? `${engine.live}|${engine.name}` : engine.live;
       result = { exitCode: 0, stdout: command[0] === "image" ? IMAGE : live };
     }
     record?.(result);
@@ -272,6 +276,8 @@ void test("Gemini pool adds, lists, rotates and removes by fingerprint with ever
       { name: "gemini-4-neon" }, { name: "gemini-4-neon-low" }, { name: "gemini-4-neon-medium" },
       { name: "gemini-4-neon-high" }, { name: "gemini-4-neon-xhigh" }, { name: "gemini-3.1-flash-lite-preview" },
       { name: "gemini-4-hydrogen" }, { name: "gemini-3.8-flash" }, { name: "gemini-helium" },
+      { name: "gemini-helium-minimal" }, { name: "gemini-helium-low" }, { name: "gemini-helium-medium" },
+      { name: "gemini-helium-high" }, { name: "gemini-helium-xhigh" },
       { name: "gemini-3.1-flash-lite" },
     ]);
     assert.ok(group);
@@ -318,7 +324,8 @@ void test("Gemini pool reads an entry with a shorter model list and writes every
   assert.deepEqual(await pool.list(), [fingerprint(first), fingerprint(second)]);
   await pool.change({ action: "add", key: secret() });
   const written = JSON.parse(values(requests.at(-1)!.input, "data-binary")[0]!) as Array<{ models: unknown[] }>;
-  const current = [...earlier, { name: "gemini-helium" }, { name: "gemini-3.1-flash-lite" }];
+  const current = [...earlier, ...["gemini-helium", "gemini-helium-minimal", "gemini-helium-low",
+    "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh", "gemini-3.1-flash-lite"].map(name => ({ name }))];
   assert.deepEqual(written.map(group => group.models), [current, current, current]);
 });
 
@@ -514,5 +521,52 @@ void test("a Google model name write is read again after an unreadable reply, an
   for (const status of [404, 500]) {
     await assert.rejects(applyGoogleModelNames(() => Promise.resolve({ status, body: "" })),
       { message: `CLIProxyAPI refused the OAuth config read (HTTP ${status}).` });
+  }
+});
+
+void test("the question to Google goes through the balancer with everything but the account's index and project fixed", async () => {
+  const gateway = fakeGateway("darwin");
+  gateway.engine.replies.push({ stdout: reply(200, "{}") });
+  const manage = createCliproxyManagement(gateway.adapter, CONTAINER, gateway.managementSecret);
+  const question = { method: "POST", path: "/requests/api-call", target: "google-quota", authIndex: "made-up-index", project: "made-up-project",
+    startedAt: gateway.engine.startedAt } as const;
+  await manage(question);
+  const sent = gateway.requests[0]!.input;
+  assert.equal(values(sent, "url")[0]!.endsWith("/v8/management/requests/api-call"), true);
+  assert.deepEqual(JSON.parse(values(sent, "data-binary")[0]!), {
+    authIndex: "made-up-index", method: "POST", url: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+    header: { Authorization: "Bearer $TOKEN$", "Content-Type": "application/json", "User-Agent": "antigravity/hub/2.23.0 darwin/arm64" },
+    data: '{"project":"made-up-project"}',
+  });
+  for (const unfit of [{ authIndex: "$TOKEN$" }, { project: "made\nup" }, { project: "" }]) {
+    await assert.rejects(manage({ ...question, ...unfit }));
+  }
+  assert.equal(gateway.requests.length, 1);
+});
+
+void test("the question to Google sends nothing when the container's start time changed since opening", async () => {
+  const gateway = fakeGateway("darwin");
+  const manage = createCliproxyManagement(gateway.adapter, CONTAINER, gateway.managementSecret);
+  const openedAt = gateway.engine.startedAt;
+  gateway.engine.startedAt = "2026-12-28T13:00:00Z";
+  for (const startedAt of [openedAt, "yesterday"]) {
+    await assert.rejects(manage({ method: "POST", path: "/requests/api-call", target: "google-quota",
+      authIndex: "made-up-index", project: "made-up-project", startedAt }),
+      (error: unknown) => error instanceof CliproxyReadError && error.reason === "container-identity-mismatch");
+  }
+  assert.equal(gateway.requests.length, 0);
+  gateway.engine.replies.push({ stdout: reply(200, "[]", ETAG) });
+  assert.equal((await manage({ method: "GET", path: CLIENT_PATH })).status, 200);
+});
+
+void test("an install is taken only with Docker's own form of the container's start time", async () => {
+  const record = { resources: [{ kind: "container" as const, name: "cliproxyapi", image: MODEL_GATEWAY_IMAGES.gemini.repoDigest,
+    volume: "cliproxyapi-data", containerId: CONTAINER, created: true }] };
+  const found = async (state: string) => (await resolveInstalledGemini(record, { run: () => Promise.resolve({ exitCode: 0,
+    stdout: `${CONTAINER}|/cliproxyapi|1|["ALL"]|["no-new-privileges"]|volume:cliproxyapi-data:/data:true|${state}` }) },
+    new AbortController().signal))?.startedAt;
+  assert.equal(await found("true|2026-12-28T10:00:00.123456789Z"), "2026-12-28T10:00:00.123456789Z");
+  for (const state of ["true", "true|", "true|yesterday", "true|2026-12-28T10:00:00Z|more", "yes|2026-12-28T10:00:00Z"]) {
+    assert.equal(await found(state), undefined, state);
   }
 });

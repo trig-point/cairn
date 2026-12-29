@@ -25,7 +25,7 @@ import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
-import { AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
+import { AGENT_MODEL_RESTART_OUTCOMES, AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
@@ -44,7 +44,12 @@ import type { FieldDefinition, FieldTable, WireMessageTable } from "./wire-field
 export type { FieldDefinition, FieldTable, MessageDefinition, MessageDirection, RefinementCondition, RefinementDefinition, RefinementValue, WireMessageTable } from "./wire-fields.ts";
 
 
-/** The open permission switch a row and the not-back list carry. */
+const modelPairFields = {
+  model: { kind: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+  effort: { kind: "enum", values: AGENT_EFFORT_LEVELS, nullable: true },
+} as const;
+
+/** The open permission or model switch a row and the not-back list carry. */
 const agentSwitchField = {
   kind: "object",
   optional: true,
@@ -54,6 +59,10 @@ const agentSwitchField = {
     state: { kind: "enum", values: AGENT_SWITCH_STATES },
     reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
     detail: { kind: "string", pattern: "^.+$", optional: true },
+    launch: { kind: "object", optional: true, fields: {
+      to: { kind: "object", fields: modelPairFields },
+      from: { kind: "object", optional: true, fields: modelPairFields },
+    } },
     forRole: { kind: "literal", value: true, optional: true },
   },
 } as const;
@@ -231,6 +240,11 @@ const postedRepositoryField = { ...nonEmptyStringField, optional: true } as cons
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
 const askTextField = { kind: "string", pattern: `^(?=[\\s\\S]{1,${ASK_TEXT_MAX_CHARS}}$)[\\s\\S]*\\S[\\s\\S]*$` } as const;
+const receiptSourceField = { kind: "union", discriminator: "kind", variants: {
+  message: { id: nonEmptyStringField, machine: nonEmptyStringField },
+  ask: { id: nonEmptyStringField },
+  none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
+} } as const;
 const receiptCheckFields: FieldTable = {
   result: { kind: "enum", values: DESIGN_DECISION_CHECKS },
   how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
@@ -240,15 +254,25 @@ const receiptCheckFields: FieldTable = {
   question: { ...nonEmptyStringField, optional: true },
   questionLength: { kind: "integer", min: 1, optional: true },
 };
+const rulingSourceField = { ...receiptSourceField, optional: true } as const;
+/** `words` are those of a clear, which the entry has no place for. */
+const rulingCheckFields: FieldTable = { ...receiptCheckFields, words: { ...nonEmptyStringField, optional: true } };
+const rulingReceiptsField = { kind: "object", optional: true, fields: {
+  raw: { kind: "object", fields: rulingCheckFields },
+  confirmed: { kind: "object", optional: true, fields: rulingCheckFields },
+  ended: { kind: "object", optional: true, fields: rulingCheckFields },
+  earlier: { kind: "array", items: { kind: "object", fields: rulingCheckFields } },
+} } satisfies FieldDefinition;
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
-  words: nonEmptyStringField,
+  // Empty when the operator chose an option and typed nothing.
+  words: { kind: "string" },
+  chose: { ...nonEmptyStringField, optional: true },
+  proposal: { ...nonEmptyStringField, optional: true },
+  replaces: { ...askIdField, optional: true },
+  question: { ...askIdField, optional: true },
   saidAt: nonEmptyStringField,
-  receipt: { kind: "union", discriminator: "kind", variants: {
-    message: { id: nonEmptyStringField, machine: nonEmptyStringField },
-    ask: { id: nonEmptyStringField },
-    none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
-  } },
+  receipt: receiptSourceField,
   covers: nonEmptyStringField,
   proof: nonEmptyStringField,
   tickets: { kind: "array", items: { kind: "object", fields: {
@@ -470,6 +494,17 @@ const launchModelsField = {
     muse: launchModelListField,
     gemini: launchModelListField,
   } satisfies Readonly<Record<SupportedAgentKind, FieldTable[string]>>,
+  optional: true,
+} as const;
+const codexModelEffortsField = {
+  kind: "array",
+  items: {
+    kind: "object",
+    fields: {
+      model: { kind: "string", minLength: 1 },
+      efforts: { kind: "array", items: { kind: "enum", values: AGENT_EFFORT_LEVELS }, minItems: 1 },
+    },
+  },
   optional: true,
 } as const;
 // Reason codes stay strings, as on the uplink, so a newer connector's code still reaches the page.
@@ -737,6 +772,7 @@ const actionCapabilitiesField = {
       "agent.settings.read",
       "agent.paid-model.read",
       "agent.command.proof",
+      "agent.compact.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",
@@ -1113,6 +1149,7 @@ const spawnedFields = {
     others: { kind: "array", items: nonEmptyStringField },
   } },
   ownCopyLine: { kind: "string", minLength: 1, optional: true },
+  modelUnchecked: { kind: "boolean", optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).
@@ -1613,7 +1650,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "design-decision.request" },
       requestId: requestIdField,
-      action: { kind: "enum", values: ["list", "add", "build"] },
+      action: { kind: "enum", values: ["list", "add", "build", "pivot"] },
       paneId: { ...requiredIdentifier, optional: true },
       offset: { kind: "integer", min: 0, optional: true },
       id: { ...askIdField, optional: true },
@@ -1628,6 +1665,11 @@ export const wireMessageTable = {
       conversation: { kind: "string", optional: true },
       tickets: { kind: "array", items: { kind: "string" }, optional: true },
       different: { kind: "boolean", optional: true },
+      tried: { kind: "string", optional: true },
+      showed: { kind: "string", optional: true },
+      evidence: { kind: "string", optional: true },
+      instead: { kind: "string", optional: true },
+      end: { kind: "boolean", optional: true },
     },
   },
   "receipt-check.request": {
@@ -1667,6 +1709,7 @@ export const wireMessageTable = {
         variants: {
           saved: { decision: { kind: "object", fields: designDecisionViewFields } },
           same: { decision: { kind: "object", fields: designDecisionViewFields } },
+          asked: { askId: askIdField, outcome: nonEmptyStringField },
           list: { decisions: { kind: "array", items: { kind: "object", fields: designDecisionViewFields } }, total: { kind: "integer", min: 0 }, nextOffset: { kind: "integer", min: 1, optional: true } },
           error: {
             code: { kind: "enum", values: ["unauthenticated", "invalid", "not-found", "unavailable", "unreadable"] },
@@ -1698,6 +1741,18 @@ export const wireMessageTable = {
       },
     },
   },
+  "pull-request-agent.find": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.find" },
+      requestId: requestIdField,
+      repository: requiredIdentifier,
+      // For a caller that has a commit and no number.
+      headOid: requiredIdentifier,
+      baseBranch: requiredIdentifier,
+    },
+  },
   "pull-request-agent.result": {
     direction: "server-to-client",
     fields: {
@@ -1710,6 +1765,7 @@ export const wireMessageTable = {
           answer: {
             // As GitHub writes it, when the host knows that.
             repository: requiredIdentifier,
+            number: { kind: "integer", min: 1, max: 2_147_483_647, optional: true },
             state: { kind: "enum", values: ["worker", "orchestrator", "nobody", "not-open", "not-known"] },
             agents: { kind: "array", items: { kind: "object", fields: {
               name: requiredIdentifier, node: requiredIdentifier,
@@ -1732,15 +1788,17 @@ export const wireMessageTable = {
       operation: { kind: "union", discriminator: "action", variants: {
         list: {
           includeEnded: { kind: "boolean" },
+          withTexts: { kind: "boolean", optional: true },
           cursor: { kind: "object", optional: true, fields: { ...rulingRevisionFields, offset: rulingOffsetField } },
         },
-        add: { entry: rulingEntryField },
+        add: { entry: rulingEntryField, rawSource: rulingSourceField, confirmedSource: rulingSourceField },
         clear: {
           id: nonEmptyStringField, setAt: nonEmptyStringField, clearedAt: nonEmptyStringField,
           clearedReason: { ...nonEmptyStringField, optional: true },
+          words: { ...nonEmptyStringField, optional: true }, source: rulingSourceField,
         },
-        retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
+        retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields }, source: rulingSourceField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField, source: rulingSourceField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },
@@ -1753,12 +1811,19 @@ export const wireMessageTable = {
       result: { kind: "union", discriminator: "kind", variants: {
         list: {
           ...rulingRevisionFields,
-          entries: { kind: "array", items: { kind: "object", fields: { entry: rulingEntryField, origin: rulingOriginField } } },
+          entries: { kind: "array", items: { kind: "object", fields: {
+            entry: rulingEntryField, origin: rulingOriginField, receipts: rulingReceiptsField,
+            // The texts that were asked for did not fit in this reply.
+            textsLeftOut: { kind: "boolean", optional: true },
+          } } },
           nextOffset: { ...rulingOffsetField, nullable: true },
         },
         entry: {
           entry: rulingEntryField, origin: rulingOriginField, revision: rulingRevisionField,
           changed: { kind: "boolean" },
+          receipts: rulingReceiptsField,
+          // One line for each source that could not be checked.
+          notes: { kind: "array", optional: true, items: nonEmptyStringField },
         },
         import: {
           ...rulingRevisionFields,
@@ -1800,6 +1865,7 @@ export const wireMessageTable = {
         "get-answer": { id: askIdField },
         "open-answer": { id: askIdField },
         "list-answers": { offset: { kind: "integer", min: 0 } },
+        "list-decisions": { ended: { kind: "boolean" } },
       } },
     },
   },
@@ -1882,6 +1948,10 @@ export const wireMessageTable = {
             reviewAnswers: reviewAnswersField, command: askCommandField, githubRepo: postedRepositoryField,
             run: { kind: "object", optional: true, fields: askRunFields },
             reviewReceipt: { kind: "enum", optional: true, values: ["pending", "saved", "unavailable", "already-approved"] },
+            /** The design decision this asks about; its answer needs one of the two options. */
+            decision: { ...askIdField, optional: true },
+            /** What the answer saved, for the agent that asked. */
+            decisionOutcome: { ...nonEmptyStringField, optional: true },
             /** An agent stuck while starting; the sidecar owns the ask and the operator answers in the terminal. */
             startup: { kind: "object", optional: true, fields: {
               nodeId: nonEmptyStringField, agentId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
@@ -1913,6 +1983,17 @@ export const wireMessageTable = {
           knownRepositories: { kind: "array", optional: true, items: nonEmptyStringField },
           candidates: { kind: "array", items: { kind: "object", fields: {
             ref: directorRefField, name: { ...nonEmptyStringField, nullable: true }, paneId: nonEmptyStringField, occurrenceId: nonEmptyStringField,
+          } } },
+        },
+        decisions: {
+          decisions: { kind: "array", items: { kind: "object", fields: {
+            id: askIdField, words: { kind: "string" }, chose: { ...nonEmptyStringField, optional: true },
+            proposal: { ...nonEmptyStringField, optional: true }, how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
+            saidAt: nonEmptyStringField,
+            tickets: { kind: "array", items: nonEmptyStringField }, writtenBy: { ...nonEmptyStringField, optional: true },
+            node: nonEmptyStringField, openAsk: { ...askIdField, optional: true },
+            replaces: { ...askIdField, optional: true }, question: { ...askIdField, optional: true },
+            ended: { kind: "object", optional: true, fields: { at: nonEmptyStringField, question: askIdField, replacedBy: { ...askIdField, optional: true } } },
           } } },
         },
         run: { askId: askIdField, run: { kind: "object", fields: askRunFields } },
@@ -2015,7 +2096,11 @@ export const wireMessageTable = {
         discriminator: "kind",
         variants: {
           /** `first` is the ticket the page's next step names, when that is not the asked one. */
-          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
+          ready: {
+            first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } },
+            /** Present when the operator lifted everything that held the ticket. */
+            lifted: { kind: "object", optional: true, fields: { id: nonEmptyStringField, by: nonEmptyStringField } },
+          },
           "already-started": {},
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
@@ -2094,6 +2179,32 @@ export const wireMessageTable = {
       itemId: nonEmptyStringField,
     },
   },
+  "tracked-work.lifted-stops.get": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.lifted-stops.get" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+    },
+  },
+  "tracked-work.lifted-stops.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.lifted-stops.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          /** A `LiftedStops` as JSON. */
+          list: { json: nonEmptyStringField },
+          error: { code: { kind: "enum", values: ["not-allowed", "unavailable"] } },
+        },
+      },
+    },
+  },
   "director.startup-asks.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2122,6 +2233,27 @@ export const wireMessageTable = {
           },
         },
       },
+    },
+  },
+  "lane-model-settings.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane-model-settings.request" },
+      requestId: usageRequestIdField,
+      operation: { kind: "union", discriminator: "op", variants: {
+        read: {},
+        write: { paneId: requiredIdentifier, change: { kind: "string" } },
+      } },
+    },
+  },
+  "lane-model-settings.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane-model-settings.result" },
+      requestId: usageRequestIdField,
+      answer: { kind: "string" },
     },
   },
   "director.gateway.request": {
@@ -2572,7 +2704,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.list" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini", "muse"] },
       workingDirectory: nonEmptyStringField,
     },
   },
@@ -2789,6 +2921,7 @@ export const wireMessageTable = {
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
+      ended: { kind: "boolean", optional: true },
     },
   },
   "directory.list": {
@@ -3036,6 +3169,19 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       // A restart for the role set now: the agent's machine reads the mode itself and ignores permissionMode.
       forRole: { kind: "literal", value: true, optional: true },
+    },
+  },
+  // A model switch is a write under the session's input lease too. It types nothing to the agent (CAI-7663).
+  "agent.model.restart": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.model.restart" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      epoch: epochField,
+      ...modelPairFields,
     },
   },
   // Forget has no session lease, so terminal, pane, and occurrence identify the starting launch.
@@ -3327,6 +3473,7 @@ export const wireMessageTable = {
       // Whether the machine's config allows a bypass spawn; absent means its connector cannot start one.
       bypass: { kind: "enum", values: ["allowed", "not-allowed"], optional: true },
       launchModels: launchModelsField,
+      codexModelEfforts: codexModelEffortsField,
       agentCliPresence: {
         kind: "object",
         fields: {
@@ -3358,7 +3505,7 @@ export const wireMessageTable = {
       // The build that command installs.
       updateBuild: { ...nonEmptyStringField, optional: true },
       // Why the page has no Update for it now. Sent only beside updateCommand.
-      updateBlocked: { kind: "enum", values: ["mac-password", "no-terminal", "updating"], optional: true },
+      updateBlocked: { kind: "enum", values: ["mac-password", "move-stuck", "move-unknown", "moving", "no-terminal", "updating"], optional: true },
       // On the host's own status: the newest proven build newer than the one it runs.
       hostUpdate: {
         kind: "object", optional: true,
@@ -3854,7 +4001,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.listed" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini", "muse"] },
       workingDirectory: nonEmptyStringField,
       entries: {
         kind: "array",
@@ -4492,6 +4639,20 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
+      sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "agent.model.restart.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.model.restart.result" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      ...modelPairFields,
+      outcome: { kind: "enum", values: AGENT_MODEL_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
       switchId: { ...nonEmptyStringField, optional: true },
     },

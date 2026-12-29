@@ -1,15 +1,20 @@
 import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
-import type { ReviewCompany } from "@cairn/contract/review-panel";
-import type { FindingMarks } from "@cairn/contract/review-history-tools";
+import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
+import { oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
+import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
+import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 2;
+const REVIEW_COUNT_VERSION = 3;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;
+const GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen";
+const GEMINI_HYDROGEN_SEAT = "hydrogen-agy";
+export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM_MODEL];
 const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   codex: { company: "openai", commit: ["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol"] },
   "codex-terra": { company: "openai", commit: ["codex-gpt-6.1-terra"] },
@@ -18,8 +23,9 @@ const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   // Checks the written rules, not the change: it votes and counts for nothing else.
   conventions: { company: "anthropic", commit: ["conventions"], aside: true },
   "gemini-neon": { company: "google", commit: ["neon-agy"], folder: ["gemini", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
-  "gemini-hydrogen": { company: "google", commit: ["hydrogen-agy", "gemini-4-hydrogen"] },
-  glm: { company: "zhipu", folder: ["glm", "glm-5.3", "glm-gw", "glm-5.3-onprem"] },
+  "gemini-hydrogen": { company: "google", commit: [GEMINI_HYDROGEN_SEAT, GEMINI_HYDROGEN_MODEL] },
+  [GEMINI_HELIUM_MODEL]: { company: "google", commit: GEMINI_HELIUM_MODELS },
+  glm: { company: "zhipu", folder: ["glm", "glm-5.3", "glm-5.4", "glm-gw", "glm-5.3-onprem"] },
   deepseek: { company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1214-gw"] },
   kimi: { company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot", "kimi-k3.1-pro-gw"] },
   minimax: { company: "minimax", folder: ["minimax", "minimax-m3.1-flash-gw"] },
@@ -44,9 +50,11 @@ const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEW
 export function modelName(model: string): string {
   const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
   let name = model.toLowerCase();
+  if (GEMINI_HELIUM_MODELS.some(variant => variant === name)) return GEMINI_HELIUM_MODEL;
   while (mark.test(name)) name = name.replace(mark, "");
   return name;
 }
+
 
 type CountKey = Readonly<{ machine: string; runId: string }>;
 export type CountRun = CountKey & Readonly<{
@@ -97,7 +105,7 @@ export function uncounted(result: "not-recorded" | "not-read", missing: string):
 const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
 
-type Seat = CountKey & { reviewer: string; company: ReviewCompany; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
+type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
 /** Every verdict that counts. A dirty folder takes the verdict from the seats that read it. */
 function verdicts(runs: readonly CountRun[]): Seat[] {
@@ -107,14 +115,16 @@ function verdicts(runs: readonly CountRun[]): Seat[] {
     return run.seats.flatMap((seat) => {
       const known = bySeat.get(seat.seatId);
       if (!known || seat.verdict === null || (known.readsFolder && !(run.cleanBefore && run.cleanAfter))) return [];
-      return [{ machine: run.machine, runId: run.runId, reviewer: known.name, company: known.company, aside: known.aside === true,
-        model: modelName(seat.observedModel ?? seat.askedModel), word: seat.verdict, votes: seat.votes, read }];
+      const model = modelName(seat.observedModel ?? seat.askedModel);
+      const reviewer = seat.seatId === GEMINI_HYDROGEN_SEAT && model === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : known.name;
+      return [{ machine: run.machine, runId: run.runId, reviewer, recordedReviewer: known.name, company: known.company, aside: known.aside === true,
+        model, word: seat.verdict, votes: seat.votes, read }];
     });
   });
 }
 
 const declineOf = (seat: Seat, declined: readonly DeclinedHold[]) =>
-  declined.find((entry) => keyOf(entry) === keyOf(seat) && reviewerOf(entry.reviewer) === seat.reviewer);
+  declined.find((entry) => keyOf(entry) === keyOf(seat) && reviewerOf(entry.reviewer) === seat.recordedReviewer);
 
 /** One entry per reviewer that votes; a HOLD stays until declined, whatever it says later.
  * `standing` are HOLDs of runs outside the group: they give the vote and count as having read no file. */
@@ -131,10 +141,9 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
 }
 type Voter = ReturnType<typeof voters>[number];
 
-/** The companies set up at `at`: for each computer and reviewer the newest answer of the 30 days before it, and whoever answered. */
-function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]) {
-  const until = Date.parse(at);
-  const recent = setUp.filter((report) => Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000)
+/** The companies the newest answer of each computer and reviewer names as set up. */
+function newestAnswers(reports: readonly CountSetUp[]) {
+  const recent = [...reports]
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
   const newest = new Map<string, { company: ReviewCompany; setUp: boolean }>();
   for (const report of recent) {
@@ -148,7 +157,38 @@ function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Sea
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
   const reported = [...newest.values()].filter((answer) => answer.setUp).map((answer) => answer.company);
-  return { reported: newest.size > 0, companies: new Set([...reported, ...required, ...seats.map((seat) => seat.company)]) };
+  return { reported: newest.size > 0, companies: new Set(reported) };
+}
+
+/** The companies set up at `at`: the newest answers of the 30 days before it, the required ones and whoever answered. */
+function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]) {
+  const until = Date.parse(at);
+  const { reported, companies } = newestAnswers(setUp.filter((report) =>
+    Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000));
+  return { reported, companies: new Set([...companies, ...required, ...seats.map((seat) => seat.company)]) };
+}
+
+/** The companies that could be added: each has a reviewer that votes and is not paused. */
+export function offeredCompanies(roster: readonly ReviewPanelSeat[] = reviewPanelRoster,
+  paused: readonly string[] = pausedSeatIds): ReviewCompany[] {
+  const voting = new Set(roster.filter((seat) => seat.voteWeight !== 0 && !paused.includes(seat.callerId))
+    .map((seat) => bySeat.get(seat.id)?.company));
+  return (Object.keys(REVIEW_COMPANY_NAMES) as ReviewCompany[])
+    .filter((company) => REVIEW_COMPANY_NAMES[company].add !== undefined && voting.has(company));
+}
+
+/** What is set up now, from reports the caller already limited to the last 30 days. */
+export function companiesNowOf(reports: readonly CountSetUp[], offered = offeredCompanies()): CompaniesNow {
+  const { reported, companies } = newestAnswers(reports);
+  if (!reported) return { state: "unknown" };
+  // A computer that could not tell for any reviewer may be the one with the second company.
+  const told = new Set(reports.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && bySeat.has(seatId)))
+    .map((report) => report.machine));
+  if (companies.size < 2 && reports.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
+  const [only, ...rest] = companies;
+  if (only === undefined) return { state: "none" };
+  return rest.length ? { state: "several" }
+    : { state: "one", line: oneCompanyLine(only, offered) };
 }
 
 /** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */
@@ -231,7 +271,7 @@ export function countReview(input: CountInput): ReviewCount {
       ({ reviewer, company, models, own, effective, reasons, runs: answered.map(({ machine, runId }) => ({ machine, runId })) })),
     openHolds: voted.filter((voter) => voter.effective === "HOLD").flatMap((voter) => voter.seats
       .filter((seat) => seat.word === "HOLD" && !declineOf(seat, declined))
-      .map(({ machine, runId }) => ({ machine, runId, reviewer: voter.reviewer }))),
+      .map(({ machine, runId, recordedReviewer }) => ({ machine, runId, reviewer: recordedReviewer }))),
     unrecordedRuns: findings.unrecordedRuns,
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
     commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase,

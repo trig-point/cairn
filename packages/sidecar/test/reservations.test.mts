@@ -818,7 +818,7 @@ void test("accepted exit replies and stays durable when another session is in th
   const { pool, logical, observeReady, replay } = readyReplayFixture("exited-session");
   try {
     observeReady("different-session", "successor");
-    const expected = { nodeId, refusal: "Start no longer pending",
+    const expected = { nodeId, refusal: "Agent exited after starting", ended: true,
       failure: { kind: "exited", reason: "Agent exited after starting" } };
     assert.deepEqual(await replay("exited"), expected);
     assert.deepEqual(await pool.readManaged(logical, caller)!.replay(undefined, { owner: caller.admissionOwner }), expected);

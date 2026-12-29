@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { gatewayAnswerTokenLimit, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
+import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
+import { gatewayAnswerTokenLimit, glmReviewModelId, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
 import { reviewLauncherFingerprint } from "../review-launcher.ts";
@@ -40,8 +41,9 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
     { model: "gpt-6.1-terra", voteWeight: 0, whenAlone: true }),
   api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
     { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
-  api("glm-gw", "glm-5.3", "GLM-5.3 (gateway)",
-    { kind: "gateway", provider: "glm", model: "glm-5.3", effort: "high" }),
+  // Installed launchers match the caller name "glm-5.3" against this list, so it outlives the model.
+  api("glm-gw", "glm-5.3", "GLM-5.4 (gateway)",
+    { kind: "gateway", provider: "glm", model: glmReviewModelId, effort: "high" }),
   cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
   cli("opus", "Opus", "sonnet", "claude-cap", { model: "claude-opus-5-6", whenAlone: true }),
   cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
@@ -59,7 +61,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
   { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
     pool: null, metered: false },
-  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: "gemini-4-hydrogen", kind: "neon", transport: "cli",
+  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: GEMINI_HELIUM_MODEL, kind: "neon", transport: "cli",
     pool: null, metered: false, whenAlone: true },
 ];
 

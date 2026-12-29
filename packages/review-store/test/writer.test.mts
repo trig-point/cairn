@@ -21,8 +21,9 @@ import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import type { ReviewRound } from "@cairn/contract/tracked-work";
-import { countReview, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
+import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
+import { easternDay } from "@cairn/contract/review-report";
 import { loadSql } from "./support.mts";
 
 const captured = JSON.parse(readFileSync(new URL("./fixtures/old-round-writer.json", import.meta.url), "utf8")) as {
@@ -895,7 +896,7 @@ void test("replays a lost disposition reply after restart and a later edit", (co
   const digestSql = "SELECT request_digest FROM review_operation_receipt WHERE operation_id = 'receipt'";
   const first = open();
   const lost = first.writeWithReceipt(identity, dispositionRequest);
-  assert.ok(lost.ok && lost.status === "recorded");
+  assert.ok(lost.ok && "status" in lost && lost.status === "recorded");
   const digest = sql.prepare(digestSql).get()?.request_digest;
   assert.match(String(digest), /^v1:[a-f0-9]{64}$/u);
   first.close();
@@ -2038,6 +2039,26 @@ const panelRun = (more: object = {}) => ({ version: 1, runId: "panel-run-1", rep
   cleanBefore: true, cleanAfter: true, complete: true, stopCode: null, brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
   seats: [panelSeat("codex", "Looks wrong.\nVERDICT: HOLD", { verdict: "SHIP" })], ...more });
 
+void test("the day's report counts each run that started without knowing once, by reason, and runs with no answer apart", (context) => {
+  const { options, open, read } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const answer = (state: string, reason?: string) => ({ pullRequestAgent: { commit: "a".repeat(40), askedAt: timestamp, state, ...reason && { reason } } });
+  const runs = [answer("not-known", "host away"), answer("not-known", "host away"), answer("not-open", "no open pull request"), answer("worker"), {}];
+  runs.forEach((more, index) => {
+    const reader = openReviewHistory(options);
+    try {
+      for (const node of index === 0 ? ["one", "two"] : ["one"]) {
+        dispatchReviewHistoryTool({ name: "review_run_record", arguments: panelRun({ runId: `run-${index}`, ...more }), operationId: "op" },
+          { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId: `${node}-${index}` }, request) });
+      }
+    } finally { reader.close(); }
+  });
+  const reader = read();
+  const { day } = reader.queryReport(easternDay(Date.now()), new Date().toISOString());
+  assert.deepEqual(day.unknownWorker, { reasons: [{ reason: "host away", runs: 3 }, { reason: "no open pull request", runs: 1 }], noAnswer: 1 });
+});
+
 void test("a stored panel run takes its verdict from the text, is never replaced, and is kept apart for each machine", (context) => {
   const { options, open, sql } = fixture(context);
   provisionReviewReceipts(options);
@@ -2061,13 +2082,18 @@ void test("a stored panel run takes its verdict from the text, is never replaced
   for (const other of [{ cleanAfter: false }, { brief: { text: "Other", bytes: 9, sha256: "d".repeat(64) } }]) {
     assert.equal(run("one", "review_run_record", panelRun(other)).code, "RUN_CONFLICT", JSON.stringify(other));
   }
-  assert.equal(run("two", "review_run_record", panelRun({ cleanAfter: false })).status, "recorded", "another machine's run of the same ID");
+  assert.equal(run("two", "review_run_record", panelRun({ cleanAfter: false,
+    seats: [panelSeat("codex", "Looks wrong.\nVERDICT: HOLD", { askedEffort: "xhigh" }),
+      panelSeat("qwen3.8-gw", "VERDICT: SHIP", { askedEffort: "default" })] })).status, "recorded", "another machine's run of the same ID");
   const listed = run("one", "review_run_read", at).runs as unknown as { machine: string; cleanAfter: boolean; seats: Record<string, unknown>[] }[];
-  assert.deepEqual(listed.map(entry => [entry.machine, entry.cleanAfter, entry.seats[0]!.verdict, "text" in entry.seats[0]!]),
-    [["one", true, "HOLD", false], ["two", false, "HOLD", false]]);
+  assert.deepEqual(listed.map(entry => [entry.machine, entry.cleanAfter, entry.seats[0]!.verdict, "text" in entry.seats[0]!, entry.seats[0]!.askedEffort]),
+    [["one", true, "HOLD", false, "not recorded"], ["two", false, "HOLD", false, "xhigh"]]);
   assert.equal((run("one", "review_run_read", { repository: "Owner/Repo", commit: "A".repeat(40) }).runs as unknown as unknown[]).length, 2, "capitals in the question");
-  const one = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { brief: { text: string }; seats: { text: string }[] };
-  assert.deepEqual([one.brief.text, one.seats[0]!.text], ["Review it", "Looks wrong.\nVERDICT: HOLD"]);
+  const one = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { brief: { text: string }; seats: { text: string; askedEffort: string }[] };
+  assert.deepEqual([one.brief.text, one.seats[0]!.text, one.seats[0]!.askedEffort], ["Review it", "Looks wrong.\nVERDICT: HOLD", "not recorded"]);
+  const two = run("one", "review_run_read", { machine: "two", runId: "panel-run-1" }).run as unknown as typeof one;
+  assert.deepEqual(two.seats.map(seat => seat.askedEffort), ["xhigh", "default"]);
+  assert.deepEqual(listed[1]!.seats.map(seat => seat.askedEffort), ["xhigh", "default"]);
   // A later release may keep one more field for each reviewer in the same table.
   sql.exec("UPDATE review_panel_run SET body_json = json_set(body_json, '$.seats[0].setUp', 'yes')");
   const later = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { seats: { setUp?: string }[] };
@@ -2089,6 +2115,7 @@ const counted = (runs: CountRun[], more: Partial<CountInput> = {}) =>
 const reported = (at: string, ...seatIds: string[]) =>
   ({ machine: "one", at, receivedAt: at, reviewers: seatIds.map((seatId) => ({ seatId, state: "set-up" as const })) });
 const sol = "codex-gpt-6.2-sol", glm = "glm-gw";
+const heliumNames = ["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"];
 
 void test("a commit's result is counted from its stored verdicts by companies, models, declines and recorded findings", () => {
   const both = countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]]);
@@ -2117,6 +2144,10 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     ["two companies set up, one answers", counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])],
       { setUp: [reported("2026-12-28T00:00:00.000Z", "sonnet", sol)] }), "no-result"],
     ["a required company is missing", counted([both], { required: ["google"] }), "no-result"],
+    ["Helium variants and the legacy seat cast one Google vote", counted([countRun("r1", [
+      ["sonnet", "HOLD"], ["hydrogen-agy", "SHIP", { askedModel: "gemini-helium", observedModel: "gemini-helium-medium" }],
+      ...heliumNames.map(model => [model, "SHIP", { askedModel: model }] as const),
+    ])], { required: ["google"] }), "held"],
     ["conventions fills no need", counted([countRun("r1", [["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "no-result"],
     ["conventions breaks a tie", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "passed"],
     ["a later SHIP leaves the HOLD", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"]]), countRun("r2", [[sol, "SHIP"]])]), "held"],
@@ -2145,6 +2176,12 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     const declinedByName = counted(held, { rounds: [judged(held, { declinedHolds: [{ machine: "one", runId: "r1", reviewer: open!.reviewer, reason: "no" }] })] });
     assert.deepEqual([declinedByName.openHolds, sameReviewer(id, open!.reviewer)], [[], true], `${id}: ${open!.reviewer}`);
   }
+  const heliumHold = [countRun("r1", [["hydrogen-agy", "HOLD", { observedModel: "gemini-helium-medium" }]])];
+  const [openHeliumHold] = counted(heliumHold).openHolds;
+  assert.ok(openHeliumHold && sameReviewer("hydrogen-agy", openHeliumHold.reviewer));
+  assert.deepEqual(counted(heliumHold, { rounds: [judged(heliumHold, {
+    declinedHolds: [{ ...openHeliumHold, reason: "declined by the reported name" }],
+  })] }).openHolds, []);
 
   const declined = counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], ["conventions", "SHIP"]])], { rounds: [judged(
     [countRun("r1", [])], { declinedHolds: [{ machine: "one", runId: "r1", reviewer: sol, reason: "not reachable" }] })] });
@@ -2481,6 +2518,126 @@ void test("the board's read answers a head commit from the count of its stored r
   assert.deepEqual([lacking.length, Math.max(...lacking.map((entry) => entry.length))], [20, 200]);
 });
 
+void test("each company that reviews alone is named, with the others that have a vote offered", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  for (const [seat, line] of [
+    ["sonnet", "Reduced: only Claude reviews. For a second opinion, sign in to Codex where reviews run or add Gemini on the host with cairn setup"],
+    [sol, "Reduced: only Codex reviews. For a second opinion, sign in to Claude where reviews run or add Gemini on the host with cairn setup"],
+    ["neon-agy", "Reduced: only Gemini reviews. For a second opinion, sign in to Codex where reviews run or sign in to Claude where reviews run"],
+  ] as const) {
+    assert.deepEqual(companiesNowOf([reported(at, seat)]), { state: "one", line });
+  }
+  assert.deepEqual(companiesNowOf([reported(at, sol)], []), { state: "one", line: "Reduced: only Codex reviews." });
+  assert.deepEqual(companiesNowOf([]), { state: "unknown" });
+  assert.deepEqual(companiesNowOf([reported(at)]), { state: "unknown" }, "a report that names no reviewer");
+});
+
+void test("a company whose reviewer has no vote is not offered", () => {
+  const silenced = reviewPanelRoster.map((seat) => seat.kind === "neon" ? { ...seat, voteWeight: 0 as const } : seat);
+  assert.deepEqual(offeredCompanies(silenced), ["openai", "anthropic"]);
+  assert.deepEqual(offeredCompanies(), ["openai", "anthropic", "google"]);
+  const google = reviewPanelRoster.filter((seat) => seat.kind === "neon" || seat.kind === "direct").map((seat) => seat.callerId);
+  assert.deepEqual(offeredCompanies(reviewPanelRoster, google), ["openai", "anthropic"], "a paused reviewer is not offered");
+});
+
+void test("a second company removes the notice from a stored run's read, also beside an older result", (context) => {
+  const { options, open, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_run_record" | "review_run_read" | "review_set_up_record", sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "review_run_read" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as { companies?: { state: string }; count?: { oneCompany?: boolean } };
+    } finally {
+      reader.close();
+    }
+  };
+  const older = { repository: "owner/repo", commit: "a".repeat(40) };
+  const states = () => [call("review_run_read", older), call("review_run_read", { machine: "one", runId: "panel-run-1" })]
+    .map((answer) => answer.companies?.state);
+  const run = panelRun({ seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: new Date().toISOString() })], setUp: [{ seatId: sol, state: "set-up" }] });
+  assert.equal(call("review_run_read", { machine: "one", runId: "panel-run-1" }).companies?.state, "unknown");
+  call("review_run_record", run);
+  assert.deepEqual(states(), ["one", "one"]);
+  const own = { runId: "setup-1", at: new Date().toISOString(), setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }] };
+  assert.equal(call("review_set_up_record", own).companies?.state, "several");
+  assert.equal(call("review_set_up_record", own).companies?.state, "several", "a repeat stores no second row");
+  assert.deepEqual(states(), ["several", "several"]);
+  assert.equal(call("review_run_read", older).count?.oneCompany, true, "the older result's own count stays as it was");
+  // A run after setup counts what setup said.
+  const commit = "b".repeat(40);
+  call("review_run_record", panelRun({ runId: "panel-run-2", commit, seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: new Date(Date.now() + 1000).toISOString() })] }));
+  assert.equal(call("review_run_read", { ...older, commit }).count?.oneCompany, false);
+  sql.exec("UPDATE review_panel_set_up SET set_up_json = 'broken'");
+  assert.equal(states()[1], "not-read");
+});
+
+void test("a setup of a computer whose clock runs ahead replaces what its own review said", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_run_record" | "review_set_up_record", sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, operationId } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as { companies?: { state: string } };
+    } finally {
+      reader.close();
+    }
+  };
+  const ahead = (seconds: number) => new Date(Date.now() + 300_000 + seconds * 1000).toISOString();
+  call("review_run_record", panelRun({ seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: ahead(0) })], setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "not-set-up" }] }));
+  const added = call("review_set_up_record", { runId: "setup-1", at: ahead(60),
+    setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }] });
+  assert.equal(added.companies?.state, "several");
+});
+
+void test("a review that waited preserves the setup report made after it read settings", context => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const reader = openReviewHistory(options);
+  try {
+    const call = (name: "review_run_record" | "review_run_read" | "review_set_up_record", arguments_: object) => {
+      const reply = dispatchReviewHistoryTool({ name, arguments: arguments_, ...(name !== "review_run_read" && { operationId: name }) } as ReviewHistoryOperation,
+        { ...reader, write: request => writer.writeWithReceipt({ callerNodeId: "one", operationId: name }, request) });
+      if (reply.outcome !== "tool-result") assert.fail(reply.outcome);
+      const replyText = reply.result.content[0]?.text;
+      if (typeof replyText !== "string") assert.fail("Missing review history result");
+      assert.ok(!reply.result.isError, replyText);
+      return JSON.parse(replyText) as { companies?: { state: string } };
+    };
+    const now = Date.now();
+    const setUpAt = new Date(now - 2_000).toISOString();
+    const added = [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }];
+    assert.equal(call("review_set_up_record", { runId: "setup-after-read", at: new Date(now - 1_000).toISOString(), setUp: added }).companies?.state, "several");
+    call("review_run_record", panelRun({
+      setUpAt, setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "not-set-up" }],
+      seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: new Date(now).toISOString() })],
+    }));
+    assert.equal(call("review_run_read", { machine: "one", runId: "panel-run-1" }).companies?.state, "several");
+  } finally {
+    reader.close();
+  }
+});
+
+void test("a computer that could tell about no reviewer leaves the state unknown, never one company", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const silent = { ...reported(at), machine: "two", reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };
+  assert.deepEqual(companiesNowOf([reported(at, sol), silent]), { state: "unknown" });
+  assert.deepEqual(companiesNowOf([reported(at, sol), reported(at, "sonnet"), silent]), { state: "several" });
+  assert.equal(companiesNowOf([reported(at, sol), { ...silent, reviewers: [{ seatId: sol, state: "set-up" as const }] }]).state, "one");
+});
+
 void test("a repair receipt counts for one head, is never the author's, and ends when the review's findings change", (context) => {
   const { options, open, sql } = fixture(context);
   provisionReviewReceipts(options);
@@ -2514,6 +2671,16 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   assert.deepEqual(ready.findings.map(({ id, state }) => [id, state]), [["F-1", "open"], ["F-2", "open"], ["small", "optional"], ["small-key", "open"], ["wrong", "closed"]]);
   assert.deepEqual(start({ authors: ["paid-key/gpt-6.2-sol-high", "person"] }).models, ["claude-opus-5-6", "claude-sonnet-5-6"]);
   assert.deepEqual(start({ authors: ["claude-opus-9"] }).models, ["gpt-6.2-sol"], "an unknown name rules out its company");
+  const googleRepairs = ["gemini-4-neon", "gemini-helium"];
+  const googleAuthors = [
+    ["gemini-helium", heliumNames],
+    ["gemini-4-hydrogen", ["gemini-4-hydrogen"]],
+  ] as const;
+  for (const [model, variants] of googleAuthors) {
+    for (const author of variants) {
+      assert.deepEqual(start({ authors: [author], startable: googleRepairs }).models, googleRepairs.filter(candidate => candidate !== model), author);
+    }
+  }
   assert.match(start({ authors: ["opus"] }).cause, /no full model name\. Known names: .*claude-opus-5-6/u);
   assert.match(start({ startable: ["claude-opus-5-6"] }).cause, /no model that isn't an author/u);
   assert.match(start({ moved: [{ finding: "F-9", ticket: "ABC-1" }] }).cause, /no finding F-9/u);

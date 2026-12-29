@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { endMoveByHand, openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, roleMoveSteps, type MoveEntry, type RoleMoveParts } from "@cairn/host-service";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 
@@ -18,7 +18,7 @@ const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1_000).toISOStrin
 const PLAN: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The gateways"], away: { minutes: 5, measuredAt: at(60) }, copyCheckedAt: at(60),
   modelCalls: "stop", agents: [], leftovers: [], notReported: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
 const MOVE = { role: "gateways", number: 7, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
-const leftBack = (old: string, next: string) => [`If host-record.json on ${old} still says open, change it to went-back. Check that ${next} doesn't run, then start ${old} if it isn't running.`,
+const leftBack = (old: string, next: string) => [`If host-record.json on ${old} still says open, change it to went-back and remove receiverKey from that entry. Check that ${next} doesn't run, then start ${old} if it isn't running.`,
   `The record on ${next} may still say open. It can't start then. The next move corrects that.`];
 const LEFT_BACK = leftBack("old", "new");
 const LEFT_DONE = ["The record on new may still say started. It runs with that. The next move corrects that.",
@@ -72,7 +72,14 @@ void test("role-move status names the step, what comes next and the reason, and 
   lines.length = 0;
   await rm(journal);
   assert.equal(await command("status"), 0);
-  assert.deepEqual(lines, ["Moving gateways to new (number 7) is open. No steps are saved here."]);
+  const alone = ["Moving gateways to new (number 7) is open. No steps are saved here.", endMoveByHand(environment)];
+  assert.deepEqual(lines, alone);
+  // The journal of an earlier move that is over says nothing about this one.
+  await saveProgramRun({ ...run, id: "gateways-6", end: "completed" }, environment);
+  assert.equal(await command("status"), 0);
+  assert.deepEqual(lines.slice(-2), alone);
+  assert.equal(await command("end"), 1);
+  assert.equal((await readRecordEntries(environment)).at(-1)!.outcome, "open", "never cleared blindly");
   await writeFile(resolveHostRecordPaths(environment).recordPath, "{");
   warnings.length = 0;
   assert.equal(await command("status"), 1);
@@ -87,6 +94,13 @@ void test("role-move end removes the journal, the plan, the yes and a question l
     for (const path of exchange) await writeFile(path, "{}");
     if (damaged !== "nothing") await writeFile(made[damaged], "{");
     await made.programSeen(31);
+    if (damaged === "nothing") {
+      assert.equal(await command("status"), 0);
+      assert.equal(lines.at(-1), "To end it: cairn role-move end");
+      await rm(made.journal);
+      assert.equal(await command("status"), 0);
+      assert.deepEqual(lines.slice(-2), ["No move is running.", "To clear leftover move files: cairn role-move end"]);
+    }
     assert.equal(await command("end"), 0, damaged);
     assert.deepEqual(left(), [false, false, false], damaged);
     assert.deepEqual(exchange.map((path) => existsSync(path)), [false, false], damaged);
@@ -170,7 +184,7 @@ void test("role-move end refuses while a move still goes back or finishes, names
       assert.deepEqual(warnings.slice(-2), [hasFailed ? `Reason: ${waits}` : "Next: started.", "To give it up: cairn role-move end --give-up gateways-7"], name);
     }
     assert.equal(await command("status"), 0, name);
-    if (hasFailed) assert.equal(lines.at(-1), "To give it up: cairn role-move end --give-up gateways-7", name);
+    assert.equal(lines.at(-1), "To give it up: cairn role-move end --give-up gateways-7", name);
     await programSeen(29);
     assert.equal(await command("end", "--give-up", "gateways-7"), 1, name);
     assert.equal(warnings.at(-1), "Can't end it: the move program was at work in the last 30 seconds.");
@@ -246,7 +260,7 @@ void test("a move that stopped because the new machine is ahead is neither ended
     await writeFile(recordPath, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
   };
   const copies = { host: localRecordCopy("host", environment), old: localRecordCopy("old", home("old")), new: localRecordCopy("new", home("new")) };
-  const parts = (entry: MoveEntry): RoleMoveParts => ({ copies, reference: entry, entry: () => Promise.resolve(entry), prepare: [], startOldAgain: () => { throw new Error("The old side must not start."); }, move: [], start: [],
+  const parts = (entry: MoveEntry): RoleMoveParts => ({ copies, reference: entry, entry: () => Promise.resolve(entry), prepare: [], isOldRunning: () => Promise.resolve(false), startOldAgain: () => { throw new Error("The old side must not start."); }, move: [], start: [],
     isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: () => undefined });
   const first = { ...MOVE, at: at(600) }, done = { ...first, number: 3, machine: "old", previousMachine: "new", outcome: "done" } as const;
   // The host's disk was put back to before number 7, which is done on the other machines.

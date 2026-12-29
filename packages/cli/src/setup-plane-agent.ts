@@ -4,7 +4,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
 import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { requireToolAnswer, SetupCheckFailure, startRefusalFault, type SetupCheckFault } from "./setup-check-fault.ts";
@@ -77,6 +77,7 @@ function refusedStart(plane: PlaneConnection | undefined, requestId: string | un
       || (message.code === "spawn-failed" && message.daemonCode !== undefined
         && (AGENT_CLI_START_REFUSAL_CODES.has(message.daemonCode)
           || message.daemonCode === GEMINI_REFUSED_FAILURE
+          || message.daemonCode === GEMINI_MODEL_MISMATCH_FAILURE
           || message.daemonCode === GATEWAY_UNREACHABLE_FAILURE))
     ));
   if (reply !== undefined) evidence.push(reply);

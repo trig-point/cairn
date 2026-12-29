@@ -10,11 +10,11 @@ import { parseArgs, promisify } from "node:util";
 import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, seconds, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
 import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
-import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
+import { BUILD_CAPABILITIES_FILE, isSameRepository } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
 import { CI_WORKFLOW } from "./main-ci-runs.mts";
 import { isMainModule } from "./main-module.mts";
-import { KEEP_PROVEN, buildDate, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
+import { KEEP_PROVEN, PROVABLE_BUILDS, buildDate, buildsToDelete, downloadBuildArchive, missingBuildFiles, publishProof, readBuildFiles, readProofs, readMainRuns, type GitHub, type ProvenBuild, type ReleaseFile } from "./release-builds.mts";
 
 const INSTALL: PrivateWorkflow = { file: INSTALL_WORKFLOW, platforms: ["windows", "macos"] };
 /** Private result files are deleted after 7 days. */
@@ -41,7 +41,7 @@ async function passedRuns({ command, now, report }: ProofSources, { file }: Priv
   for (const row of await completeList(command, `repos/${runRepository}/actions/workflows/${file}/runs?${query}`, "workflow_runs")) {
     const at = typeof row.created_at === "string" ? Date.parse(row.created_at) : NaN;
     if (!idNumber(row.id) || !idNumber(row.run_attempt) || !sha(row.head_sha) || Number.isNaN(at) || !record(row.repository)) throw new Error(`Cannot read the runs of ${file}`);
-    if (row.repository.full_name !== runRepository || row.path !== `.github/workflows/${file}` || row.head_branch !== "main"
+    if (!isSameRepository(runRepository, String(row.repository.full_name)) || row.path !== `.github/workflows/${file}` || row.head_branch !== "main"
       || row.status !== "completed" || row.conclusion !== "success") continue;
     if (row.run_attempt === 1) passed.push({ id: String(row.id), harness: row.head_sha, created: at });
     else report(`Run ${row.id} of ${file} ignored: only a first attempt counts, not a rerun.`);
@@ -102,6 +102,12 @@ function installFinder(sources: ProofSources, files: readonly ReleaseFile[]): (c
   };
 }
 
+/** The CI run that passed for a build, or why the build cannot be proven. */
+async function passedCi(github: GitHub, files: readonly ReleaseFile[], commit: string) {
+  if (buildsToDelete(files, new Set(), PROVABLE_BUILDS, github.author).some(build => build.commit === commit)) return `${PROVABLE_BUILDS} or more newer builds are published, too old to prove`;
+  return (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success") ?? "CI has not passed";
+}
+
 /** Writes one proof and returns its build. Undefined when there is nothing to prove; a requested build that cannot be proven throws. */
 export async function proveBuild(sources: ProofSources, requested?: string): Promise<string | undefined> {
   const { github, report } = sources;
@@ -121,8 +127,8 @@ export async function proveBuild(sources: ProofSources, requested?: string): Pro
   const installOf = installFinder(sources, files);
   const reasons: [commit: string, reason: string][] = [];
   for (const [commit, start] of [...startOf].toSorted(([left], [right]) => buildDate(files, right) - buildDate(files, left))) {
-    const ci = (await readMainRuns(github, CI_WORKFLOW, commit)).find(run => run.status === "completed" && run.conclusion === "success");
-    if (ci === undefined) { reasons.push([commit, "CI has not passed"]); continue; }
+    const ci = await passedCi(github, files, commit);
+    if (typeof ci === "string") { reasons.push([commit, ci]); continue; }
     const install = await installOf(commit);
     if (install === undefined) { reasons.push([commit, "no install run of this build passed on both Windows and macOS"]); continue; }
     const { needs, commitCount } = await sources.readFacts(await downloadBuildArchive(github, files, commit), commit);
