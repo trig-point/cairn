@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFile, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-import { HERDR_SIGNING_IDENTITY_NAME } from "@cairn/contract/config-values";
+import { HERDR_SIGNING_IDENTITY_NAME, PRODUCT_NAMES } from "@cairn/contract/config-values";
 
 export type InventoryCommand = (program: string, args: string[]) => Promise<string>;
 export type ProcessRow = { pid: number; ppid: number; command: string };
@@ -12,7 +12,7 @@ export const CHECK_STAGES = ["nothing-running", "keys-removed", "owned-files-unc
 export type CheckStage = typeof CHECK_STAGES[number];
 
 // Every leftover filter reads this list.
-const NAMES = ["cairn", "tidewaiter"] as const;
+const NAMES = PRODUCT_NAMES.map(name => name.toLowerCase());
 const ANY_NAME = NAMES.join("|");
 const DOTTED_NAME = new RegExp(`(?:^|[.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
 const TASK_NAME = new RegExp(`(?:^|[\\\\.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
@@ -23,7 +23,7 @@ const NAMED_WORD = new RegExp(`(?:(?<![a-zA-Z])|(?<=[a-z])(?=[A-Z]))(?:${NAMES.m
 /** The message's product name: the first listed name in the leftover's own file name, "Cairn" when it holds none. A folder or computer name may hold the other. */
 function product(leftover: string): string {
   const file = leftover.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? "";
-  const name = NAMED_WORD.exec(file)?.[0].toLowerCase() ?? NAMES[0];
+  const name = NAMED_WORD.exec(file)?.[0].toLowerCase() ?? NAMES[0]!;
   return `${name[0]!.toUpperCase()}${name.slice(1)}`;
 }
 

@@ -367,7 +367,7 @@ void test("host configuration refuses an invalid live release before writing", a
   const result = await runHostInstall({ role: "host", nodeId: "host", overwrite: false }, { ...fixture.context, host }, "configuration");
   assert.equal(result.status, "refused");
   assert.match(result.reason, /sidecar runtime release closure unreadable or invalid/u);
-  assert.ok(timing.some(line => line.includes("setup host-config: release files path=built-targets-and-sidecar-closure result=invalid")));
+  assert.ok(timing.some(line => line.includes("setup host-config: release files path=built-targets-and-service-closures result=invalid")));
   assert.deepEqual(await treeBytes(root), before);
 });
 

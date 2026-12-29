@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { configureGitHubWorktree, installGitHubLaneCommands } from "../src/githu
 import { installWindowsGitHubLauncher, writeWindowsLauncherManifest } from "../src/windows-gh-launcher.ts";
 import { systemGitRunner } from "../src/corpus/publication-collector.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
-import { removeScratch } from "./support/remove-scratch.mts";
+import { removeScratch } from "../../../test-support/remove-scratch.mts";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
 
@@ -194,12 +194,45 @@ void test("concurrent Corepack setups keep the first admitted pnpm shim usable",
   assert.deepEqual(await second.result, admitted);
 });
 
-void test("a cleanup that hits EBUSY names the holder and throws the first error", async context => {
+void test("a cleanup that hits EBUSY passes only when every holder was running before this test", async context => {
   const busy = Object.assign(new Error("resource busy"), { code: "EBUSY", path: "held.exe" });
   const written = context.mock.method(process.stderr, "write", () => true);
-  await assert.rejects(removeScratch("root", () => Promise.reject(busy), path => Promise.resolve(`held by probe of ${path}`)), error => error === busy);
-  await assert.rejects(removeScratch("root", () => Promise.reject(busy), () => Promise.reject(new Error("refused"))), error => error === busy);
+  const holder = (name: string, offset: number) => ({ name, pid: 7, started: new Date(performance.timeOrigin + offset).toISOString() });
+  const older = holder("older", -60_000), newer = holder("newer", 60_000);
+  const own = { ...holder("own", -60_000), pid: process.pid };
+  const clean = (ask: () => Promise<typeof older[]>) => removeScratch("root", () => Promise.reject(busy), ask);
+  await clean(() => Promise.resolve([older]));
+  await assert.rejects(clean(() => Promise.resolve([older, newer])), error => error === busy);
+  await assert.rejects(clean(() => Promise.resolve([own])), error => error === busy);
+  await assert.rejects(clean(() => Promise.resolve([])), error => error === busy);
+  await assert.rejects(clean(() => Promise.reject(new Error("refused"))), error => error === busy);
   const lines = written.mock.calls.map(call => call.arguments[0]);
   written.mock.restore();
-  assert.deepEqual(lines, ["EBUSY on held.exe: held by probe of held.exe\n", "EBUSY on held.exe: holder question failed: Error: refused\n"]);
+  const named = ({ name, pid, started }: typeof older) => `${name} (PID ${pid}, started ${started})`;
+  assert.deepEqual(lines, [
+    `EBUSY on held.exe: held by ${named(older)}\n`,
+    "The folder stays: root\n",
+    `EBUSY on held.exe: held by ${named(older)}, ${named(newer)}\n`,
+    `EBUSY on held.exe: held by ${named(own)}\n`,
+    "EBUSY on held.exe: no holder found\n",
+    "EBUSY on held.exe: holder question failed: Error: refused\n",
+  ]);
+});
+
+void test("Windows names this process as the holder of a file it has open, with a readable start", nativeWindows, async context => {
+  const root = await mkdtemp(join(scratchBase, "cairn-holder-"));
+  const path = join(root, "held.txt");
+  const file = await open(path, "w");
+  context.after(async () => {
+    await file.close();
+    await removeScratch(root);
+  });
+  const busy = Object.assign(new Error("resource busy"), { code: "EBUSY", path });
+  const written = context.mock.method(process.stderr, "write", () => true);
+  await assert.rejects(removeScratch(root, () => Promise.reject(busy)), error => error === busy);
+  const line = written.mock.calls.map(call => String(call.arguments[0])).join("");
+  written.mock.restore();
+  context.diagnostic(line.trim());
+  const started = new RegExp(`\\(PID ${process.pid}, started ([^)]+)\\)`, "u").exec(line)?.[1];
+  assert.ok(started && Date.parse(started) < performance.timeOrigin, line);
 });
