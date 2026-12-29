@@ -391,15 +391,27 @@ void test("uses inside an hour write nothing, a later one writes once, and a res
     await world.use(token);
   }
   assert.equal(world.writes.length, written);
-  world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
+  world.advance(2 * LOCAL_SIGN_IN_USE_SAVE_MS);
+  assert.equal((await world.check(token)).status, 200);
+  const accepted = world.clock.now;
+  await waitForTestCondition(() => world.writes.length === written + 1, "the acceptance is written");
+  world.advance(1_000);
   await world.use(token);
   const used = world.clock.now;
-  await world.use(token);
-  await waitForTestCondition(() => world.writes.length > written, "the use is written");
+  for (let index = 0; index < 5; index += 1) {
+    world.advance(1_000);
+    assert.equal((await world.check(token)).status, 200);
+    await world.use(token);
+  }
   await closeTestSidecar(world.handle);
-  assert.equal(world.writes.length, written + 1);
-  const [stored] = (JSON.parse(await readFile(world.path, "utf8")) as { signIns: Array<{ createdAt: number; usedAt: number }> }).signIns;
-  assert.deepEqual([stored!.createdAt, stored!.usedAt], [began, used]);
+  const [stored] = (JSON.parse(await readFile(world.path, "utf8")) as {
+    signIns: Array<{ createdAt: number; usedAt: number; acceptedAt: number }>;
+  }).signIns;
+  assert.deepEqual([stored!.createdAt, stored!.usedAt, stored!.acceptedAt], [began, used, used]);
+  assert.equal(world.writes.length, written + 2);
+  assert.ok(used > accepted);
+  await world.start(world.handle.address.port);
+  assert.equal((await world.check(token)).status, 200);
 });
 
 void test("a sign-in that already ended closes the socket that still arrives", () => {

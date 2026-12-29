@@ -126,7 +126,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     for (const listener of listeners) listener();
   };
   const codes = new Map<string, number>();
-  const live = new Map<string, { record: Stored; savedUsedAt: number; ended: AbortController; signIn: LocalSignIn }>();
+  const live = new Map<string, { record: Stored; savedUsedAt: number; savedAcceptedAt: number; ended: AbortController; signIn: LocalSignIn }>();
   // Ended here, but the file may still hold them.
   const unsaved = new Map<string, string>();
   let { unreadable, readFailed, signIns: found, ended: history = [] } = await readStored(options.path);
@@ -214,7 +214,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       get expiresAt() { return ended.signal.aborted ? 0 : record.usedAt + LOCAL_SIGN_IN_IDLE_MS; },
     };
     const signIn = { ownerId: record.ownerId, operatorAccess, revoked: ended.signal };
-    live.set(record.tokenHash, { record, savedUsedAt: Math.max(record.usedAt, record.acceptedAt ?? record.usedAt), ended, signIn });
+    live.set(record.tokenHash, { record, savedUsedAt: record.usedAt, savedAcceptedAt: record.acceptedAt ?? record.usedAt, ended, signIn });
     // An idle sign-in ends on time, also for an open page that asks for nothing.
     const arm = (): void => {
       const stop = timer(() => {
@@ -278,11 +278,16 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     const acceptedAt = now();
     entry.record.acceptedAt = Math.max(entry.record.acceptedAt ?? entry.record.usedAt, acceptedAt);
     if (pageUse) entry.record.usedAt = acceptedAt;
-    const saved = entry.savedUsedAt;
-    if (acceptedAt - saved >= LOCAL_SIGN_IN_USE_SAVE_MS) {
-      entry.savedUsedAt = acceptedAt;
+    const savedUsedAt = entry.savedUsedAt;
+    const savedAcceptedAt = entry.savedAcceptedAt;
+    const saveUse = pageUse && acceptedAt - savedUsedAt >= LOCAL_SIGN_IN_USE_SAVE_MS;
+    const saveAcceptance = acceptedAt - savedAcceptedAt >= LOCAL_SIGN_IN_USE_SAVE_MS;
+    if (saveUse || saveAcceptance) {
+      if (saveUse) entry.savedUsedAt = acceptedAt;
+      if (saveAcceptance) entry.savedAcceptedAt = acceptedAt;
       void save().catch((error: unknown) => {
-        entry.savedUsedAt = saved;
+        if (saveUse && entry.savedUsedAt === acceptedAt) entry.savedUsedAt = savedUsedAt;
+        if (saveAcceptance && entry.savedAcceptedAt === acceptedAt) entry.savedAcceptedAt = savedAcceptedAt;
         reported(error);
       });
     }
