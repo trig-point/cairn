@@ -10,6 +10,7 @@ import { type OperatorRulingRequestMessage, type OperatorRulingResultMessage } f
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
+import { cardDigest } from "@cairn/contract/operator-ruling";
 import { RULING_EXIT, runRulingCommand, type RulingIo } from "../src/ruling-command.ts";
 import { openPlaneConnection } from "@cairn/host-service/plane-client";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
@@ -262,4 +263,40 @@ void test("ruling list without --json asks for the messages and prints each of t
     '  Ended with: "done with it"',
     "  Check: not checked",
   ].join("\n") + "\n");
+});
+
+void test("plain ruling list withholds key-shaped text in each ruling field", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const key = ["ghp", "a".repeat(36)].join("_");
+  const card = { ...entry, rule: key, raw: { ...entry.raw, words: key } };
+  const scoped = { ...card, scope: ["crew"] };
+  const keyed = {
+    ...scoped, confirmed: { ...words, words: key, card: cardDigest(scoped) },
+    earlierScopes: [{ confirmed: { ...words, words: key, card: cardDigest(card) } }],
+    retired: { ...words, words: key },
+  };
+  const { environment } = await rulingHost(context, () => ({
+    kind: "list", storeId: "store-1", revision: 4, nextOffset: null, entries: [{ entry: keyed, origin }],
+  }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  const output = printed.join("");
+  assert.equal(output.includes(key), false);
+  for (const label of ["Words", "Rule", "Yes to the card", "Earlier yes", "Ended with"]) {
+    assert.equal(output.includes(`  ${label}: withheld, it holds a key\n`), true, label);
+  }
+});
+
+void test("plain ruling list says when clearing words were not stored", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const { environment } = await rulingHost(context, () => ({
+    kind: "list", storeId: "store-1", revision: 4, nextOffset: null,
+    entries: [{ entry: { ...entry, clearedAt: words.at }, origin,
+      receipts: { raw: { result: "not-checked" }, ended: { result: "not-checked" }, earlier: [] } }],
+  }));
+  const printed: string[] = [];
+  const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
+    print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
+  assert.equal(exitCode, 0);
+  assert.match(printed.join(""), /^  Ended with: not stored$/mu);
 });

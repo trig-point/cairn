@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   operatorRulingRequestSchema, quoted, receiptCheckWords, receiptSourceLines, type OperatorRulingRequestMessage, type OperatorRulingResultMessage,
 } from "@cairn/contract";
+import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { loadLanePlaneEndpoint, openPlaneConnection, PlaneConnectionError, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
@@ -189,11 +190,15 @@ async function exchangeOperation(command: Command, io: RulingIo, signal: AbortSi
   } finally { connection.close("terminate"); }
 }
 
-function textLines(label: string, words: string | undefined, check: Check | undefined, rule?: string): string[] {
-  const said = words === undefined ? "none given" : quoted(words);
+function rulingText(text: string): string {
+  return holdsKey(text) ? "withheld, it holds a key" : quoted(text);
+}
+
+function textLines(label: string, words: string | undefined, check: Check | undefined, rule?: string, missing = "none given"): string[] {
+  const said = words === undefined ? missing : rulingText(words);
   // No ruling is checked again later, so it is never "not checked yet".
   const result = check === undefined || check.result === "not-checked" ? "not checked" : receiptCheckWords(check);
-  return [`  ${label}: ${said}`, ...(rule === undefined ? [] : [`  Rule: ${quoted(rule)}`]), `  Check: ${result}`,
+  return [`  ${label}: ${said}`, ...(rule === undefined ? [] : [`  Rule: ${rulingText(rule)}`]), `  Check: ${result}`,
     ...(check === undefined ? [] : receiptSourceLines(check))];
 }
 
@@ -205,7 +210,7 @@ function entryLines({ entry, receipts, textsLeftOut }: Listed): string[] {
     ...textLines("Words", entry.raw.words ?? entry.raw.option, receipts?.raw, entry.rule),
     ...(entry.confirmed === undefined ? [] : textLines("Yes to the card", entry.confirmed.words, receipts?.confirmed)),
     ...(entry.earlierScopes ?? []).flatMap((earlier, index) => textLines("Earlier yes", earlier.confirmed.words, receipts?.earlier[index])),
-    ...(ended ? textLines("Ended with", entry.retired?.words ?? receipts?.ended?.words, receipts?.ended) : []),
+    ...(ended ? textLines("Ended with", entry.retired?.words ?? receipts?.ended?.words, receipts?.ended, undefined, "not stored") : []),
   ];
 }
 
