@@ -129,8 +129,8 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
 const answeredOrSeen = (row: Pick<Row, "reply" | "live">) =>
   row.reply !== undefined || (row.live?.confirmed === true && row.live.answerOutstanding !== true);
 
-/** True when the row holds proof that no agent ever ran: never sent, or closed on proof without release or fence. */
-function neverRan(row: Pick<Row, "phase" | "reply" | "live" | "start" | "operatorRelease" | "fenced">): boolean {
+/** True when the row holds proof that no agent got to work: never sent, or closed on proof without release or fence. */
+function neverWorked(row: Pick<Row, "phase" | "reply" | "live" | "start" | "operatorRelease" | "fenced">): boolean {
   if (row.reply !== undefined || row.live !== undefined) return false;
   return row.start === undefined || (row.phase === "done" && row.operatorRelease === undefined && row.fenced !== true);
 }
@@ -878,9 +878,10 @@ export class LaneReservations {
     return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
   }
 
+  /** When an attempt's agent was up; the first line that fits decides. */
   #attemptWorked(row: Row, beforeMs: number): Worked {
     if (row.liveAt !== undefined) return Date.parse(row.liveAt) < beforeMs ? "yes" : "no";
-    if (neverRan(row)) return "no";
+    if (neverWorked(row)) return "no";
     if (this.#active.has(keyOf(row))) return "no";
     if (Date.parse(row.createdAt ?? "") >= beforeMs) return "no";
     return "unread";

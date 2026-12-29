@@ -2338,6 +2338,14 @@ void test("each attempt state gives one answer for workedOn and sessionWorkedOn"
       assert.ok(claimed !== undefined && "reserve" in claimed);
       const hold = claimed.reserve();
       hold.beforeCreate();
+      hold.closed();
+      hold.finish(undefined, "pane create closed");
+    }, "no", undefined],
+    ["its pane was never made", (_rig, pool) => {
+      const claimed = pool.claim({ ...request, requestId: "req" }, { ...caller, ticket: "CAI-1" });
+      assert.ok(claimed !== undefined && "reserve" in claimed);
+      const hold = claimed.reserve();
+      hold.beforeCreate();
       hold.finish(undefined, "pane create closed");
     }, "no", undefined],
     ["sent, then proved exited, not managed", (rig, pool) => {
