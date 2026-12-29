@@ -3651,20 +3651,7 @@ export class ActionExecutor {
         verifyText = true;
         textBaseline = await this.textPromptBaseline(entry, payload.paneId);
       }
-      const text = images?.text ?? payload.text;
-      const skill = this.codexSkills === undefined ? undefined : codexSkillCandidate(text);
-      const target = skill === undefined ? undefined : agent ?? await this.codexPromptOccupant(entry, payload.paneId);
-      const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
-      const beforeSession = asOptionalRecord(target?.agent_session)?.value;
-      const expanded = skill !== undefined && deliveryKindOfAgent(target) === "codex"
-        && await this.codexSkillAvailable(skill, cwd, beforeSession);
-      const delivered = expanded ? `$${text.slice(1)}` : text;
-      const sentAt = Date.now();
-      prompted = await this.writePromptDelivery(entry, payload.paneId, delivered, deliveryTarget);
-      const after = asOptionalRecord(prompted.agent);
-      const sessionId = beforeSession ?? (deliveryKindOfAgent(after) === "codex"
-        ? asOptionalRecord(after?.agent_session)?.value : undefined);
-      if (expanded && typeof sessionId === "string") this.recordCodexSkillSend?.(sessionId, delivered, sentAt);
+      prompted = await this.writeChatPrompt(entry, payload.paneId, images?.text ?? payload.text, agent, deliveryTarget);
     } catch (error: unknown) {
       await images?.afterFailure();
       throw error;
@@ -3673,6 +3660,23 @@ export class ActionExecutor {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
     }
     return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
+  }
+
+  private async writeChatPrompt(entry: PendingAction, paneId: string, text: string, agent: Record<string, unknown> | undefined,
+    deliveryTarget: PromptDeliveryTarget | undefined) {
+    const skill = this.codexSkills === undefined ? undefined : codexSkillCandidate(text);
+    const target = skill === undefined ? undefined : agent ?? await this.codexPromptOccupant(entry, paneId);
+    const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
+    const beforeSession = asOptionalRecord(target?.agent_session)?.value;
+    const expanded = skill !== undefined && deliveryKindOfAgent(target) === "codex"
+      && await this.codexSkillAvailable(skill, cwd, beforeSession);
+    const delivered = expanded ? `$${text.slice(1)}` : text;
+    const sentAt = this.wallClock().getTime();
+    const prompted = await this.writePromptDelivery(entry, paneId, delivered, deliveryTarget);
+    const after = asOptionalRecord(prompted.agent);
+    const sessionId = beforeSession ?? (deliveryKindOfAgent(after) === "codex" ? asOptionalRecord(after?.agent_session)?.value : undefined);
+    if (expanded && typeof sessionId === "string") this.recordCodexSkillSend?.(sessionId, delivered, sentAt);
+    return prompted;
   }
 
   private async codexPromptOccupant(entry: PendingAction, paneId: string): Promise<Record<string, unknown> | undefined> {

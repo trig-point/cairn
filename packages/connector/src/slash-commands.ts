@@ -397,6 +397,25 @@ async function codexProjectFolders(cwd: string): Promise<string[]> {
   }
 }
 
+async function codexCommands(entries: Map<string, SlashCommand>, scan: Scan): Promise<void> {
+  const { options } = scan;
+  if (!options.projectOnly) {
+    const roots = [[".agents/skills", join(scan.home.logical, ".agents", "skills")],
+      ["codex/skills", join(options.codexHome, "skills")], ["codex/skills/.system", join(options.codexHome, "skills", ".system")]] as const;
+    for (const [source, path] of roots) await scanRoot(entries, scan, "user", source, path, (root, found) => skills(root, "", found));
+  } else if (scan.project?.real !== undefined) {
+    for (const [index, project] of (await codexProjectFolders(scan.project.real)).reverse().entries()) {
+      const projectScan = { ...scan, project: { real: project, failed: false } };
+      for (const [folder, userRoot] of [[".agents", join(scan.home.logical, ".agents")], [".codex", options.codexHome]] as const) {
+        if (!(await aliased(projectScan, folder, folder, userRoot))) {
+          await scanRoot(entries, projectScan, "project", `${index}/${folder}/skills`, join(project, folder, "skills"), (root, found) => skills(root, "", found));
+        }
+      }
+    }
+  }
+  for (const name of CODEX_COMMANDS) entries.delete(name);
+}
+
 export async function discoverSlashCommands(options: DiscoveryOptions): Promise<SlashCommand[]> {
   const entries = new Map<string, SlashCommand>();
   const scan = await startScan(options);
@@ -412,22 +431,7 @@ export async function discoverSlashCommands(options: DiscoveryOptions): Promise<
     }
     await scanRoot(entries, scan, "plugin", "plugins/installed_plugins.json", join(options.claudeHome, "plugins", "installed_plugins.json"), plugins);
   } else if (options.agentKind === "codex") {
-    const homeSkills = join(scan.home.logical, ".agents", "skills");
-    if (!options.projectOnly) {
-      await scanRoot(entries, scan, "user", ".agents/skills", homeSkills, (root, found) => skills(root, "", found));
-      await scanRoot(entries, scan, "user", "codex/skills", join(options.codexHome, "skills"), (root, found) => skills(root, "", found));
-      await scanRoot(entries, scan, "user", "codex/skills/.system", join(options.codexHome, "skills", ".system"), (root, found) => skills(root, "", found));
-    } else if (scan.project?.real !== undefined) {
-      for (const [index, project] of (await codexProjectFolders(scan.project.real)).reverse().entries()) {
-        const projectScan = { ...scan, project: { real: project, failed: false } };
-        for (const [folder, userRoot] of [[".agents", join(scan.home.logical, ".agents")], [".codex", options.codexHome]] as const) {
-          if (!(await aliased(projectScan, folder, folder, userRoot))) {
-            await scanRoot(entries, projectScan, "project", `${index}/${folder}/skills`, join(project, folder, "skills"), (root, found) => skills(root, "", found));
-          }
-        }
-      }
-    }
-    for (const name of CODEX_COMMANDS) entries.delete(name);
+    await codexCommands(entries, scan);
   } else if (options.agentKind === "gemini") {
     const home = scan.home.logical;
     if (!options.projectOnly) {
@@ -548,8 +552,8 @@ export class CodexSkillSends {
 }
 
 export class SlashCommandReader {
-  public readonly codexSends: CodexSkillSends | undefined;
-  public codexIdentities?: () => AgentIdentityStoreRead;
+  readonly #codexSends: CodexSkillSends | undefined;
+  #codexIdentities: (() => AgentIdentityStoreRead) | undefined;
   readonly #options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">;
   readonly #problems: ProblemLog;
   readonly #machineRoots = new Map<string, RootRecord>();
@@ -563,7 +567,7 @@ export class SlashCommandReader {
 
   public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">, codexSends?: CodexSkillSends) {
     this.#options = options;
-    this.codexSends = codexSends;
+    this.#codexSends = codexSends;
     this.#problems = new ProblemLog((message) => { options.onDiagnostic(message); });
   }
   public subscribe(listener: (event: RawFeedEvent) => void): () => void {
@@ -572,8 +576,12 @@ export class SlashCommandReader {
   }
   public current(): MachineSlashCommands | undefined { return this.#current; }
 
-  public codexSkillNames(cwd: string | undefined): readonly string[] {
-    return this.#codexCommands(cwd).map((command) => command.name);
+  public promptOptions(identities: (() => AgentIdentityStoreRead) | undefined) {
+    this.#codexIdentities = identities;
+    return {
+      codexSkills: (cwd: string | undefined) => this.#codexCommands(cwd).map((command) => command.name),
+      recordCodexSkillSend: (sessionId: string, text: string, sentAt: number) => this.#codexSends?.record(sessionId, text, sentAt),
+    };
   }
 
   #codexCommands(cwd: string | undefined): readonly SlashCommand[] {
@@ -585,7 +593,7 @@ export class SlashCommandReader {
     this.#timer = setInterval(() => { void this.refresh(); }, REFRESH_MS);
     this.#timer.unref();
   }
-  public stop(): void { clearInterval(this.#timer); this.codexSends?.close(); }
+  public stop(): void { clearInterval(this.#timer); this.#codexSends?.close(); }
   public refresh(): Promise<void> {
     this.#refreshing ??= this.#read().finally(() => { this.#refreshing = undefined; });
     return this.#refreshing;
@@ -643,7 +651,7 @@ export class SlashCommandReader {
     return { ...event, agents: event.agents.map((agent) => {
       const agentKind = projectCommandKind(agent.agent);
       if (agentKind === "codex") {
-        const identity = this.codexIdentities?.();
+        const identity = this.#codexIdentities?.();
         const sessionId = agent.agent_session?.value;
         const commands = !pinnedCodexSkills(identity, sessionId)
           ? this.#codexCommands(agent.cwd ?? undefined).filter(({ name }) => codexSkillAvailable(name, identity, sessionId))
