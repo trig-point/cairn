@@ -895,7 +895,7 @@ void test("a left-out file, renamed or not, is in no seat patch and no longer co
   const spaced = await findPatchRefusal({ ...fit, head: named });
   const [, path] = /together: "([^"]+)"/u.exec(spaced!.reason) ?? [];
   assert.equal(path, "gr\u00f6\u00dfe liste.txt");
-  assert.equal(await findPatchRefusal({ ...fit, head: named, exclusion: { paths: [path!], files: [path!] } }), undefined, "the name fits --leave-out");
+  assert.equal(await findPatchRefusal({ ...fit, head: named, exclusion: { paths: [path], files: [path] } }), undefined, "the name fits --leave-out");
 });
 
 void test("a CLI seat that cannot prepare its inputs names the step and the path", { skip: process.platform === "win32" }, async context => {
