@@ -23,13 +23,13 @@ const MAX_PAGES = 20;
 const CONTEXTS = `totalCount pageInfo { hasNextPage endCursor } nodes { __typename
   ... on CheckRun { databaseId name status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
   ... on StatusContext { context state } }`;
-const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: Int!, $after: String) {
+const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: Int!, $head: String!, $after: String) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
+    object(expression: $head) { ... on Commit { oid statusCheckRollup { contexts(first: 100, after: $after) { ${CONTEXTS} } } } }
     pullRequest(number: $number) {
       headRefOid baseRefName mergeable isMergeQueueEnabled
       potentialMergeCommit { statusCheckRollup { contexts(first: 100) { ${CONTEXTS} } } }
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) { ${CONTEXTS} } } } } }
     }
   }
 }`;
@@ -143,10 +143,13 @@ const refusesChecks = ({ type, path }: Fields): boolean => isRefusedCheck({ type
 
 /** The pull request and its head commit, if it still has that commit and still targets that branch. */
 function headCommit(data: Fields, { head, base }: CommitAddress): Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit {
-  const pull = fields(fields(data.repository)?.pullRequest);
-  const commit = fields(fields(list(fields(pull?.commits)?.nodes)[0])?.commit);
-  if (pull === undefined || commit === undefined) return { failure: "malformed-response" };
-  if (pull.headRefOid !== head || commit.oid !== head) return { failure: "head-changed" };
+  const repository = fields(data.repository);
+  const pull = fields(repository?.pullRequest);
+  if (typeof pull?.headRefOid !== "string") return { failure: "malformed-response" };
+  if (pull.headRefOid !== head) return { failure: "head-changed" };
+  const commit = fields(repository?.object);
+  if (commit === undefined) return { failure: "malformed-response" };
+  if (commit.oid !== head) return { failure: "head-changed" };
   // Another target branch keeps the head, and the list was read for the old one.
   return pull.baseRefName === base ? { pull, commit } : { failure: "base-changed" };
 }
@@ -154,7 +157,7 @@ function headCommit(data: Fields, { head, base }: CommitAddress): Readonly<{ pul
 /** One page of the commit's contexts, under the pull request it belongs to. */
 async function readPage(source: ReadinessSource, address: CommitAddress, after: string | null): Promise<Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit> {
   const { owner, name, number } = address;
-  const reply = await source.query({ query: QUERY, variables: { owner, name, number, after } });
+  const reply = await source.query({ query: QUERY, variables: { owner, name, number, head: address.head, after } });
   if ("failure" in reply) return { failure: reply.failure };
   if (reply.errors.some(refusesChecks)) return { failure: "checks-refused" };
   return reply.errors.length > 0 ? { failure: "read-error" } : headCommit(reply.data, address);
@@ -192,12 +195,17 @@ async function readHead(source: ReadinessSource, address: CommitAddress, again =
     pull = found.pull;
     const { commit } = found;
     // No rollup is a commit with no check and no status.
-    if (commit.statusCheckRollup === null) break;
+    if (commit.statusCheckRollup === null && total === undefined) break;
     const page = addPage(commit.statusCheckRollup, runs, statuses, cursors);
     if ("failure" in page) return page;
     if (total !== undefined && total !== page.total) return again ? readHead(source, address, false) : { failure: "incomplete" };
     ({ total, after } = page);
   } while (after !== null);
+  if (total !== undefined && (runs.length + statuses.length !== total ||
+    new Set(runs.map(({ id }) => id)).size !== runs.length ||
+    new Set(statuses.map(({ name }) => name)).size !== statuses.length)) {
+    return again ? readHead(source, address, false) : { failure: "incomplete" };
+  }
   return { pull, runs, statuses };
 }
 

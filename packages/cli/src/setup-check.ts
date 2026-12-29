@@ -72,7 +72,13 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
     { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), ...(options.expect === undefined ? {} : { expect: options.expect }), print }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
-  if (options.machine !== undefined) print(`check: ${options.machine} passed (${report.machines.flatMap(machine => machine.kinds).join(", ")}).`);
+  if (options.machine !== undefined) {
+    const kinds = report.results.map(({ kind, tools }) => {
+      if (tools === "answered" || tools === "answered-locally") return kind;
+      return `${kind}: tools not tried${tools === "disabled" ? " (switched off)" : ""}`;
+    });
+    print(`check: ${options.machine} passed (${kinds.join(", ")}).`);
+  }
   if (unattended) return 0;
   const origin = `https://${answers!.cloudflare!.browserHostname}`;
   await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,

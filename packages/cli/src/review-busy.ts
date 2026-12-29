@@ -31,7 +31,7 @@ export async function askUntilFree<Reply extends Parameters<typeof isBusy>[0]>(a
   }
 }
 
-const RETRIED_WHEN_BUSY: ReadonlySet<string> = new Set(["review_query", "review_record", "approach_record", "review_run_record", "review_findings_record", "review_repair_start", "review_repair_record", "review_run_read", "review_set_up_record", "review_scorecard", "review_report"]);
+const RETRIED_WHEN_BUSY: ReadonlySet<string> = new Set(["review_query", "review_record", "approach_record", "review_run_record", "review_no_panel_record", "review_findings_record", "review_repair_start", "review_repair_record", "review_run_read", "review_set_up_record", "review_scorecard", "review_report"]);
 
 /** The command's wait for one history request. All tries sit under one progress line, so its seconds cover them. */
 export function waitForHistory<Reply extends Parameters<typeof isBusy>[0]>(name: string, ask: () => Promise<Reply>,

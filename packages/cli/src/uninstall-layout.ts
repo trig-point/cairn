@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { LOCAL_SIGN_IN_FILE_NAME, SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
-import { LEFT_BY_A_RESTORE } from "@cairn/contract/host-state-list";
+import { LEFT_BY_A_RESTORE, UPDATE_NOTICE_FILE_NAME } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
 import { resolveArchitectureStorePath, resolveFleetStateLockPaths, resolveHerdrSigningStateDirectory, resolveMachineReportsPath, resolveProvenBuildsPath, resolveNotificationLockPath, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME } from "@cairn/contract/host-move";
@@ -42,7 +42,7 @@ const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, LOCAL_SIGN_IN_FILE_NAME, "setup-lo
   resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json"),
   resolveProvenBuildsPath("fleet-revocation.json"),
   HOST_RECORD_FILE_NAME, HOST_FAULT_FILE_NAME, HOST_FAULT_REPORTED_FILE_NAME, GATEWAY_FAULT_FILE_NAME, HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME,
-  MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME];
+  MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME, UPDATE_NOTICE_FILE_NAME];
 // The atomic writer's staging name, left only when a write was cut off.
 const WRITER_STAGE = /^\.\d+\.[0-9a-f-]{36}\.tmp$/u;
 const isCutOffWrite = (name: string, files: readonly string[]) => files.some((file) => name.startsWith(file) && WRITER_STAGE.test(name.slice(file.length)));

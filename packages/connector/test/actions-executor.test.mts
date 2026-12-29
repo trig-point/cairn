@@ -6553,20 +6553,20 @@ void test("a restart ends the launches only this connector settles, unless their
   assert.deepEqual(reported, ["An unfinished launch could not be ended at start."]);
 });
 
-void test("a Gemini start passes its trusted folder in the launch's own settings file", {
+void test("a Gemini start passes its trusted folder in the launch's own settings file, and a check's agent the one tool it may call", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async context => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-agy-trust-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const settings = join(root, "agy.json");
   writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
-  const start = async (flags: readonly string[], requestId: string) => {
+  const start = async (flags: readonly string[], requestId: string, name = "lane") => {
     const client = new FakeDaemonClient();
     client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
     const world = actionWorld(client, { agentCliPresence: () => ({ gemini: "present" }),
       launchRoute: () => ({ accepted: true, flags }), workspaceTrust: { seedTrust: () => Promise.resolve("seeded") } });
     world.executor.receive(actionRequest("agent.start",
-      { paneId: "pane-a", name: "lane", kind: "gemini", args: [], workingDirectory: root }, requestId), world.link);
+      { paneId: "pane-a", name, kind: "gemini", args: [], workingDirectory: root }, requestId), world.link);
     await until(() => replies(world.link).length > 0);
     const reply = replies(world.link)[0] as { result?: { trustSeeded?: string } };
     return { args: client.calls.find(call => call.method === "agent.start")?.params.args as string[], trust: reply.result?.trustSeeded };
@@ -6578,8 +6578,47 @@ void test("a Gemini start passes its trusted folder in the launch's own settings
   assert.deepEqual(JSON.parse(readFileSync(carried.args[1]!, "utf8")), { modelProvider: "gemini", trustedWorkspaces: [root] });
   assert.equal(readFileSync(settings, "utf8"), JSON.stringify({ modelProvider: "gemini" }));
 
+  const check = `setup-check-${"0".repeat(20)}`, checked = await start(["--settings", settings], "checked", check);
+  assert.deepEqual(JSON.parse(readFileSync(checked.args[1]!, "utf8")),
+    { modelProvider: "gemini", permissions: { allow: ["mcp(cairn-corpus/index_status)"] }, trustedWorkspaces: [root] });
+
   assert.deepEqual(await start([], "nowhere"), { args: [], trust: "failed" });
+  assert.deepEqual(await start([], "nowhere-checked", check), { args: undefined, trust: undefined });
 });
+
+for (const kind of ["gemini", "claude", "codex"] as const) {
+  void test(`a ${kind} resume under a setup check name has no tool permission`, {
+    timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+  }, async context => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-check-resume-")));
+    context.after(() => rmSync(root, { recursive: true, force: true }));
+    const settings = join(root, "agy.json");
+    writeFileSync(settings, JSON.stringify({ modelProvider: "gemini" }));
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    const client = new FakeDaemonClient();
+    client.enqueue("agent.list", { result: { agents: [] } });
+    client.enqueue("agent.start", { result: { agent: { pane_id: "pane-a", terminal_id: "term-a" } } });
+    const world = actionWorld(client, {
+      platform: "darwin",
+      agentCliPresence: () => ({ [kind]: "present" }),
+      launchRoute: () => ({ accepted: true, flags: kind === "gemini" ? ["--settings", settings] : [] }),
+      workspaceTrust: { seedTrust: () => Promise.resolve("seeded") },
+      sessionLister: { list: () => assert.fail("unexpected list"), find: () => Promise.resolve(true) },
+    });
+    world.executor.receive(actionRequest("agent.start", {
+      paneId: "pane-a", name: `setup-check-${"0".repeat(20)}`, kind, args: [], workingDirectory: root, resumeSessionId: sessionId,
+    }, "check-resume"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(replies(world.link)[0]));
+    const args = client.calls.find(call => call.method === "agent.start")?.params.args as string[];
+    assert.ok(args.includes(sessionId));
+    assert.equal(args.some(flag => flag.includes("index_status") || flag.startsWith("--allowedTools")), false);
+    if (kind === "gemini") {
+      assert.deepEqual(JSON.parse(readFileSync(args[args.lastIndexOf("--settings") + 1]!, "utf8")),
+        { modelProvider: "gemini", trustedWorkspaces: [root] });
+    }
+  });
+}
 
 /** A Windows pane whose typed line runs the real starter, with this Node standing in for agy. */
 function windowsGeminiStart(context: TestContext, shellName: string, sendFails = false, instead?: () => void,

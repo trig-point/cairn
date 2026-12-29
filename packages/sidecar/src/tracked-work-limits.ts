@@ -44,8 +44,23 @@ export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interv
   return lastTickAt === undefined || tickAt - lastTickAt >= interval;
 }
 export const RATE_LIMIT_FALLBACK_MS = 15 * 60_000;
+export const GITHUB_HOUR_MS = 60 * 60_000;
+
+export function githubLimitEnd(now: number, until: number | null): number {
+  return until !== null && Number.isFinite(until) && until > now ? Math.min(until, now + GITHUB_HOUR_MS) : now + RATE_LIMIT_FALLBACK_MS;
+}
 /** GitHub can report a rate limit by its message alone, on a status a missing right also gets. */
 export const namesRateLimit = (message: unknown): boolean => /rate limit/iu.test(String(message));
+
+export async function readGitHubBody(response: Response): Promise<{ body: unknown } | { text: string; parseError: unknown } | { error: unknown }> {
+  const result = await response.text().then((text) => ({ text }), (error: unknown) => ({ error }));
+  if ("error" in result) return result;
+  try {
+    return { body: JSON.parse(result.text) as unknown };
+  } catch (parseError) {
+    return { text: result.text, parseError };
+  }
+}
 
 /** GitHub's minimum wait after a secondary rate limit: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api */
 export const SECONDARY_LIMIT_MINIMUM_MS = 60_000;
@@ -75,11 +90,11 @@ export class SendGate {
     read.refusal ??= reason;
   }
 
-  /** Latches the read and waits until `until`, or for the fallback when the source gave no time or a time already past. */
+  /** Latches the read and keeps the later cooldown, with new resets capped at one hour. */
   coolDown(read: GatedRead, until: number | null): void {
     this.latch(read, "rate-limited");
     const now = this.#now().getTime();
-    this.#retryAt = until !== null && until > now ? until : now + RATE_LIMIT_FALLBACK_MS;
+    this.#retryAt = Math.max(this.#retryAt, githubLimitEnd(now, until));
   }
 }
 /** The sweep ticks this many times an interval, so a due poll or link read starts at most one tick late. */

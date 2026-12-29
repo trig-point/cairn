@@ -113,7 +113,7 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
@@ -591,7 +591,9 @@ export function fleetShellChrome({
   headerNote,
   agentMenuItems = [],
 }: FleetShellChromeInput): Omit<ShellProps, "center"> {
-  const transportNotice = formatTransportNotice(snapshot.transport);
+  const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
+    ? formatTransportNotice(snapshot.transport)
+    : null;
   return {
     railHandle: <RailResizeHandle {...railWidthControls} />,
     railWidth: railWidthControls.width,

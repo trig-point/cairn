@@ -1,4 +1,5 @@
 import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
+import type { HostReviewResult } from "../host-review-reads.ts";
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
@@ -138,7 +139,6 @@ import {
   type HelloBypass,
   type GatewayKeyReport,
   type HostReviewOperation,
-  type ReviewHistoryResult,
 } from "@cairn/contract/fleet";
 import { machineSecretHash, type MachineAdmission, type MachineCredentialVerifier } from "./registry.ts";
 import { JoinServer, type JoinTokenBucket } from "./join-server.ts";
@@ -1040,8 +1040,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   /** The host's own read of the review store on the data host. */
-  public readReviewHistory(hostNodeId: string, operation: HostReviewOperation): Promise<ReviewHistoryResult> {
-    return this.reviewHistory.readForHost(hostNodeId, operation);
+  public readReviewHistory(hostNodeId: string, operation: HostReviewOperation, signal?: AbortSignal): Promise<HostReviewResult> {
+    return this.reviewHistory.readForHost(hostNodeId, operation, signal);
   }
 
   public reviewCredentialsFor(nodeId: string, generation: number | undefined): AdmittedLeg["reviewCredentials"] {

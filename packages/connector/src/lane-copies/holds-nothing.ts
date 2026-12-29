@@ -13,6 +13,7 @@ const SYSTEM_JUNK = new Set([".DS_Store", "Thumbs.db"]);
 /** One folder after the other takes over a second on an installed repository. */
 const FOLDERS_AT_ONCE = 16;
 
+export const FILE_OPEN = "A program has a file open.";
 const HOLDS_CHANGES = "It holds changes or files.";
 const HOLDS_CHECKOUT = "It holds another checkout or repository.";
 const NO_HISTORY = "Its history cannot be read.";
@@ -119,6 +120,12 @@ async function lostFiles(git: CopyGit, root: string, gitDirectory: string, commi
     // Something staged and then undone in the folder still sits in the copy's own index.
     const staged = await git(root, ["diff", "--cached", "--name-only", "-z", ...(look.halfMade ? ["--diff-filter=d"] : []), commit]);
     return staged === "" ? { ignored } : { why: HOLDS_CHANGES };
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: string };
+    if (failure.code === "EBUSY" || /device or resource busy|sharing violation|being used by another process/iu.test(failure.stderr ?? "")) {
+      return { why: FILE_OPEN };
+    }
+    throw error;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

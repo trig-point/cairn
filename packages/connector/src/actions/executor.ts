@@ -7,7 +7,7 @@ import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GE
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
-  MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
+  LANE_COPY_REFUSALS, MUSE_UNCHECKED_REFUSALS, paidModelCause, type AgentPaidModelReadActionPayload } from "@cairn/contract/fleet";
 import { isProcessAlive } from "../claude-session-status.ts";
 import type { RestoredWorkspaces } from "../restored-workspaces.ts";
 import type { ReviewRoundWrite, ReviewRoundWriteResult } from "@cairn/contract";
@@ -218,7 +218,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiCheckFlags, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { codexSkillPrompt } from "../slash-commands.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
@@ -1253,7 +1253,7 @@ export class ActionExecutor {
   private readonly supportsStartLaunchProof: ActionExecutorOptions["supportsStartLaunchProof"];
   private readonly managedLaunchPanes = new Map<string, PendingAction>();
   private readonly managedLaunchNames = new Map<string, PendingAction>();
-  /** Each agent.start runner until it has ended, its undo included: a refusal replies before that. */
+  /** Each workspace or agent start runner until it has ended, its undo included: a refusal replies before that. */
   private readonly runningStarts = new Map<PendingAction, Promise<void>>();
   private readonly isAdmittedLink: ActionExecutorOptions["isAdmittedLink"];
   private readonly nodeId: string;
@@ -1792,7 +1792,7 @@ export class ActionExecutor {
     this.armDeadline(entry);
     const release = request.action === "agent.start" ? this.restoredWorkspaces?.hold(request.payload.paneId) : undefined;
     const running = this.runCounted(entry);
-    if (request.action === "agent.start") this.runningStarts.set(entry, running.finally(() => {
+    if (request.action === "agent.start" || request.action === "workspace.create") this.runningStarts.set(entry, running.finally(() => {
       this.runningStarts.delete(entry);
       release?.();
     }));
@@ -6332,6 +6332,7 @@ export class ActionExecutor {
     if (request.action !== "workspace.create") {
       throw new ActionRefusalError("internal", "workspace.create received the wrong action");
     }
+    this.requireCopyAvailable(request.payload.workingDirectory);
     const { attemptId, claudeResume } = request.payload;
     if (this.githubLaneReady?.() === false) {
       await this.requireGitHubLaneForStart(entry, request.payload.workingDirectory, claudeResume?.sessionId ?? request.payload.resumeSessionId,
@@ -6659,6 +6660,21 @@ export class ActionExecutor {
     if (await this.readShellState(info) !== "left") throw new ActionRefusalError("busy", "Lane shell changed.");
   }
 
+  public hasStartInCopy(root: string): boolean {
+    for (const { request } of this.runningStarts.keys()) {
+      if (request.action === "agent.start" || request.action === "workspace.create") {
+        const folder = request.payload.workingDirectory;
+        if (folder === undefined || isInsideRoot(root, folder)) return true;
+      }
+    }
+    return false;
+  }
+
+  private requireCopyAvailable(folder: string | undefined): void {
+    const refusal = folder === undefined ? undefined : this.laneCopies?.startRefusal(folder);
+    if (refusal !== undefined) throw new ActionRefusalError("source-held", refusal, refusal);
+  }
+
   private checkMuseBypass(payload: AgentStartActionPayload): void {
     // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
     if (payload.kind === "muse" && payload.permissionMode === "bypass" && !this.museRead) {
@@ -6671,6 +6687,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
+    this.requireCopyAvailable(request.payload.workingDirectory);
     this.checkMuseBypass(request.payload);
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
@@ -6748,7 +6765,7 @@ export class ActionExecutor {
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
       const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
-        ...settingsFlags.flags], [...corpusMcpFlags.flags, ...setupCheckToolFlags(kind, request.payload.name)], resume, github, pinned, hiddenSkillPlan);
+        ...settingsFlags.flags], [...corpusMcpFlags.flags, ...setupCheckToolFlags(kind, request.payload.name, resume !== undefined)], resume, github, pinned, hiddenSkillPlan);
       mayHaveStarted = true;
       return result;
     } catch (error: unknown) {
@@ -7744,7 +7761,8 @@ export class ActionExecutor {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
       // Ahead of the gate below, which must see a copy that could not be made.
-      const run = this.carryGeminiTrust(request, [...routeFlags, ...request.payload.args, ...harnessFlags], trustSeeded);
+      const flags = [...routeFlags, ...request.payload.args, ...harnessFlags];
+      const run = this.carryGeminiTrust(request, withCheckRule(request.payload, flags, resume), trustSeeded);
       trustSeeded = run.trustSeeded;
       // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
       if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
@@ -8977,7 +8995,7 @@ export class ActionExecutor {
         requireGitHubLane: true,
         admitLaunch: store === undefined ? undefined : () => {
           const verdict = write.retry === undefined
-            ? store.journalLaunch(requestId, daemonGeneration, paneId, name, consume, attempt?.id)
+            ? store.journalLaunch(requestId, daemonGeneration, paneId, name, consume, attempt?.id, request.payload.workingDirectory)
             : store.rearmFallbackWrite(write.retry.fallback, write.retry.expired);
           journaled = verdict === "ok";
           return journaled && write.retry?.expired() === true ? "budget-expired" : verdict;
@@ -9879,6 +9897,7 @@ export class ActionExecutor {
     if (request.action !== "directory.resolve") {
       throw new ActionRefusalError("internal", "directory.resolve received the wrong action");
     }
+    this.requireCopyAvailable(request.payload.path);
     return await this.resolveDirectory(entry, request.payload.path);
   }
 
@@ -10517,7 +10536,7 @@ export class ActionExecutor {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
       return words === undefined ? reason : { ...reason, cause: words };
     }
-    if (request.action !== "agent.start") return reason;
+    if (request.action !== "agent.start") return fixedCopyRefusal(request.action, reason, detail);
     const fixedCause = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
     const cause = fixedCause ?? (code === "daemon-refused" ? "Herdr refused the launch."
       : code === "gateway-unreachable" ? GATEWAY_UNAVAILABLE_CAUSE : reason.code);
@@ -10960,6 +10979,13 @@ async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void>
   await verifyGatewayRoute(route.verify);
 }
 
+function withCheckRule({ kind, name }: AgentStartActionPayload, flags: readonly string[], resume: ResumeTarget | undefined): readonly string[] {
+  if (resume !== undefined) return flags;
+  const allowed = geminiCheckFlags(kind, name, flags);
+  if (!allowed.accepted) throw new ActionRefusalError("launch-precondition-failed", allowed.reason, allowed.reason);
+  return allowed.flags;
+}
+
 /** The early route also answers for Muse; only Gemini's own, or a gateway launch, counts for the Gemini steps. */
 function geminiStartOutcome<Route extends Readonly<{ childEnv?: unknown }>>(kind: string, early: Route | undefined): Route | undefined {
   return early?.childEnv === undefined && kind !== "gemini" ? undefined : early;
@@ -11137,6 +11163,12 @@ function failureCause(error: unknown): string {
       : error instanceof ActionRefusalError ? `:${error.code}` : "";
   const message = error instanceof Error ? error.message : String(error);
   return `${errorClassName(error)}${detail} ${JSON.stringify(message)}`;
+}
+
+function fixedCopyRefusal(action: UplinkActionName, reason: UplinkRefusalReason, detail: string | undefined): UplinkRefusalReason {
+  const cause = reason.code === "source-held" && (action === "directory.resolve" || action === "workspace.create")
+    ? Object.values(LANE_COPY_REFUSALS).find(line => line === detail) : undefined;
+  return cause === undefined ? reason : { code: "source-held", cause };
 }
 
 function startRefusalCause(error: unknown): string | undefined {

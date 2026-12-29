@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { connect, createServer, type Socket } from "node:net";
 import type { AgentStateMessage, ClientMessage, ServerMessage, TranscriptPageMessage } from "@cairn/contract";
-import { PlaneClient } from "./client.mts";
+import type { PlaneClient } from "./client.mts";
 import type { JourneyHarness } from "./harness.mts";
 import { bounded } from "./processes.mts";
 
@@ -94,7 +94,7 @@ export async function spawnLane(harness: JourneyHarness, nodeId: string): Promis
 }
 
 export async function inventory(harness: JourneyHarness) {
-  const client = new PlaneClient(harness.plane!.address, harness.signal);
+  const client = harness.newBrowserClient();
   try {
     await client.connect();
     for (const nodeId of harness.plane!.members) {
