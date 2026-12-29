@@ -5,7 +5,7 @@ import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
+import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
 import { isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
@@ -445,8 +445,8 @@ export class LaneReservations {
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
-      // A Gemini start is confirmed and read back through its reservation; one needs a caller identity.
-      if (requester.ticket === undefined && requester.oneShot !== true && (kind !== "gemini" || requester.admissionOwner === undefined)) return undefined;
+      // A direct start gets its name and is read back through its reservation; one needs a caller identity.
+      if (requester.ticket === undefined && requester.oneShot !== true && (!isDirectStartKind(kind) || requester.admissionOwner === undefined)) return undefined;
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);

@@ -113,7 +113,9 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
   const machine = machineFeed.machine;
   const cli = CLI_NAMES[agentKind];
   const apiKey = agentKind === "claude" ? apiKeyView(machine, machineFeed.launchEnvironment) : null;
-  const reported = machineFeed.launchRoutes?.[agentKind];
+  const read = machineFeed.launchRoutes?.[agentKind];
+  // Muse starts only through the gateway, so no route is a missing route, never the CLI's own login.
+  const reported = agentKind === "muse" && read?.route === "none" ? { route: "unusable" as const, reason: "route-missing" as const } : read;
   if (reported === undefined) {
     return {
       routeState: "unknown",

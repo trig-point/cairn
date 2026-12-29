@@ -172,6 +172,7 @@ async function fixture(context: TestContext) {
     laneRequest(node, { type: "director.gateway.request", operation });
   return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
+    holdsMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string) => inbox.holdsMessage(id, sender, text),
     openEntries: () => inbox.openEntries(director) };
 }
 
@@ -646,7 +647,7 @@ void test("an endpoint change that fails or is refused is logged with its outcom
 const message = (text = "DONE is near", id = randomUUID()): DirectorInboxMessage => ({ id, sender, name: "lane-a", machine: host, text });
 
 void test("a stored message is one unread entry with its text and sender, also when stored again after a restart", { timeout }, async context => {
-  const { postMessage, openEntries, reopen, request } = await fixture(context);
+  const { postMessage, holdsMessage, openEntries, reopen, request } = await fixture(context);
   const sent = message();
   const first = postMessage(sent);
   assert.ok(first.kind === "entry");
@@ -657,6 +658,8 @@ void test("a stored message is one unread entry with its text and sender, also w
   assert.equal(openEntries().length, 1);
   assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.body), [first.entry.body]);
   assert.deepEqual(postMessage({ ...sent, text: "another" }), { kind: "error", code: "conflict", detail: "Entry ID already used" });
+  assert.deepEqual([holdsMessage(sent.id, sent.sender, sent.text), holdsMessage(sent.id, sent.sender, "another"), holdsMessage("unknown", sent.sender, sent.text)],
+    [true, false, false]);
 });
 
 void test("a message over the limit, or too large once quoted, is refused with its own words and blocks no reading", { timeout }, async context => {

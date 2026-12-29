@@ -548,7 +548,8 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 }
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
-  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId), failedTurns: reader };
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
+    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -1722,7 +1723,7 @@ export class FleetConnector {
           ...this.launchStatusFields(currentControl && this.peerKnowsGemini(),
             currentControl && this.museRelayLink !== undefined && this.museRelayLink === this.controlLink,
             currentControl && this.geminiRelayLink !== undefined && this.geminiRelayLink === this.controlLink),
-          ...this.geminiLaunchModels(currentControl),
+          ...this.lateLaunchModels(currentControl),
           ...(gatewayHealth === undefined ? {} : { gatewayHealth }),
           ...this.laneCredentialField(currentControl),
           ...this.reviewCredentialField(currentControl),
@@ -2174,10 +2175,15 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
-  private geminiLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
-    if (!currentControl || !this.peerKnowsGemini()) return {};
-    const gemini = this.options.readLaunchModels?.().gemini;
-    return gemini === undefined ? {} : { launchModels: { gemini } };
+  /** The lists read after the hello, which only a heartbeat can carry. */
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
+    if (!currentControl) return {};
+    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+    const late = {
+      ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
+      ...(muse === undefined ? {} : { muse }),
+    };
+    return Object.keys(late).length === 0 ? {} : { launchModels: late };
   }
 
   private sentSlashRevision: string | undefined;
