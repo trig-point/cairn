@@ -105,6 +105,37 @@ void test("a Codex version refusal carries the required version and only a versi
   }
 });
 
+void test("a Gemini model mismatch refusal and settlement carry bounded model labels and agentEnded", () => {
+  const refusalFrame = (reason: Readonly<Record<string, unknown>>) => JSON.stringify({
+    type: "connector.action.reply", requestId: "start-1", action: "agent.start", outcome: "refused",
+    reason: { code: "gemini-model-mismatch", ...reason },
+  });
+  for (const agentEnded of [true, false]) {
+    const valid = { requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded };
+    assert.partialDeepStrictEqual(parseConnectorFrame(refusalFrame(valid)), { reason: { code: "gemini-model-mismatch", ...valid } });
+  }
+  for (const invalid of [{ requestedModel: "", actualModel: "Gemini 4 Neon (High)", agentEnded: true },
+    { requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "a".repeat(161), agentEnded: true },
+    { requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: "yes" }]) {
+    assert.throws(() => parseConnectorFrame(refusalFrame(invalid)), UplinkWireError, JSON.stringify(invalid));
+  }
+  const attemptFrame = JSON.stringify({
+    type: "connector.action.reply", requestId: "attempt-1", action: "agent.start.attempt", outcome: "ok",
+    result: {
+      kind: "bound", start: "consumed",
+      pane: { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" },
+      receipt: { result: { paneId: "w1:p1", agentId: "term-1", sessionId: null } },
+      settlement: {
+        kind: "model-mismatch", attemptId: "attempt-1",
+        requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+      },
+    },
+  });
+  assert.partialDeepStrictEqual(parseConnectorFrame(attemptFrame), {
+    result: { settlement: { kind: "model-mismatch", attemptId: "attempt-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true } },
+  });
+});
+
 void test("only a refused agent.start names the folder of a conversation, within its bounds", () => {
   const frame = (reason: Readonly<Record<string, unknown>>, over: Readonly<Record<string, unknown>> = {}) => JSON.stringify({
     type: "connector.action.reply", requestId: "start-1", action: "agent.start", outcome: "refused",
@@ -1134,7 +1165,9 @@ const successfulReplyArbitrary: fc.Arbitrary<ConnectorActionReplyFrame> = fc.one
 
 const refusalReasonArbitrary: fc.Arbitrary<UplinkRefusalReason> = fc.tuple(refusalCodeArbitrary, fc.constantFrom("0.174.0", "none", "unreadable"))
   .map(([code, found]) => code === "node-version-unavailable" ? { code, requiredNodeVersion: "22.23.4" }
-    : code === "codex-version-mismatch" ? { code, requiredVersion: "0.175.0", found } : { code });
+    : code === "codex-version-mismatch" ? { code, requiredVersion: "0.175.0", found }
+    : code === "gemini-model-mismatch" ? { code, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true }
+    : { code });
 
 const refusalReplyArbitrary = fc.record({
   type: fc.constant("connector.action.reply" as const),

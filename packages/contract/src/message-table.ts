@@ -1145,6 +1145,7 @@ const spawnedFields = {
     others: { kind: "array", items: nonEmptyStringField },
   } },
   ownCopyLine: { kind: "string", minLength: 1, optional: true },
+  modelUnchecked: { kind: "boolean", optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).
@@ -2894,6 +2895,7 @@ export const wireMessageTable = {
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
+      ended: { kind: "boolean", optional: true },
     },
   },
   "directory.list": {

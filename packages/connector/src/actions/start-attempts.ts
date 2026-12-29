@@ -5,6 +5,7 @@ import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
 import { writeFileDurablyExclusive } from "../durable-write.ts";
 import { endGeminiLaunch, GEMINI_RECHECK_MS } from "../gemini-windows-launcher.ts";
 import type { DatabaseSync } from "node:sqlite";
+import type { AgentEffortLevel } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { ProcessIdentity } from "../agent-identities.ts";
@@ -14,6 +15,9 @@ type LaunchEvidence = LaunchMarker & Readonly<{
   notBeforeMs: number; leg: string;
   /** Saved for gateway launches, so one that never saved its conversation can be matched by folder. */
   folder?: string;
+  requestedModel?: string;
+  requestedEffort?: AgentEffortLevel;
+  deadlineAtMs?: number;
   runtime?: Readonly<{ workspaceId: string; shell: ProcessIdentity; kind: MarkedAgentKind }>;
   ready?: Readonly<{ name: string; baseline: number | null }>;
 }>;
@@ -24,12 +28,18 @@ type CandidateScope = { generation: number; leg: string } | { daemonIdentity: st
 export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; currentDaemon: boolean;
   /** The running Herdr, for a launch that was saved without one: unread, never another Herdr. */
   unsavedDaemon?: string }>;
-const GATEWAY_LANE_ROWS = `
+function gatewayLaneRows(database: DatabaseSync): string {
+  const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
+  const unendedMismatch = columns.some((column) => column.name === "model_mismatch")
+    ? " OR (outcome = 'fenced' AND json_extract(model_mismatch, '$.agentEnded') = 0)"
+    : "";
+  return `
   FROM start_attempts AS attempts JOIN start_receipts USING (id)
   LEFT JOIN launch_settlements ON attempt = attempts.id
   WHERE pane = ? AND started = 1 AND refusal IS NULL
-    AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
+    AND (outcome IS NULL OR outcome = 'ready'${unendedMismatch}) AND json_type(result, '$.launch.childEnv') = 'object'
 `;
+}
 
 const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 /** A receipt can name one conversation in each field, and both stay recorded. */
@@ -66,7 +76,7 @@ function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway"
 }
 
 function gatewayPaneIn(database: DatabaseSync, paneId: string, terminalId?: string): boolean {
-  return database.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1
+  return database.prepare(`SELECT 1 ${gatewayLaneRows(database)} AND json_extract(result, '$.terminalReleased') IS NOT 1
     AND terminal = COALESCE(?, terminal) LIMIT 1`).get(paneId, terminalId ?? null) !== undefined;
 }
 
@@ -196,6 +206,7 @@ export class StartAttempts {
       `);
       const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
       if (!columns.some(column => column.name === "proof")) database.exec("ALTER TABLE launch_settlements ADD COLUMN proof TEXT");
+      if (!columns.some(column => column.name === "model_mismatch")) database.exec("ALTER TABLE launch_settlements ADD COLUMN model_mismatch TEXT");
       syncDirectory(dirname(this.path), process.platform);
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
@@ -348,9 +359,48 @@ export class StartAttempts {
   }
 
   public launchSettlement(id: string): ManagedStartSettlement | undefined {
-    const { outcome } = this.open().prepare("SELECT outcome FROM launch_settlements WHERE attempt = ?").get(id) ?? {};
-    if (outcome === "fenced" || outcome === "no-write") return { kind: outcome, attemptId: id };
+    const row = this.open().prepare("SELECT outcome, model_mismatch FROM launch_settlements WHERE attempt = ?").get(id);
+    if (typeof row?.model_mismatch === "string") {
+      const saved = JSON.parse(row.model_mismatch) as Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>;
+      return { kind: "model-mismatch", attemptId: id, ...saved };
+    }
+    if (row?.outcome === "fenced" || row?.outcome === "no-write") return { kind: row.outcome, attemptId: id };
     return undefined;
+  }
+
+  /** Records that agy reported running another model, so retries and restarts never report ready. */
+  public settleModelMismatch(
+    attemptId: string,
+    marker: LaunchMarker,
+    mismatch: Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>,
+  ): boolean {
+    return this.writeReceipt(database => {
+      const row = database.prepare(`
+        SELECT request, outcome FROM launch_settlements JOIN start_receipts ON attempt = id
+        WHERE attempt = ? AND json_extract(result, '$.launch.link') = ? AND json_extract(result, '$.launch.script') = ?
+          AND json_extract(result, '$.launch.argvDigest') = ?
+      `).get(attemptId, marker.link, marker.script, marker.argvDigest);
+      if (row === undefined || row.outcome !== null) return false;
+      const requestId = String(row.request);
+      database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(requestId);
+      database.prepare("UPDATE launch_settlements SET outcome = 'fenced', model_mismatch = ? WHERE attempt = ?")
+        .run(JSON.stringify(mismatch), attemptId);
+      database.prepare(MARK_LAUNCH_RAN).run(requestId);
+      return true;
+    });
+  }
+
+  /** Marks an already-saved model-mismatch refusal as ended once the proven process is gone. */
+  public markModelMismatchEnded(attemptId: string): boolean {
+    return this.writeReceipt(database => {
+      const row = database.prepare("SELECT model_mismatch FROM launch_settlements WHERE attempt = ? AND model_mismatch IS NOT NULL").get(attemptId);
+      if (typeof row?.model_mismatch !== "string") return false;
+      const saved = JSON.parse(row.model_mismatch) as Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>;
+      if (saved.agentEnded) return true;
+      database.prepare("UPDATE launch_settlements SET model_mismatch = ? WHERE attempt = ?")
+        .run(JSON.stringify({ ...saved, agentEnded: true }), attemptId);
+      return true;
+    });
   }
 
   /** True once an agent.start was consumed and nothing has proved it was never written. */
@@ -385,16 +435,21 @@ export class StartAttempts {
   }
 
   /** Settles ready with its proof, or returns the matching proof an earlier settle committed. */
-  public settleReadyLaunch(attemptId: string, marker: LaunchMarker, proof: ReadyProof): ReadyProof | undefined {
+  public settleReadyLaunch(attemptId: string, marker: LaunchMarker, proof: ReadyProof, modelUnchecked = false): ReadyProof | undefined {
     const committed = this.writeReceipt(database => {
       const row = database.prepare(`
-        SELECT request, outcome FROM launch_settlements JOIN start_receipts ON attempt = id
+        SELECT request, outcome, result FROM launch_settlements JOIN start_receipts ON attempt = id
         WHERE attempt = ? AND json_extract(result, '$.launch.link') = ? AND json_extract(result, '$.launch.script') = ?
           AND json_extract(result, '$.launch.argvDigest') = ?
       `).get(attemptId, marker.link, marker.script, marker.argvDigest);
       if (row === undefined || row.outcome !== null || proof.argvDigest !== marker.argvDigest) return false;
       if (database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(String(row.request)).changes !== 1) return false;
       database.prepare("UPDATE launch_settlements SET outcome = 'ready', proof = ? WHERE attempt = ?").run(JSON.stringify(proof), attemptId);
+      if (modelUnchecked && typeof row.result === "string") {
+        const saved = JSON.parse(row.result) as ProvisionalStartReceipt;
+        database.prepare("UPDATE start_receipts SET result = ? WHERE id = ?")
+          .run(JSON.stringify({ ...saved, result: { ...saved.result, modelUnchecked: true } }), attemptId);
+      }
       return true;
     });
     const stored = this.readyProof(attemptId);
@@ -550,7 +605,7 @@ export class StartAttempts {
           COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) AS daemon,
           json_extract(result, '$.terminalReleased') AS released,
           json_extract(result, '$.result.sessionId') AS bound, json_extract(result, '$.expectedSessionId') AS expected
-        ${GATEWAY_LANE_ROWS} AND workspace = ?
+        ${gatewayLaneRows(database)} AND workspace = ?
       ) AS attempts
       WHERE (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) OR ? IN (bound, expected)
         OR id IN (SELECT start FROM gemini_conversations WHERE session = ?)
@@ -793,6 +848,53 @@ export class StartAttempts {
     if (marker?.leg !== leg || sample.launchIdentity !== "verified" || sample.process === undefined
       || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
     return { marker, process: sample.process, ...(sample.sampledAtMs === undefined ? {} : { sampledAtMs: sample.sampledAtMs }) };
+  }
+
+  /** Open Gemini launch request across connector restarts; undefined without a verified process, once settled, or past deadline. */
+  public geminiRequestedLaunch(id: string, nowMs: number): Readonly<{
+    marker: LaunchEvidence;
+    requestedModel: string;
+    requestedEffort?: AgentEffortLevel;
+    process: ProcessIdentity;
+  }> | undefined {
+    const row = this.open().prepare(`
+      SELECT result, sample FROM start_receipts
+      JOIN start_attempts USING (id)
+      LEFT JOIN launch_settlements ON attempt = id
+      WHERE id = ? AND started = 1 AND refusal IS NULL AND result IS NOT NULL
+        AND outcome IS NULL AND proof IS NULL
+    `).get(id);
+    if (typeof row?.result !== "string" || typeof row.sample !== "string") return undefined;
+    const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
+    if (marker?.runtime?.kind !== "gemini" || typeof marker.requestedModel !== "string") return undefined;
+    if (typeof marker.deadlineAtMs !== "number" || nowMs > marker.deadlineAtMs) return undefined;
+    const sample = JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity };
+    if (sample.launchIdentity !== "verified" || sample.process === undefined
+      || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
+    return {
+      marker,
+      requestedModel: marker.requestedModel,
+      ...(marker.requestedEffort === undefined ? {} : { requestedEffort: marker.requestedEffort }),
+      process: sample.process,
+    };
+  }
+
+  /** Recorded launch process of an unended model-mismatch refusal, for rechecking whether it has exited. */
+  public geminiMismatchProcess(id: string): Readonly<{ process: ProcessIdentity; argvDigest: string }> | undefined {
+    const row = this.open().prepare(`
+      SELECT result, sample, model_mismatch FROM start_receipts
+      JOIN start_attempts USING (id)
+      JOIN launch_settlements ON attempt = id
+      WHERE id = ? AND started = 1 AND refusal IS NULL AND result IS NOT NULL AND model_mismatch IS NOT NULL
+    `).get(id);
+    if (typeof row?.result !== "string" || typeof row.sample !== "string" || typeof row.model_mismatch !== "string") return undefined;
+    const mismatch = JSON.parse(row.model_mismatch) as Readonly<{ agentEnded?: boolean }>;
+    if (mismatch.agentEnded === true) return undefined;
+    const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
+    const sample = JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity };
+    if (marker === undefined || sample.launchIdentity !== "verified" || sample.process === undefined
+      || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
+    return { process: sample.process, argvDigest: marker.argvDigest };
   }
 
   public refuse(id: string, generation: number, create: boolean, code: UplinkRefusalCode, noWriteRequest?: string): void {
