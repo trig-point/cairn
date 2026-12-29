@@ -101,7 +101,9 @@ import { router } from "./router.tsx";
 import { Toaster } from "../shared/ui/index.ts";
 import { resetAppSessionState } from "./session.js";
 import type { AuthContext } from "./auth.ts";
-import { LOCAL_SIGN_IN_STORAGE_KEY, SIGNED_OUT, clearLocalSignIn, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse } from "../features/transport/localSignIn.ts";
+import { LOCAL_SIGN_IN_STORAGE_KEY, SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, clearLocalSignIn, endLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts } from "../features/transport/localSignIn.ts";
+import { signedInAs } from "./startSignIn.ts";
+import { browserServedLocation, isTunnelServedOrigin } from "./tunnelSession.ts";
 
 const queryClient = new QueryClient();
 const emptyAuthContext: AuthContext = {};
@@ -132,9 +134,11 @@ export function App({
     storeAuthToken(nextToken);
     setToken(nextToken);
   }, []);
-  const { signInMode } = auth;
+  const [hostAuth, setHostAuth] = useState(auth);
+  const { signInMode } = hostAuth;
   const [localSignIn, setLocalSignIn] = useState(auth.localSignIn);
   const [signInNotice, setSignInNotice] = useState(auth.signInNotice);
+  const [needsSignOutRetry, setNeedsSignOutRetry] = useState(() => auth.signInNotice === SIGN_OUT_PENDING || hasPendingSignOuts());
   const forgetManagedToken = useCallback((notice?: string): void => {
     clearStoredAuthToken();
     setToken(undefined);
@@ -149,10 +153,54 @@ export function App({
     return undefined;
   }, []);
   const checkSignIn = useCallback(async () => {
-    if (await readHostSignIn(localSignIn) === "ended") forgetManagedToken(SIGNED_OUT);
-    // Any other answer is an outage: the socket keeps trying with the same sign-in.
+    const host = await readHostSignIn(localSignIn);
+    if (readLocalSignIn() !== localSignIn) return "unreachable";
+    if (host === "ended") forgetManagedToken(SIGNED_OUT);
+    if (typeof host === "object" && host.mode !== "local") {
+      const served = browserServedLocation();
+      const next = signedInAs(host, localSignIn, undefined, {
+        tunnelServed: served !== undefined && isTunnelServedOrigin(served),
+      });
+      forgetManagedToken();
+      setHostAuth(next);
+      return "reachable";
+    }
     return "unreachable" as const;
   }, [forgetManagedToken, localSignIn]);
+  const endLocalSession = useCallback((): void => {
+    if (localSignIn === undefined) return;
+    const ending = endLocalSignIn(localSignIn);
+    forgetManagedToken();
+    void ending.then((notice) => {
+      if (notice === SIGN_OUT_PENDING) setNeedsSignOutRetry(true);
+      if (readLocalSignIn() === undefined) setSignInNotice(notice);
+    }, (error: unknown) => {
+      console.error("Could not keep the sign-out for retry", error);
+    });
+  }, [forgetManagedToken, localSignIn]);
+  useEffect(() => {
+    if (!needsSignOutRetry) return undefined;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const retry = async (): Promise<void> => {
+      const finished = await retryPendingSignOuts();
+      if (stopped) return;
+      if (finished) {
+        setSignInNotice((notice) => notice === SIGN_OUT_PENDING ? SIGNED_OUT : notice);
+        setNeedsSignOutRetry(false);
+      } else {
+        timer = setTimeout(tryAgain, SIGN_IN_RETRY_MS);
+      }
+    };
+    const tryAgain = (): void => {
+      void retry().catch((error: unknown) => { console.error("Could not retry sign-out", error); });
+    };
+    timer = setTimeout(tryAgain, SIGN_IN_RETRY_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [needsSignOutRetry]);
   useEffect(() => localSignIn === undefined ? undefined : reportSignInUse(window, localSignIn), [localSignIn]);
   // Another tab of this browser signed in or out.
   useEffect(() => {
@@ -160,22 +208,26 @@ export function App({
     const follow = ({ key }: StorageEvent): void => {
       if (key !== LOCAL_SIGN_IN_STORAGE_KEY && key !== null) return;
       const next = readLocalSignIn();
-      if (next === undefined) forgetManagedToken(SIGNED_OUT);
-      else setLocalSignIn(next);
+      if (next === undefined) {
+        const pending = hasPendingSignOuts();
+        forgetManagedToken(pending ? SIGN_OUT_PENDING : SIGNED_OUT);
+        if (pending) setNeedsSignOutRetry(true);
+      } else setLocalSignIn(next);
     };
     window.addEventListener("storage", follow);
     return () => window.removeEventListener("storage", follow);
   }, [forgetManagedToken, signInMode]);
-  const accessSession = auth.accessSession === true;
+  const accessSession = hostAuth.accessSession === true;
   const managedAuth = useMemo<AuthContext>(() => ({
     ...(token === undefined ? {} : { token }),
     ...(accessSession ? { accessSession: true, signInExpiry, signInExpired } : {}),
     ...(signInMode === undefined ? {} : { signInMode }),
-    ...(signInMode === "local" ? { localSignIn, signInNotice, enterCode } : {}),
-    ...(localSignIn === undefined ? {} : { checkSignIn }),
+    ...(signInNotice === undefined ? {} : { signInNotice }),
+    ...(signInMode === "local" ? { localSignIn, enterCode } : {}),
+    ...(localSignIn === undefined ? {} : { checkSignIn, endLocalSession }),
     setToken: setManagedToken,
     forgetToken: forgetManagedToken,
-  }), [accessSession, checkSignIn, enterCode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
+  }), [accessSession, checkSignIn, endLocalSession, enterCode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
 
   if (fleetSource === undefined) {
     return (

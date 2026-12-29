@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createServer, type RequestListener } from "node:http";
 import { extname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { chromium, type Page } from "playwright";
 import { startSignIn } from "../src/app/startSignIn.ts";
-import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
-import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
+import { WEB_TEST_HANG_CEILING_MS, closeStaticServer, listeningPort } from "./support/smoke-runtime.mts";
 
 const ORIGIN = "http://localhost:4319";
 const SIGN_IN = "the-sign-in";
@@ -65,6 +66,46 @@ void test("the sign-in goes to the page's own address only, and never beside the
   assert.deepEqual(seen, [[SIGN_IN, null], [null, authorization], ["an-older-one", null]]);
 });
 
+void test("requests with sign-in material stop at a redirect and preserve manual mode", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const listen = async (handle: RequestListener): Promise<string> => {
+    const server = createServer(handle);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    context.after(() => closeStaticServer(server));
+    return `http://127.0.0.1:${listeningPort(server)}`;
+  };
+  const received: string[] = [];
+  const target = await listen((request, response) => {
+    received.push(request.url ?? "/");
+    response.setHeader("content-type", "application/json");
+    response.end("{}");
+  });
+  const origin = await listen((request, response) => {
+    response.writeHead(307, { location: `${target}${request.url}` }).end();
+  });
+  const send: typeof fetch = (input, init) => fetch(typeof input === "string" ? new URL(input, origin) : input, init);
+  const signed = signedFetch(send, origin, () => SIGN_IN);
+  const ordinary = signed("/settings");
+  const manual = signed(new Request(`${origin}/settings`, { redirect: "manual" }));
+  const code = redeemSignInCode("test-code", send, memory());
+  const end = endLocalSignIn(SIGN_IN, send, memory(SIGN_IN));
+  const page = new EventTarget();
+  const reported = Promise.withResolvers<unknown>();
+  const stop = reportSignInUse(page as never, SIGN_IN, (input, init) => {
+    const request = send(input, init);
+    void request.then(reported.resolve, reported.resolve);
+    return request;
+  });
+  page.dispatchEvent(Object.defineProperty(new Event("keydown"), "isTrusted", { value: true }));
+  const [settings, redirected] = await Promise.all([Promise.allSettled([ordinary]), manual, code, end, reported.promise]);
+  stop();
+  assert.deepEqual(received, []);
+  assert.equal(settings[0]?.status, "rejected");
+  assert.equal(redirected.status, 307);
+});
+
 void test("the page takes from the host how it signs people in, and only the host's 401 ends a sign-in", async () => {
   const edge: Answer = () => new Response("<h1>Bad gateway</h1>", { status: 503, headers: { "content-type": "text/html" } });
   const start = async (tunnelServed: boolean, held: string[], ...answers: Answer[]) => {
@@ -74,17 +115,27 @@ void test("the page takes from the host how it signs people in, and only the hos
     return { auth, said, kept: readLocalSignIn(storage) };
   };
   const local = json({ mode: "local", person: true });
-  assert.deepEqual(await start(false, [SIGN_IN], local), { auth: { signInMode: "local", localSignIn: SIGN_IN }, said: [], kept: SIGN_IN });
+  assert.deepEqual(await start(false, [SIGN_IN], local), { auth: { signInMode: "local", localSignIn: SIGN_IN }, said: ["Checking sign-in..."], kept: SIGN_IN });
   assert.deepEqual(await start(false, [SIGN_IN], json({ error: "Signed out" }, 401), json({ mode: "local", person: false })),
-    { auth: { signInMode: "local", signInNotice: "Signed out. Run cairn open." }, said: [], kept: undefined });
+    { auth: { signInMode: "local", signInNotice: "Signed out. Run cairn open." }, said: ["Checking sign-in..."], kept: undefined });
   assert.deepEqual(await start(false, [SIGN_IN], gone, edge, json({ error: "not valid" }, 503), local),
-    { auth: { signInMode: "local", localSignIn: SIGN_IN }, said: ["No answer from the host", "No answer from the host", "The host can't read its sign-ins"], kept: SIGN_IN });
+    { auth: { signInMode: "passphrase", signInNotice: "The host can't read its sign-ins" }, said: ["Checking sign-in...", "No answer from the host", "No answer from the host"], kept: SIGN_IN });
   // With a domain: as before when the host says so, and also while it says nothing.
   assert.deepEqual((await start(true, [], json({ mode: "access", person: true }))).auth, { signInMode: "access", accessSession: true });
-  assert.deepEqual((await start(true, [], gone)).auth, { accessSession: true });
+  assert.deepEqual(await start(true, [], gone), { auth: { accessSession: true }, said: ["Checking sign-in..."], kept: undefined });
   // HTTPS alone is no Cloudflare, and Cloudflare's host at its local address knows no person.
-  assert.deepEqual((await start(true, [SIGN_IN], json({ mode: "passphrase", person: false }))), { auth: { signInMode: "passphrase" }, said: [], kept: undefined });
+  assert.deepEqual((await start(true, [SIGN_IN], json({ mode: "passphrase", person: false }))), { auth: { signInMode: "passphrase" }, said: ["Checking sign-in..."], kept: undefined });
   assert.deepEqual((await start(false, [], json({ mode: "access", person: false }))).auth, { signInMode: "access" });
+});
+
+void test("the page shows a status while it waits for the first answer at a public address", async () => {
+  const answer = Promise.withResolvers<Response>();
+  const said: string[] = [];
+  const starting = startSignIn({ code: undefined, tunnelServed: true, developing: false, onWaiting: (line) => said.push(line), send: () => answer.promise, storage: memory() });
+  const beforeAnswer = [...said];
+  answer.resolve(Response.json({ mode: "access", person: true }));
+  await starting;
+  assert.deepEqual(beforeAnswer, ["Checking sign-in..."]);
 });
 
 void test("a real click or key press reports use once an hour; nothing else does, and a lost report is sent again", async () => {
@@ -114,9 +165,33 @@ void test("a real click or key press reports use once an hour; nothing else does
 });
 
 void test("signing out says when the host did not save it", async () => {
-  const lines = await Promise.all([json({}), json({ error: "Signed out" }, 401), json({ error: "not saved" }, 503), gone].map((answer) => endLocalSignIn(SIGN_IN, host(answer).send)));
-  const unsaved = "Signed out here. The host didn't save it.";
+  const lines = await Promise.all([json({}), json({ error: "Signed out" }, 401), json({ error: "not saved" }, 503), gone].map((answer) => endLocalSignIn(SIGN_IN, host(answer).send, memory(SIGN_IN))));
+  const unsaved = "Host unavailable. Sign-out finishes when it’s back.";
   assert.deepEqual(lines, ["Signed out. Run cairn open.", "Signed out. Run cairn open.", unsaved, unsaved]);
+});
+
+void test("pending sign-outs survive outages and only a host confirmation removes them", async () => {
+  const storage = memory(SIGN_IN);
+  const { asked, send } = host(gone, json({}, 503), () => new Response("Proxy", { status: 401 }), json({}, 401));
+  assert.equal(await endLocalSignIn(SIGN_IN, send, storage), "Host unavailable. Sign-out finishes when it’s back.");
+  assert.equal(readLocalSignIn(storage), undefined);
+  assert.equal(await retryPendingSignOuts(send, storage), false);
+  assert.equal(await retryPendingSignOuts(send, storage), false);
+  assert.equal(await retryPendingSignOuts(send, storage), true);
+  assert.equal(await retryPendingSignOuts(send, storage), true);
+  assert.deepEqual(asked, Array.from({ length: 4 }, () => [`POST ${LOCAL_SIGN_IN_END_PATH}`, SIGN_IN]));
+});
+
+void test("the architecture map shows how the page signs in and where it keeps sign-outs", async () => {
+  const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as {
+    boxes: { id: string; details?: string }[];
+    connections: { from: string; to: string; kind: string; pointers: { symbol: string }[] }[];
+  };
+  assert.match(model.boxes.find(({ id }) => id === "web")?.details ?? "", /local storage.*pending sign-outs/u);
+  const requests = model.connections.filter(({ from, to, kind }) => from === "web" && to === "sidecar-web-server" && kind === "http");
+  for (const symbol of ["readHostSignIn", "redeemSignInCode", "reportSignInUse", "confirmSignOut"]) {
+    assert.ok(requests.some(({ pointers }) => pointers.some((pointer) => pointer.symbol.includes(symbol))), symbol);
+  }
 });
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -132,6 +207,8 @@ async function browserAtHost(context: TestContext) {
   let live = false;
   let silent = false;
   let versionHeld = false;
+  let mode: "local" | "access" | "unreadable" = "local";
+  let heldReading: { seen: () => void; release: Promise<void> } | undefined;
   const requests: { path: string; signIn: string | undefined; authorization: string | undefined }[] = [];
   const sockets: string[][] = [];
   await session.routeWebSocket(/./u, (socket) => { sockets.push(socket.protocols()); });
@@ -151,17 +228,33 @@ async function browserAtHost(context: TestContext) {
       return route.fulfill({ json: { signIn: SIGN_IN } });
     }
     if (signIn !== undefined && !live) return route.fulfill({ status: 401, json: { error: "Signed out" } });
-    if (at === `GET ${LOCAL_SIGN_IN_PATH}`) return route.fulfill({ json: { mode: "local", person: signIn !== undefined } });
+    if (at === `GET ${LOCAL_SIGN_IN_PATH}`) {
+      if (heldReading !== undefined && signIn === SIGN_IN) {
+        const held = heldReading;
+        heldReading = undefined;
+        held.seen();
+        await held.release;
+        return route.fulfill({ status: 401, json: { error: "Signed out" } });
+      }
+      if (mode === "unreadable") return route.fulfill({ status: 503, json: { error: "Unreadable" } });
+      return route.fulfill({ json: { mode, person: mode === "local" && signIn !== undefined } });
+    }
     if (at === `POST ${LOCAL_SIGN_IN_END_PATH}`) live = false;
     if (path === SIDECAR_HEALTHZ_PATH) return versionHeld ? undefined : route.fulfill({ json: { version: "1.2.3" } });
     return route.fulfill({ json: {} });
   });
   /** The host stops answering, or answers again without the sign-in. */
-  const change = (to: "silent" | "ended") => {
+  const change = (to: "silent" | "ended" | "online") => {
     silent = to === "silent";
-    live = false;
+    if (to === "ended") live = false;
   };
-  return { tab: () => session.newPage(), change, holdVersion: () => { versionHeld = true; }, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
+  const holdReading = () => {
+    const seen = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    heldReading = { seen: seen.resolve, release: released.promise };
+    return { seen: seen.promise, release: released.resolve };
+  };
+  return { tab: () => session.newPage(), change, holdReading, setMode: (next: typeof mode) => { mode = next; }, holdVersion: () => { versionHeld = true; }, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
 }
 /** A refused socket: a played one can't send the error event that the browser sends then. */
 const REFUSED_SOCKET = { content: `window.WebSocket = class {
@@ -170,6 +263,84 @@ const REFUSED_SOCKET = { content: `window.WebSocket = class {
 };` };
 const signedOut = (tab: Page) => tab.getByRole("alert").getByText("Signed out. Run cairn open.");
 const menu = (tab: Page) => tab.getByRole("button", { name: "Menu" });
+
+async function advanceUntil(tab: Page, observed: () => boolean | Promise<boolean>, failure: string): Promise<void> {
+  const stepMs = 1_000;
+  for (let elapsed = 0; elapsed < WEB_TEST_HANG_CEILING_MS; elapsed += stepMs) {
+    if (await observed()) return;
+    await tab.clock.runFor(stepMs);
+  }
+  assert.ok(await observed(), failure);
+}
+
+void test("a sign-out resumes after a reload and sends the old sign-in only to end it", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab: newTab, change, requests } = await browserAtHost(context);
+  const tab = await newTab();
+  await tab.clock.install();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).click();
+  change("silent");
+  await tab.getByRole("menuitem", { name: "Sign out" }).click();
+  const notice = tab.getByRole("alert").filter({ hasText: /Host unavailable|The host didn't save it/u });
+  await notice.waitFor();
+  assert.equal(await notice.innerText(), "Host unavailable. Sign-out finishes when it’s back.");
+  assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
+  const before = requests.length;
+  change("online");
+  const ended = tab.waitForResponse(`**${LOCAL_SIGN_IN_END_PATH}`);
+  await tab.reload();
+  await ended;
+  await signedOut(tab).waitFor();
+  assert.deepEqual(requests.slice(before).filter(({ signIn }) => signIn === SIGN_IN).map(({ path }) => path), [`POST ${LOCAL_SIGN_IN_END_PATH}`]);
+  assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.pending-sign-outs")), null);
+});
+
+void test("the first unreadable sign-in response opens the passphrase form and keeps the sign-in", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const played = await browserAtHost(context);
+  const tab = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  played.setMode("unreadable");
+  await tab.reload();
+  await tab.getByText("The host can't read its sign-ins").waitFor();
+  assert.equal(await tab.getByLabel("Passphrase").isVisible(), true);
+  assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), SIGN_IN);
+});
+
+void test("an open page drops its local sign-in when the host changes to Access", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const played = await browserAtHost(context);
+  const tab = await played.tab();
+  await tab.clock.install();
+  await tab.addInitScript(REFUSED_SOCKET);
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  played.setMode("access");
+  const previouslyRead = played.sent(`GET ${LOCAL_SIGN_IN_PATH}`);
+  await advanceUntil(tab, async () => await tab.getByLabel("Passphrase").isVisible() || played.sent(`GET ${LOCAL_SIGN_IN_PATH}`) > previouslyRead + 1, "the page never rechecked the host");
+  assert.equal(await tab.getByLabel("Passphrase").isVisible(), true);
+  assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
+});
+
+void test("an old ended response leaves a newer local sign-in in use", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const played = await browserAtHost(context);
+  const tab = await played.tab();
+  await tab.clock.install();
+  await tab.addInitScript(REFUSED_SOCKET);
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  const old = played.holdReading();
+  let waiting = false;
+  void old.seen.then(() => { waiting = true; });
+  await advanceUntil(tab, () => waiting, "the old sign-in was never checked");
+  const other = await played.tab();
+  await other.goto(ORIGIN);
+  await other.evaluate(() => localStorage.setItem("cairn.sign-in", "newer"));
+  const oldResponse = tab.waitForResponse((response) => response.status() === 401 && new URL(response.url()).pathname === LOCAL_SIGN_IN_PATH);
+  old.release();
+  await oldResponse;
+  await advanceUntil(tab, async () => await signedOut(tab).isVisible() || played.requests.some(({ path, signIn }) => path === `GET ${LOCAL_SIGN_IN_PATH}` && signIn === "newer"), "the page never checked its newer sign-in");
+  assert.equal(await menu(tab).isVisible(), true);
+});
 
 void test("the code signs this browser in, every sender carries the sign-in, and Sign out ends it in every tab", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab: newTab, requests, sockets, sent } = await browserAtHost(context);
@@ -214,10 +385,10 @@ void test("an outage signs nobody out; the host's 401 does, and says how to come
   let unanswered = 0;
   tab.on("requestfailed", (request) => { if (new URL(request.url()).pathname === LOCAL_SIGN_IN_PATH) unanswered += 1; });
   change("silent");
-  while (unanswered < 2) await tab.clock.runFor(1_000);
+  await advanceUntil(tab, () => unanswered >= 2, "the page never retried the unreachable host");
   assert.deepEqual([await menu(tab).isVisible(), await tab.evaluate(() => localStorage.getItem("cairn.sign-in"))], [true, SIGN_IN]);
   change("ended");
-  while (!await signedOut(tab).isVisible()) await tab.clock.runFor(1_000);
+  await advanceUntil(tab, () => signedOut(tab).isVisible(), "the page never showed the end of its sign-in");
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
   assert.equal(sent(`POST ${LOCAL_SIGN_IN_END_PATH}`), 0, "the page only learned it");
   assert.equal(requests.some(({ authorization }) => authorization !== undefined), false);
@@ -250,7 +421,7 @@ async function versionsKept(context: TestContext, end: (host: Awaited<ReturnType
 void test("a sign-in that the host ended takes along what the page had read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const end: Parameters<typeof versionsKept>[1] = async ({ change }, tab) => {
     change("ended");
-    while (!await signedOut(tab).isVisible()) await tab.clock.runFor(1_000);
+    await advanceUntil(tab, () => signedOut(tab).isVisible(), "the page never showed the end of its sign-in");
   };
   assert.equal(await versionsKept(context, end, REFUSED_SOCKET), 0);
 });

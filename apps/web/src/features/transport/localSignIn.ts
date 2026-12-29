@@ -3,7 +3,10 @@ import {
 } from "@cairn/contract";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
+const PENDING_SIGN_OUT_KEY = "cairn.pending-sign-outs";
 export const SIGNED_OUT = `Signed out. Run ${LOCAL_SIGN_IN_COMMAND}.`;
+export const SIGN_OUT_PENDING = "Host unavailable. Sign-out finishes when it’s back.";
+export const SIGN_IN_RETRY_MS = 3_000;
 /** A use is reported this often at most; the host writes it down no more often either. */
 export const USE_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
 const REQUEST_LIMIT_MS = 5_000;
@@ -20,11 +23,26 @@ function browserStorage(): SignInStorage | undefined {
   }
 }
 
-export const readLocalSignIn = (storage = browserStorage()): string | undefined => storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) ?? undefined;
+function pendingSignOuts(storage: SignInStorage | undefined): string[] {
+  const saved = storage?.getItem(PENDING_SIGN_OUT_KEY);
+  if (saved == null) return [];
+  try {
+    const entries: unknown = JSON.parse(saved);
+    return Array.isArray(entries) ? entries.filter((entry): entry is string => typeof entry === "string" && entry.length > 0) : [];
+  } catch (error) {
+    console.warn("Could not read pending sign-outs", error);
+    return [];
+  }
+}
+
+export const readLocalSignIn = (storage = browserStorage()): string | undefined => {
+  const signIn = storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY);
+  return signIn == null || pendingSignOuts(storage).includes(signIn) ? undefined : signIn;
+};
 
 /** Removes only the sign-in that ended: another tab may have stored a newer one. */
 export function clearLocalSignIn(signIn: string, storage = browserStorage()): void {
-  if (readLocalSignIn(storage) === signIn) storage?.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
+  if (storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) === signIn) storage.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
 }
 
 /** Takes the code from behind the # and clears the address, so that no history entry keeps the code. */
@@ -48,7 +66,7 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
   }
   try {
     const response = await send(LOCAL_SIGN_IN_PATH, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
+      method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
     });
     const reply = await response.json() as { signIn?: unknown; error?: unknown } | null;
     if (response.ok && typeof reply?.signIn === "string") {
@@ -83,29 +101,63 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
   return "no-answer";
 }
 
-/** Ends the sign-in on the host and resolves to the line for the sign-in page. */
-export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch): Promise<string> {
+async function confirmSignOut(signIn: string, send: typeof fetch): Promise<boolean> {
   try {
-    const response = await send(LOCAL_SIGN_IN_END_PATH, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) });
-    if (response.ok || response.status === 401) return SIGNED_OUT;
+    const response = await send(LOCAL_SIGN_IN_END_PATH, { method: "POST", redirect: "error", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) });
+    return (response.ok || response.status === 401) && response.headers.get("content-type")?.includes("json") === true;
   } catch (error) {
     console.error("The host did not answer the sign-out", error);
   }
-  return "Signed out here. The host didn't save it.";
+  return false;
+}
+
+function savePendingSignOuts(storage: SignInStorage | undefined, signIns: string[]): void {
+  if (signIns.length === 0) storage?.removeItem(PENDING_SIGN_OUT_KEY);
+  else storage?.setItem(PENDING_SIGN_OUT_KEY, JSON.stringify(signIns));
+}
+
+async function finishSignOut(signIn: string, send: typeof fetch, storage: SignInStorage | undefined): Promise<boolean> {
+  if (!await confirmSignOut(signIn, send)) return false;
+  clearLocalSignIn(signIn, storage);
+  savePendingSignOuts(storage, pendingSignOuts(storage).filter((pending) => pending !== signIn));
+  return true;
+}
+
+/** Keeps a sign-out available across reloads before removing it from active use. */
+export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<string> {
+  savePendingSignOuts(storage, [...new Set([...pendingSignOuts(storage), signIn])]);
+  clearLocalSignIn(signIn, storage);
+  return await finishSignOut(signIn, send, storage) ? SIGNED_OUT : SIGN_OUT_PENDING;
+}
+
+export function hasPendingSignOuts(storage = browserStorage()): boolean {
+  return pendingSignOuts(storage).length > 0;
+}
+
+export async function retryPendingSignOuts(send: typeof fetch = fetch, storage = browserStorage()): Promise<boolean> {
+  await Promise.all(pendingSignOuts(storage).map((signIn) => finishSignOut(signIn, send, storage)));
+  return !hasPendingSignOuts(storage);
 }
 
 /** Adds the sign-in to every request to the page's own host, and to no other. */
 export function signedFetch(send: typeof fetch, pageOrigin: string, read: () => string | undefined = readLocalSignIn): typeof fetch {
   return (input, init) => {
-    const signIn = read();
     const url = new URL(input instanceof Request ? input.url : input, pageOrigin);
-    if (signIn === undefined || url.origin !== pageOrigin) return send(input, init);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    // A request about a specific sign-in names it itself.
-    if (!headers.has(LOCAL_SIGN_IN_HEADER)) headers.set(LOCAL_SIGN_IN_HEADER, signIn);
+    if (url.origin !== pageOrigin) {
+      if (!headers.has(LOCAL_SIGN_IN_HEADER)) return send(input, init);
+      headers.delete(LOCAL_SIGN_IN_HEADER);
+      return send(input, { ...init, headers });
+    }
+    if (!headers.has(LOCAL_SIGN_IN_HEADER)) {
+      const signIn = read();
+      if (signIn === undefined || (url.pathname === LOCAL_SIGN_IN_PATH && init?.method === "POST")) return send(input, init);
+      headers.set(LOCAL_SIGN_IN_HEADER, signIn);
+    }
     // The host takes one or the other, never both.
     headers.delete("authorization");
-    return send(input, { ...init, headers });
+    const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined);
+    return send(input, { ...init, headers, redirect: redirect === "manual" ? "manual" : "error" });
   };
 }
 
@@ -119,7 +171,7 @@ export function reportSignInUse(
     if (!event.isTrusted || sending || now() - reportedAt < USE_REPORT_INTERVAL_MS) return;
     sending = true;
     const at = now();
-    send(LOCAL_SIGN_IN_USE_PATH, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) })
+    send(LOCAL_SIGN_IN_USE_PATH, { method: "POST", redirect: "error", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) })
       // An unanswered report is sent again with the next click.
       .then((response) => { if (response.ok) reportedAt = at; }, (error: unknown) => { console.warn("The host did not take the report of use", error); })
       .finally(() => { sending = false; });

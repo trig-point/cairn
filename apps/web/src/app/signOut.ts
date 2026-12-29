@@ -3,7 +3,6 @@ import {
   isAuthenticatedContext,
   type AuthContext,
 } from "./auth.ts";
-import { endLocalSignIn } from "../features/transport/localSignIn.ts";
 import { forgetRememberedAgent, type AgentsViewStorage } from "./layout/agentsViewTarget.ts";
 import {
   ACCESS_LOGOUT_PATH,
@@ -41,8 +40,7 @@ export function signOut(
 ): void {
   if (auth.localSignIn !== undefined) {
     forgetRememberedAgent(agentsViewStorage);
-    // The host first: a page that has forgotten its sign-in can't end it anymore.
-    void endLocalSignIn(auth.localSignIn).then((notice) => auth.forgetToken?.(notice));
+    auth.endLocalSession?.();
     return;
   }
   const destination = resolveSignOutDestination(auth, servedLocation);

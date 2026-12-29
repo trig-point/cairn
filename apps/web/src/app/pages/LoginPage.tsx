@@ -282,6 +282,7 @@ export function LoginPage({
         <p className="eyebrow">{PRODUCT_NAME} access</p>
         <h1>Sign in to {PRODUCT_NAME}</h1>
         <p className="lede">Enter your passphrase.</p>
+        {auth?.signInNotice === undefined ? null : <p role="alert">{auth.signInNotice}</p>}
         {passphraseForm}
         <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>
       </Panel>

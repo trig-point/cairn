@@ -3,8 +3,7 @@
 import "./ui/corpus-desktop.css";
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from "react";
 import {unavailablePublishApproval, type PublishApprovalControl} from "../transport/index.ts";
-import {LOCAL_SIGN_IN_COMMAND} from "@cairn/contract";
-import {useOptionalAuth} from "../../app/auth.ts";
+import {inboxSignInRefusal, useOptionalAuth, type AuthContext} from "../../app/auth.ts";
 import {emptyInboxText} from "./approval-texts.ts";
 import {toast} from "sonner";
 import {Check, RefreshCcw, Trash2} from "lucide-react";
@@ -352,11 +351,10 @@ function unavailableMessage(
 	nodeId: string | undefined,
 	session: CorpusInboxSession,
 	listing: CorpusInboxListingState,
-	signsInLocally: boolean,
+	auth: AuthContext | null,
 ): string | null {
 	if (nodeId === undefined) return "The canonical machine is not connected, so the inbox cannot be listed.";
-	if (session === "token" && signsInLocally) return `Run ${LOCAL_SIGN_IN_COMMAND} to use the inbox`;
-	if (session === "token") return "The inbox is open only to an operator signed in through Cloudflare Access.";
+	if (session === "token") return inboxSignInRefusal(auth);
 	if (listing.kind === "refused") return `The inbox could not be listed: ${listing.refusal.message}`;
 	if (listing.kind === "unknown") return `The inbox could not be listed: ${listing.message}`;
 	return null;
@@ -470,8 +468,8 @@ export function InboxView({nodeId, publishApproval}: {nodeId: string | undefined
 		[discardInbox],
 	);
 
-	const signsInLocally = useOptionalAuth()?.signInMode === "local";
-	const unavailable = unavailableMessage(nodeId, session, listing, signsInLocally);
+	const auth = useOptionalAuth();
+	const unavailable = unavailableMessage(nodeId, session, listing, auth);
 	const canRefresh = ready && nodeId !== undefined && session !== "token";
 
 	return (

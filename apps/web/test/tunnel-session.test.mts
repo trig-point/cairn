@@ -15,6 +15,7 @@ import {
 } from "@cairn/contract/protocol";
 
 import {
+  inboxSignInRefusal,
   isAuthenticatedContext,
   isPersonContext,
   personNeeded,
@@ -167,6 +168,8 @@ void test("a local sign-in is the person as an Access session is; the passphrase
   assert.deepEqual([...person, ...passphrase].map(isPersonContext), [true, true, false, false]);
   assert.deepEqual([...person, ...passphrase].map(isAuthenticatedContext), [true, true, true, true]);
   assert.deepEqual(passphrase.map(personNeeded), ["Run cairn open to sign in", "Open this page at its public address"]);
+  assert.equal(inboxSignInRefusal(passphrase[0]!), "Run cairn open to use the inbox");
+  assert.equal(inboxSignInRefusal(person[1]!), "The host refused inbox access");
 });
 
 void test("the passphrase form tests the passphrase alone, also in a browser that holds a sign-in", async () => {
