@@ -632,6 +632,24 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   return { result, unwritten };
 }
 
+async function preparePanelRequest(options: StartOptions, prompt: string, admission: ReviewAdmission, choice: RiskChoice) {
+  const { billing, routes, config, execution, signal } = choice;
+  const id = options.requestId;
+  for (;;) {
+    const settled = await settlePanel(options, prompt, admission, choice);
+    if (settled?.result !== undefined) {
+      if (!settled.unsaved || rememberPanel(id, settled.unsaved)) return { kind: "no-panel" as const, result: settled.result };
+      continue;
+    }
+    const start = await prepareStart(settled?.options ?? options, prompt, billing, routes, execution, config, settled);
+    if (execution.calibration !== undefined) return { kind: "prepared" as const, start, fingerprint: "" };
+    const fingerprint = await start.fingerprint();
+    const refusal = admission.lookup(id, fingerprint) ? undefined : await start.patchRefusal?.(signal);
+    if (refusal) return { kind: "too-large" as const, refusal };
+    if (!settled?.unsaved || rememberPanel(id, settled.unsaved)) return { kind: "prepared" as const, start, fingerprint };
+  }
+}
+
 export async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
   execution: ReviewExecution): Promise<number> {
   const billing = options.mode === undefined ? requestedBilling() : undefined;
@@ -651,27 +669,16 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const config = readReviewConfig();
     admission.panelSlots = reviewPanelSlots(config);
-    const routes = providerRoutes();
-    const choice = { billing, routes, config, execution, signal: abort.signal };
-    let start: PreparedStart;
-    let fingerprint: string;
-    for (;;) {
-      const settled = await settlePanel(options, prompt, admission, choice);
-      if (settled?.result !== undefined) {
-        if (settled.unsaved && !rememberPanel(runId, settled.unsaved)) continue;
-        output(settled.result);
-        return 0;
-      }
-      start = await prepareStart(settled?.options ?? options, prompt, billing, routes, execution, config, settled);
-      fingerprint = execution.calibration === undefined ? await start.fingerprint() : "";
-      const refused = execution.calibration !== undefined || admission.lookup(runId, fingerprint)
-        ? undefined : await start.patchRefusal?.(abort.signal);
-      if (refused) {
-        process.stderr.write(`Review panel: no seat started. ${refused.id}: ${refused.reason}\n`);
-        return 2;
-      }
-      if (!settled?.unsaved || rememberPanel(runId, settled.unsaved)) break;
+    const prepared = await preparePanelRequest(options, prompt, admission, { billing, routes: providerRoutes(), config, execution, signal: abort.signal });
+    if (prepared.kind === "no-panel") {
+      output(prepared.result);
+      return 0;
     }
+    if (prepared.kind === "too-large") {
+      process.stderr.write(`Review panel: no seat started. ${prepared.refusal.id}: ${prepared.refusal.reason}\n`);
+      return 2;
+    }
+    const { start, fingerprint } = prepared;
     const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
