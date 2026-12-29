@@ -76,6 +76,9 @@ function approvalFixture(
   return { key: resolved.key, approval: { nodeId: "review-fixture", profile, measurement, measurementDigest }, evidence };
 }
 
+// On macOS /usr/bin/git only looks up and starts the real one, which doubles the cost of every Git call in this file.
+const gitFolders = process.platform === "darwin" ? [gitIn(tmpdir(), ["--exec-path"]).trim()] : [];
+
 function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
   const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME, codex: process.env.CODEX_HOME };
@@ -85,7 +88,7 @@ function requestSandbox(context: TestContext) {
   process.env.HOME = join(scratch, "signed-in-home");
   mkdirSync(join(process.env.HOME, ".claude"), { recursive: true });
   writeFileSync(join(process.env.HOME, ".claude", ".credentials.json"), "{}", { mode: 0o600 });
-  process.env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  process.env.PATH = [dirname(process.execPath), ...gitFolders, "/usr/bin", "/bin"].join(delimiter);
   delete process.env.CRITIC_BILLING;
   delete process.env.CODEX_HOME;
   context.after(() => {
@@ -1268,12 +1271,8 @@ void test("an approach Gemini seat that stops short of a verdict names why it st
 
 void test("an approach Gemini repository seat that fails after its start still records its read access", posix, async context => {
   const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
-  let answers = 0;
-  await geminiGateway(context, scratch, ({ body }, response) => {
-    if (answers-- <= 0) return void response.writeHead(429).end("quota");
-    approveStream(response, body.model);
-    response.end();
-  });
+  // A pause longer than the seat accepts, so it ends at once; it would wait out a shorter or unnamed one in real time.
+  const gemini = await geminiGateway(context, scratch, (_request, response) => void response.writeHead(429, { "retry-after": "61" }).end("quota"));
   const checkout = join(scratch, "plan");
   mkdirSync(checkout);
   gitIn(checkout, ["init", "--quiet"]);
@@ -1283,6 +1282,7 @@ void test("an approach Gemini repository seat that fails after its start still r
     [...geminiArgs(prompt, id, "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit])).seats.find(seat => seat.id === "gemini-neon")!;
   const failed = await run("gemini-first");
   assert.equal(failed.exitCode, 3, failed.answer);
+  assert.equal(gemini.requests.length, 1);
   assert.match(failed.answer, /^AUTONOMY_PIN: read-only committed view$/mu);
   assert.match(failed.answer, new RegExp(`^REPO_ACCESS: ${commit}$`, "mu"));
 });
