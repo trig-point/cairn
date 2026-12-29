@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
@@ -16,7 +17,7 @@ const LIVE_TIME = Date.parse(STORED_AT) + 60_000;
 const PROJECT = { connectionId: "linear", externalId: "project" };
 const ISSUE = { connectionId: "linear", externalId: "issue" };
 const REQUIRED = { name: "ci-result", app: null, sources: ["rule"] as const };
-const TICKET = { key: "CAI-1", title: "Ticket", url: "https://linear.app/cai/issue/CAI-1",
+const TICKET = { key: "CAI-1", title: "Ticket", url: new URL("/cai/issue/CAI-1", LINEAR_GRAPHQL_ENDPOINT).href,
   project: null, updatedAt: STORED_AT, status: { name: "Done", category: "completed" } } as const;
 
 function trackedStore(context: TestContext, linkCount: number) {
