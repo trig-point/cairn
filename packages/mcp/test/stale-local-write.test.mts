@@ -209,7 +209,10 @@ void test("MCP links local documents and omits URLs for HTML and invalid or ambi
 			[config.tunnel.browserHostname, [BROWSER_ORIGIN, `${BROWSER_ORIGIN}:8443`]],
 		] as const) {
 			await writeFile(host.configPath, JSON.stringify({
-				...config, tunnel: {...config.tunnel, browserHostname: hostname}, sidecar: {...config.sidecar, allowedOrigins},
+				...config, tunnel: {...config.tunnel, browserHostname: hostname}, sidecar: {
+					...config.sidecar, allowedOrigins,
+					fleet: {machines: [{nodeId: config.daemon.nodeId, credentialPath: join(host.publisher.directory, "host-credential.json")}]},
+				},
 			}));
 			const read = await get(SEED_PATH);
 			assert.notEqual(read.isError, true, JSON.stringify(read));

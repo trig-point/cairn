@@ -64,8 +64,7 @@ async function resolveDocumentUrl(relativePath: string): Promise<string | undefi
 	if (process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) return undefined;
 	try {
 		const config = await loadConfig({onWarning: warnOncePerProcess});
-		const standaloneHost = config.connector === undefined && config.daemon.nodeId === config.corpus.canonicalNodeId;
-		const host = config.sidecar.fleet !== undefined || standaloneHost;
+		const host = config.sidecar.fleet?.machines.some(machine => machine.nodeId === config.daemon.nodeId) === true;
 		const memberOrigin = canonicalBrowserOrigin(config.connector?.uplink.browserOrigin ?? "");
 		const origin = host ? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
 			: memberOrigin?.startsWith("https:") === true ? memberOrigin
