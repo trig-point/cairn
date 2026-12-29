@@ -238,9 +238,13 @@ function windowsLaunch(endpoint: string, protocol: string, cwd: string, header: 
     receipt, String(ownerCeilingMs), "--", curl, ...args], guarded: true };
 }
 
-function checkGuardedRequestExit(guarded: boolean, job: { code: number | null; started: boolean; drained: boolean; failure: unknown },
+function checkGuardedRequestExit(guarded: boolean, job: { code: number | null; started: boolean; drained: boolean; failure: unknown; lost?: unknown },
   signal: AbortSignal, answered: AbortSignal, oversized: boolean, chunks: readonly Buffer[]): void {
-  if (!guarded || !job.started || !job.drained || signal.aborted || answered.aborted || oversized || job.failure !== undefined) return;
+  if (!guarded || !job.started || !job.drained || signal.aborted) return;
+  if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
+  if (job.code === LISTENER_CLOSED_EXIT) throw new SeatConnectionClosedBeforeSend("Seat route could not be reached");
+  if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
+  if (answered.aborted || oversized || job.failure !== undefined || job.lost !== undefined) return;
   if (brokenCurlConnection(job.code, chunks)) throw new SeatConnectionBroken("Seat route could not be reached");
 }
 
@@ -284,6 +288,7 @@ function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { pa
         throw new SeatRequestNotSent(job.failure instanceof SeatRouteUnavailable ? job.failure.message : "Seat launch was refused");
       }
       checkGuardedRequestExit(target.guarded, job, requestSignal, answered.signal, oversized, chunks);
+      if (job.drained && job.lost !== undefined && !answered.signal.aborted && !job.ended?.aborted) throw new SeatReceiptLost();
       // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
       const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
       if (!job.started || !job.drained || curlFailed || requestSignal.aborted || oversized) {
