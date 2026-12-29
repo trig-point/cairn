@@ -382,8 +382,31 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
 	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
+});
+
+void test("account_usage_read waits on one connection while Gemini limits are being read, retries connecting, and returns the last good answer at 20 seconds", async context => {
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	let polls = 0;
+	const settling = await host(context, () => usageReply(JSON.stringify(++polls < 3 ? reading : SNAPSHOT)), {startingConnections: 2});
+	const caller = await machine(context, settling.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const settled = await caller.call(USAGE);
+	assert.equal(settled.isError, false);
+	assert.equal(settling.connections.length, 3, "two retried connect attempts plus one open connection");
+	assert.equal(settling.connections.filter(connection => connection.frames.some(frame => frame.type === "usage.get")).length, 1, "one connection across the polling loop");
+	assert.equal(polls, 3);
+	assert.deepEqual(JSON.parse(settled.text.split("\n").at(-1)!), SNAPSHOT);
+
+	let capPolls = 0;
+	const capped = await host(context, () => { capPolls += 1; return usageReply(JSON.stringify(reading)); });
+	const capCaller = await machine(context, capped.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const timedOut = await capCaller.call(USAGE);
+	assert.equal(timedOut.isError, false);
+	assert.equal(capped.connections.length, 1);
+	assert.equal(capPolls, 20);
+	assert.match(timedOut.text, /Gemini: limits are being read/u);
+	assert.deepEqual(JSON.parse(timedOut.text.split("\n").at(-1)!), reading);
 });
 
 void test("a usage read with no readable snapshot fails by name and never says a change was made", async context => {
@@ -768,7 +791,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
-		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool.*5-hour and weekly windows.*30 minutes/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);

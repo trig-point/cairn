@@ -173,7 +173,7 @@ export {
 } from "./fleet/launch-route.ts";
 export { ACTION_STAGES, advanceActionStage, type ActionStage } from "./action-stage.ts";
 export {
-  GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS, isUsageMessageType, MAX_TRACKED_WORK_REPLY_BYTES, MAX_USAGE_REPLY_BYTES, TRACKED_WORK_REQUEST_DEADLINE_MS, USAGE_REQUEST_DEADLINE_MS, usageRequestId, wireMessageTable,
+  GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS, isUsageMessageType, MAX_TRACKED_WORK_REPLY_BYTES, MAX_USAGE_REPLY_BYTES, TRACKED_WORK_REQUEST_DEADLINE_MS, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS, usageRequestId, wireMessageTable,
 } from "./message-table.ts";
 export {
   parseCorpusPublicationSample,

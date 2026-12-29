@@ -35,7 +35,6 @@ import {
 	type ServerMessage,
 	type TrackedWorkDirectorRequestMessage,
 	type TrackedWorkDirectorResultMessage,
-	USAGE_REQUEST_DEADLINE_MS,
 	type WorkflowChangeRequestMessage,
 	type WorkflowChangeToolInput,
 	agentCommandToolInputSchema,
@@ -67,7 +66,7 @@ import {
 } from "@cairn/contract";
 import {ConfigResolutionError, loadConfig} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock} from "@cairn/contract/connect-retry";
-import {decodeUsageSnapshot, findNamedParent, PROVIDER_USAGE_VERSION, usageSummary, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
+import {findNamedParent, usageSummary, readFleetRoster, type ReviewHistoryOperation} from "@cairn/contract/fleet";
 import {findingsRecordInput, type FindingsRecord, panelRunReadInput, panelRunReadToolInput, repairToolInput, reportReadInput, reportReplyText, reportStoreError, riskReadInput, riskWrongInput, storedReport, type RepairToolInput, type RiskReadInput, type RiskWrongInput} from "@cairn/contract/review-history-tools";
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
@@ -94,7 +93,7 @@ import {
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, readPlaneUsageOnConnection, sendAndWait, USAGE_LIMITS_WAIT_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -513,16 +512,10 @@ async function changeCrew(options: SessionToolOptions, {crew, action}: ReturnTyp
 		reply => crewAnswer(reply, action), "unconfirmed", {undoable: false}, options);
 }
 
-function usageAnswer(reply: ServerMessage) {
-	if (reply.type === "error") {
-		// The router answers an unsupported usage version as an unknown type, whichever side is older.
-		if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
-		return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
-	}
-	const snapshot = reply.type === "usage.snapshot" ? decodeUsageSnapshot(reply.snapshot) : undefined;
-	if (snapshot === undefined) return failure("invalid-reply");
-	// The summary comes first, so that a client that cuts a long answer still shows the pool.
-	return {content: [...line(usageSummary(snapshot, Date.now())).content, ...line(JSON.stringify(snapshot)).content]};
+function usageError(reply: Extract<ServerMessage, {type: "error"}>) {
+	// The router answers an unsupported usage version as an unknown type, whichever side is older.
+	if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
+	return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
 }
 
 /** One request over its own connection, closed after the answer; `answerWith` may send more over it. It sends no pane ID. */
@@ -538,8 +531,23 @@ async function readHost(options: DirectorToolOptions, maxReplyBytes: number, rep
 	} finally { link.connection.close("terminate"); }
 }
 
-const readUsage = (options: DirectorToolOptions) => readHost(options, MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS,
-	{type: "usage.get", requestId: randomUUID(), version: PROVIDER_USAGE_VERSION}, usageAnswer);
+async function readUsage(options: DirectorToolOptions) {
+	const link = await connectHost(options, MAX_USAGE_REPLY_BYTES, USAGE_LIMITS_WAIT_MS);
+	if (typeof link === "string") return failure(link);
+	try {
+		const result = await readPlaneUsageOnConnection(link.connection, link.signal, {
+			limits: true, ...(options.clock === undefined ? {} : {clock: options.clock}),
+		});
+		if (result.ok) {
+			// The summary comes first, so that a client that cuts a long answer still shows the pool.
+			return {content: [...line(usageSummary(result.snapshot, Date.now())).content, ...line(JSON.stringify(result.snapshot)).content]};
+		}
+		if (result.kind === "error") return usageError(result.reply);
+		if (result.kind === "invalid-reply") return failure("invalid-reply");
+		console.error("[cairn-mcp] no answer to a host request:", "usage.get", result.error.name);
+		return failure("no-answer");
+	} finally { link.connection.close("terminate"); }
+}
 
 const NOT_CHECKED = "The host reports no gateway key check: it has no gateway, has not checked yet, or runs an older Cairn.";
 
@@ -1165,7 +1173,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account and key with its requests that worked and failed since the balancer last started, and its state.",
+			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {
