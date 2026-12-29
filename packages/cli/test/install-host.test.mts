@@ -388,6 +388,11 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
       const next = await rawConfig(fixture);
       assert.deepEqual(next.sidecar.allowedOrigins, [browser.origin, alternate]);
       assert.equal(next.tunnel.browserHostname, browser.hostname);
+
+      next.sidecar.allowedOrigins.unshift(request.browserOrigin!);
+      await writeFile(fixture.paths.configPath, JSON.stringify(next, null, 2) + "\n");
+      await installed(fixture, { ...rerun, overwrite: true });
+      assert.deepEqual((await rawConfig(fixture)).sidecar.allowedOrigins, [browser.origin, alternate]);
     });
   });
 });

@@ -311,7 +311,8 @@ export class AgentProfileRoutes {
   }
 
   #operatorOrigin(accessConfigured: boolean, action: "review" | "confirmation"): string {
-    if (!accessConfigured || this.#origin === undefined) throw new Error(`Profile ${action} requires Access.`);
+    if (!accessConfigured) throw new Error(`Profile ${action} requires Access.`);
+    if (this.#origin === undefined) throw new Error("Profile page address is missing or ambiguous.");
     if (this.#config.sidecar.access?.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
     return this.#origin;
   }

@@ -10,6 +10,7 @@ type ProfileReply = Partial<Review> & { head?: unknown; error?: unknown };
 const PROFILE_REQUEST_TIMEOUT_MILLISECONDS = 8_000;
 
 class ProfileReviewProblem extends Error {}
+class ProfileSignInEnded extends ProfileReviewProblem {}
 
 async function sendReviewRequest(path: string, fallback: string, signal?: AbortSignal, confirmation?: string): Promise<ProfileReply> {
   const timeout = AbortSignal.timeout(PROFILE_REQUEST_TIMEOUT_MILLISECONDS);
@@ -20,8 +21,8 @@ async function sendReviewRequest(path: string, fallback: string, signal?: AbortS
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmation }),
     }),
   });
-  if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
-    throw new ProfileReviewProblem("Your sign-in ended");
+  if (response.type === "opaqueredirect" || response.status === 401) {
+    throw new ProfileSignInEnded("Your sign-in ended");
   }
   if (response.headers.get("content-type")?.includes("json") !== true) throw new ProfileReviewProblem(fallback);
   const reply = await response.json() as ProfileReply;
@@ -39,7 +40,7 @@ export function ProfileReviewPage() {
 function ProfileReview({ path }: { path: string }) {
   const [review, setReview] = useState<Review>();
   const [problem, setProblem] = useState<string>();
-  const [state, setState] = useState<"ready" | "sending" | "confirmed">("ready");
+  const [state, setState] = useState<"ready" | "sending" | "confirmed" | "failed">("ready");
 
   useEffect(() => {
     const request = new AbortController();
@@ -67,7 +68,7 @@ function ProfileReview({ path }: { path: string }) {
     } catch (error) {
       if (!(error instanceof ProfileReviewProblem)) console.warn("Profile confirmation result unavailable", error);
       setProblem(error instanceof ProfileReviewProblem ? error.message : "Confirmation could not be verified");
-      setState("ready");
+      setState(error instanceof ProfileSignInEnded ? "ready" : "failed");
     }
   }
 
@@ -81,6 +82,7 @@ function ProfileReview({ path }: { path: string }) {
       {confirmation !== undefined && (state === "ready" || state === "sending") &&
         <button className="bg-accent text-surface" type="button" disabled={state === "sending"} onClick={() => void confirm(confirmation)}>Confirm</button>}
       {state === "confirmed" && <p role="status">Confirmed</p>}
+      {state === "failed" && <p role="status">Check the terminal</p>}
     </main>
   );
 }

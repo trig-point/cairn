@@ -394,7 +394,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   const originFor = (context: RouterHandlerContext): URL | undefined => {
     if (typeof browserOrigin !== "object" || origin?.protocol === "https:") return origin;
     if (context.laneNodeId !== undefined) return context.laneNodeId === browserOrigin.hostNodeId ? origin : undefined;
-    return context.operatorAccess?.assertion === undefined && isLiveOperator(context) ? origin : undefined;
+    return context.operatorAccess !== undefined && context.operatorAccess.assertion === undefined && isLiveOperator(context) ? origin : undefined;
   };
   const lifetime = new AbortController();
   const sending = new Set<string>();

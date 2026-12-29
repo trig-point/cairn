@@ -1709,10 +1709,10 @@ void test("ask and answer links use localhost only for the host lane", async con
   const publicOrigin = "https://127.0.0.1";
   let disposition = operatorAskDisposition(path, { origin: publicOrigin, hostNodeId: "host" });
   context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
-  const send = async (nodeId: string, operation: AskOperation) => {
+  const send = async (nodeId: string | undefined, operation: AskOperation, access?: RouterHandlerContext["operatorAccess"]) => {
     const sent: ServerMessage[] = [];
     await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
-      { nodeIdDefault: "host", version, laneNodeId: nodeId, laneAskOwner: `${nodeId}-owner`,
+      { nodeIdDefault: "host", version, laneNodeId: nodeId, laneAskOwner: `${nodeId}-owner`, operatorAccess: access,
         revoked: { aborted: false }, laneCredentialCurrent: () => true, send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
     const [reply] = sent;
     if (reply?.type !== "operator.ask.result" || (reply.result.kind !== "detail" && reply.result.kind !== "answer")) return assert.fail(JSON.stringify(reply));
@@ -1730,6 +1730,10 @@ void test("ask and answer links use localhost only for the host lane", async con
   assert.equal(await send("member", { action: "get", id: ask.id }), null);
   assert.equal(await send("host", hostAnswer), `${localOrigin}${OPERATOR_ANSWERS_PATH}/${hostAnswer.id}`);
   assert.equal(await send("member", { action: "get-answer", id: memberAnswer.id }), null);
+  const localAccess = { email: "local operator", expiresAt: Number.MAX_SAFE_INTEGER };
+  assert.equal(await send(undefined, { action: "get", id: ask.id }, localAccess), `${localOrigin}${OPERATOR_ASKS_PATH}/${ask.id}`);
+  assert.equal(await send(undefined, { action: "get-answer", id: hostAnswer.id }, localAccess), `${localOrigin}${OPERATOR_ANSWERS_PATH}/${hostAnswer.id}`);
+  assert.equal(await send(undefined, { action: "get", id: ask.id }, operatorCaller.operatorAccess), null);
 });
 
 void test("an ask and an answer keep the repository of the posting agent after it moves", async context => {

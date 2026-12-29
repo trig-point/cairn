@@ -223,7 +223,7 @@ async function readPriorHostPlan(request: HostInstallRequest, context: HostInsta
 }
 
 function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInput | undefined, problems: string[]) {
-  const browserOrigin = request.browserOrigin ?? existing?.sidecar.allowedOrigins.find((origin) => new URL(origin).hostname === existing.tunnel.browserHostname);
+  const browserOrigin = request.browserOrigin ?? existing?.sidecar.allowedOrigins.findLast((origin) => new URL(origin).hostname === existing.tunnel.browserHostname);
   const uplinkHostname = request.uplinkHostname ?? existing?.tunnel.uplinkHostname;
   const reviewResearchHost = request.reviewResearchHost ?? existing?.fleet?.reviewResearchHostNodeId;
   for (const [key, value] of Object.entries({ browserOrigin, uplinkHostname, reviewResearchHost })) if (value === undefined) problems.push(`missing ${key}`);

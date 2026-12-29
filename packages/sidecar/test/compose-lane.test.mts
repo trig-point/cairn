@@ -28,7 +28,7 @@ import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
 import { ManualSourceTimer } from "./support/manual-source-timer.mts";
@@ -159,7 +159,7 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; ambiguousOrigin?: true },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -239,7 +239,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     config.corpus = { ...config.corpus, canonicalNodeId: config.daemon.nodeId, authoringRoot: corpus };
     config.sidecar = { ...config.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG,
       ...(profile?.omitOperatorEmail ? {} : { operatorEmail: OPERATOR_EMAIL }) },
-      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN, ...(profile?.ambiguousOrigin ? [`${ALLOWED_ORIGIN}:8443`] : [])] };
     config.tunnel.browserHostname = new URL(ALLOWED_ORIGIN).hostname;
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
@@ -2323,9 +2323,11 @@ void test("operator confirmation binds action, head and backup bytes", (context)
     authorization: `Bearer ${PROFILE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ confirmation: publish.confirmation }) })).status, 403);
   assert.equal((await confirm(publish, assertion, { action: "restore" })).status, 409);
   await context.test("profile confirmation checks the signed-in page origin", async () => {
-    const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin: "null", "content-type": "application/json" },
-      body: JSON.stringify({ confirmation: publish.confirmation }) });
-    assert.equal(refused.status, 403);
+    for (const origin of ["null", UNTRUSTED_ORIGIN]) {
+      const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin, "content-type": "application/json" },
+        body: JSON.stringify({ confirmation: publish.confirmation }) });
+      assert.equal(refused.status, 403, origin);
+    }
   });
   await context.test("profile confirmation takes JSON from the signed-in page", async () => {
     const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin: ALLOWED_ORIGIN, "content-type": "text/plain" },
@@ -2409,6 +2411,17 @@ void test("profile review links require a configured Access operator", (context)
     assert.equal(refused.status, 409, action);
     assert.equal((await profileReply(refused)).error, "Profile operator email is missing.");
   }
+
+  await context.test("profile confirmation names an ambiguous Access page address", async (ambiguous) => {
+    const other = await startWorld(ambiguous, { ambiguousOrigin: true, separation: () => Promise.resolve("accepted-gap") });
+    const { call, propose } = await profileReview(other);
+    const draft = await propose("Review configuration.");
+    for (const action of ["review", "publish"]) {
+      const refused = await call(action, draft);
+      assert.equal(refused.status, 409, action);
+      assert.equal((await profileReply(refused)).error, "Profile page address is missing or ambiguous.");
+    }
+  });
 }));
 
 void test("profile replace refuses expired operator approval and a changed head after staging bytes", (context) => withSharedPowerShell(async () => {
