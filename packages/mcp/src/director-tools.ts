@@ -26,6 +26,10 @@ import {
 	MAY_START_DEADLINE_MS,
 	MAY_START_UNREACHABLE,
 	type MayStartAnswer,
+	PULL_REQUEST_READ_DEADLINE_MS,
+	PULL_REQUEST_READ_NOTICE,
+	type PullRequestConnectFailure,
+	type PullRequestReadAnswer,
 	PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS,
 	PROVIDER_ENDPOINTS_REASON_TEXT,
 	type ProviderEndpointChange,
@@ -41,6 +45,7 @@ import {
 	agentRestartsRequestSchema,
 	agentSendToolInputSchema,
 	askMayStart,
+	askPullRequestRead,
 	checkAgentMessageText,
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
@@ -56,6 +61,9 @@ import {
 	githubPullRequestRequestSchema,
 	githubRepositoryNameSchema,
 	mayStartNotRead,
+	pullRequestConnectReason,
+	pullRequestNotRead,
+	pullRequestReadPayload,
 	providerEndpointChangeSchema,
 	providerEndpointsResultSchema,
 	pullRequestAgentLines,
@@ -93,7 +101,7 @@ import {
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -173,10 +181,8 @@ const modelSettingsResult = (answer: LaneModelSettingsAnswer) => ({
 });
 const failure = (code: HostCode | LocalCode) => ({...line(`[${code}] ${FAILURE[code]}`), isError: true as const});
 
-function connectFailure(error: unknown): LocalCode {
-	const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
-	const denied = cause !== undefined && "status" in cause && [401, 403].includes(cause.status);
-	return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
+function connectFailure(error: unknown): "refused" | "host-unreachable" {
+	return planeConnectFailure(error);
 }
 
 function answer(reply: ServerMessage, lost: LocalCode) {
@@ -204,8 +210,9 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: string}>;
 
 /** The caller closes the connection it gets. A string names why there is none. */
-async function connectHost({environment, clock, timeoutSignal}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
-	const signal = (timeoutSignal ?? AbortSignal.timeout)(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+async function connectHost({environment, clock, timeoutSignal}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number, callerSignal?: AbortSignal): Promise<Link | PullRequestConnectFailure> {
+	const timeout = (timeoutSignal ?? AbortSignal.timeout)(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+	const signal = callerSignal === undefined ? timeout : AbortSignal.any([timeout, callerSignal]);
 	let endpoint: PlaneEndpoint;
 	try { endpoint = await loadLanePlaneEndpoint(environment, signal, maxReplyBytes); }
 	catch (error) {
@@ -763,6 +770,24 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 		return answerWith(await askMayStart(() => sendAndWait(link.connection, {type: "tracked-work.may-start.get", requestId: randomUUID(), version: "1", key}, link.signal),
 			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
 			error => { console.error("[cairn-mcp] no answer to a may-start read:", error instanceof Error ? error.name : typeof error); }));
+	} finally { link.connection.close("terminate"); }
+}
+
+/** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
+async function readPullRequest(options: DirectorToolOptions, repository: string, number: number, callerSignal?: AbortSignal) {
+	const normalized = repository.toLowerCase();
+	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
+	const cancelled = () => callerSignal?.aborted === true;
+	if (cancelled()) return answerWith(pullRequestNotRead("No answer in time"));
+	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS, callerSignal);
+	if (typeof link === "string") {
+		return answerWith(cancelled() ? pullRequestNotRead("No answer in time") : pullRequestNotRead(pullRequestConnectReason(link)));
+	}
+	try {
+		return answerWith(await askPullRequestRead(
+			() => sendAndWait(link.connection, {type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository: normalized, number}, link.signal),
+			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
+			error => { console.error("[cairn-mcp] no answer to a pull-request read:", error instanceof Error ? error.name : typeof error); }));
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -1376,4 +1401,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));
+	registrar.registerTool("tracked_work_pull_request_read", {
+		roles: LANE_STARTERS,
+		title: "Read one pull request fresh",
+		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
+			"Use it for one pull request at a decision, not for watching. " +
+			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
+			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
+			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",
+		inputSchema: githubPullRequestRequestSchema,
+		annotations: {readOnlyHint: true},
+	}, ({repository, number}, extra) => readPullRequest(options, repository, number, extra.signal));
 }
