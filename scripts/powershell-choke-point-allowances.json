@@ -788,6 +788,22 @@
       "arguments": "launch",
       "reason": "isRunStored: a parameter reaches askHistory"
     },
+    "packages/cli/src/review-request.ts#readCompaniesNow": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readCompaniesNow: a parameter reaches askCompanies"
+    },
+    "packages/cli/src/review-request.ts#recordSetUp": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "recordSetUp: a parameter reaches askCompanies"
+    },
     "packages/cli/src/review-request.ts#sendPanelRun": {
       "value": [
         ""
@@ -1183,6 +1199,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "createSetupReadinessSteps: a parameter reaches checkSetupReadiness"
+    },
+    "packages/cli/src/setup-reviews.ts#oneCompanyAtSetupEnd": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "oneCompanyAtSetupEnd: a parameter reaches recordSetUp"
     },
     "packages/cli/src/setup-runner.ts#runSetupSteps": {
       "value": [
@@ -3459,8 +3483,8 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 13,
-      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; recordFindings in runReviewPanelCommand; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
+      "count": 18,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; printCompanies in runPullRequestPanel; readCompaniesNow in printCompanies (4); recordFindings in runReviewPanelCommand; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/record-findings.ts": {
       "count": 7,
@@ -3487,8 +3511,8 @@
       "reason": "isRunStored in nameRecordCommand (2); sendPanelRun in deliverPanelRuns (2); sendPanelRun in sendSaved; sendPanelRun in storeSavedRun (2); sendSaved in deliverPanelRuns; sendSaved in storeSavedRun; sendSaved in storeWaitingRun"
     },
     "packages/cli/src/review-request.ts": {
-      "count": 6,
-      "reason": "askHistory in isRunStored (2); askHistory in sendPanelRun; requestLocalReviewHistory in askHistory; requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge"
+      "count": 9,
+      "reason": "askCompanies in readCompaniesNow; askCompanies in recordSetUp; askHistory in isRunStored (2); askHistory in sendPanelRun; requestLocalReviewHistory in askCompanies; requestLocalReviewHistory in askHistory; requestLocalReviewHistory in dispatch; requestLocalReviewHistory in judge"
     },
     "packages/cli/src/revoke-cleanup.ts": {
       "count": 3,
@@ -3519,8 +3543,8 @@
       "reason": "a PowerShell string in captureServiceCommand; a PowerShell string in session; captureLoggedToolProcess in captureServiceCommand; captureLoggedToolProcess in runPowerShell; captureServiceCommand in capture; captureServiceCommand in createSetupCommandRunner; createAgentCliResolver in createSetupCliResolver (3); createSetupCommandRunner in createSetupCliResolver (2); createSetupCommandRunner in uncancelledRunner; runPowerShell in createSetupCliResolver; runWindowsServiceTool in createSetupCommandRunner; systemPowerShell in captureServiceCommand; windowsAgentPowerShell in runPowerShell"
     },
     "packages/cli/src/setup-command.ts": {
-      "count": 67,
-      "reason": "absentAgentsReader in confirmSetupAnswers (2); absentAgentsReader in selectAnswers; adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupCliResolver in absentAgentsReader; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; installMoveRefusal in executeSetupCommand; invocationSteps in runSetupInvocation; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; recoverSetupHerdr in refuseSetupDuringMove; refuseSetupDuringMove in executeSetupCommand; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
+      "count": 69,
+      "reason": "absentAgentsReader in confirmSetupAnswers (2); absentAgentsReader in selectAnswers; adoptConnector in executeSetupCommand; adoptExistingConnector in adoptConnector; answerAdmitLine in runWithoutSteps; checkSetupPrerequisites in runSetupInvocation; checkWithLock in executeSetupCommand; cloudflareSetup in runSetupInvocation (3); cloudflareSetupFlow in defaultSetupSteps (5); cloudflareSetupFlow in runSetupInvocation; confirmSetupAnswers in adoptConnector; confirmSetupAnswers in runSetupInvocation; createSetupCliResolver in absentAgentsReader; createSetupHandoffs in runSetupInvocation; createSetupToolSteps in defaultSetupSteps; defaultSetupSteps in runSetupInvocation; desktopPasteFiles in runSetupInvocation (2); executeSetupCommand in runSetupCommand; installMoveRefusal in executeSetupCommand; invocationSteps in runSetupInvocation; oneCompanyAtSetupEnd in printSetupEnd; preflightLegacyCorpus in beforeWrite; preflightLegacyCorpus in runSetupCommand; preflightLegacyCorpus in runSetupInvocation; printSetupEnd in runSetupInvocation; readSavedAnswers in answerAdmitLine; readSavedAnswers in executeSetupCommand (2); readSavedAnswers in refuseStoppedHost; readSavedSetupAnswers in readSavedAnswers; readSetupDocument in refuseStoppedHost; readSetupDocument in selectAnswers; readSetupParts in requirePrerequisite; recoverSetupHerdr in refuseSetupDuringMove; refuseSetupDuringMove in executeSetupCommand; refuseStoppedHost in executeSetupCommand; requirePrerequisite in runSetupInvocation; runHostInstall in executeSetupCommand; runSetupCheck in checkWithLock; runSetupInvocation in executeSetupCommand; runSetupSteps in runSetupInvocation; runWithoutSteps in executeSetupCommand; selectAnswers in confirmSetupAnswers; setupHostConfigStep in defaultSetupSteps; setupHostCorpusSteps in defaultSetupSteps; setupHostSteps in defaultSetupSteps; setupInvocationSteps in invocationSteps; setupMcpSteps in defaultSetupSteps (2); setupMemberSteps in defaultSetupSteps; setupProbeDirectoryStep in defaultSetupSteps (2); takePrivateRunLock in answerAdmitLine; takePrivateRunLock in withSetupCommandLock; verifySetupLegacyCorpus in invocationSteps; withLoggedServiceCommands in runSetupCommand (5); withSetupCommandLock in executeSetupCommand"
     },
     "packages/cli/src/setup-final-check.ts": {
       "count": 14,
@@ -3589,6 +3613,10 @@
     "packages/cli/src/setup-readiness.ts": {
       "count": 6,
       "reason": "checkSetupReadiness in check (2); createSetupReadinessRuntime in action; createSetupReadinessRuntime in check; createSetupReadinessRuntime in checkSetupReadiness; createSetupReadinessRuntime in createSetupReadinessSteps"
+    },
+    "packages/cli/src/setup-reviews.ts": {
+      "count": 2,
+      "reason": "recordSetUp in oneCompanyAtSetupEnd (2)"
     },
     "packages/cli/src/setup-runner.ts": {
       "count": 7,

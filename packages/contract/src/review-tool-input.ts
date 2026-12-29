@@ -240,6 +240,8 @@ export const pullRequestAgentRecord = z.strictObject({
 });
 export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
 
+const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+
 export const panelRunInput = z.strictObject({
   pullRequestAgent: pullRequestAgentRecord.optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
@@ -251,11 +253,23 @@ export const panelRunInput = z.strictObject({
   seats: z.array(storedSeat).min(1).max(40)
     .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
-  setUp: z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100).optional(),
+  setUp: setUpReviewers.optional(),
+  setUpAt: dateTime.optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+/** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
+export const companiesNowSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("one"), line: z.string() }),
+  z.strictObject({ state: z.enum(["none", "several", "unknown", "not-read"]) }),
+]);
+export type CompaniesNow = z.output<typeof companiesNowSchema>;
+
+/** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
+export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 
 const decidedFinding = {
   summary: trimmedText, severity: z.enum(["high", "medium", "low"]), locations: z.array(text).default([]),
