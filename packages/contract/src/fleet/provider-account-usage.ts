@@ -5,7 +5,7 @@ import { geminiUsageSchema } from "./gemini-usage.ts";
 export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
 export const MAX_PROVIDER_USAGE_BYTES = 256 * 1024;
-export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 128 * 1024;
+export const MAX_USAGE_SNAPSHOT_BYTES = 2 * MAX_PROVIDER_USAGE_BYTES + 256 * 1024;
 /** The switched-off API-key row that keeps a TeamClaude with no account running. No list shows it. */
 export const TEAMCLAUDE_PLACEHOLDER_ACCOUNT = "cairn-placeholder";
 /** The name alone does not make a row the placeholder: a person's own account may carry it. */
@@ -203,8 +203,9 @@ export function parseUsageSnapshot(value: unknown): UsageSnapshot | undefined {
   return parse(value, usageSnapshotSchema);
 }
 
-export function encodeUsageSnapshot(value: unknown): string | undefined {
-  return encode(value, usageSnapshotSchema);
+export function encodeUsageSnapshot(value: unknown, maximumBytes = MAX_USAGE_SNAPSHOT_BYTES): string | undefined {
+  const encoded = encode(value, usageSnapshotSchema);
+  return encoded !== undefined && fitsJsonBudget(encoded, maximumBytes) ? encoded : undefined;
 }
 
 export function decodeUsageSnapshot(text: unknown): UsageSnapshot | undefined {

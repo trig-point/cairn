@@ -2334,7 +2334,7 @@ function orchestratorOrigin(message: AgentSpawnMessage | AgentSpawnManagedMessag
   if (setup || isAutomationConnection(context) || !isLiveOperator(context)) {
     return { type: "error", requestId, code: "unauthorized", message: "Only your own page can start an orchestrator" };
   }
-  const never = orchestratorStartRefusal({ kind: message.kind, resumed: message.resumeSessionId !== undefined, oneShot: message.oneShot === true });
+  const never = orchestratorStartRefusal({ resumed: message.resumeSessionId !== undefined, oneShot: message.oneShot === true });
   return never === undefined ? undefined : { type: "error", requestId, code: "validation-failed", message: never, fieldPath: "orchestrator" };
 }
 

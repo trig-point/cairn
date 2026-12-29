@@ -222,8 +222,8 @@
         "reason": "test \"CAI-3547: cleanup waits for verified exits and survives its parent\": spawn(...) (owned alive target); spawn(...) (owned parent using the built entry point)."
       },
       "packages/connector/test/lane-copies.test.mts": {
-        "count": 2,
-        "reason": "git: execFileSync of real Git in throwaway repositories; test relay upstream: spawn of git http-backend."
+        "count": 1,
+        "reason": "test relay upstream: spawn of git http-backend."
       },
       "packages/connector/test/agent-identity-binder.test.mts": {
         "count": 1,
@@ -316,6 +316,10 @@
       "packages/connector/test/startup-error.test.mts": {
         "count": 2,
         "reason": "test \"the executable starts without a recovery warning when the corpus paths are set\": spawn(...) (child launch); test \"the executable exits 1 and tells an old config's owner to rerun the install\": runFile(...) (child launch)."
+      },
+      "packages/connector/test/support/lane-copies-fixture.mts": {
+        "count": 1,
+        "reason": "git: execFileSync of real Git in throwaway repositories."
       },
       "packages/connector/test/support/publication-ssh.mts": {
         "count": 1,

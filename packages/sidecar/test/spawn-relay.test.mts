@@ -117,13 +117,88 @@ void test("an orchestrator start is refused before anything starts unless it is 
     [{ ...asked, senderPane: "lane-pane" }, /not the director/u],
     [{ ...asked, resumeSessionId: "session" }, /resume/u],
     [{ ...asked, oneShot: true }, /one-shot/u],
-    [{ ...asked, kind: "muse" as const, profile: null }, /Muse/u],
   ] as const) {
     const reply = await relay.relay("source", request, new AbortController().signal);
     assert.ok("outcome" in reply && reply.outcome === "refused");
     assert.match(reply.message ?? "", message);
   }
   assert.deepEqual(calls, []);
+  const museReply = await relay.relay("source", { ...asked, kind: "muse", profile: null }, new AbortController().signal);
+  assert.partialDeepStrictEqual(museReply, { outcome: "started", orchestratorRole: "set" });
+});
+
+void test("a relayed Muse orchestrator start succeeds on a machine that reads Muse and is refused before a pane on one that does not", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const createdPanes: string[] = [];
+  const recorded: string[] = [];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const pool = LaneReservations.open(":memory:", { ceilings: { "unread-box": 2, "reading-mac": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "unread-box": { slotOccupancy: 0, launchCredits: [] }, "reading-mac": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const spawnHandler = new SpawnHandler({
+    accountRefusalFor: () => undefined,
+    machines: { isConnected: () => true },
+    reservations: pool,
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    museReadFor: (nodeId) => nodeId === "reading-mac",
+    placement: { nodes: () => ["unread-box", "reading-mac"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    port: {
+      createPane: (nodeId) => {
+        createdPanes.push(nodeId);
+        return Promise.resolve({ workspaceId: "w1", paneId: "pane", terminalId: "agent" });
+      },
+      isPaneReady: () => Promise.resolve({ kind: "ready" as const }),
+      startAgent: (_nodeId, _pane, options) => Promise.resolve({
+        agentId: "agent", agentKind: "muse", role: "orchestrator", startedState: "interactive_ready",
+        sessionId: "session", paneId: "pane", occurrenceId: "new",
+        cairnAgentId: options.cairnAgentId, cairnAgentIdStatus: "recorded",
+      }),
+      getPaneOccupancy: () => Promise.resolve({ status: "empty" as const }),
+      closePane: () => Promise.resolve(),
+    },
+  });
+  const { options } = harness();
+  const baseSubscribe = options.feed.subscribe;
+  const relay = new SpawnRelay({
+    ...options,
+    spawn: spawnHandler,
+    director: {
+      check: (_nodeId, paneId) => paneId === "director-pane" ? { ref: { kind: "cairn", node: "source", value: "maple" }, name: "maple" } : { refused: "not the director" },
+      record: (spawnedAgent, _director, orchestrator) => { recorded.push(spawnedAgent.nodeId); return orchestrator ? "set" : undefined; },
+    },
+    feed: {
+      ...options.feed,
+      subscribe(listener, subscribeOptions) {
+        return baseSubscribe((event) => {
+          listener({ ...event, nodeId: "unread-box" });
+          listener({ ...event, nodeId: "reading-mac" });
+        }, subscribeOptions);
+      },
+    },
+  });
+  try {
+    const refused = await relay.relay("source", { ...frame, requestId: "req-unread", nodeId: "unread-box", name: "boss-muse", kind: "muse", profile: null, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+    assert.partialDeepStrictEqual(refused, {
+      outcome: "refused",
+      message: "Muse can't be an orchestrator on unread-box yet. (not dispatched)",
+    });
+    const managedRefused = await relay.relay("source", {
+      type: "connector.agent.spawn", requestId: "req-managed-unread", name: "boss-muse", kind: "muse",
+      workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY", profile: null,
+      orchestrator: true, senderPane: "director-pane",
+      placement: { mode: "explicit", nodeId: "unread-box", version: "1", startId: "64a3b319-dded-49aa-b61e-47eca196ffce" },
+    }, new AbortController().signal);
+    assert.partialDeepStrictEqual(managedRefused, {
+      outcome: "placement",
+      status: "reusable",
+      message: "Muse can't be an orchestrator on unread-box yet.",
+    });
+    assert.deepEqual([createdPanes, recorded], [[], []]);
+    const started = await relay.relay("source", { ...frame, requestId: "req-reading", nodeId: "reading-mac", name: "boss-muse", kind: "muse", profile: null, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+    assert.partialDeepStrictEqual(started, { outcome: "started", orchestratorRole: "set", nodeId: "reading-mac" });
+    assert.deepEqual([createdPanes, recorded], [["reading-mac"], ["reading-mac"]]);
+  } finally {
+    pool.close();
+  }
 });
 
 void test("a director's fresh start is recorded before its brief and a resume is not recorded", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
