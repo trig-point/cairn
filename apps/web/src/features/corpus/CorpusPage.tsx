@@ -84,7 +84,7 @@ function CorpusProvenance({ nodeId, relativePath, readerAvailable = true }: Corp
     ? readTimeLabel(listing)
     : readerAvailable && hasReaderDocument ? documentReadTimeLabel(document) : null;
   return (
-    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
+    <div className="corpus-titlebar-strip flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
       <BackToAgents walk="corpus-fleet-nav" />
       <Link
         data-walk="corpus-inbox-nav"

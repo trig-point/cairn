@@ -270,8 +270,8 @@ export function App({
   if (fleetSource === undefined) {
     return (
       <>
-        {signInExpired ? <ExpiredSignInBanner /> : null}
         <LiveApp auth={managedAuth} />
+        {signInExpired ? <ExpiredSignInBanner /> : null}
       </>
     );
   }
