@@ -131,10 +131,10 @@ void test("cairn lane recent fails closed on unreadable Herdr liveness and repor
   assert.match(auxWarn[0] ?? "", /lane-attempts\.sqlite row unreadable.*dispatch-roster\.json unreadable.*herdr-state ended marker unreadable/u);
   const templates = auxOut.filter((line) => line.startsWith("   reopen template: "));
   assert.equal(templates.length, 2);
-  assert.match(templates[0]!, /^ {3}reopen template: cairn lane start reopen-[0-9a-f]+ --machine node-alpha --kind claude --cwd /u);
-  assert.match(templates[0]!, /<folder>/u);
-  assert.ok(templates[0]!.includes(`--resume ${localId}`));
-  assert.equal(templates[1], "   reopen template: -");
+  assert.equal(templates[0], "   reopen template: -");
+  assert.match(templates[1]!, /^ {3}reopen template: cairn lane start reopen-[0-9a-f]+ --machine node-alpha --kind claude --cwd /u);
+  assert.match(templates[1]!, /<folder>/u);
+  assert.ok(templates[1]!.includes(`--resume ${localId}`));
   await writeFile(sandbox.attemptsPath, "not-sqlite", "utf8");
   await writeFile(join(sandbox.configDir, "agent-identities.json"), JSON.stringify({ version: 1, records: {} }), "utf8");
   const corruptOut: string[] = [];
