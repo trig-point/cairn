@@ -1,7 +1,18 @@
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
-import { parseServerMessage, type ServerMessage } from "@cairn/contract";
+import test, { type TestContext } from "node:test";
+import { randomUUID } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createCorpusApprovalWriter, type CorpusApprovalPort } from "@cairn/connector/corpus-approval";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { buildInstallConfig } from "@cairn/contract/install-config";
+import { PUBLISH_POLICY_FILENAME } from "@cairn/corpus-core";
+import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { parseServerMessage, type CorpusApprovalMessage, type ServerMessage } from "@cairn/contract";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -313,4 +324,245 @@ void test("a local sign-in, which has no assertion, promotes and discards", asyn
   const promoted = { stagedRelativePath: STAGED, promotesTo: "_global/personal/cairn/notes.md", stagedCleanupFailed: false, lockReleaseFailed: false };
   assert.equal((await world().answer(requestFor("corpus.promote"), { outcome: "ok", result: { outcome: "promoted", promoted } }, local)).type, "corpus.promoted");
   assert.equal((await world().answer(requestFor("corpus.discard"), { outcome: "ok", result: { outcome: "discarded", stagedRelativePath: STAGED } }, local)).type, "corpus.discarded");
+});
+
+const localState = { outcome: "state", rootId: "a".repeat(64), approvalRequired: true } as const;
+const localRead = {
+  type: "corpus.approval", requestId: "read", nodeId: CANONICAL_NODE_ID, controlEpoch: "host-epoch", request: { op: "read" },
+} as const;
+const localCaller = () => ({
+  ownerId: "local-sign-in", signal: new AbortController().signal,
+  operatorAccess: { email: "local operator", expiresAt: Number.POSITIVE_INFINITY },
+});
+
+function localRoute(writer: CorpusApprovalPort, authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => assert.fail("unexpected dispatch") })) {
+  let now = 0;
+  const timers = new Set<() => void>();
+  const diagnostics: unknown[] = [];
+  const refusals: string[] = [];
+  const route = new CorpusApprovalHandler({
+    authority, canonicalNodeId: CANONICAL_NODE_ID,
+    epochFor: (nodeId) => nodeId === CANONICAL_NODE_ID ? localRead.controlEpoch : undefined,
+    callDeadlineMs: 100, local: { writer, onDiagnostic: (error) => diagnostics.push(error) },
+    clock: () => now,
+    timer(callback, delay) {
+      assert.equal(delay, 100);
+      timers.add(callback);
+      return () => { timers.delete(callback); };
+    },
+    onRefusal: (event) => refusals.push(event),
+  });
+  const save = (rootId = localState.rootId): CorpusApprovalMessage => ({
+    ...localRead, requestId: "save", request: { op: "save", saveId: randomUUID(), rootId, approvalRequired: false },
+  });
+  return { route, save, diagnostics, refusals, timers, expire() {
+    now += 100;
+    for (const callback of timers) callback();
+  } };
+}
+
+const readyWriter: CorpusApprovalPort = {
+  async read(_payload, check) { check(); return localState; },
+  async save(payload, check, accept) {
+    check();
+    accept();
+    return { ...localState, approvalRequired: payload.approvalRequired };
+  },
+};
+
+void test("local approval saves without a connector", async () => {
+  const { route, save, timers } = localRoute(readyWriter);
+  assert.deepEqual((await route.handle(save(), localCaller())).result, { ...localState, approvalRequired: false });
+  assert.equal(timers.size, 0);
+});
+
+void test("local approval bypasses a connector offering approval while its fence is pending", async () => {
+  const { authority, dispatcher, actionLeg, sentFrames } = world({ waitForAcknowledgement: true });
+  dispatcher.controlAdmitted(actionLeg, ["corpus.approval.save"]);
+  const { route, save } = localRoute(readyWriter, authority);
+  assert.deepEqual((await route.handle(save(), localCaller())).result, { ...localState, approvalRequired: false });
+  assert.deepEqual(sentFrames, []);
+});
+
+void test("local approval rejects a passphrase alone, a different node, and a stale host epoch", async () => {
+  const writer = { ...readyWriter, async save() { return assert.fail("unexpected policy change"); } };
+  const { route, save, refusals } = localRoute(writer);
+  const caller = localCaller();
+  assert.equal((await route.handle(save(), { ownerId: caller.ownerId, signal: caller.signal })).result.outcome, "operator-session-required");
+  assert.equal((await route.handle({ ...save(), nodeId: OTHER_NODE_ID }, caller)).result.outcome, "refused");
+  assert.equal((await route.handle({ ...save(), controlEpoch: "previous-host" }, caller)).result.outcome, "refused");
+  assert.deepEqual(refusals.map((event) => JSON.parse(event).reason), ["operator-session-required", "not-canonical-machine", "route-unavailable"]);
+});
+
+void test("local approval refuses an expired sign-in before and inside the writer", async () => {
+  const caller = localCaller();
+  const { route, save, refusals } = localRoute({
+    ...readyWriter,
+    async save(_payload, check) {
+      caller.operatorAccess.expiresAt = 0;
+      check();
+      assert.fail("expired sign-in reached the write");
+    },
+  });
+  assert.equal((await route.handle(save(), caller)).result.outcome, "operator-session-required");
+  assert.equal((await route.handle(save(), caller)).result.outcome, "operator-session-required");
+  assert.equal(refusals.length, 2);
+});
+
+void test("local approval maps a refused or audit-failed save to sign-in required after expiry", async () => {
+  for (const outcome of ["refused", "audit-failed"] as const) {
+    const caller = localCaller();
+    const { route, save, refusals } = localRoute({
+      ...readyWriter,
+      async save(_payload, check) {
+        check();
+        caller.operatorAccess.expiresAt = 0;
+        return { outcome };
+      },
+    });
+    assert.deepEqual((await route.handle(save(), caller)).result, { outcome: "operator-session-required" });
+    assert.equal(refusals.length, 1);
+  }
+});
+
+void test("local approval checks the connection again inside a save", async () => {
+  const connection = new AbortController();
+  const { route, save } = localRoute({
+    ...readyWriter,
+    async save(_payload, check) {
+      connection.abort();
+      check();
+      assert.fail("disconnected browser reached the write");
+    },
+  });
+  assert.deepEqual((await route.handle(save(), { ...localCaller(), signal: connection.signal })).result,
+    { outcome: "refused", reason: "Approval request is no longer current" });
+});
+
+void test("local approval preserves completed and unknown saves after sign-in expiry", async () => {
+  for (const expected of [localState, { outcome: "unknown" } as const]) {
+    const caller = localCaller();
+    const { route, save } = localRoute({
+      ...readyWriter,
+      async save(_payload, check, accept) {
+        check();
+        accept();
+        caller.operatorAccess.expiresAt = 0;
+        return expected;
+      },
+    });
+    assert.deepEqual((await route.handle(save(), caller)).result, expected);
+  }
+});
+
+void test("local approval catches errors and passes refusal reasons through", async () => {
+  const failure = new Error("Policy folder is unsafe");
+  const { route, save, diagnostics, refusals } = localRoute({
+    async read() { throw failure; },
+    async save(payload, _check, accept) {
+      if (payload.rootId === "b".repeat(64)) {
+        accept();
+        throw failure;
+      }
+      if (payload.rootId === "c".repeat(64)) return { outcome: "refused", reason: "Policy file is unsafe" };
+      throw failure;
+    },
+  });
+  const caller = localCaller();
+  const refused = { outcome: "refused", reason: failure.message };
+  assert.deepEqual((await route.handle(localRead, caller)).result, refused);
+  assert.deepEqual((await route.handle(save(), caller)).result, refused);
+  assert.deepEqual((await route.handle(save("b".repeat(64)), caller)).result, { outcome: "unknown" });
+  assert.deepEqual((await route.handle(save("c".repeat(64)), caller)).result, { outcome: "refused", reason: "Policy file is unsafe" });
+  assert.deepEqual(diagnostics, [failure, failure, failure]);
+  assert.deepEqual(refusals.map((event) => JSON.parse(event).reason), [failure.message, "Policy file is unsafe"]);
+});
+
+void test("local approval rechecks sign-in before answering a read", async () => {
+  const caller = localCaller();
+  const { route } = localRoute({ ...readyWriter, async read() {
+    caller.operatorAccess.expiresAt = 0;
+    return localState;
+  } });
+  assert.equal((await route.handle(localRead, caller)).result.outcome, "operator-session-required");
+});
+
+void test("local approval deadlines free the page and still handle a late failure", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const release = Promise.withResolvers<void>();
+  const lateFailure = new Error("Late policy failure");
+  let reads = 0;
+  const { route, save, timers, expire, diagnostics } = localRoute({
+    async read(_payload, check) {
+      if (++reads === 1) await release.promise;
+      check();
+      return localState;
+    },
+    async save(_payload, _check, accept) { accept(); await release.promise; throw lateFailure; },
+  });
+  const caller = localCaller();
+  const read = route.handle(localRead, caller);
+  const write = route.handle(save(), caller);
+  expire();
+  assert.equal((await read).result.outcome, "refused");
+  assert.equal((await write).result.outcome, "unknown");
+  assert.equal(timers.size, 0);
+  assert.deepEqual((await route.handle({ ...localRead, requestId: "next" }, caller)).result, localState);
+  release.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(diagnostics.includes(lateFailure));
+});
+
+async function localFiles(context: TestContext) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "cairn-local-approval-")));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const root = join(directory, "corpus");
+  const environment = { HOME: directory, AIDB_CORPUS_CONFIG: join(directory, "publisher.json") };
+  const managed = resolveConfigFilePath(environment);
+  await mkdir(root);
+  await mkdir(dirname(managed), { recursive: true });
+  await writeFile(environment.AIDB_CORPUS_CONFIG, JSON.stringify({
+    corpusHome: join(directory, "snapshots"), canonical: { host: shortHostname(), authoringRoot: root },
+    fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+  }), { mode: 0o600 });
+  const installed = buildInstallConfig({ role: "host", nodeId: CANONICAL_NODE_ID, environment,
+    browserOrigin: "http://localhost:8787", tunnelName: "fixture" });
+  const config = { ...installed, corpus: { canonicalNodeId: CANONICAL_NODE_ID, authoringRoot: root } };
+  await writeFile(managed, JSON.stringify(config), { mode: 0o600 });
+  const writer = createCorpusApprovalWriter({ environment, logPrefix: "[test]", stillAllowed(current) {
+    if (current.sidecar.access !== undefined) throw new Error("Access is configured");
+  } });
+  return { ...localRoute(writer), directory, path: join(directory, PUBLISH_POLICY_FILENAME), config, managed };
+}
+
+void test("a sign-in ending inside a local save leaves the policy file untouched", { skip: process.platform === "win32" }, async (context) => {
+  const { route, path, save, directory, refusals } = await localFiles(context);
+  const reading = (await route.handle(localRead, localCaller())).result;
+  assert.equal(reading.outcome, "state");
+  const message = save(reading.rootId);
+  assert.equal(message.request.op, "save");
+  const intent = join(directory, `approval-${message.request.saveId}.intent.json`);
+  const caller = localCaller();
+  const access = caller.operatorAccess;
+  Object.defineProperty(caller, "operatorAccess", { get: () => existsSync(intent) ? { ...access, expiresAt: 0 } : access });
+  assert.equal((await route.handle(message, caller)).result.outcome, "operator-session-required");
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  assert.equal(JSON.parse(refusals[0]!).reason, "operator-session-required");
+});
+
+void test("a managed config change during a local save prevents publication", { skip: process.platform === "win32" }, async (context) => {
+  const { route, path, save, config, managed } = await localFiles(context);
+  const caller = localCaller();
+  const reading = (await route.handle(localRead, caller)).result;
+  assert.equal(reading.outcome, "state");
+  const access = caller.operatorAccess;
+  let checks = 0;
+  Object.defineProperty(caller, "operatorAccess", { get: () => {
+    if (++checks === 4) writeFileSync(managed, JSON.stringify({ ...config, sidecar: {
+      ...config.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG },
+    } }));
+    return access;
+  } });
+  assert.equal((await route.handle(save(reading.rootId), caller)).result.outcome, "audit-failed");
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  assert.deepEqual((await route.handle(localRead, caller)).result, { outcome: "refused", reason: "Access is configured" });
 });
