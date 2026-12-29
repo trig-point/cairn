@@ -1154,5 +1154,11 @@ void test("every refused switch step has its fixed words", () => {
     endUnconfirmed: "Could not confirm the agent ended",
     endLate: "End took too long",
     endFailed: "Could not end the agent",
+    backgroundTask: "A background task is running",
+    queued: "A message is queued",
+    sameModel: "Already runs that model",
+    modelNotServed: "That model is not served here",
+    modelsUnread: "Model list unread",
+    modelNotPassed: "The start would not pass the model",
   });
 });

@@ -7,7 +7,9 @@ import { shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, t
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
-import { agentProcessId, claudeArgvBypass, codexArgvBypass, geminiArgvBypass, harnessArgv, harnessCwd } from "./launch-readback.ts";
+import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
+import { renameUnnamed } from "./gemini-session-sync.ts";
+import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
 /** A switch to default says so. A restart for the role names what ran, and nothing where that was unread. */
@@ -28,6 +30,8 @@ export type SwitchStartOptions = Readonly<{
   read(switchId: string): Promise<SavedSwitch | undefined>;
   /** One pane as Herdr holds it now; undefined where it has none. */
   readPane(paneId: string): Promise<ListedPane | undefined>;
+  listedAgent(paneId: string): Promise<Readonly<{ name?: string; sessionId?: string }> | undefined>;
+  rename(paneId: string, name: string): Promise<void>;
   /** Whether the shell of this pane reading stands at its prompt. */
   shellPrompt(processInfo: unknown): Promise<PromptState>;
   /** The mode the session recorded since this process started; Claude records none before its first prompt. */
@@ -271,16 +275,34 @@ export class SwitchStarts {
     }
     const argv = harnessArgv(info);
     if (argv === undefined) return await this.stop(saved, "mode-unread");
-    const bypass = argvBypass(record.agentKind, argv);
-    if ((bypass ? "bypass" : "default") !== saved.permissionMode) return await this.close(saved, "other-mode");
+    if (otherArgvMode(record.agentKind, argv, saved.permissionMode)) return await this.close(saved, "other-mode");
+    if (saved.launch !== undefined) {
+      const runs = geminiPair(geminiLaunch(argv));
+      if (runs === undefined || !sameGeminiPair(runs, saved.launch.to)) return await this.close(saved, "other-model");
+    }
     // Ready once Herdr lists it in the pane.
-    if (!lists.agents.some((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId)) {
+    const listed = lists.agents.find((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId);
+    if (listed === undefined) {
       progress.look = waited;
       return;
     }
     if (!await this.recordsWantedMode(record.agentKind, saved, progress, info, argv, birth.startedAtMs)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
+    await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  /** A start names its agent only once it confirms it, so one cut short by a connector restart has no name. */
+  private async nameAgain(saved: SavedSwitch, paneId: string, listed: string | null | undefined, name: string | undefined): Promise<void> {
+    if (listed || name === undefined) return;
+    try {
+      // The lists are old by now: only a reading taken here says whose pane this is and whether it has a name.
+      const current = await this.sweep.switches.listedAgent(paneId);
+      await renameUnnamed({ stillThat: () => Promise.resolve(current?.sessionId === saved.sessionId),
+        listedName: () => Promise.resolve(current?.name), rename: async () => await this.sweep.switches.rename(paneId, name) });
+    } catch (error: unknown) {
+      this.sweep.log(`switch ${saved.id}: name not restored`, error);
+    }
   }
 
   /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */
@@ -314,11 +336,11 @@ export class SwitchStarts {
       this.sweep.log(`switch ${saved.id}: Codex mode unread`, error);
       return undefined;
     });
-    if (mode === undefined) {
+    if (mode !== "default" && mode !== "bypass") {
       progress.look = { reason: "mode-unread" };
       return false;
     }
-    const other = (mode === "bypass" ? "bypass" : "default") !== saved.permissionMode;
+    const other = mode !== saved.permissionMode;
     if (other) await this.close(saved, "other-mode");
     return !other;
   }
@@ -341,6 +363,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
+        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.
@@ -469,9 +492,10 @@ function resumeKind(agentKind: string): LocalResume["kind"] {
   return agentKind === "claude" || agentKind === "codex" ? agentKind : "gemini";
 }
 
-function argvBypass(agentKind: string, argv: readonly string[]): boolean {
-  if (agentKind === "codex") return codexArgvBypass(argv);
-  return agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
+function otherArgvMode(agentKind: string, argv: readonly string[], wanted: SavedSwitch["permissionMode"]): boolean {
+  if (agentKind === "codex") return false;
+  const bypass = agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
+  return (bypass ? "bypass" : "default") !== wanted;
 }
 
 /** Why the pane is another agent's now, going by a list. */

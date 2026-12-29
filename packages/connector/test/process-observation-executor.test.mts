@@ -240,8 +240,8 @@ function offeredRoute(label: string | undefined) {
 }
 
 /** agy's screen: the box holds what was sent, and its slash menu may stand under it. */
-function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true }>, sent: readonly string[],
-  keys: readonly string[]): string {
+function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: true; asking?: true; busyAfterSave?: "task" | "working" }>,
+  sent: readonly string[], keys: readonly string[], saved: boolean): string {
   if (agy.asking === true) return "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel";
   const rule = "─".repeat(40);
   const typed = sent.length > 0 && !(agy.emptiesOnEnter === true && keys.length > 0);
@@ -249,7 +249,14 @@ function agyScreen(agy: Readonly<{ box?: string; menu?: true; emptiesOnEnter?: t
   const below = agy.menu === true && sent.length > 0 ? ["> /exit              Exit the CLI",
     "  /explain-adjacent  Explain a new field to an expert", "", "  ↑/↓ Navigate · enter Select · tab Complete",
     "esc to cancel  Gemini 4 Neon"].join("\n") : "? for shortcuts          Gemini 4 · high";
-  return `  done\n${rule}\n>${box}\n${rule}\n${below}`;
+  const strip = saved && agy.busyAfterSave === "task" ? `  ● [06:30:07] sleep 7171 running\n${rule}\n` : "";
+  return `  done\n${rule}\n>${box}\n${rule}\n${strip}${below}`;
+}
+
+/** The pane's agent as Herdr reads it back: on another conversation, or back at work, where the case says so. */
+function readAgent<Listed extends Readonly<{ agent_session: object }>>(listed: Listed, moved: boolean, working: boolean) {
+  const agent = moved ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed;
+  return working ? { ...agent, agent_status: "working" } : agent;
 }
 
 /** Codex's ruled box as 0.179.0 paints it: a grey example in the empty line, plain text once typed. */
@@ -263,8 +270,8 @@ function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>,
 
 /** The screen of an agent that is asked to leave by typing; a Claude's is scripted by its own reads. */
 function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScreen>[0] | undefined; codex?: Parameters<typeof codexScreen>[0] | undefined }>,
-  sent: readonly string[], keys: readonly string[]): string | undefined {
-  if (agy !== undefined) return agyScreen(agy, sent, keys);
+  sent: readonly string[], keys: readonly string[], saved: boolean): string | undefined {
+  if (agy !== undefined) return agyScreen(agy, sent, keys, saved);
   return codex === undefined ? undefined : codexScreen(codex, sent);
 }
 
@@ -285,7 +292,9 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** Herdr does not answer this read of the pane. */
   unread?: "pane.get" | "agent.get";
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
-  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[] };
+  agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[];
+    /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
+    model?: string; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
   codex?: { box?: string; asking?: true; stays?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
@@ -294,7 +303,8 @@ async function switchEndFixture(context: test.TestContext, options: {
   const clock = new StepClock();
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
-  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId, permissionMode: "default",
+  const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId,
+    ...(options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
     ...(options.codex === undefined ? {} : { forRole: true as const }),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
@@ -313,6 +323,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   } };
   let claudePid = 11;
   let wallAheadMs = 0;
+  let saveAnswered = false;
   const calls: number[][] = [];
   const reads: string[] = [];
   const keys: string[] = [];
@@ -332,8 +343,8 @@ async function switchEndFixture(context: test.TestContext, options: {
       if (method === "agent.list") return Promise.resolve({ agents: [listed] });
       if (method === options.unread) return Promise.reject(new Error("no answer"));
       if (method === "agent.get") {
-        const other = keys.length > 0 && options.after === "other conversation";
-        return Promise.resolve({ agent: other ? { ...listed, agent_session: { ...listed.agent_session, value: "another" } } : listed });
+        return Promise.resolve({ agent: readAgent(listed, keys.length > 0 && options.after === "other conversation",
+          saveAnswered && options.agy?.busyAfterSave === "working") });
       }
       if (method === "pane.get") return Promise.resolve({ pane: listed });
       if (method === "pane.send_text") {
@@ -342,7 +353,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      const painted = method === "pane.read" ? typedScreen(options, sent, keys) : undefined;
+      const painted = method === "pane.read" ? typedScreen(options, sent, keys, saveAnswered) : undefined;
       if (painted !== undefined) return Promise.resolve({ read: { text: painted } });
       if (method === "pane.read") {
         clock.advance(2_000);
@@ -384,6 +395,9 @@ async function switchEndFixture(context: test.TestContext, options: {
       switchGeminiRoute: () => new LaunchRouteTable(undefined).managedSelection("gemini")?.route } : {}),
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
+    geminiModels: () => Promise.resolve(options.agy?.listedModels),
+    ...(options.agy?.model === undefined || options.agy.gateway !== true ? {}
+      : { launchRoute: (() => ({ accepted: true, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) })) as never }),
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
     ...(options.codex === undefined ? {} : {
       environment: { USERPROFILE: folder, CODEX_HOME: folder },
@@ -425,6 +439,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   };
   if (options.held === "before the save") await hold();
   const first = await ask(wish);
+  saveAnswered = true;
   if (options.held !== "before the save" && options.codex?.refusal === undefined) assert.equal(first.outcome, "ok");
   if (options.held === "after the save") await hold();
   if (options.replaced === true) claudePid = 14;
@@ -2413,6 +2428,31 @@ void test("a Windows end types /exit to agy and presses Enter only when the box 
   const other = await switchEndFixture(context, { agy: { box: "half a thought /exit", stays: true } });
   assert.equal((await other.end()).outcome, "unknown");
   assert.deepEqual([other.sent, other.keys, other.calls], [["/exit"], [], []]);
+});
+
+void test("a Gemini model switch ends agy only for a model its route serves and only while it is quiet", async (context) => {
+  const signal = context.mock.method(process, "kill", () => true);
+  const previous = process.env.CAIRN_AGY_PATH;
+  process.env.CAIRN_AGY_PATH = process.execPath;
+  context.after(() => {
+    if (previous === undefined) delete process.env.CAIRN_AGY_PATH;
+    else process.env.CAIRN_AGY_PATH = previous;
+  });
+  for (const [name, agy, words] of [
+    ["gateway, served", { model: "gemini-4-neon", gateway: true }, undefined],
+    ["gateway, unserved", { model: "gemini-9-nowhere", gateway: true }, AGENT_SWITCH_REFUSALS.modelNotServed],
+    ["own login, listed", { model: "gemini-9-own", listedModels: ["gemini-9-own"] }, undefined],
+    ["own login, unlisted", { model: "gemini-9-own", listedModels: ["gemini-4-neon-low"] }, AGENT_SWITCH_REFUSALS.modelNotServed],
+    ["own login, list unread", { model: "gemini-9-own" }, AGENT_SWITCH_REFUSALS.modelsUnread],
+    ["a background task since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "task" }, AGENT_SWITCH_REFUSALS.backgroundTask],
+    ["working since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "working" }, AGENT_SWITCH_REFUSALS.busy],
+  ] as const) {
+    signal.mock.resetCalls();
+    const fixture = await switchEndFixture(context, { platform: "darwin", agy });
+    const reply = await fixture.end();
+    assert.equal(reply.outcome === "refused" ? "cause" in reply.reason && reply.reason.cause : undefined, words, name);
+    assert.deepEqual([signal.mock.callCount(), fixture.sent], [words === undefined ? 1 : 0, []], name);
+  }
 });
 
 void test("nothing ends where the folder of a Gemini start is not trusted", async (context) => {
