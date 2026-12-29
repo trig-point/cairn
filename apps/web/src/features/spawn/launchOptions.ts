@@ -3,7 +3,6 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
-  GEMINI_HELIUM_MODELS,
   SUPPORTED_AGENT_KINDS,
   agentKindAcceptsEffort,
   type AgentEffortLevel,
@@ -45,7 +44,7 @@ export function effortOptionsForKind(
   feeds?: EffortFeeds,
   resuming = false,
 ): readonly AgentEffortLevel[] {
-  if (usesGeminiModelEffort(kind, model, feeds)) return [];
+  if (usesGeminiModelEffort(kind, model)) return [];
   if (kind === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_EFFORTS;
   const agentKind = supportedKind(kind);
   const levels = agentKind === undefined ? [] : AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
@@ -77,12 +76,9 @@ export function reachableFeeds(
 export function usesGeminiModelEffort(
   kind: string,
   model: string | undefined,
-  feeds: LaunchModelFeeds,
 ): boolean {
   const suffixStart = model?.lastIndexOf("-") ?? -1;
   return kind === "gemini" && model !== undefined
-    && (GEMINI_HELIUM_MODELS.some(variant => variant !== GEMINI_HELIUM_MODEL && variant === model)
-      || feedList(feeds).some((feed) => feed.launchModels?.gemini?.includes(model) === true))
     && suffixStart > 0 && agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 

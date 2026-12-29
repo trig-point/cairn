@@ -632,6 +632,7 @@ void test("gemini-helium leads the reported Gemini catalog only when the gateway
   const expectedGatewayCatalog = [
     "gemini-helium",
     "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+    "gemini-4-hydrogen", "gemini-3.8-flash",
   ];
   let offersHelium = true;
   const responses = [

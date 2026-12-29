@@ -314,7 +314,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, di
   const model = draft.model.trim();
   const feeds = effortFeeds ?? machineFeed;
   const effortOptions = effortOptionsForKind(kind, model, feeds, draft.resumeSessionId !== undefined);
-  const usesModelEffort = usesGeminiModelEffort(kind, model, feeds);
+  const usesModelEffort = usesGeminiModelEffort(kind, model);
   const resuming = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind);
   const unsetLabel = resuming ? "Use session setting" : "the harness default";
   const effortLeftToAgent = followsModelCatalog(kind, model, feeds, draft.resumeSessionId !== undefined);

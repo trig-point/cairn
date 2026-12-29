@@ -60,12 +60,12 @@ void test("each machine offers its own list, and a kind it did not report falls 
 });
 
 void test("Spawn offers a Gemini catalog ID with its effort and no separate effort options", () => {
-  const model = "gemini-4-helium-high";
+  const model = "gemini-4-neon-high";
   const snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("member", { gemini: [model] }), OBSERVED_AT);
   const feed = feedOf(snapshot, "member");
   assert.deepEqual(knownModelsForKind("gemini", feed), [model]);
   assert.deepEqual(effortOptionsForKind("gemini", model, feed), []);
-  assert.ok(effortOptionsForKind("gemini", "gemini-4-helium", feed).includes("high"));
+  assert.ok(effortOptionsForKind("gemini", "gemini-4-neon", feed).includes("high"));
   assert.ok(feed);
   // Test contract corrected because: Automatic now reaches Gemini gateway feeds, so a catalog ID carrying its own effort clears separate effort.
   const shared = {
@@ -282,7 +282,7 @@ function geminiOption(machine: string, models: readonly string[]) {
 }
 
 void test("Automatic offers gemini-helium first when any reachable Gemini machine serves it, and hides it otherwise", async () => {
-  const gatewayModels = ["gemini-4-neon-high", "gemini-4-neon-low"];
+  const gatewayModels = ["gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-hydrogen", "gemini-3.8-flash"];
   const ownLoginModels = ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-3.8-flash-high"];
   const gatewayOption = geminiOption("gateway-box", ["gemini-helium", ...gatewayModels]);
   const plainOption = geminiOption("plain-box", ownLoginModels);
@@ -293,6 +293,12 @@ void test("Automatic offers gemini-helium first when any reachable Gemini machin
     assert.deepEqual(knownModelsForKind("gemini", feeds), ["gemini-helium", ...gatewayModels]);
     assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium", feeds), ["minimal", "low", "medium", "high", "xhigh"]);
     assert.deepEqual(effortOptionsForKind("gemini", "gemini-4-neon-high", feeds), []);
+    assert.deepEqual(effortOptionsForKind("gemini", "gemini-3.8-flash-high", feeds), []);
+    assert.equal(withModelEffort({ kind: "gemini", model: "gemini-3.8-flash-high", effort: "high" }, feeds).effort, "");
+    for (const baseModel of ["gemini-3.8-flash", "gemini-4-hydrogen"]) {
+      const levels = effortOptionsForKind("gemini", baseModel, feeds);
+      assert.ok(levels.includes("high") && !levels.includes("minimal"));
+    }
   }
 
   const plainOnlyFeeds = reachableFeeds("", [plainOption, { ...gatewayOption, disabled: true }], "gemini");

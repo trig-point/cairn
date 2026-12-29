@@ -6,7 +6,9 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
   GEMINI_HELIUM_MODEL,
+  GEMINI_MODEL_EFFORT_SUFFIX,
   agentCliExecutableFor,
+  geminiEffortsInModelName,
   type AgentCliPresence,
   type LaunchRoute,
   type SetupAgentKind,
@@ -615,6 +617,22 @@ const agyRefreshTimer: UplinkTimer = {
   clearTimeout: systemTimer.clearTimeout,
 };
 
+/** Maps agy's catalog to the IDs the Gemini gateway serves, preserving order with Helium first. */
+function gatewayGeminiModels(listed: readonly string[]): readonly string[] {
+  const models = new Set<string>([GEMINI_HELIUM_MODEL]);
+  for (const model of listed) {
+    if (GEMINI_GATEWAY_MODEL_SET.has(model)) {
+      models.add(model);
+      continue;
+    }
+    const base = GEMINI_MODEL_EFFORT_SUFFIX.exec(model)?.[1];
+    if (base !== undefined && geminiEffortsInModelName(base) === undefined && GEMINI_GATEWAY_MODEL_SET.has(base)) {
+      models.add(base);
+    }
+  }
+  return [...models];
+}
+
 /** Writes a problem's line when it begins or changes, not at every read while it lasts. */
 function oncePerProblem(write: (line: string) => void): (problem: string | undefined) => void {
   let last: string | undefined;
@@ -683,7 +701,7 @@ export class LaunchModelProbe {
     void this.#refreshMuse();
     const gemini = this.#gemini === undefined ? undefined
       : this.#geminiOffersHelium?.() === true
-        ? [GEMINI_HELIUM_MODEL, ...this.#gemini.filter((model) => GEMINI_GATEWAY_MODEL_SET.has(model) && model !== GEMINI_HELIUM_MODEL)]
+        ? gatewayGeminiModels(this.#gemini)
         : this.#gemini;
     return {
       claude: claudeLaunchModels(),
