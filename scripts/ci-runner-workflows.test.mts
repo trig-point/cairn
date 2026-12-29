@@ -768,7 +768,9 @@ void test("the proof job runs only on main in its environment, where one step re
   for (const step of [checkout, node]) assert.match(step!.uses!, /^actions\/[a-z-]+@[0-9a-f]{40}$/u);
   assert.equal(prove!.env!.BUILD_COMMIT, "${{ inputs.commit }}");
   assert.deepEqual([Object.keys(workflow.jobs), job.environment, job.permissions], [["prove"], "build-proof", { actions: "read", contents: "write" }]);
-  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency], Array(2).fill({ group: "clean-builds", "cancel-in-progress": false, queue: "max" }));
+  // A clean-up may wait or be replaced; a proof waits only for another proof and is never dropped.
+  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency],
+    [{ group: "build-proof", "cancel-in-progress": false, queue: "max" }, { group: "clean-builds", "cancel-in-progress": false }]);
   const on = (ref: string) => evaluateJob(job, { github: { event_name: "workflow_dispatch", ref } });
   assert.deepEqual([on("refs/heads/main"), on("refs/heads/agent/example")], [true, false]);
   assert.deepEqual(job.steps.filter(step => Object.values(step.env ?? {}).some(value => value.includes("secrets."))).map(step => step.run), ['node scripts/build-proof.mts --commit "$BUILD_COMMIT"']);
