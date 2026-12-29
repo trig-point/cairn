@@ -106,7 +106,7 @@ export const DEFAULT_LANE_MODEL_SETTINGS: LaneModelSettings = laneModelSettingsS
       starts: { helper: 2, normal: 3, hard: 4, orchestrator: 5 }, workerRetryThrough: 4,
     },
     muse: {
-      steps: [{ model: "muse-wonder-full-1.0", effort: "high" }],
+      steps: [{ model: "muse-ember-1.1", effort: "max" }],
       starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 }, workerRetryThrough: 0,
     },
   },

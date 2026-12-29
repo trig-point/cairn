@@ -23,14 +23,15 @@ void test("approach accepts brief-only rounds and requires a full commit for rep
   const args = approachArgs("brief.md", "approach-args");
   assert.throws(() => parseApproachOptions([...args, "--repo", "."]), /full --commit SHA/u);
   assert.throws(() => parseApproachOptions([...args, "--commit=abc"]), /full --commit SHA/u);
-  assert.throws(() => parseApproachOptions([...args, "--include", "muse-wonder"]), /unique approach/u);
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  assert.throws(() => parseApproachOptions([...args, "--include", "muse-ember"]), /unique approach/u);
   assert.throws(() => parseApproachOptions([...args, "--timeout-ms", "0"]), /--timeout-ms/u);
   assert.throws(() => parseApproachOptions(args.slice(0, 4)), /--request-id/u);
   assert.throws(() => calibrationPanelIdentity(args), /mode/u);
   const options = parseApproachOptions(args);
   if (options === "help") assert.fail("Expected approach options");
   assert.equal(options.round, "R1");
-  assert.deepEqual(options.seats.map(seat => seat.id), ["muse-wonder"]);
+  assert.deepEqual(options.seats.map(seat => seat.id), ["muse-ember"]);
   const commit = "d".repeat(40);
   const repository = parseApproachOptions([...args, "--repo", ".", "--commit", commit]);
   if (repository === "help") assert.fail("Expected approach options");
@@ -161,7 +162,8 @@ void test("approach publishes artifacts before recording success", posix, async 
   assert.equal(manifest.kind, "ok");
   assert.equal(manifest.manifest.status, "failed");
   assert.equal(manifest.manifest.completedReviews, 0);
-  const artifact = join(runDir, "muse-wonder.md");
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  const artifact = join(runDir, "muse-ember.md");
   const digest = createHash("sha256").update(readFileSync(artifact)).digest("hex");
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost(undefined, () => "replacement-owner")) };
   assert.equal(await runReviewPanelCommand(command, output, execution), 2);
@@ -233,7 +235,8 @@ void test("the approach Gemini seat reads the repository at the judged commit an
   gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "plan"]);
   const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
   writeFileSync(join(checkout, "plan.md"), "A later working copy.\n");
-  const round = await geminiRound(openAdmission, [...geminiArgs(prompt, "gemini-view", "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit]);
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  const round = await geminiRound(openAdmission, [...geminiArgs(prompt, "gemini-view", "gemini-neon,muse-ember"), "--repo", checkout, "--commit", commit]);
   const seat = round.seats.find(entry => entry.id === "gemini-neon")!;
   assert.equal(seat.exitCode, 0, `${round.exitCode} ${round.printed} ${stderr.join("")}`);
   assert.match(String(gemini.requests.at(-1)!.body.messages.find(message => message.role === "tool")?.content), /The judged plan\./u);
@@ -292,8 +295,9 @@ void test("an approach Gemini repository seat that fails after its start still r
   gitIn(checkout, ["init", "--quiet"]);
   gitIn(checkout, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "plan"]);
   const commit = gitIn(checkout, ["rev-parse", "HEAD"]).trim();
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
   const run = async (id: string) => (await geminiRound(openAdmission,
-    [...geminiArgs(prompt, id, "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit])).seats.find(seat => seat.id === "gemini-neon")!;
+    [...geminiArgs(prompt, id, "gemini-neon,muse-ember"), "--repo", checkout, "--commit", commit])).seats.find(seat => seat.id === "gemini-neon")!;
   const failed = await run("gemini-first");
   assert.equal(failed.exitCode, 3, failed.answer);
   assert.match(failed.answer, /^AUTONOMY_PIN: read-only committed view$/mu);

@@ -92,7 +92,11 @@ void test("model and effort choices reuse machine reports, flag unoffered models
   assert.deepEqual(providerEffortChoices("codex", "gpt-6-luna", feeds), ["low", "medium"]);
   assert.deepEqual([isModelNotOffered("codex", { model: "gpt-custom-9", effort: "high" }, feeds, []), isModelNotOffered("gemini", { model: "gemini-helium", effort: "high" }, feeds, [])], [true, false]);
   assert.equal(addProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "codex", "gpt-custom-9", "high").ok, true);
-  assert.deepEqual(addProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", "muse-wonder-full-1.0", "high"), { ok: false, error: "Row already exists" });
+  // Test contract corrected because: the default Muse line is now muse-ember-1.1 at max.
+  assert.deepEqual(addProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", "muse-ember-1.1", "max"), { ok: false, error: "Row already exists" });
+  assert.deepEqual(providerModelChoices("muse", []), ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"]);
+  assert.equal(providerEffortChoices("muse", "muse-ember-1.1", []).includes("max"), true);
+  assert.equal(addProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", "muse-wonder-full-1.0", "high").ok, true);
   assert.deepEqual(updateProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 5, "gemini-4-neon", "max"), { ok: false, error: "Effort not supported for this model" });
   assert.deepEqual(moveNewLaneProvider(DEFAULT_LANE_MODEL_SETTINGS, "gemini", -1)?.newLanes.providers, ["codex", "gemini", "claude", "muse"]);
   let trimmed = DEFAULT_LANE_MODEL_SETTINGS;

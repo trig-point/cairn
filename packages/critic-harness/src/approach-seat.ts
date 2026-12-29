@@ -35,7 +35,7 @@ export const approachSeats: readonly ApproachSeat[] = [
   { id: "claude-fable", kind: "claude", model: "claude-opus-5-6", effort: "xhigh", billing: "Claude subscription" },
   // 65,536 is the most one Neon request answers with; past it needs long decode, which chat completions lacks.
   { id: "gemini-neon", kind: "gemini", model: "gemini-4-neon", effort: "xhigh", billing: "Gemini gateway", tokens: 65_536 },
-  { id: "muse-wonder", kind: "muse", model: "muse-wonder-full-1.0", effort: "high", billing: "Muse Code plan" },
+  { id: "muse-ember", kind: "muse", model: "muse-ember-1.1", effort: "max", billing: "Muse Code plan" },
   { id: "qwen3.8", kind: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", billing: "yo gateway", tokens: gatewayAnswerTokenLimit },
 ];
 

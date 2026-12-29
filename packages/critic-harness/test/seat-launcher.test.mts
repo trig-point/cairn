@@ -60,6 +60,13 @@ void test("the Claude seats and the subscription judge are pinned to the 5.6 mod
   assert.equal(subscriptionJudgeIdentity.model, "claude-sonnet-5-6");
 });
 
+void test("the Muse approach seat and signed-in Muse pin use muse-ember-1.1 at max effort", () => {
+  assert.deepEqual(approachSeats.filter(seat => seat.kind === "muse").map(({ id, model, effort }) => ({ id, model, effort })), [
+    { id: "muse-ember", model: "muse-ember-1.1", effort: "max" },
+  ]);
+  assert.deepEqual(signedInReviewSeatPins.muse, { command: "muse", model: "muse-ember-1.1", effort: "max" });
+});
+
 /** A drain clock that jumps to each scheduled poll, reaching a drain deadline without waiting in real time. */
 function steppedDrainClock(): SeatDrainClock {
   let elapsed = 0;
