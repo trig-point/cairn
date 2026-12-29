@@ -45,7 +45,7 @@ async function host(context: TestContext, world: World) {
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
-      request.headers["x-passphrase-host"] === undefined ? verifier : { verify: (headers) => verifier!.verify(headers), acceptsPassphrase: true }) },
+      request.headers["x-local-sign-in-host"] === undefined ? verifier : { verify: (headers) => verifier!.verify(headers), localSignIn: true }) },
   );
   context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
@@ -77,7 +77,7 @@ void test("a lane's credential, the host's token, an ended session and another p
     ["the host's own token beside a sign-in", { authorization: `Bearer ${VALID_TOKEN}`, "cf-access-jwt-assertion": operator }],
     ["an ended session", { "cf-access-jwt-assertion": await signIn(-60) }],
     ["another page", { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": operator }],
-    ["a computer without a web address", { "x-passphrase-host": "1", "cf-access-jwt-assertion": operator }],
+    ["a computer without a web address", { "x-local-sign-in-host": "1", "cf-access-jwt-assertion": operator }],
   ];
   const { subject, digest } = await machine.look("CAI-1");
   for (const [name, headers] of rows) {
