@@ -2103,7 +2103,7 @@ export type AgentSpawnMessage = {
   parentAgentId: string | null;
   parentNodeId?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
@@ -2123,7 +2123,7 @@ export type AgentSpawnManagedMessage = {
   parentAgentId: string | null;
   parentNodeId?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
@@ -2202,7 +2202,7 @@ export type AgentSpawnPlacementMessage = {
     agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
     harness?: string | undefined;
     model?: string | undefined;
-    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
     groupingStatus?: "grouped" | "ungrouped" | undefined;
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
@@ -2964,7 +2964,7 @@ export type AgentStateMessage = {
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
   launchSource?: "requested" | "observed" | "unknown" | undefined;
   questionId: string | null;
   questionAcceptsText?: boolean | undefined;
@@ -3008,7 +3008,7 @@ export type AgentStateMessage = {
     source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   effortObservation?: {
-    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal";
     source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   unknownReason?: "screen-pending" | "screen-unreadable" | "screen-unparsed" | "prompt-unrecognized" | "not-observed" | "background-unread" | "record-unreadable" | "record-unrecognized" | "record-gap" | undefined;
@@ -3570,7 +3570,7 @@ export type AgentSpawnedMessage = {
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
   groupingStatus?: "grouped" | "ungrouped" | undefined;
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
