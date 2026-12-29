@@ -414,6 +414,7 @@ export class FeedLeaseRouterController {
       "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
       "director.gateway.request": { kind: "unsupported" },
+      "lane-model-settings.request": { kind: "unsupported" },
       "gateway.pause.request": { kind: "unsupported" },
       "gateway.move.agents.request": { kind: "unsupported" },
       "director.role.request": { kind: "unsupported" },

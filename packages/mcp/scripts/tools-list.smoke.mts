@@ -47,6 +47,8 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_read", ["topic"]],
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 	["lane_copies_read", []],
+	["lane_model_settings_read", []],
+	["lane_model_settings_write", ["revision", "document"]],
 	["machines_read", []],
 	["paid_agents_read", []],
 	["pull_request_agent", ["number"]],
@@ -84,6 +86,7 @@ const HIDDEN_FROM_LANES = [
 	"gateway_endpoints_read",
 	"gateway_keys_read",
 	"lane_copies_read",
+	"lane_model_settings_write",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",
@@ -149,6 +152,8 @@ try {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "object", required: ["question", "answer", "reason"]}]});
 			} else if (name === "tracked_work_set_orchestrator" && field === "name") {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: ["string", "null"]});
+			} else if (name === "lane_model_settings_write" && field === "document") {
+				assert.ok(schema.properties?.[field]?.anyOf?.some(entry => entry.type === "null"));
 			} else {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: fieldType}, `${name}.${field}`);
 			}

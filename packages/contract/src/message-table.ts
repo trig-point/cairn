@@ -2124,6 +2124,27 @@ export const wireMessageTable = {
       },
     },
   },
+  "lane-model-settings.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane-model-settings.request" },
+      requestId: usageRequestIdField,
+      operation: { kind: "union", discriminator: "op", variants: {
+        read: {},
+        write: { paneId: requiredIdentifier, change: { kind: "string" } },
+      } },
+    },
+  },
+  "lane-model-settings.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane-model-settings.result" },
+      requestId: usageRequestIdField,
+      answer: { kind: "string" },
+    },
+  },
   "director.gateway.request": {
     direction: "client-to-server",
     unknownKeys: "strict",

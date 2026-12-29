@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
+import { LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
@@ -91,6 +92,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "linear-webhooks", root: "state", path: LINEAR_WEBHOOKS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
   { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", after: "stays" },
+  { name: "lane-model-settings", root: "config", path: LANE_MODEL_SETTINGS_FILE_NAME, kind: "file", after: "stays" },
   { name: "machine-name", root: "config", path: "machine-name.json", kind: "file", after: "stays" },
   { name: "dispatch-roster", root: "roster", path: "", kind: "file", after: "stays" },
   { name: "model-settings", root: "models", path: "", also: [".installed.json"], kind: "file", after: "stays" },

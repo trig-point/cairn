@@ -22,6 +22,7 @@ import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
 import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
+import {readLaneModelSettings} from "../src/lane-model-settings.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 
 const PANE = "w1:p7";
@@ -41,6 +42,7 @@ const DIRECTOR_TOOLS = [
 	"gateway_endpoints_read",
 	"gateway_keys_read",
 	"lane_copies_read",
+	"lane_model_settings_write",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",
@@ -60,7 +62,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record"];
+const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -144,6 +146,24 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 	return sidecar;
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
+
+void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
+	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
+	const sidecar = await fakeSidecar(() => ({type: "lane-model-settings.result", answer: JSON.stringify(answer)}));
+	const stateHome = await makePrivateFixtureDirectory("lane-settings-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	try {
+		const {call, options} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "lane", XDG_STATE_HOME: stateHome});
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), answer);
+		const reply = await call({name: "lane_model_settings_read", arguments: {}});
+		assert.deepEqual(reply, {text: JSON.stringify(answer), isError: false});
+		assert.deepEqual(sidecar.connections[0]?.frames.at(-1)?.operation, {op: "read"});
+		await sidecar.close();
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy: answer});
+	} finally {
+		await sidecar.close();
+	}
+});
 
 void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {
 	for (const [request, operation, reply, text] of [
@@ -643,7 +663,8 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
+		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => kind !== "orchestrator" || name !== "lane_model_settings_write");
+		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
 	}
 });
 

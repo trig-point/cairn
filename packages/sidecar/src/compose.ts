@@ -1,6 +1,7 @@
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { herdrAgentKindFor, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
+import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
+import { createLaneModelSettings, laneModelSettingsDisposition } from "./lane-model-settings.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -2170,6 +2171,13 @@ async function composeStartedSidecar(
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
+  const laneModelSettings = options.laneTemplatesPath === undefined ? undefined : createLaneModelSettings(
+    join(dirname(options.laneTemplatesPath), LANE_MODEL_SETTINGS_FILE_NAME),
+    () => [...(uplink?.controlNodeIds() ?? [])].flatMap(nodeId => {
+      const report = uplink?.launchModelsFor(nodeId);
+      return report === undefined ? [] : [report];
+    }), diagnostics,
+  );
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -2230,6 +2238,8 @@ async function composeStartedSidecar(
         record: line => diagnostics(line),
         onError: error => diagnostics(error),
       }),
+      "lane-model-settings.request": laneModelSettingsDisposition(laneModelSettings,
+        (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks })),
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
         const localHost = context.setupHostCurrent?.() === true;
         const browserOperator = isLiveOperator(context) && consumer.availability().has(nodeId);
@@ -2412,6 +2422,7 @@ async function composeStartedSidecar(
       githubApps: createGitHubAppRoutes(config, cairnStateDirectory, diagnostics),
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
+      laneModelSettings,
       providerAccounts: {
         dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
