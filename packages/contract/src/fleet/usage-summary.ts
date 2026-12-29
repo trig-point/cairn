@@ -138,7 +138,9 @@ function geminiWindowText(label: string, window: GeminiUsageWindow | undefined, 
   if (window === undefined) return `${label} not read`;
   if (window.status === "unavailable") return `${label} ${GEMINI_WINDOW_REASON[window.reason]}`;
   const reset = window.resetAt === null ? undefined : Date.parse(window.resetAt);
-  const old = window.stale ? ` (${ageText(now - Date.parse(window.measuredAt))})` : "";
+  const passed = reset !== undefined && reset <= now;
+  const old = window.stale || passed ? ` (${ageText(now - Date.parse(window.measuredAt))})` : "";
+  if (passed) return `${label} was ${Math.round(window.percentUsed)}%, reset since${old}`;
   return `${label} ${Math.round(window.percentUsed)}%${reset === undefined ? "" : `, resets ${format(reset)}`}${old}`;
 }
 

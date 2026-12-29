@@ -3,6 +3,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import fc from "fast-check";
 import type { ProviderAccountsResult } from "@cairn/contract";
+import { USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
 import { parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME, type ProviderUsageEcho, type UsageProvider } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "../src/connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts";
@@ -396,6 +397,73 @@ void test("Gemini limit reads keep their own clock, queue one read behind a coun
   held.resolve({ status: "usage", accounts: stopped, keys: stopped });
   await setImmediate();
   assert.deepEqual(failing.read({ limits: true }), { status: "unavailable", reason: "container-stopped" });
+});
+
+void test("a queued Gemini limits read starts only while a caller is still asking", async () => {
+  const { world, read } = geminiHost();
+  const countReply = Promise.withResolvers<ProviderAccountsResult>();
+  world.answer = () => countReply.promise;
+  read();
+  assert.deepEqual(read({ limits: true }), { status: "unavailable", reason: "reading", limitsReading: true });
+  world.now = USAGE_REQUEST_DEADLINE_MS;
+  countReply.resolve({ status: "usage", ...LISTS });
+  await setImmediate();
+  assert.equal(world.sent, 1, "nobody asked within one request deadline, so the queued limits read does not start");
+
+  world.now += 60_000;
+  const secondCount = Promise.withResolvers<ProviderAccountsResult>();
+  const limitsReply = Promise.withResolvers<ProviderAccountsResult>();
+  let calls = 0;
+  world.answer = () => ++calls === 1 ? secondCount.promise : limitsReply.promise;
+  read();
+  read({ limits: true });
+  world.now += 4_000;
+  read({ limits: true });
+  world.now += USAGE_REQUEST_DEADLINE_MS - 1;
+  secondCount.resolve({ status: "usage", ...LISTS });
+  await setImmediate();
+  assert.equal(world.sent, 3, "a recent limits caller keeps the queued limits read alive");
+  limitsReply.resolve({ status: "usage", ...LISTS });
+  await setImmediate();
+});
+
+void test("a failed Gemini limits read over a warm cache keeps old windows marked old and turns stored failures into reading on the next read", async () => {
+  const { world, read } = geminiHost();
+  const readWindow = { status: "read" as const, percentUsed: 25, resetAt: "2026-11-22T14:20:00.000Z", measuredAt: observedAt, after: null };
+  const failedWindow = { status: "unavailable" as const, reason: "failed" as const };
+  world.answer = () => Promise.resolve({
+    status: "usage",
+    accounts: { status: "read", rows: [
+      { state: "active", pausedUntil: null, counts: null, limits: { fiveHour: readWindow, weekly: readWindow } },
+      { state: "active", pausedUntil: null, counts: null, limits: { fiveHour: failedWindow, weekly: failedWindow } },
+    ] },
+    keys: LISTS.keys,
+  });
+  read({ limits: true });
+  await setImmediate();
+  assert.equal(read({ limits: true }).status, "available");
+
+  world.now = 60_000;
+  world.answer = () => Promise.reject(new Error("made-up"));
+  read({ limits: true });
+  await setImmediate();
+  const afterFailure = read({ limits: true });
+  assert.ok(afterFailure.status === "available" && afterFailure.limitsReading === undefined && afterFailure.accounts.status === "read");
+  assert.equal(afterFailure.accounts.stale, true, "failed limits read marks warm cached accounts old");
+  assert.equal(afterFailure.accounts.rows[0]?.fiveHour?.status, "available");
+  assert.equal(afterFailure.accounts.rows[0]?.fiveHour.percentUsed, 25);
+  assert.deepEqual(afterFailure.accounts.rows[1]?.fiveHour, failedWindow);
+
+  world.now = 120_000;
+  const nextRead = Promise.withResolvers<ProviderAccountsResult>();
+  world.answer = () => nextRead.promise;
+  const retrying = read({ limits: true });
+  assert.ok(retrying.status === "available" && retrying.limitsReading === true && retrying.accounts.status === "read");
+  assert.equal(retrying.accounts.rows[0]?.fiveHour?.status, "available");
+  assert.deepEqual(retrying.accounts.rows[1]?.fiveHour, { status: "unavailable", reason: "reading" });
+  assert.deepEqual(retrying.accounts.rows[1]?.weekly, { status: "unavailable", reason: "reading" });
+  nextRead.resolve({ status: "usage", ...LISTS });
+  await setImmediate();
 });
 
 void test("the installed balancers and their machines come from the gateway and the usage sources", () => {

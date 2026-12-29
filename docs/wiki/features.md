@@ -707,7 +707,10 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
   that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
   does not share the work. A Gemini account or key whose state is not known is counted as such, and
-  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  an old reading says so. Each Google account shows its 5-hour and weekly windows in the same form,
+  while Gemini API keys show request counts. Asking Google for a first or due reading can take up
+  to 20 seconds, and each account's reading is kept for 30 minutes before it is asked again. The
+  last line names the time zone. `cairn usage --json` prints every
   reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the

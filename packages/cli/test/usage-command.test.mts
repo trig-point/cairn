@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols, usageSummary, type GeminiAccountUsage, type GeminiKeyUsage, type UsageSnapshot } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -170,6 +171,21 @@ void test("the usage summary lists each Gemini account and key without its finge
   assert.equal(usageSummary(readingSnapshot, Date.parse(nowIso), "UTC").split("\n")[2], "Gemini: limits are being read");
 });
 
+void test("the usage summary marks passed Google resets on both windows including at the exact reset time", () => {
+  const nowIso = "2026-12-28T13:15:00.000Z";
+  const snapshot: UsageSnapshot = { ...pool(), gemini: { status: "available",
+    accounts: { status: "read", readAt: nowIso, stale: false, rows: [
+      { state: "active", pausedUntil: null, counts: null,
+        fiveHour: { status: "available", percentUsed: 100, resetAt: "2026-12-28T13:00:00.000Z", measuredAt: "2026-12-28T13:00:00.000Z", stale: true },
+        weekly: { status: "available", percentUsed: 80, resetAt: nowIso, measuredAt: "2026-12-28T12:15:00.000Z", stale: true } },
+    ] },
+    keys: { status: "read", readAt: nowIso, stale: false, rows: [] } } };
+  assert.equal(
+    usageSummary(snapshot, Date.parse(nowIso), "UTC").split("\n")[3],
+    "  Gemini 1  5 hours was 100%, reset since (15m old) · week was 80%, reset since (1h old)",
+  );
+});
+
 void test("usage polls on one connection for Gemini limits, shows progress past 2s, keeps exit 0 on refused windows, and reports reply-over-cap", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const root = await mkdtemp(join(tmpdir(), "cairn-usage-limits-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -247,4 +263,68 @@ void test("usage polls on one connection for Gemini limits, shows progress past 
   assert.equal(await runUsageCommand([], { environment, print: line => stdout.push(line), warn: line => stderr.push(line), clock }), 1);
   assert.deepEqual(stdout, []);
   assert.deepEqual(stderr, ["cairn: Usage reply too large"]);
+});
+
+void test("usage gives connecting its own 5s timeout and starts the 20s limits wait after connecting while still keeping the last good answer", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-usage-connect-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const secret = randomBytes(32).toString("base64url");
+  const protocols = machineSubprotocols(secret);
+  const reading: UsageSnapshot = { version: 2, evaluatedAt: "2026-12-28T12:00:00.000Z", nextFreshnessInMs: null,
+    providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
+    gemini: { status: "unavailable", reason: "reading", limitsReading: true } };
+  const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+  const silentPlane = await startFakePlane({ statuses: [], protocols, path: "/lane", silentHello: true });
+  context.after(silentPlane.close);
+  const silentConfig = buildInstallConfig({ role: "member", nodeId: REMOTE_NODE, environment, uplinkUrl: silentPlane.endpoint.url });
+  for (const [path, value] of [[resolveConfigFilePath(environment), silentConfig], [silentConfig.connector!.uplink.credentialPath, { nodeId: REMOTE_NODE, secret }]] as const) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+  const connectBudgets: number[] = [];
+  const connectAbort = new AbortController();
+  const silentStdout: string[] = [], silentStderr: string[] = [];
+  const silentExit = await runUsageCommand([], {
+    environment, print: line => silentStdout.push(line), warn: line => silentStderr.push(line),
+    timeoutSignal: milliseconds => {
+      connectBudgets.push(milliseconds);
+      queueMicrotask(() => connectAbort.abort(timeoutReason()));
+      return connectAbort.signal;
+    },
+  });
+  assert.equal(silentExit, 1);
+  assert.deepEqual(connectBudgets, [USAGE_REQUEST_DEADLINE_MS]);
+  assert.deepEqual(silentStdout, []);
+  assert.deepEqual(silentStderr, ["cairn: Could not read account usage"]);
+
+  let polls = 0;
+  const waitAbort = new AbortController();
+  const waitBudgets: number[] = [];
+  const livePlane = await startFakePlane({ statuses: [], protocols, path: "/lane", usageReplies: (requestId) => {
+    polls += 1;
+    if (polls === 2) {
+      waitAbort.abort(timeoutReason());
+      return [];
+    }
+    return [{ type: "usage.snapshot", requestId, snapshot: JSON.stringify(reading) }];
+  } });
+  context.after(livePlane.close);
+  const liveConfig = buildInstallConfig({ role: "member", nodeId: REMOTE_NODE, environment, uplinkUrl: livePlane.endpoint.url });
+  await writeFile(resolveConfigFilePath(environment), JSON.stringify(liveConfig), { mode: 0o600 });
+  const liveStdout: string[] = [], liveStderr: string[] = [];
+  let clockMs = 0;
+  const liveExit = await runUsageCommand(["--json"], {
+    environment, print: line => liveStdout.push(line), warn: line => liveStderr.push(line),
+    clock: { now: () => clockMs, wait: milliseconds => { clockMs += milliseconds; return Promise.resolve(); } },
+    timeoutSignal: milliseconds => {
+      waitBudgets.push(milliseconds);
+      return waitBudgets.length === 1 ? new AbortController().signal : waitAbort.signal;
+    },
+  });
+  assert.equal(liveExit, 0);
+  assert.deepEqual(waitBudgets, [USAGE_REQUEST_DEADLINE_MS, USAGE_LIMITS_WAIT_MS]);
+  assert.deepEqual(JSON.parse(liveStdout[0]!), reading);
+  assert.deepEqual(liveStderr, []);
 });

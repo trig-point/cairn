@@ -3,7 +3,7 @@ import { usageSummary, type UsageSnapshot } from "@cairn/contract/fleet";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
-import { readPlaneUsage, USAGE_TOTAL_DEADLINE_MS } from "@cairn/host-service/plane-client";
+import { readPlaneUsage } from "@cairn/host-service/plane-client";
 
 export const USAGE_COMMAND_HELP = "  cairn usage [--json]";
 
@@ -13,6 +13,7 @@ type UsageContext = Pick<ProgressContext, "progress" | "signal"> & Readonly<{
   warn: (line: string) => void;
   clock?: RetryClock;
   progressClock?: Pick<AdmissionClock, "now" | "schedule">;
+  timeoutSignal?: (milliseconds: number) => AbortSignal;
 }>;
 
 export async function runUsageCommand(args: readonly string[], context: UsageContext): Promise<number> {
@@ -25,8 +26,7 @@ export async function runUsageCommand(args: readonly string[], context: UsageCon
 async function usageResult(args: readonly string[], context: UsageContext): Promise<number> {
   if (args.length !== 0 && (args.length !== 1 || args[0] !== "--json")) return 64;
 
-  const deadline = AbortSignal.timeout(USAGE_TOTAL_DEADLINE_MS);
-  const signal = context.signal === undefined ? deadline : AbortSignal.any([context.signal, deadline]);
+  const signal = context.signal ?? new AbortController().signal;
   let snapshot: UsageSnapshot;
   try {
     const terminal = context.progress;
@@ -40,7 +40,11 @@ async function usageResult(args: readonly string[], context: UsageContext): Prom
     };
     const waitContext = { progress, signal, elapsed: true, ...(terminal?.isTerminal === false ? { heartbeat: true } : {}) };
     snapshot = await installWait(waitContext, "Reading account usage", context.progressClock ?? admissionClock,
-      () => readPlaneUsage(context.environment, signal, { limits: true, ...(context.clock === undefined ? {} : { clock: context.clock }) }));
+      () => readPlaneUsage(context.environment, signal, {
+        limits: true,
+        ...(context.clock === undefined ? {} : { clock: context.clock }),
+        ...(context.timeoutSignal === undefined ? {} : { timeoutSignal: context.timeoutSignal }),
+      }));
   } catch (error) {
     context.warn(error instanceof Error && error.message === "Usage reply too large"
       ? "cairn: Usage reply too large" : "cairn: Could not read account usage");

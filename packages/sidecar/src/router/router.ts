@@ -543,12 +543,13 @@ export class MessageRouter {
       return { type: "error", code: "not-implemented", requestId, message: "Usage unavailable" };
     }
     try {
+      const maxBytes = this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES;
       const read = canReply() ? this.options.readUsageSnapshot() : undefined;
-      const base = read === undefined ? undefined : encodeUsageSnapshot(read);
+      const base = read === undefined ? undefined : encodeUsageSnapshot(read, maxBytes);
       if (read !== undefined && base !== undefined) {
         const gemini = this.geminiUsage(request.data.limits === true);
-        const snapshot = gemini === undefined ? base : encodeUsageSnapshot({ ...read, gemini });
-        if (snapshot === undefined || Buffer.byteLength(snapshot) > (this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES)) {
+        const snapshot = gemini === undefined ? base : encodeUsageSnapshot({ ...read, gemini }, maxBytes);
+        if (snapshot === undefined) {
           return { type: "error", requestId: request.data.requestId, code: "reply-over-cap", message: "Usage reply too large" };
         }
         const balancers = this.balancerMachines();

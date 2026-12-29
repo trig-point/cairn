@@ -246,6 +246,7 @@ export type UsageReadOptions = Readonly<{
   questionMs?: number;
   totalMs?: number;
   intervalMs?: number;
+  timeoutSignal?: (milliseconds: number) => AbortSignal;
 }>;
 
 export type UsageReadResult =
@@ -348,10 +349,14 @@ export async function readPlaneUsageOnConnection(
 export async function readPlaneUsage(
   environment: NodeJS.ProcessEnv, signal: AbortSignal, options: UsageReadOptions = {},
 ): Promise<UsageSnapshot> {
-  const endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_USAGE_REPLY_BYTES);
-  const plane = await openPlaneConnection(endpoint, signal);
+  const connectSignal = AbortSignal.any([signal, options.timeoutSignal?.(USAGE_REQUEST_DEADLINE_MS) ?? AbortSignal.timeout(USAGE_REQUEST_DEADLINE_MS)]);
+  const endpoint = await loadLanePlaneEndpoint(environment, connectSignal, MAX_USAGE_REPLY_BYTES);
+  const plane = await openPlaneConnection(endpoint, connectSignal);
   try {
-    const result = await readPlaneUsageOnConnection(plane, signal, options);
+    const waitSignal = options.limits === true
+      ? AbortSignal.any([signal, options.timeoutSignal?.(USAGE_LIMITS_WAIT_MS) ?? AbortSignal.timeout(USAGE_LIMITS_WAIT_MS)])
+      : signal;
+    const result = await readPlaneUsageOnConnection(plane, waitSignal, options);
     if (result.ok) return result.snapshot;
     if (result.kind === "error") {
       throw new Error(result.reply.code === "reply-over-cap" ? "Usage reply too large" : "Plane refused the usage request");

@@ -102,7 +102,7 @@ import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cai
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -130,6 +130,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"host-too-old": "Update Cairn on the host to use this tool.",
 	unconfirmed: "The host did not confirm, so the change may have been made; the same call is safe to send again.",
 	"usage-version-mismatch": "The host and this machine differ on account usage; update the older Cairn.",
+	"usage-too-large": "Usage reply too large.",
 	"no-answer": "The host did not answer the request.",
 	"fleet-unread": "The fleet could not be read.",
 	"asks-unavailable": "The host could not read its asks.",
@@ -515,6 +516,7 @@ async function changeCrew(options: SessionToolOptions, {crew, action}: ReturnTyp
 function usageError(reply: Extract<ServerMessage, {type: "error"}>) {
 	// The router answers an unsupported usage version as an unknown type, whichever side is older.
 	if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return failure("usage-version-mismatch");
+	if (reply.code === "reply-over-cap") return failure("usage-too-large");
 	return failure(reply.code === "internal" ? "usage-unreadable" : "refused");
 }
 

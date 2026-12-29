@@ -1,4 +1,4 @@
-import type { ProviderAccountsResult } from "@cairn/contract";
+import { USAGE_REQUEST_DEADLINE_MS, type ProviderAccountsResult } from "@cairn/contract";
 import {
   GEMINI_STALE_MS, GOOGLE_LIMITS_OLD_MS, type GeminiAccountReading, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiLists,
   type GeminiReadingWindow, type GeminiUsage, type GeminiUsageWindow,
@@ -62,6 +62,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
   let notInstalled = false;
   let startedAt: number | undefined;
   let limitsStartedAt: number | undefined;
+  let limitsAskedAt: number | undefined;
   let reading = false;
   let readingLimits = false;
   let limitsQueued = false;
@@ -110,7 +111,9 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
       if (!limitsQueued) return;
       limitsQueued = false;
       const found = gateway();
-      if (!notInstalled && found !== undefined && found.capabilities.includes("balancer.accounts")) startRead(true);
+      // Start the queued limits read only while a caller is still asking.
+      const stillAsking = limitsAskedAt !== undefined && clock().monotonicMs - limitsAskedAt < USAGE_REQUEST_DEADLINE_MS;
+      if (stillAsking && !notInstalled && found !== undefined && found.capabilities.includes("balancer.accounts")) startRead(true);
     });
   }
 
@@ -142,6 +145,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
     if (!found.capabilities.includes("balancer.accounts")) return answer(found.capabilities.length === 0 ? "unreachable" : "unsupported", limits, false);
     const monotonic = clock().monotonicMs;
     if (limits) {
+      limitsAskedAt = monotonic;
       const limitsDue = limitsStartedAt === undefined || monotonic - limitsStartedAt >= READ_AGAIN_MS;
       if (!readingLimits && !limitsQueued && limitsDue) {
         if (reading) limitsQueued = true;

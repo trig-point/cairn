@@ -456,6 +456,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		["usage-version-mismatch", {}, {type: "error", code: "unknown-message-type", message: "Usage version unsupported"}],
 		["usage-version-mismatch", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}],
 		["refused", {}, {type: "error", code: "not-implemented", message: "Usage unavailable"}],
+		["usage-too-large", {}, {type: "error", code: "reply-over-cap", message: "Usage reply too large"}],
 		["usage-unreadable", {}, {type: "error", code: "internal", message: "detail"}],
 		["no-answer", {closeOnRequest: 1011}, {}],
 	] as [string, FakeOptions, Record<string, unknown>][]) {
@@ -464,6 +465,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		const answer = await call(USAGE);
 		assert.equal(answer.isError, true, code);
 		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+		if (code === "usage-too-large") assert.equal(answer.text, "[usage-too-large] Usage reply too large.");
 		assert.doesNotMatch(answer.text, /may have been made/u);
 	}
 });

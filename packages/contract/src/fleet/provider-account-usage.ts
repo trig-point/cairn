@@ -203,8 +203,9 @@ export function parseUsageSnapshot(value: unknown): UsageSnapshot | undefined {
   return parse(value, usageSnapshotSchema);
 }
 
-export function encodeUsageSnapshot(value: unknown): string | undefined {
-  return encode(value, usageSnapshotSchema);
+export function encodeUsageSnapshot(value: unknown, maximumBytes = MAX_USAGE_SNAPSHOT_BYTES): string | undefined {
+  const encoded = encode(value, usageSnapshotSchema);
+  return encoded !== undefined && fitsJsonBudget(encoded, maximumBytes) ? encoded : undefined;
 }
 
 export function decodeUsageSnapshot(text: unknown): UsageSnapshot | undefined {
