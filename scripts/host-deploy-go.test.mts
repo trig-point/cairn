@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
-import { JOURNAL_DEAD_AFTER_MS, parseGo, RUN_DEADLINE_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
+import { JOURNAL_DEAD_AFTER_MS, JUDGE_WAIT_MS, parseGo, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
 import type { RunJournal } from "../packages/contract/src/run-journal.ts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -918,8 +918,8 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.equal(secondUnread.done, true);
   assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", resumeTaskState: "Ready", journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }), "confirmed");
   assert.ok(pollScript(digest).includes("-Encoding UTF8"));
-  assert.equal(POLL_DEADLINE_MS, RUN_DEADLINE_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
-  assert.equal(RUN_TASK_MINUTES, 80);
+  assert.equal(POLL_DEADLINE_MS, UPDATE_RUN_MS + RECOVERY_INTERVAL_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
+  assert.equal(RUN_TASK_MINUTES, Math.ceil((UPDATE_RUN_MS + JUDGE_WAIT_MS + JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
 
   // Dead before stop restores watchdog in settleUpdate.
   assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, true), { watchdog: "restore", exitCode: 1 });

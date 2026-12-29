@@ -377,6 +377,21 @@
       ]
     },
     {
+      "id": "host-update",
+      "kind": "program",
+      "name": "Windows host update runner",
+      "technology": "Node.js, Windows Task Scheduler",
+      "description": "Updates the host and restarts the old release if the update stops before it passes its checks.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress in the update journal outside the releases and stores. Once the journal ends it disables the minute task.",
+      "parent": "cairn",
+      "pointers": [
+        {
+          "path": "scripts/host-deploy-runner.mts",
+          "symbol": "async function scheduledUpdate("
+        }
+      ]
+    },
+    {
       "id": "role-move",
       "kind": "program",
       "name": "Role move program",
@@ -2711,6 +2726,19 @@
       ]
     },
     {
+      "id": "host-update-state",
+      "from": "host-update",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Saves and restores host state across an update.",
+      "pointers": [
+        {
+          "path": "scripts/host-deploy-runner.mts",
+          "symbol": "async function restoreForRollback("
+        }
+      ]
+    },
+    {
       "id": "role-move-fleet-state",
       "from": "role-move",
       "to": "fleet-state",
@@ -3001,6 +3029,12 @@
           "boxes": [
             "cli",
             "critic-harness"
+          ]
+        },
+        {
+          "name": "Host maintenance",
+          "boxes": [
+            "host-update"
           ]
         },
         {

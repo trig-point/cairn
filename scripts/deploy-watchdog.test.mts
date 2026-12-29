@@ -568,6 +568,10 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   assert.match(mid.world.sent[0]!, /died at install without a result; interrupted runs do not go on by themselves yet/u);
   assert.ok(mid.world.sent[0]!.includes("go-back.md"));
 
+  const scheduled = await setup(context, installing);
+  scheduled.world.host = { ...mid.world.host, resumeTaskState: "Ready", recoveryScheduled: true };
+  assert.deepEqual((await scheduled.cycle()).incidents, []);
+
   // Way-back with fresh mtime: quiet while rolling back.
   const back = await setup(context, installing);
   back.world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: freshNow, stoppedList: true };

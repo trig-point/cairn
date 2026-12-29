@@ -21,7 +21,7 @@ import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { isRunJournal, programRunProgress, type JournalDirection, type JournalEnd, type RunJournal } from "../packages/contract/src/run-journal.ts";
-import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUN_DEADLINE_MS, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
+import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, RUN_JOB_FILENAME, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -38,7 +38,7 @@ const MAX_SKEW_MS = 30_000;
 const GO_VALID_MS = 10 * 60_000;
 const START_WINDOW_MS = 90_000;
 /** Without the runner's waits for a review judge; derived from the runner's deadline. */
-export const POLL_DEADLINE_MS = RUN_DEADLINE_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
+export const POLL_DEADLINE_MS = UPDATE_RUN_MS + RECOVERY_INTERVAL_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
@@ -74,6 +74,7 @@ export type GateFacts = {
   skewMs: number; runnerSha256: string | null; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
   runnerState: string; runnerLimit: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
+  recoveryRegistered?: boolean;
 };
 
 /** A workflow run needs a tag or a branch, so this puts a tag on the commit first. The tag also keeps the build from the clean-up. */
@@ -172,6 +173,7 @@ export function gateProblems(facts: GateFacts): string[] {
   if (facts.track === "herdr") problems.push(...agentProblems(allowFrom(facts.agents), facts.agents));
   if (!(Math.abs(facts.skewMs) <= MAX_SKEW_MS)) problems.push(`host clock is ${String(Math.round(facts.skewMs / 1000))} s off`);
   if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push(`installed runner differs: check host-deploy-runner.mts and ${RUN_JOURNAL_FILENAME}. Run this checkout's file on the host: node scripts/host-deploy-runner.mts register`);
+  if (facts.recoveryRegistered === false) problems.push("Register the update runner to install its sign-in and minute triggers");
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
   if (limitMinutes(facts.runnerLimit) < RUN_TASK_MINUTES) {
@@ -179,7 +181,7 @@ export function gateProblems(facts: GateFacts): string[] {
   }
   // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
   if (facts.resumeState === "Running") problems.push(`${RESUME_TASK_NAME} is Running`);
-  else if (facts.resumeState !== "Ready") problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
+  else if (facts.resumeState !== (facts.recoveryRegistered ? "Disabled" : "Ready")) problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
@@ -215,6 +217,7 @@ export type JournalReadingInput = {
   hostNow?: string | null;
   stoppedList?: boolean;
   resumeTaskState?: unknown;
+  recoveryScheduled?: unknown;
 };
 
 export type JournalStatus =
@@ -242,7 +245,7 @@ export function classifyJournal(reading: JournalReadingInput | undefined, taskSt
   const ageMs = Number.isFinite(hostNowMs) && Number.isFinite(mtimeMs) ? hostNowMs - mtimeMs : 0;
   const { step, reason } = programRunProgress(raw);
   const taskRunning = taskState === "Running" || resumeTaskState === "Running";
-  if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS) return { kind: "dead", direction: raw.direction, step, beforeStop };
+  if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS && reading?.recoveryScheduled !== true) return { kind: "dead", direction: raw.direction, step, beforeStop };
   if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop };
   return { kind: "running", direction: raw.direction, step, reason };
 }
@@ -752,6 +755,8 @@ $agents=(& (Pick @(${LAUNCHER_HERDR.map(literal).join(",")})) agent list | Out-S
     : "$agents=''";
   return String.raw`${RUNNER_ROOT}
 $runner=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}
+$resume=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)}
+$registered=(@($runner.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }).Count -eq 1 -and @($resume.Triggers | Where-Object { $_.Enabled -and $_.Repetition.Interval -and [Xml.XmlConvert]::ToTimeSpan($_.Repetition.Interval).TotalMilliseconds -eq ${String(RECOVERY_INTERVAL_MS)} }).Count -eq 1)
 $tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | ForEach-Object { $tasks[$_.TaskName]=$_.State.ToString() }
 $launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)
 ${agents}
@@ -759,7 +764,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -827,7 +832,8 @@ $wait=$null; $sp=Join-Path $root ${stepsRel}; if(Test-Path -LiteralPath $sp){ $l
 $hn=[DateTime]::UtcNow.ToString('o'); $jp=Join-Path $p ${journalRel}; $j=$null; $jm=$null
 if(Test-Path -LiteralPath $jp){ $jm=(Get-Item -LiteralPath $jp).LastWriteTimeUtc.ToString('o'); try { $j=Get-Content -LiteralPath $jp -Encoding UTF8 -Raw | ConvertFrom-Json } catch { $j=@{unreadable=$true;cause=$_.Exception.Message} } }
 $sl=Test-Path -LiteralPath (Join-Path $p ${stoppedRel})
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;resumeTaskState=$rs;receipt=$receipt;wait=$wait;hostNow=$hn;journal=$j;journalMtime=$jm;stoppedList=$sl${more}})`;
+$scheduled=$rt -and $rt.Settings.Enabled -and @($rt.Triggers | Where-Object { $_.Enabled -and $_.Repetition.Interval }).Count -eq 1
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;resumeTaskState=$rs;recoveryScheduled=[bool]$scheduled;receipt=$receipt;wait=$wait;hostNow=$hn;journal=$j;journalMtime=$jm;stoppedList=$sl${more}})`;
 }
 
 /**
@@ -1358,7 +1364,7 @@ async function main(): Promise<number> {
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
-    runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256), repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
+    runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256, facts.jobSha256), recoveryRegistered: facts.recoveryRegistered === true, repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
     windows, spawnEvidence, archiveSha256: asset.digest,
   };
   const problems = [...gateProblems(gateFacts), ...watchdogProblems(machinePath, statePath, Date.now())];

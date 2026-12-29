@@ -110,7 +110,7 @@ function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadabl
     return result(String(installing.goDigest), status.end, installing.release, status.end === "refused" ? true : undefined);
   }
   if (status.kind === "unreadable") {
-    if (host.taskState === "Running" || host.resumeTaskState === "Running") return "running";
+    if (host.taskState === "Running" || host.resumeTaskState === "Running" || host.recoveryScheduled === true) return "running";
     return seenUnreadable ? lost("dead", `Cairn update journal is unreadable (${status.cause})`) : "running";
   }
   if (status.kind === "dead") {
@@ -118,7 +118,7 @@ function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadabl
       ? lost("dead", "Cairn update died before it stopped anything; interrupted runs do not go on by themselves yet", true)
       : lost("dead", `Cairn update died at ${status.step ?? "an unknown step"} without a result; interrupted runs do not go on by themselves yet`);
   }
-  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState) && host.resumeTaskState !== "Running") {
+  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState) && host.resumeTaskState !== "Running" && host.recoveryScheduled !== true) {
     return lost("dead", "Cairn update runner died without a result");
   }
   if (status.kind === "interrupted") return status.beforeStop ? "waiting" : "running";

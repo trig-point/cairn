@@ -18,7 +18,6 @@ import { HOST_CHECK_PLAN_PREFIX, hostKeepRunningAllowed, HOST_STATE_CHANGED_CODE
 import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
-import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
 import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { judgeLeaseMilliseconds } from "../packages/review-store/src/judge-owner.ts";
 import { outcomeRecord } from "./host-deploy-go.mts";
@@ -90,16 +89,22 @@ void test("a well-formed go file parses, and every malformed shape refuses", asy
   assert.throws(() => parseGo(Buffer.alloc(20_000, 32), issued), /too large/u);
 });
 
-void test("the runner loads from an empty folder with its journal and hashes both files", async context => {
+void test("the runner loads from an empty folder with its journal and child job and hashes the three files", async context => {
   const folder = mkdtempSync(join(tmpdir(), "cairn-runner-copy-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
   const runnerPath = join(folder, "host-deploy-runner.mts");
   const journalPath = join(folder, runner.RUN_JOURNAL_FILENAME);
+  const jobPath = join(folder, runner.RUN_JOB_FILENAME);
   writeFileSync(runnerPath, readFileSync(new URL("./host-deploy-runner.mts", import.meta.url)));
   writeFileSync(journalPath, readFileSync(runner.runnerJournalSource()));
+  writeFileSync(jobPath, readFileSync(runner.runnerJobSource()));
   const copied = await import(pathToFileURL(runnerPath).href) as typeof runner;
   const expected = runner.runnerBundleHash();
   assert.equal(copied.runnerBundleHash(), expected);
+  const originalJob = readFileSync(jobPath);
+  writeFileSync(jobPath, "// changed job");
+  assert.notEqual(copied.runnerBundleHash(), expected);
+  writeFileSync(jobPath, originalJob);
   const originalJournal = readFileSync(journalPath);
   writeFileSync(journalPath, "// changed journal");
   assert.notEqual(copied.runnerBundleHash(), expected, "changing the journal changes the bundle hash");
@@ -136,6 +141,65 @@ void test("registration refuses before any writes when the second task is read-o
     return Promise.resolve({ [runner.TASK_NAME]: "needed", [runner.RESUME_TASK_NAME]: "refused" });
   }, () => { calls.push("refresh files"); return Promise.resolve(); }), /Cairn-deploy-resume: refused\. When neither deploy task is Running, run Unregister-ScheduledTask -TaskName 'Cairn-deploy-resume' in an administrator window\. Then run register in a normal window\./u);
   assert.deepEqual(calls, ["inspect both"]);
+});
+
+void test("an interrupted update chooses recovery from durable steps and the final word", () => {
+  const evidence = { stopped: false, switched: false, word: undefined, ended: false, usable: true, childAlive: false };
+  for (const [changes, expected] of [
+    [{ ended: true }, "settle"],
+    [{ word: "open", switched: true }, "settle"],
+    [{ childAlive: true, switched: true }, "wait"],
+    [{ usable: false, switched: true }, "fail"],
+    [{ switched: true }, "restore"],
+    [{ word: "go back", switched: true }, "restore"],
+    [{ stopped: true, usable: false }, "start-old"],
+    [{}, "refuse"],
+  ] as const) assert.equal(runner.interruptedUpdateAction({ ...evidence, ...changes }), expected);
+});
+
+void test("recovery starts the old tasks before switch intent and uses the finished restore after it", async (context) => {
+  for (const phase of ["store-backup", "install"] as const) {
+    const { paths } = harness(context, trackGo("cairn")), digest = sha256(readFileSync(paths.go));
+    const folder = runner.runDir(paths, digest), startedAt = goAt("run").issuedAt;
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(runner.runJournalPath(paths, digest), JSON.stringify({
+      version: 1, run: "host-update", id: digest, startedAt, direction: "forward", reason: null, end: null,
+      steps: runner.UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: name === phase ? "begun" : "waiting", at: name === phase ? startedAt : null, reason: null })),
+    }));
+    const expectedTasks = goFields().expectedTasks, tasks = expectedTasks.filter((name) => name !== "cairn.herdr");
+    writeFileSync(join(paths.owned, `${digest}.stopped.json`), JSON.stringify({ digest, target, rollback, tasks }));
+    const fake = fakeIo(), releases = join(paths.root, "releases");
+    if (phase === "install") {
+      writeFileSync(join(folder, "switch-intent.json"), JSON.stringify({ digest }));
+      const releaseDir = join(releases, `cairn-${target}`), bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
+      const backupFolder = join(paths.owned, `${digest}.stores`);
+      mkdirSync(dirname(bin), { recursive: true });
+      mkdirSync(backupFolder);
+      writeFileSync(bin, "");
+      writeFileSync(join(releaseDir, "SOURCE_SHA.txt"), target);
+      writeFileSync(join(backupFolder, "set.json"), "{}");
+      writeFileSync(join(backupFolder, "restore-done.json"), JSON.stringify({ step: "files", completedLines: ["Put back the saved state"] }));
+      writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ digest, go: trackGo("cairn"), backupFolder, releaseDir, bin }));
+    }
+    await runner.recoverUpdate(paths, digest, { ...fake.io, releasePaths: { releases, recordPath: join(paths.root, "install-record.json") } });
+    const receipt = receiptOf(paths);
+    assert.equal(receipt.outcome, phase === "install" ? "ROLLED-BACK" : "REFUSED", receipt.reason);
+    assert.equal(fake.events.some((event) => event.startsWith("start ")), true);
+    assert.equal(fake.events.includes("host-state restore"), false);
+  }
+});
+
+void test("rollback gets a fresh budget and retries one transient failure after the forward clock expires", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn")), digest = sha256(readFileSync(paths.go));
+  mkdirSync(runner.runDir(paths, digest), { recursive: true });
+  const run = { go: parseGo(readFileSync(paths.go), Date.now()), paths, digest, receipt: {}, step: () => undefined, left: () => 0 };
+  let attempts = 0;
+  await runner.updateRollback(run, await steps.preflight(run), "bin.js", releaseDir, paths.owned, (wayBack) => {
+    assert.equal(wayBack.left(5_000), 5_000);
+    attempts += 1;
+    return attempts === 1 ? Promise.reject(new Error("temporarily unavailable")) : Promise.resolve();
+  });
+  assert.equal(attempts, 2);
 });
 
 void test("a reused go file finds its claim and never replaces the first receipt", (context) => {
@@ -983,7 +1047,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       scripts.push({ script, env });
       if (env.CAIRN_RUNNER_STOP !== undefined) {
         events.push(`stop ${env.CAIRN_RUNNER_STOP}`);
-        if (script.includes("Disable-ScheduledTask")) for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
+        if (env.CAIRN_RUNNER_DISABLE === "1") for (const name of env.CAIRN_RUNNER_STOP.split(",")) disabled.add(name);
         return Promise.resolve(stopAnswer(env, options, clock));
       }
       if (script.includes("CAIRN_RUNNER_RELEASE")) return options.releaseUsers instanceof Error ? Promise.reject(options.releaseUsers) : Promise.resolve({ count: options.releaseUsers ?? 0 });
@@ -1034,8 +1098,16 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
 }
 /** A task as Task Scheduler's export shows it; the Enabled line is the only part a stop can change. */
 const taskDefinitions = (name: string, enabled: boolean) => {
-  const disabledTask = [{ path: `windows-task:\\${name}`, text: `Task/Actions/Exec/Command=${Buffer.from("cairn-task-host.exe").toString("base64")}\nTask/Settings/Enabled=${Buffer.from("false").toString("base64")}` }];
-  return enabled ? enabledTaskDefinitions(disabledTask) : disabledTask;
+  const launcher = `C:\\cairn\\${name}.ps1`;
+  const fields = {
+    "Task/Actions/Exec/Command": `C:\\cairn\\cairn-task-host-${"a".repeat(64)}.exe`, "Task/Actions/Exec/Arguments": `"${launcher}"`,
+    "Task/Principals/Principal/UserId": "S-1-5-21-1-2-3-1001", "Task/Principals/Principal/LogonType": "InteractiveToken",
+    "Task/Principals/Principal/RunLevel": "LeastPrivilege", "Task/Settings/Enabled": String(enabled),
+    "Task/Settings/MultipleInstancesPolicy": "IgnoreNew", "Task/Settings/ExecutionTimeLimit": "PT0S",
+    "Task/Triggers/LogonTrigger/Enabled": "true", "Task/Triggers/LogonTrigger/UserId": "S-1-5-21-1-2-3-1001",
+  };
+  return [{ path: `windows-task:\\${name}`, text: Object.entries(fields).map(([key, value]) => `${key}=${Buffer.from(value).toString("base64")}`).join("\n") },
+    { path: launcher, text: "$program = 'C:\\cairn\\node.exe'\r\n$programArguments = @('bin.js')" }];
 };
 /** Install's own ownership rule, applied to a task it recorded as enabled. */
 function installOwns(name: string, enabled: boolean): boolean {
@@ -1459,9 +1531,9 @@ void test("a backup's task in a go file is never expected to run, because it end
   assert.equal(fake.events[0], `stop ${cairnOnly}`);
 });
 
-void test("install never sees a disabled Cairn task, judged by install's own ownership rule", async (context) => {
+void test("install accepts a disabled Cairn task whose recorded definition matches", async (context) => {
   assert.notDeepEqual(taskDefinitions("cairn.connector", true), taskDefinitions("cairn.connector", false), "the Enabled line still reads the way install writes it");
-  assert.deepEqual([installOwns("cairn.connector", true), installOwns("cairn.connector", false)], [true, false]);
+  assert.deepEqual([installOwns("cairn.connector", true), installOwns("cairn.connector", false)], [true, true]);
   for (const [name, track, options, outcome] of [["a deploy", "cairn", {}, "DONE"], ["a herdr-track deploy", "herdr", {}, "DONE"],
     ["a rollback", "cairn", { unhealthy: target }, "ROLLED-BACK"], ["a herdr-track rollback", "herdr", { unhealthy: target }, "ROLLED-BACK"]] as const) {
     const { paths, steps, releaseDir } = harness(context, trackGo(track));
@@ -1567,7 +1639,7 @@ void test("a restore that a restart of Windows cut off goes on at sign-in, with 
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
     assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok" }], "as they are after the way back");
-    assert.equal(receipt.earlier?.outcome, receiptStays ? "ROLLBACK-UNSAFE" : undefined, "the first run's result stays readable");
+    assert.equal(receipt.earlier?.outcome, receiptStays ? "FAILED" : undefined, "the first run's result stays readable");
     assert.deepEqual([(await resume()).events, (await resume()).scripts], [[], []], "nothing is left to do at the next sign-in");
   }
 });
@@ -1677,7 +1749,7 @@ void test("a refused restore leaves the candidate installed and restarts only th
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1, failure);
     const receipt = receiptOf(paths);
-    assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", failure);
+    assert.equal(receipt.outcome, restartFails ? "FAILED" : "ROLLBACK-UNSAFE", failure);
     assert.match(receipt.reason ?? "", failure === "review history" ? /review history/u : /Herdr PID changed/u);
     assert.match(receipt.reason ?? "", /host-state restore exited 2: Restore blocked by changes in director-inbox\.entries\. Nothing was changed\.$/u);
     const tasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
@@ -1729,7 +1801,7 @@ void test("after a failed restore the new release starts again only when nothing
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1, name);
     const receipt = receiptOf(paths);
-    assert.equal(receipt.outcome, "ROLLBACK-UNSAFE", name);
+    assert.equal(receipt.outcome, "FAILED", name);
     assert.match(receipt.reason ?? "", /Cannot compare the tracked-work store/u, name);
     assert.equal(receipt.rollbackRestart !== undefined, starts, name);
     assert.equal(fake.events.at(-1), starts ? `start ${cairnOnly}` : "host-state restore", name);
@@ -1841,8 +1913,8 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
     ["changed task", "task", "", 0, 1, "ROLLED-BACK", false],
     ["the install record still references the candidate", "reference", "", 0, 1, "ROLLED-BACK", true],
     ["unreadable fingerprint", "missing", "", 0, 1, "ROLLED-BACK", false],
-    ["the restore fails after a coded refusal", "rollback", "", 0, 1, "ROLLBACK-UNSAFE", true],
-    ["the restore fails after an uncoded failure", "uncoded", "", 0, 1, "ROLLBACK-UNSAFE", true],
+    ["the restore fails after a coded refusal", "rollback", "", 0, 1, "FAILED", true],
+    ["the restore fails after an uncoded failure", "uncoded", "", 0, 1, "FAILED", true],
   ] as const) {
     const { paths, steps, releaseDir, neighbour } = harness(context, trackGo(change === "herdr" ? "herdr" : "cairn"));
     const configPath = join(paths.root, "config.json");
@@ -1907,7 +1979,7 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
     if (change !== "" && change !== "uncoded") {
       assert.ok(receipt.reason?.includes(`refused restart skipped: ${skipReasons.get(change) ?? "host fingerprint"}`), name);
     }
-    if (outcome === "FAILED" || outcome === "ROLLBACK-UNSAFE") {
+    if (outcome === "FAILED") {
       assert.equal(receipt.refusedRelease, undefined, name);
       assert.match(receipt.reason ?? "", /refused-restart: (served stamp or health is wrong|task start failed)|host-state restore exited 1/u, name);
     }
@@ -2798,9 +2870,8 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   assert.equal(existsSync(join(noticeDir, UPDATE_NOTICE_FILE_NAME)), false, "update notice is cleared on stop-tasks step write failure");
   assert.equal(stepFailIo.events.some((event) => event.startsWith("stop ") || event.startsWith("start ")), false, "stop-tasks step write failure stops nothing");
 
-  // Task time limits are derived from RUN_DEADLINE_MS and judge waits.
-  assert.equal(runner.RUN_TASK_MINUTES, Math.ceil((runner.RUN_DEADLINE_MS + runner.JUDGE_WAIT_MS + runner.JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
-  assert.equal(runner.RESUME_TASK_MINUTES, Math.ceil((runner.RUN_DEADLINE_MS + runner.ROLLBACK_JUDGE_WAIT_MS) / 60_000));
+  assert.equal(runner.RUN_TASK_MINUTES, Math.ceil((runner.UPDATE_RUN_MS + runner.JUDGE_WAIT_MS + runner.JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
+  assert.equal(runner.RESUME_TASK_MINUTES, Math.ceil((runner.ROLLBACK_RUN_MS + runner.JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
 
   // resumeRestore writes its own heartbeat sign of life during restore and stops/ends cleanly.
   const { paths: hbPaths } = await cutOff(context, "files", false);
