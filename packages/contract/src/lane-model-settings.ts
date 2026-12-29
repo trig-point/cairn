@@ -16,6 +16,27 @@ const line = z.strictObject({
   workerRetryThrough: pointer,
 });
 
+type Invalid = (path: (number | string)[], message: string) => void;
+function validateLine(kind: z.infer<typeof provider>, { steps, starts, workerRetryThrough }: z.infer<typeof line>, invalid: Invalid) {
+  const path = ["providers", kind];
+  if (workerRetryThrough >= steps.length) invalid([...path, "workerRetryThrough"], "Step is outside the line");
+  for (const [role, index] of Object.entries(starts)) {
+    if (steps[index] === undefined || steps[index].neverByItself || (role !== "orchestrator" && index > workerRetryThrough)) {
+      invalid([...path, "starts", role], "Choose a step eligible for automatic starts");
+    }
+  }
+  const pairs = new Set<string>();
+  for (const [index, entry] of steps.entries()) {
+    const allowed = kind === "gemini" && entry.model === GEMINI_HELIUM_MODEL
+      ? GEMINI_HELIUM_EFFORTS.some(effort => effort === entry.effort)
+      : entry.effort !== "minimal" && agentKindAcceptsEffort(kind, entry.effort);
+    if (!allowed) invalid([...path, "steps", index, "effort"], "Unknown effort for this model");
+    const pair = JSON.stringify([entry.model, entry.effort]);
+    if (pairs.has(pair)) invalid([...path, "steps", index], "Duplicate step");
+    pairs.add(pair);
+  }
+}
+
 export const laneModelSettingsSchema = z.strictObject({
   version: z.literal(1),
   providers: z.record(provider, line),
@@ -25,26 +46,7 @@ export const laneModelSettingsSchema = z.strictObject({
   if (new Set(settings.newLanes.providers).size !== settings.newLanes.providers.length) {
     invalid(["newLanes", "providers"], "Duplicate provider");
   }
-  for (const kind of SUPPORTED_AGENT_KINDS) {
-    const { steps, starts, workerRetryThrough } = settings.providers[kind];
-    const path = ["providers", kind];
-    if (workerRetryThrough >= steps.length) invalid([...path, "workerRetryThrough"], "Step is outside the line");
-    for (const [role, index] of Object.entries(starts)) {
-      if (steps[index] === undefined || steps[index].neverByItself || (role !== "orchestrator" && index > workerRetryThrough)) {
-        invalid([...path, "starts", role], "Choose a step eligible for automatic starts");
-      }
-    }
-    const pairs = new Set<string>();
-    for (const [index, entry] of steps.entries()) {
-      const allowed = kind === "gemini" && entry.model === GEMINI_HELIUM_MODEL
-        ? GEMINI_HELIUM_EFFORTS.some(effort => effort === entry.effort)
-        : entry.effort !== "minimal" && agentKindAcceptsEffort(kind, entry.effort);
-      if (!allowed) invalid([...path, "steps", index, "effort"], "Unknown effort for this model");
-      const pair = JSON.stringify([entry.model, entry.effort]);
-      if (pairs.has(pair)) invalid([...path, "steps", index], "Duplicate step");
-      pairs.add(pair);
-    }
-  }
+  for (const kind of SUPPORTED_AGENT_KINDS) validateLine(kind, settings.providers[kind], invalid);
 });
 
 const revision = z.string().regex(/^(?:unset|[a-f0-9]{64})$/u);

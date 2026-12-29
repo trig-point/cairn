@@ -5,7 +5,7 @@ import { laneModelSettingsAnswerSchema, type LaneModelSettingsAnswer, type Serve
 import { resolveFleetStatePath } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { ASK_COMMAND_DEADLINE_MILLISECONDS, connectCauseRetryable, type RetryClock } from "@cairn/contract/connect-retry";
-import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneEndpoint, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 
 const MAX_ANSWER_BYTES = 64 * 1024;
 const unreadable = (error: string): LaneModelSettingsAnswer => ({ status: "unreadable", error });
@@ -20,6 +20,34 @@ export function modelSettingsAnswer(reply: ServerMessage): LaneModelSettingsAnsw
   }
 }
 
+async function readHost(endpoint: PlaneEndpoint, signal: AbortSignal, options: PlaneRetryOptions) {
+  const connection = await openPlaneConnectionWithRetry(endpoint, signal, options);
+  try {
+    return modelSettingsAnswer(await sendAndWait(connection, {
+      type: "lane-model-settings.request", requestId: randomUUID(), operation: { op: "read" },
+    }, signal));
+  } finally {
+    connection.close("terminate");
+  }
+}
+
+function hostDidNotAnswer(error: unknown, signal: AbortSignal): boolean {
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  if (cause !== undefined) return connectCauseRetryable(cause)
+    || ("errno" in cause && ["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "ETIMEDOUT"].includes(cause.errno));
+  return signal.aborted && error instanceof Error && signal.reason instanceof Error && error.message === signal.reason.message;
+}
+
+async function cacheAnswer(file: string, answer: LaneModelSettingsAnswer, reportCacheFailure: (line: string) => void) {
+  if (answer.status !== "fresh" && answer.status !== "not-set") return;
+  const copy = answer.status === "fresh" ? {
+    status: answer.status, document: answer.document, revision: answer.revision,
+    savedAt: answer.savedAt, savedBy: answer.savedBy, readAt: answer.readAt,
+  } : answer;
+  await writeConfigFileAtomically(file, JSON.stringify({ status: "saved-copy", copy }), { replaceExisting: true })
+    .catch((error: unknown) => reportCacheFailure(`Could not cache model settings (${error instanceof Error ? error.name : "error"})`));
+}
+
 export async function readLaneModelSettings(
   environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock,
 ): Promise<LaneModelSettingsAnswer> {
@@ -30,33 +58,14 @@ export async function readLaneModelSettings(
     const fleet = createHash("sha256").update(JSON.stringify([endpoint.url, endpoint.nodeId, endpoint.protocols])).digest("hex");
     const file = join(dirname(resolveFleetStatePath(undefined, environment)), `lane-model-settings-${fleet}.json`);
     try {
-      const connection = await openPlaneConnectionWithRetry(endpoint, signal, {
+      const answer = await readHost(endpoint, signal, {
         ...(report === undefined ? {} : { report }), ...(clock === undefined ? {} : { clock }),
       });
-      try {
-        const answer = modelSettingsAnswer(await sendAndWait(connection, {
-          type: "lane-model-settings.request", requestId: randomUUID(), operation: { op: "read" },
-        }, signal));
-        const copy = answer.status === "fresh" ? {
-          status: answer.status, document: answer.document, revision: answer.revision,
-          savedAt: answer.savedAt, savedBy: answer.savedBy, readAt: answer.readAt,
-        } : answer.status === "not-set" ? answer : undefined;
-        if (copy !== undefined) {
-          await writeConfigFileAtomically(file, JSON.stringify({ status: "saved-copy", copy }), { replaceExisting: true })
-            .catch((error: unknown) => reportCacheFailure(`Could not cache model settings (${error instanceof Error ? error.name : "error"})`));
-        }
-        return answer;
-      } finally {
-        connection.close("terminate");
-      }
+      await cacheAnswer(file, answer, reportCacheFailure);
+      return answer;
     } catch (error) {
       reportCacheFailure(`Model settings host read ended (${error instanceof Error ? error.name : typeof error})`);
-      const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
-      const timedOut = signal.aborted && error instanceof Error && signal.reason instanceof Error
-        && error.message === signal.reason.message;
-      const offline = timedOut || (cause !== undefined && (connectCauseRetryable(cause)
-        || ("errno" in cause && ["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "ETIMEDOUT"].includes(cause.errno))));
-      if (!offline) return unreadable("Could not get model settings from host");
+      if (!hostDidNotAnswer(error, signal)) return unreadable("Could not get model settings from host");
       const cached = laneModelSettingsAnswerSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
       if (cached.success && cached.data.status === "saved-copy") return cached.data;
       return unreadable("Host did not answer and the saved copy is invalid");

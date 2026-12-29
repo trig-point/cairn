@@ -2174,13 +2174,7 @@ async function composeStartedSidecar(
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
-  const laneModelSettings = options.laneTemplatesPath === undefined ? undefined : createLaneModelSettings(
-    join(dirname(options.laneTemplatesPath), LANE_MODEL_SETTINGS_FILE_NAME),
-    () => [...(uplink?.controlNodeIds() ?? [])].flatMap(nodeId => {
-      const report = uplink?.launchModelsFor(nodeId);
-      return report === undefined ? [] : [report];
-    }), diagnostics,
-  );
+  const laneModelSettings = composeLaneModelSettings(options.laneTemplatesPath, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox),
@@ -2621,6 +2615,20 @@ async function composeStartedSidecar(
 
 function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent: SentImageStore | undefined) {
   return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
+}
+
+function composeLaneModelSettings(
+  templatesPath: string | undefined, uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void,
+) {
+  if (templatesPath === undefined) return undefined;
+  return createLaneModelSettings(join(dirname(templatesPath), LANE_MODEL_SETTINGS_FILE_NAME), () => {
+    const reports = [];
+    for (const nodeId of uplink?.controlNodeIds() ?? []) {
+      const report = uplink?.launchModelsFor(nodeId);
+      if (report !== undefined) reports.push(report);
+    }
+    return reports;
+  }, diagnostics);
 }
 
 function composedSentImages(
