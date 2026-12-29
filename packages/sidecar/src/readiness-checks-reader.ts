@@ -11,7 +11,7 @@ export type ReadinessSource = Readonly<{
   query(call: SingleCall): Promise<SingleReply>;
   rest(path: string): Promise<GitHubRestReply>;
   /** Waits before re-reading an unknown mergeable state. Resolves false when aborted. */
-  wait?: (milliseconds: number) => Promise<boolean>;
+  wait(milliseconds: number): Promise<boolean>;
 }>;
 /** `base` is the branch whose required checks the caller read. */
 export type CommitAddress = Readonly<{ owner: string; name: string; number: number; head: string; base: string }>;
@@ -228,9 +228,6 @@ async function readHead(source: ReadinessSource, address: CommitAddress, again =
 const mergeableOf = (value: unknown): CommitFacts["conflict"] =>
   value === "MERGEABLE" ? "none" : value === "CONFLICTING" ? "conflict" : "unknown";
 
-const defaultWait = (milliseconds: number): Promise<boolean> =>
-  new Promise((resolve) => { setTimeout(() => resolve(true), milliseconds); });
-
 function queueStateOf(pull: Fields, runs: readonly CommitCheckRun[]): Readonly<{ queue: boolean; inQueue: boolean }> {
   let queue = pull.isMergeQueueEnabled === true || pull.isInMergeQueue === true;
   let inQueue = pull.isInMergeQueue === true;
@@ -257,10 +254,9 @@ async function readMergeable(source: ReadinessSource, { owner, name, number, hea
 }
 
 async function resolveMergeable(source: ReadinessSource, address: CommitAddress, initialPull: Fields): Promise<Readonly<{ conflict: CommitFacts["conflict"]; pull: Fields }> | UnreadCommit> {
-  const wait = source.wait ?? defaultWait;
   let lastPull = initialPull;
   for (const delay of MERGEABLE_RETRY_MS) {
-    if (!(await wait(delay))) return { failure: "aborted" };
+    if (!(await source.wait(delay))) return { failure: "aborted" };
     const next = await readMergeable(source, address);
     if ("failure" in next) return next;
     lastPull = next.pull;
@@ -273,6 +269,8 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress, 
   const read = await readHead(source, address);
   if ("failure" in read) return read;
   const { pull, runs, statuses } = read;
+  // Read the head's workflow runs before any mergeable wait so a job that starts and ends during the wait cannot make older checks look missing.
+  const workflowRuns = await readWorkflowRuns(source, address);
   let conflict = mergeableOf(pull.mergeable);
   let mergePull = pull;
   if (conflict === "unknown" && waitOnUnknown) {
@@ -285,14 +283,14 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress, 
   const mergeRuns: CommitCheckRun[] = [];
   const mergeStatuses: CommitStatus[] = [];
   if (!addContexts(list(merged?.nodes), mergeRuns, mergeStatuses)) return { failure: "malformed-response" };
-  const workflowRuns = await readWorkflowRuns(source, address);
   const marked = await markSuperseded(source, address, runs, workflowRuns);
-  if ("failure" in marked) return marked;
-  const { queue, inQueue } = queueStateOf(pull, marked);
+  const failedJobs = "failure" in marked;
+  const checkRuns = failedJobs ? runs : marked;
+  const { queue, inQueue } = queueStateOf(pull, checkRuns);
   return {
-    runs: marked,
+    runs: checkRuns,
     statuses,
-    workflowRuns,
+    workflowRuns: failedJobs ? marked : workflowRuns,
     mergeCommit: { runs: mergeRuns, statuses: mergeStatuses, complete: fields(merged?.pageInfo)?.hasNextPage !== true },
     conflict,
     queue,

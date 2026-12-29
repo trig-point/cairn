@@ -30,7 +30,7 @@ type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknow
 
 const mergeableAt = (value: Commit["mergeable"], index: number): string => {
   const sourceValue = value ?? "MERGEABLE";
-  return Array.isArray(sourceValue) ? sourceValue[Math.min(index, sourceValue.length - 1)]! : sourceValue;
+  return typeof sourceValue === "string" ? sourceValue : sourceValue[Math.min(index, sourceValue.length - 1)]!;
 };
 
 function fullQueryReply(commit: Commit, mergeable: string, variables: Record<string, unknown>) {
@@ -58,21 +58,27 @@ function restReply(commit: Commit, path: string) {
   return { body: { total_count, [jobs ? "jobs" : "workflow_runs"]: items } };
 }
 
-function trackedSource(first: Commit): Readonly<{ source: ReadinessSource; waits: number[]; queries: string[]; restPaths: string[] }> {
+function trackedSource(first: Commit): Readonly<{ source: ReadinessSource; waits: number[]; queries: string[]; restPaths: string[]; events: string[] }> {
   let reads = 0;
   let commit = first;
   let mergeableIndex = 0;
   const waits: number[] = [];
   const queries: string[] = [];
   const restPaths: string[] = [];
+  const events: string[] = [];
   return {
     waits,
     queries,
     restPaths,
+    events,
     source: {
       query: ({ query, variables }) => {
         queries.push(query);
-        if (query.includes("ReadinessMergeable")) return Promise.resolve(mergeableQueryReply(commit, mergeableAt(commit.mergeable, mergeableIndex++)));
+        if (query.includes("ReadinessMergeable")) {
+          events.push("query:mergeable");
+          return Promise.resolve(mergeableQueryReply(commit, mergeableAt(commit.mergeable, mergeableIndex++)));
+        }
+        events.push("query:full");
         if (variables.after === null && reads++ > 0) {
           commit = first.then ?? first;
           mergeableIndex = 0;
@@ -81,10 +87,12 @@ function trackedSource(first: Commit): Readonly<{ source: ReadinessSource; waits
       },
       rest: (path) => {
         restPaths.push(path);
+        events.push(path.includes("/jobs?") ? "rest:jobs" : "rest:runs");
         return Promise.resolve(restReply(commit, path));
       },
       wait: (milliseconds) => {
         waits.push(milliseconds);
+        events.push(`wait:${milliseconds}`);
         return Promise.resolve(commit.abortWait !== true);
       },
     },
@@ -134,6 +142,8 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?, boolean?]
   ["a cursor that repeats", { contexts: [[OLD_PASS]], cursor: "1" }, "not-read"],
   ["a runs read GitHub refuses", { contexts: [[OLD_PASS]], refuse: "runs" }, "not-read"],
   ["a jobs read GitHub refuses", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs" }, "not-read"],
+  ["a jobs read GitHub refuses with a conflict", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs", mergeable: "CONFLICTING" }, "conflict"],
+  ["a jobs read GitHub refuses in a merge queue", { contexts: [[check("ci-result", "SUCCESS", [1, 2])]], runs: [[workflowRun(1, "completed", 2)]], refuse: "jobs", queue: true, inQueue: true }, "not-read", CI, true],
   ["a merge queue", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], queue: true }, "passed", CI, false],
   ["a merge queue with a check the queue brings", { contexts: [[check("lint", "SUCCESS", [1])]], runs: [[workflowRun(1)]], queue: true }, "from-queue", CI, false],
   ["a merge queue while a run is still going", { runs: [[workflowRun(1, "queued")]], queue: true }, "running", CI, false],
@@ -146,6 +156,7 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?, boolean?]
   ["Mergify in the queue, quick checks", { contexts: [[check("lint", "SUCCESS", [1]), mergify(null)]], runs: [[workflowRun(1)]] }, "from-queue", CI, true],
   ["Mergify after the merge, full checks", { contexts: [[OLD_PASS, mergify("SUCCESS")]], runs: [[workflowRun(1)]] }, "passed", CI, false],
   ["Mergify after the merge, quick checks", { contexts: [[check("lint", "SUCCESS", [1]), mergify("SUCCESS")]], runs: [[workflowRun(1)]] }, "from-queue", CI, false],
+  ["an older Mergify run still open and a newer one ended", { contexts: [[OLD_PASS, check("Mergify Merge Queue", null, undefined, MERGIFY, 10), check("Mergify Merge Queue", "NEUTRAL", undefined, MERGIFY, 20)]], runs: [[workflowRun(1)]] }, "passed", CI, false],
   ["Mergify check required by name", { contexts: [[mergify("NEUTRAL")]], runs: [] }, "neutral", required(["Mergify Merge Queue", MERGIFY]), false],
   ["Mergify check from another app does not count as a queue", { contexts: [[check("Mergify Merge Queue", null, undefined, 99999)]], runs: [] }, "missing", CI, false],
   ["a merge queue check only on the test merge commit stays not-read", { merge: [OLD_PASS], queue: true }, "not-read", CI, false],
@@ -228,6 +239,7 @@ void test("Unknown mergeable retries with the small query after 1s and 3s, count
   assert.equal((await readReadinessChecks(once.source, address, CI, OWN)).answer, "passed");
   assert.deepEqual(once.waits, [1_000]);
   assert.deepEqual(once.queries.map((query) => query.includes("ReadinessMergeable")), [false, true, false]);
+  assert.deepEqual(once.events, ["query:full", "rest:runs", "wait:1000", "query:mergeable", "query:full", "rest:runs"]);
   assert.equal(once.queries[1]!.includes("object(expression"), false);
 
   const secondReadUnknown = trackedSource({ contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], mergeable: "MERGEABLE", then: { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], mergeable: "UNKNOWN" } });

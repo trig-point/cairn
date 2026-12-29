@@ -22,6 +22,7 @@ export const REQUIRED_CHECK_ANSWERS = [
 ] as const;
 export type RequiredCheckAnswer = (typeof REQUIRED_CHECK_ANSWERS)[number];
 
+/** `checkRun` and `workflowRun` name the check run that gave the answer; of several with the same answer, the newest one, also for a rerun of an older workflow run. */
 export type JudgedCheck = Readonly<{
   name: string;
   app: number | null;
