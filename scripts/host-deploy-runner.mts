@@ -371,10 +371,61 @@ export function installExitReason(code: number | null): string {
 
 /** The line install writes for a plan that would restart Herdr; tests keep it equal to HERDR_CONSENT_CODE and codedReason. */
 export const INSTALL_REFUSAL = /^herdr-change-needs-herdr-track \(([a-z-]+)\): .*$/mu;
+/** What `cairn install --role host` exits when a host input changed after `--check` or the comparison could not be completed; a test keeps it equal to HOST_STATE_CHANGED_EXIT_CODE. */
+export const HOST_STATE_CHANGED_EXIT_CODE = 6;
+/** The line install writes for exit 6 when inputs changed; a test keeps it equal to HOST_STATE_CHANGED_CODE. */
+export const HOST_STATE_CHANGED_REFUSAL = /^host-state-changed \(([a-z0-9,-]+)\): .*$/mu;
+/** The line install writes for exit 6 when the comparison itself failed; a test keeps it equal to HOST_STATE_UNVERIFIED_CODE. */
+export const HOST_STATE_UNVERIFIED_REFUSAL = /^host-state-unverified: .*$/mu;
+/** The single tagged line `--check` writes on piped stdout; a test keeps it equal to HOST_CHECK_PLAN_PREFIX. */
+export const HOST_CHECK_PLAN_PREFIX = "[host-check-plan] ";
+export const KEEP_RUNNING_ALLOWED = ["cairn.tunnel", "cairn.relay"] as const;
 
 export function installRefusal(stderr: string): { code: string; cause: string; line: string } | undefined {
   const found = INSTALL_REFUSAL.exec(stderr);
   return found === null ? undefined : { code: "herdr-change-needs-herdr-track", cause: found[1]!, line: found[0].replace(/\r$/u, "") };
+}
+
+export function hostStateChangedRefusal(stderr: string): { code: "host-state-changed"; inputs: string[]; line: string } | undefined {
+  const found = HOST_STATE_CHANGED_REFUSAL.exec(stderr);
+  return found === null ? undefined : { code: "host-state-changed", inputs: found[1]!.split(",").filter(Boolean), line: found[0].replace(/\r$/u, "") };
+}
+
+export function hostStateUnverifiedRefusal(stderr: string): { code: "host-state-unverified"; line: string } | undefined {
+  const found = HOST_STATE_UNVERIFIED_REFUSAL.exec(stderr);
+  return found === null ? undefined : { code: "host-state-unverified", line: found[0].replace(/\r$/u, "") };
+}
+
+function readHostCheckPlan(stdout: string): { keepRunning: string[]; warning?: string } {
+  const lines = stdout.split(/\r?\n/u).filter((line) => line.startsWith(HOST_CHECK_PLAN_PREFIX));
+  if (lines.length === 0) return { keepRunning: [] };
+  if (lines.length > 1) return { keepRunning: [], warning: "multiple host check plan lines" };
+  let parsed: unknown;
+  try { parsed = JSON.parse(lines[0]!.slice(HOST_CHECK_PLAN_PREFIX.length)); }
+  catch (error) { return { keepRunning: [], warning: `unreadable host check plan: ${message(error)}` }; }
+  if (!isRecord(parsed)) return { keepRunning: [], warning: "invalid host check plan shape" };
+  const keys = Object.keys(parsed);
+  if (keys.length !== 1 || keys[0] !== "keepRunning" || !Array.isArray(parsed.keepRunning)) {
+    return { keepRunning: [], warning: "invalid host check plan shape" };
+  }
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const entry of parsed.keepRunning) {
+    if (typeof entry !== "string" || !(KEEP_RUNNING_ALLOWED as readonly string[]).includes(entry) || seen.has(entry)) {
+      return { keepRunning: [], warning: "host check plan names an unexpected or duplicate service" };
+    }
+    seen.add(entry);
+    kept.push(entry);
+  }
+  return { keepRunning: kept };
+}
+
+/**
+ * Only tunnel and relay named as unchanged by one readable plan line stay running.
+ * Missing, doubled, extra-keyed or unexpected service names fall back to stopping everything.
+ */
+export function parseHostCheckPlan(stdout: string): string[] {
+  return readHostCheckPlan(stdout).keepRunning;
 }
 
 /** The target's install must take the consent flag, or the herdr track could not restart Herdr and the cairn track could not be refused. */
@@ -384,6 +435,15 @@ export function consentProblem(help: { code: number | null; stdout: string }): s
 
 const installCheckListed = (help: { stdout: string }): boolean =>
   help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--check(?:\s|\]|$)/u.test(line));
+
+const writeHostStateListed = (help: { stdout: string }): boolean =>
+  help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--write-host-state(?:\s|\]|=|$)/u.test(line));
+
+function installCheckProblem(help: { stdout: string }, mode: Go["mode"]): string | undefined {
+  if (!installCheckListed(help)) return "target installer does not take --check";
+  if (mode === "run" && !writeHostStateListed(help)) return "target installer does not take --write-host-state";
+  return undefined;
+}
 
 /** The runner saves the host's state and puts it back with the target's own commands. */
 export function storeCommandProblem(help: { code: number | null; stdout: string }): string | undefined {
@@ -802,7 +862,11 @@ async function loopbackRead(configPath: string, timeoutMs = LOOPBACK_READ_MS): P
   return { served, health };
 }
 
-type Run = { go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>; left: (ceiling: number) => number; step: (name: string, fields?: Record<string, unknown>) => void };
+type Run = {
+  go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>;
+  left: (ceiling: number) => number; step: (name: string, fields?: Record<string, unknown>) => void;
+  keepRunning?: readonly string[] | undefined; hostStateFile?: string | undefined;
+};
 type Checked = {
   managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
   readHerdr?: (left?: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
@@ -1081,7 +1145,7 @@ async function preflight({ go, paths, receipt, left }: Run, compared?: Buffer): 
  * `releases` are replaceable so a test drives the real checks; `join` is `win32.join` on the host.
  */
 export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Checked, "archiveBytes" | "managedHerdr">, io: Pick<DeployIo, "runChild"> = WINDOWS_IO,
-  releases: string = releasesFolder(process.env.LOCALAPPDATA), recordPath: string = installRecordFile(run.paths.profile, process.env.XDG_STATE_HOME)): Promise<{ releaseDir: string; bin: string; staging?: string }> {
+  releases: string = releasesFolder(process.env.LOCALAPPDATA), recordPath: string = installRecordFile(run.paths.profile, process.env.XDG_STATE_HOME)): Promise<{ releaseDir: string; bin: string; staging?: string; keepRunning?: string[]; hostStateFile?: string }> {
   const { go, paths, digest, receipt, left } = run;
   const copy = join(paths.owned, `${digest}.tar.gz`);
   writeFileSync(copy, archiveBytes, { flag: "wx" });
@@ -1114,11 +1178,10 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
     const reported = version.stdout.trim();
     if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const { reply: help, problem: helpless } = await ask("target --help", bin, "--help", releaseDir);
-    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
+    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help) ?? installCheckProblem(help, go.mode);
     if (problem !== undefined) throw new Refused(problem);
-    if (!installCheckListed(help)) throw new Refused("target installer does not take --check");
-    await checkTargetInstall(run, managedHerdr, bin, releaseDir, io.runChild);
-    return staging === undefined ? { releaseDir, bin } : { releaseDir, bin, staging };
+    const { keepRunning, hostStateFile } = await checkTargetInstall(run, managedHerdr, bin, releaseDir, io);
+    return { releaseDir, bin, ...(staging === undefined ? {} : { staging }), keepRunning, ...(hostStateFile === undefined ? {} : { hostStateFile }) };
   } catch (error) {
     // This run created the release folder (or the staging folder) and everything in it.
     const problem = removeUnpacked(staging ?? releaseDir);
@@ -1129,27 +1192,37 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
 const hostInstallArguments = (bin: string, managedHerdr: string, flags: string[]): string[] =>
   [bin, "install", "--role", "host", "--herdr", managedHerdr, "--overwrite", ...flags];
 
-type InstallCheck = { plan: "skip" } | { plan: "replace"; cause: string; line: string } | { error: string };
+const hostStateSnapshotFile = ({ owned }: Pick<Paths, "owned">, digest: string): string => join(owned, `${digest}.host-state.json`);
 
-async function checkHostInstall({ paths, left }: Run, cwd: string, argv: string[], runChild: RunChild): Promise<InstallCheck> {
-  const remaining = left(180_000);
-  if (remaining <= 0) return { error: "no time left for the install check" };
-  const result = await runChild(process.execPath, [...argv, "--check"], remaining, { cwd, env: cairnEnv(paths) });
+function interpretCheckResult(result: ChildResult): { plan: "skip"; keepRunning: string[]; warning?: string } | { plan: "replace"; cause: string; line: string } | { error: string } {
   if (result.timedOut) return { error: "install check timed out" };
-  if (result.code === 0) return result.stdout.split(/\r?\n/u).includes("Host install check passed")
-    ? { plan: "skip" } : { error: "install check returned no confirmation" };
+  if (result.code === 0) {
+    if (!result.stdout.split(/\r?\n/u).includes("Host install check passed")) return { error: "install check returned no confirmation" };
+    return { plan: "skip", ...readHostCheckPlan(result.stdout) };
+  }
   const stderr = result.stderr ?? "";
   const refusal = result.code === 1 ? installRefusal(stderr) : undefined;
   if (refusal !== undefined) return { plan: "replace", cause: refusal.cause, line: refusal.line };
   return { error: stderr.trimEnd().split(/\r?\n/u).at(-1) || installExitReason(result.code) };
 }
 
-async function checkTargetInstall(run: Run, managedHerdr: string, bin: string, cwd: string, runChild: RunChild): Promise<void> {
+async function checkTargetInstall(run: Run, managedHerdr: string, bin: string, cwd: string, io: Pick<DeployIo, "runChild"> = WINDOWS_IO): Promise<{ keepRunning: string[]; hostStateFile?: string }> {
   run.step("check-target-install");
-  const check = await checkHostInstall(run, cwd, hostInstallArguments(bin, managedHerdr, trackPlan(run.go).installFlags), runChild);
+  const hostStateFile = run.go.mode === "run" ? hostStateSnapshotFile(run.paths, run.digest) : undefined;
+  const flags = [...trackPlan(run.go).installFlags, ...(hostStateFile === undefined ? [] : ["--write-host-state", hostStateFile])];
+  const remaining = run.left(180_000);
+  const check = remaining <= 0 ? { error: "no time left for the install check" }
+    : interpretCheckResult(await io.runChild(process.execPath, [...hostInstallArguments(bin, managedHerdr, flags), "--check"], remaining, { cwd, env: cairnEnv(run.paths) }));
   const problem = "error" in check ? check.error : check.plan === "replace" ? check.line : undefined;
-  run.receipt.installChecks = { target: problem ?? "passed" };
+  const keepRunning = !("error" in check) && check.plan === "skip" ? check.keepRunning : undefined;
+  const planWarning = !("error" in check) && check.plan === "skip" ? check.warning : undefined;
+  run.receipt.installChecks = {
+    target: problem ?? "passed",
+    ...(keepRunning !== undefined && keepRunning.length > 0 ? { keepRunning } : {}),
+    ...(planWarning === undefined ? {} : { planWarning }),
+  };
   if (problem !== undefined) throw new Refused(`target install check: ${problem}`);
+  return { keepRunning: keepRunning ?? [], ...(hostStateFile === undefined ? {} : { hostStateFile }) };
 }
 
 /** Removes a release folder this run unpacked. Returns why it could not, so the receipt says so. */
@@ -1189,15 +1262,21 @@ async function releaseRefusedTarget(io: DeployIo, releaseDir: string, receipt: R
 /** The rollback can still need the candidate's bin to restore stores. */
 class InstallRefused extends Error {
   readonly freeTarget: () => Promise<void>;
-  constructor(text: string, freeTarget: () => Promise<void>) { super(text); this.freeTarget = freeTarget; }
+  /** Only exit 6 (host-state-changed) opens the zero-write restart path on the herdr track. */
+  readonly bothTracks: boolean;
+  constructor(text: string, freeTarget: () => Promise<void>, bothTracks = false) {
+    super(text);
+    this.freeTarget = freeTarget;
+    this.bothTracks = bothTracks;
+  }
 }
 
 /** Install, start the Cairn tasks and check readiness. */
-export async function deploy({ go, paths, digest, receipt, left, step }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
+export async function deploy({ go, paths, digest, receipt, left, step, hostStateFile }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
   const plan = trackPlan(go);
   step("install");
   const log = win32.join(paths.owned, `${digest}.install.log`);
-  const argv = hostInstallArguments(bin, checked.managedHerdr, plan.installFlags);
+  const argv = [...hostInstallArguments(bin, checked.managedHerdr, plan.installFlags), ...(hostStateFile === undefined ? [] : ["--expect-host-state", hostStateFile])];
   const install = await io.runChild(process.execPath, argv, left(480_000), { cwd: releaseDir, log, env: cairnEnv(paths) });
   receipt.install = { code: install.code, timedOut: install.timedOut, log };
   const resumeIssues = (install.stderr ?? "").split(/\r?\n/u).flatMap((line) => {
@@ -1210,12 +1289,21 @@ export async function deploy({ go, paths, digest, receipt, left, step }: Run, ch
     const residual = await io.powershell(String.raw`[pscustomobject]@{count=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CAIRN_RUNNER_BIN) }).Count} | ConvertTo-Json -Compress`, { CAIRN_RUNNER_BIN: bin }, left(30_000));
     throw new Error(`install timed out; ${String(residual.count)} installer processes left after taskkill`);
   }
+  const freeTarget = () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha }));
+  if (install.code === HOST_STATE_CHANGED_EXIT_CODE) {
+    const stderr = install.stderr ?? "";
+    const drift = hostStateChangedRefusal(stderr);
+    const unverified = drift === undefined ? hostStateUnverifiedRefusal(stderr) : undefined;
+    if (drift !== undefined) receipt.hostStateChanged = drift.inputs;
+    else if (unverified !== undefined) receipt.hostStateUnverified = unverified.line;
+    const summary = drift?.line ?? unverified?.line ?? `host state changed before install (exit ${String(install.code)})`;
+    throw new InstallRefused(`${summary}; install exited ${String(install.code)}`, freeTarget, true);
+  }
   if (install.code !== 0 && install.code !== 5) {
     const refusal = installRefusal(install.stderr ?? "");
     if (refusal === undefined) throw new Error(installExitReason(install.code));
     receipt.installRefusal = { code: refusal.code, cause: refusal.cause };
-    throw new InstallRefused(`${refusal.line}; install exited ${String(install.code)}; a release that changes Herdr needs --track herdr`,
-      () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha })));
+    throw new InstallRefused(`${refusal.line}; install exited ${String(install.code)}; a release that changes Herdr needs --track herdr`, freeTarget);
   }
   step("start-tasks");
   const started = await startAndCheck(io, go, checked, cairnTasks(go), go.target.sha, left(120_000));
@@ -1231,12 +1319,15 @@ const message = (error: unknown): string => (error instanceof Error ? error.mess
 
 /** Every Cairn task but cairn.herdr, on both tracks: the backup needs the sidecar stopped, and Herdr's panes must live. */
 const cairnTasks = (go: Pick<Go, "expectedTasks">): string[] => go.expectedTasks.filter((name) => name !== "cairn.herdr");
+const tasksToStop = (go: Pick<Go, "expectedTasks">, keepRunning: readonly string[] = []): string[] =>
+  cairnTasks(go).filter((name) => !keepRunning.includes(name));
 
 /** A failed install or a restore that stopped can leave a task off or take it away, so on the way back that counts as stopped. */
 const STOPPED = { before: ["Ready"], wayBack: ["Ready", "Disabled", "Gone"] };
 
 /** A way back also stops every other Cairn service that runs by then, because the restore refuses beside one. Returns all it stopped. */
 async function stopTasks(io: DeployIo, names: string[], timeoutMs: number, wayBack = false): Promise<{ stopped: string[]; stoppingAt: string }> {
+  if (names.length === 0 && !wayBack) return { stopped: [], stoppingAt: new Date(io.now()).toISOString() };
   const { tasks, stoppingAt } = await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: names.join(","), ...wayBack ? { CAIRN_RUNNER_STOP_RUNNING: "1" } : {} }, timeoutMs);
   const states = tasks as Record<string, string>, stopped = [...new Set([...names, ...Object.keys(states)])];
   const running = stopped.filter((name) => !STOPPED[wayBack ? "wayBack" : "before"].includes(states[name] ?? ""));
@@ -1263,12 +1354,13 @@ function writeStopped({ go, paths, digest }: Run, now: number): void {
 }
 
 /** Starts `start`, then requires `sha` served healthy and after that every expected task Running, before the time is up. */
-async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, partialStop = false) {
+async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, partialStop = false, keepRunning: readonly string[] = []) {
   const began = io.now();
   const remaining = (ceiling = timeoutMs) => Math.max(1, Math.min(ceiling, began + timeoutMs - io.now()));
-  const startTasks = (names: string[], budget: number) => io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: names.join(",") }, budget);
+  const startTasks = (names: string[], budget: number) => names.length === 0 ? Promise.resolve({ skipped: [] })
+    : io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: names.join(",") }, budget);
   const first = await startTasks(start, timeoutMs);
-  let skipped = partialStop ? first.skipped as string[] : [];
+  let skipped = partialStop ? (first.skipped as string[]).filter((name) => !keepRunning.includes(name)) : [];
   const taskLimit = Math.min(timeoutMs, TASKS_RUNNING_MS);
   let tasks: Record<string, string> | undefined;
   for (;;) {
@@ -1308,6 +1400,7 @@ const FACTS_FILE = "update.json";
 /** The restore writes it before its first change and removes it at its end; a test keeps it equal to the product's name. */
 export const RESTORE_PLAN_FILE = "restore-plan.json";
 const SAVED_SET = /^([0-9a-f]{64})\.stores$/u;
+const HOST_STATE_FILE = /^([0-9a-f]{64})\.host-state\.json$/u;
 
 /** The digests of the updates whose saved set holds a restore that began and did not end. */
 function unfinishedRestores({ owned }: Paths): string[] {
@@ -1315,7 +1408,7 @@ function unfinishedRestores({ owned }: Paths): string[] {
   return readdirSync(owned).flatMap((name) => existsSync(join(owned, name, RESTORE_PLAN_FILE)) ? SAVED_SET.exec(name)?.[1] ?? [] : []);
 }
 
-type StoreBackup = { folder: string; recoverRefusal?: () => Promise<{ skip?: string; problem?: string }> };
+type StoreBackup = { folder: string; recoverRefusal?: (bothTracks?: boolean) => Promise<{ skip?: string; problem?: string }> };
 
 class HostStateFailure extends Error {
   readonly exitCode: number | null;
@@ -1418,7 +1511,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   const restart = async (name: string, partialStop = false) => {
     step(name);
     try {
-      const started = await startAndCheck(io, run.go, checked, cairnTasks(run.go), go.rollback.sha, left(120_000), partialStop);
+      const started = await startAndCheck(io, run.go, checked, cairnTasks(run.go), go.rollback.sha, left(120_000), partialStop, run.keepRunning);
       receipt.tasks = started.tasks;
       receipt.served = started.served;
       return started.problem;
@@ -1446,7 +1539,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   let stopped = false;
   try {
     step("stop-tasks");
-    const { stoppingAt } = await stopTasks(io, cairnTasks(run.go), left(90_000));
+    const { stoppingAt } = await stopTasks(io, tasksToStop(run.go, run.keepRunning), left(90_000));
     stopped = true;
     receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt, gapMs: Date.parse(stoppingAt) - lookedAt };
     step("store-backup");
@@ -1454,8 +1547,8 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     receipt.storeBackup = { path: folder, lines: await hostState(io, paths, bin, releaseDir, ["save", folder], left(180_000)) };
     const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, target: go.target, rollback: go.rollback } };
     writeFileSync(join(folder, FACTS_FILE), JSON.stringify(facts), { flag: "wx" });
-    return { folder, recoverRefusal: async () => {
-      if (go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
+    return { folder, recoverRefusal: async (bothTracks = false) => {
+      if (!bothTracks && go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
       const after = await fingerprint();
       receipt.hostAfterRefusal = after;
       if ("error" in before || "error" in after) return { skip: `host fingerprint unavailable: ${before.error ?? after.error}` };
@@ -1811,8 +1904,15 @@ function canaryCleanupProblem(after: HerdrRead, replies: CanaryReply[]): CanaryF
 }
 
 /** The Windows-bound steps of a run, replaceable so the receipt and cleanup logic can run off Windows. */
-export type Steps = { preflight: typeof preflight; unpack: typeof unpack; saveStores: typeof saveStores; deploy: typeof deploy; canary: typeof runDeployCanary; rollBack: typeof rollBack };
-const WINDOWS_STEPS: Steps = { preflight, unpack, saveStores, deploy, canary: runDeployCanary, rollBack };
+export type Steps = {
+  preflight: typeof preflight; unpack: typeof unpack; saveStores: typeof saveStores; deploy: typeof deploy;
+  canary: typeof runDeployCanary; rollBack: typeof rollBack;
+  recheck: (run: Run, checked: Checked, bin: string, releaseDir: string) => Promise<{ keepRunning: string[]; hostStateFile?: string }>;
+};
+const WINDOWS_STEPS: Steps = {
+  preflight, unpack, saveStores, deploy, canary: runDeployCanary, rollBack,
+  recheck: (run, checked, bin, releaseDir) => checkTargetInstall(run, checked.managedHerdr, bin, releaseDir),
+};
 
 export const EXIT_CODES = { DONE: 0, DRY: 0, REFUSED: 2, FAILED: 1, "ROLLED-BACK": 1, "RESUME-UNCONFIRMED": 5, "EXTERNAL-OUTAGE": 1, "ROLLBACK-UNSAFE": 1 } as const;
 type ReceiptOutcome = keyof typeof EXIT_CODES;
@@ -1832,11 +1932,21 @@ function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string,
   if (!existsSync(owned)) return;
   const left: string[] = [];
   try {
-    const older = readdirSync(owned).filter((name) => SAVED_SET.test(name) && name !== `${digest}.stores`);
+    const entries = readdirSync(owned);
+    const older = entries.filter((name) => SAVED_SET.test(name) && name !== `${digest}.stores`);
     for (const name of older) {
       const problem = removeUnpacked(join(owned, name));
       if (problem !== undefined) left.push(problem);
-      else rmSync(stoppedFile({ owned }, name.replace(SAVED_SET, "$1")), { force: true });
+      else {
+        const oldDigest = name.replace(SAVED_SET, "$1");
+        rmSync(stoppedFile({ owned }, oldDigest), { force: true });
+        rmSync(hostStateSnapshotFile({ owned }, oldDigest), { force: true });
+      }
+    }
+    for (const name of entries) {
+      if (!HOST_STATE_FILE.test(name) || name === `${digest}.host-state.json`) continue;
+      try { rmSync(join(owned, name), { force: true }); }
+      catch (error) { left.push(`could not remove ${join(owned, name)}: ${message(error)}`); }
     }
   } catch (error) { left.push(message(error)); }
   if (left.length === 0) return;
@@ -1867,6 +1977,11 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
     }
     // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
     clearUpdateNotice(receipt, true);
+    const snapshot = hostStateSnapshotFile(paths, digest);
+    if (existsSync(snapshot)) {
+      try { rmSync(snapshot, { force: true }); }
+      catch (error) { receipt.hostStateCleanupProblem = message(error); }
+    }
     const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     for (const folder of folders) (over ? replaceFile : writeOnce)(join(folder, `${digest}.json`), body);
     return EXIT_CODES[outcome];
@@ -1904,7 +2019,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     // The first failure stays first; what Herdr looks like afterwards is appended to it.
     if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
     if (error instanceof InstallRefused && recoverRefusal !== undefined) {
-      const recovery = await recoverRefusal();
+      const recovery = await recoverRefusal(error.bothTracks);
       if (recovery.skip === undefined) {
         if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
         await error.freeTarget();
@@ -1945,7 +2060,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     checked = await steps.preflight(run);
     if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
     step("unpack");
-    const { releaseDir, bin, staging } = await steps.unpack(run, checked);
+    const { releaseDir, bin, staging, keepRunning, hostStateFile } = await steps.unpack(run, checked);
+    run.keepRunning = keepRunning;
+    run.hostStateFile = hostStateFile;
     unpacked = staging ?? releaseDir;
     if (go.mode === "dry") {
       unpacked = undefined;
@@ -1966,6 +2083,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       if (backup !== undefined) break;
       crossed = false;
       checked = await onceNoJudgeRuns(checked);
+      const refreshed = await steps.recheck(run, checked, bin, releaseDir);
+      run.keepRunning = refreshed.keepRunning;
+      run.hostStateFile = refreshed.hostStateFile;
     }
     const saving = checked, { folder } = backup;
     rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);

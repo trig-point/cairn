@@ -23,7 +23,7 @@ import type { HostInstallRequest, InstallRequest, ParsedInstallRequest, InstallC
 import { narrowedFoldersRecords, printNarrowedSince, recordNames } from "./narrowed-folders.ts";
 export type { InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
 
-export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check  Plan without writing or stopping services.";
+export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check [--write-host-state <absolute path>]  Plan without writing or stopping services.";
 
 /** Installs the selected role and observes its supervised application. */
 export async function runInstall(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome> {
