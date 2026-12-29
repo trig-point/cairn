@@ -1,7 +1,7 @@
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
-import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
@@ -325,10 +325,100 @@ function storeProject(store: TrackedWorkStore, access: TrackedWorkAccess, regist
   return result;
 }
 
+type FreshPullReading = Awaited<ReturnType<ReadPullNow>>;
+type WireReading = Extract<PullRequestReadAnswer, { kind: "reading" }>;
+
+function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["checks"]): WireReading["checks"] {
+  if (checks.kind === "not-read") return checks;
+  const { value } = checks;
+  if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
+  if (value.answer === "conflict" || value.answer === "merge-queue" || value.answer === "nothing-required") {
+    return { kind: "read", readAt: checks.readAt, value: { answer: value.answer } };
+  }
+  return {
+    kind: "read",
+    readAt: checks.readAt,
+    value: {
+      answer: value.answer,
+      checks: value.checks.map(({ name, app, answer, reason }) => ({ name, app, answer, ...(reason === undefined ? {} : { reason }) })),
+    },
+  };
+}
+
+function wirePullReview(review: Extract<FreshPullReading, { kind: "reading" }>["review"]): WireReading["review"] {
+  if (review.kind === "not-read") return review;
+  const { value } = review;
+  if (value.kind === "none-for-this-commit") return { kind: "read", readAt: review.readAt, value };
+  const { targetBranch, missing, touches, ...round } = value.round;
+  return {
+    kind: "read",
+    readAt: review.readAt,
+    value: {
+      kind: "round",
+      round: {
+        ...round,
+        touches: [...touches],
+        ...(missing === undefined ? {} : { missing: [...missing] }),
+        targetBranch: targetBranch ?? null,
+        // Without a stored review run, no target branch was verified.
+        ...(targetBranch === undefined ? { note: PULL_REQUEST_REVIEW_NO_TARGET_BRANCH } : {}),
+      },
+    },
+  };
+}
+
+function wirePullTicket(ticket: Extract<FreshPullReading, { kind: "reading" }>["ticket"]): WireReading["ticket"] {
+  if (ticket.kind === "not-read") return ticket;
+  const { value } = ticket;
+  if (value.kind === "no-stored-link") return { kind: "read", readAt: ticket.readAt, value };
+  const { link, state, otherLinksNotRead } = value;
+  const wireState: Extract<Extract<WireReading["ticket"], { kind: "read" }>["value"], { kind: "linked" }>["state"] =
+    state.kind === "not-read" ? state : {
+      kind: "read",
+      readAt: state.readAt,
+      value: {
+        key: state.value.key,
+        title: state.value.title,
+        status: { name: state.value.status.name, category: state.value.status.category },
+        project: state.value.project,
+        updatedAt: state.value.updatedAt,
+      },
+    };
+  return {
+    kind: "read",
+    readAt: ticket.readAt,
+    value: {
+      kind: "linked",
+      link: { key: link.key, readAt: link.readAt },
+      state: wireState,
+      ...(otherLinksNotRead === undefined ? {} : { otherLinksNotRead }),
+    },
+  };
+}
+
+function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
+  if (reading.kind !== "reading") return reading;
+  return {
+    kind: "reading",
+    commit: reading.commit,
+    branch: reading.branch,
+    headReadAt: reading.headReadAt,
+    verifiedAt: reading.verifiedAt,
+    required: reading.required.kind === "not-read" ? reading.required : {
+      kind: "read",
+      readAt: reading.required.readAt,
+      value: reading.required.value.map(({ name, app, sources }) => ({ name, app, sources: [...sources] })),
+    },
+    checks: wirePullChecks(reading.checks),
+    review: wirePullReview(reading.review),
+    ticket: wirePullTicket(reading.ticket),
+  };
+}
+
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const hostStartedAt = monotonicNow();
@@ -348,6 +438,9 @@ export function createTrackedWorkDispositions(
     } },
     "tracked-work.may-start.get": { kind: "handler", async handle({ requestId, key }, context) {
       context.send(await readMayStart(requestId, key, context));
+    } },
+    "tracked-work.pull-request.get": { kind: "handler", async handle({ requestId, repository, number }, context) {
+      context.send(await readPullRequest(requestId, repository, number, context));
     } },
     "tracked-work.register": { kind: "handler", handle({ requestId, registration }, context) {
       context.send(register(requestId, registration, context));
@@ -397,6 +490,17 @@ export function createTrackedWorkDispositions(
     if (!mayRead(context)) return denied(requestId);
     if (answer === "busy") return tooSoon(requestId);
     return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
+  }
+
+  /** The caller is checked again at the end, because its credential can end while the fresh read runs. */
+  async function readPullRequest(requestId: string, repository: string, number: number, context: RouterHandlerContext): Promise<Reply> {
+    if (!mayRead(context)) return denied(requestId);
+    if (overLaneBudget(context)) return tooSoon(requestId);
+    if (access?.readPullNow === undefined) return unavailable(requestId, access);
+    const reading = await access.readPullNow(repository, number, meterFor(context));
+    if (!mayRead(context)) return denied(requestId);
+    if (reading.kind === "not-read" && reading.reason === "busy") return tooSoon(requestId);
+    return { type: "tracked-work.pull-request.result", requestId, answer: wirePullReading(reading) };
   }
 
   /** A `ready` answer, with the ticket the page's next step names when that is not the asked one. */

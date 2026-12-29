@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { askMayStart, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
+import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_READ_UNREACHABLE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
   BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
@@ -16,12 +16,14 @@ export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work show <item id> [--json]",
   "  cairn tracked-work review-tokens [--json]",
   "  cairn tracked-work may-start <ticket key> [--json]",
+  "  cairn tracked-work pr-read <owner/repo#number> [--json]",
   "  cairn tracked-work starts [--start <start id>] [--ticket <ticket key>] [--would-refuse] [--json]",
   "  cairn tracked-work board-setting [--projects <item id,item id or none>] [--limit <number>] [--operator-from-round <number>]",
 ].join("\n");
 
 const REQUEST_DEADLINE_MS = 10_000;
 const MAY_START_MAX_REPLY_BYTES = 64 * 1024;
+const PULL_REQUEST_MAX_REPLY_BYTES = 256 * 1024;
 /** Not a refusal: a script that decides on the exit code lets the lane start. */
 export const MAY_START_NOT_READ_EXIT = 75;
 const REGISTER_LINE = "Register projects with the Track form on the Tracked work page.";
@@ -310,6 +312,93 @@ async function printMayStart(context: ItemsContext, key: string, json: boolean, 
   return answer.kind === "not-read" ? MAY_START_NOT_READ_EXIT : 0;
 }
 
+async function readPullRequest({ environment, warn }: ItemsContext, repository: string, number: number, clock: MayStartClock): Promise<PullRequestReadAnswer> {
+  const signal = clock.deadline(PULL_REQUEST_READ_DEADLINE_MS);
+  const report = (error: unknown) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); };
+  let plane: PlaneConnection;
+  try {
+    plane = await openPlaneConnectionWithRetry(await loadEndpoint(environment, signal, PULL_REQUEST_MAX_REPLY_BYTES), signal, { clock: { now: () => admissionClock.now(), wait: clock.wait } });
+  } catch (error) {
+    report(error);
+    return PULL_REQUEST_READ_UNREACHABLE;
+  }
+  try {
+    return await askPullRequestRead(
+      () => sendAndWait(plane, { type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository, number }, signal),
+      clock.wait, signal, report);
+  } finally { plane.close("terminate"); }
+}
+
+function pullChangedText({ firstCommit, lastCommit, firstBranch, lastBranch }: Extract<PullRequestReadAnswer, { kind: "changed" }>): string {
+  const parts: string[] = [];
+  if (firstCommit !== lastCommit) parts.push(`head commit moved from ${printable(firstCommit.slice(0, 7))} to ${printable(lastCommit.slice(0, 7))}`);
+  if (firstBranch !== lastBranch) parts.push(`target branch moved from ${printable(firstBranch)} to ${printable(lastBranch)}`);
+  return parts.length === 0 ? "pull request changed while reading" : parts.join(" and ");
+}
+
+function pullCheckLines({ required, checks }: Extract<PullRequestReadAnswer, { kind: "reading" }>): string[] {
+  if (required.kind === "not-read") return [`Required checks: not read (${printable(required.reason)})`];
+  if (checks.kind === "not-read") return [`Required checks: not read (${printable(checks.reason)}; list read ${formatEastern(required.readAt)})`];
+  const times = `list read ${formatEastern(required.readAt)}, checked ${formatEastern(checks.readAt)}`;
+  if (checks.value.answer === "nothing-required") return [`Required checks: none required (${times})`];
+  if (checks.value.answer === "conflict") return [`Required checks: merge conflict (${times})`];
+  if (checks.value.answer === "merge-queue") return [`Required checks: merge queue, not supported (${times})`];
+  return [
+    `Required checks: ${checks.value.answer} (${times})`,
+    ...checks.value.checks.map((check) =>
+      `  ${printable(check.name)}: ${check.answer}${check.app === null ? "" : ` (app ${check.app})`}${check.reason === undefined ? "" : ` (${printable(check.reason)})`}`),
+  ];
+}
+
+function pullReviewLine(review: Extract<PullRequestReadAnswer, { kind: "reading" }>["review"]): string {
+  if (review.kind === "not-read") return `Review: not read (${printable(review.reason)})`;
+  if (review.value.kind === "none-for-this-commit") {
+    const older = review.value.olderCommit === null ? "" : `, older reviewed commit ${printable(review.value.olderCommit.slice(0, 7))}`;
+    return `Review: none for this commit (read ${formatEastern(review.readAt)}${older})`;
+  }
+  const { round } = review.value;
+  const branchText = round.targetBranch === null ? printable(round.note ?? PULL_REQUEST_REVIEW_NO_TARGET_BRANCH) : `target branch ${printable(round.targetBranch)}`;
+  const parts = [
+    `round ${round.number}`,
+    branchText,
+    `worst ${round.worst}`,
+    ...(round.touches.length > 0 ? [`touches ${round.touches.join(", ")}`] : []),
+    ...(round.missing !== undefined && round.missing.length > 0 ? [`missing ${printable(round.missing.join(", "))}`] : []),
+    `read ${formatEastern(review.readAt)}`,
+  ];
+  return `Review: ${round.result} (${parts.join(", ")})`;
+}
+
+function pullTicketLines(ticket: Extract<PullRequestReadAnswer, { kind: "reading" }>["ticket"]): string[] {
+  if (ticket.kind === "not-read") return [`Ticket: not read (${printable(ticket.reason)})`];
+  if (ticket.value.kind === "no-stored-link") return [`Ticket: no stored link (read ${formatEastern(ticket.readAt)})`];
+  const { link, state, otherLinksNotRead } = ticket.value;
+  const first = state.kind === "not-read"
+    ? `Ticket: ${printable(link.key)} (link read ${formatEastern(link.readAt)}), not read (${printable(state.reason)})`
+    : `Ticket: ${printable(state.value.key)} ${printable(state.value.status.name)} (${state.value.status.category}), ${printable(state.value.title)} (link read ${formatEastern(link.readAt)}, state read ${formatEastern(state.readAt)})`;
+  return otherLinksNotRead === undefined ? [first] : [first, `  Other ticket links not read: ${printable(otherLinksNotRead)}`];
+}
+
+function pullRequestReadLines(repository: string, number: number, answer: PullRequestReadAnswer): string[] {
+  const label = `${printable(repository)}#${number}`;
+  if (answer.kind === "not-read") return [`${label}  not read: ${printable(answer.reason)}`, PULL_REQUEST_READ_NOTICE];
+  if (answer.kind === "changed") return [`${label}  ${PULL_REQUEST_READ_CHANGED}: ${pullChangedText(answer)}.`, PULL_REQUEST_READ_NOTICE];
+  return [
+    `${label}  commit ${printable(answer.commit)} -> ${printable(answer.branch)} (read ${formatEastern(answer.headReadAt)}, verified ${formatEastern(answer.verifiedAt)})`,
+    ...pullCheckLines(answer),
+    pullReviewLine(answer.review),
+    ...pullTicketLines(answer.ticket),
+    PULL_REQUEST_READ_NOTICE,
+  ];
+}
+
+async function printPullRequestRead(context: ItemsContext, repository: string, number: number, json: boolean, clock: MayStartClock): Promise<number> {
+  const answer = await waiting(context, "Reading the pull request", () => readPullRequest(context, repository, number, clock));
+  if (json) context.print(escapeUnprintable(JSON.stringify(pullRequestReadPayload(repository, number, answer))));
+  else for (const line of pullRequestReadLines(repository, number, answer)) context.print(line);
+  return answer.kind === "reading" ? 0 : MAY_START_NOT_READ_EXIT;
+}
+
 type BoardSetting = TrackedWorkBoardSettingResultMessage["setting"];
 type BoardSettingChange = NonNullable<TrackedWorkBoardSettingRequestMessage["change"]>;
 
@@ -381,13 +470,17 @@ export async function runTrackedWorkItems(args: readonly string[], context: Item
   const asked = verb === "board-setting" ? boardSettingChange(rest) : undefined;
   if (verb === "board-setting" && asked === undefined) return undefined;
   if (verb === "starts") return startsCommand(context, rest);
-  if (verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start") return undefined;
+  if (verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start" && verb !== "pr-read") return undefined;
   const json = rest.includes("--json");
   const operands = rest.filter(argument => argument !== "--json");
   if (asked === undefined && (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-")))) return undefined;
   if (verb === "may-start") {
     const key = normalizeTicketKey(operands[0]!);
     return key === undefined ? undefined : printMayStart(context, key, json, clock);
+  }
+  if (verb === "pr-read") {
+    const parsed = parsePullRequestRef(operands[0]!);
+    return parsed === undefined ? undefined : printPullRequestRead(context, parsed.repository, parsed.number, json, clock);
   }
   try {
     if (asked !== undefined) return await boardSetting(context, asked);

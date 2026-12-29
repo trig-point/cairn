@@ -31,7 +31,8 @@ import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
-import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY } from "./tracked-work.ts";
+import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES } from "./tracked-work.ts";
+import { REQUIRED_CHECK_ANSWERS } from "./readiness-checks.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
   MIN_PANE_RESIZE_DIMENSION,
@@ -128,6 +129,113 @@ const usageRequestIdPattern = `^[A-Za-z0-9._-]{1,${maxUsageRequestIdLength}}$`;
 const usageRequestIdField = { kind: "string", pattern: usageRequestIdPattern } as const;
 const usageRequestIdRegex = new RegExp(usageRequestIdPattern, "u");
 const balancerMachineField = { kind: "object", optional: true, fields: { machine: { kind: "string", minLength: 1, optional: true } } } as const;
+
+const pullFactField = (value: FieldDefinition): FieldDefinition => ({
+  kind: "union",
+  discriminator: "kind",
+  variants: {
+    read: { value, readAt: { kind: "string", minLength: 1 } },
+    "not-read": { reason: { kind: "string", minLength: 1 } },
+  },
+});
+
+const pullJudgedCheckList: FieldTable = {
+  checks: {
+    kind: "array",
+    items: {
+      kind: "object",
+      fields: {
+        name: { kind: "string", minLength: 1 },
+        app: { kind: "integer", min: 1, nullable: true },
+        answer: { kind: "enum", values: REQUIRED_CHECK_ANSWERS },
+        reason: { kind: "string", minLength: 1, optional: true },
+      },
+    },
+  },
+};
+
+const pullRequiredField: FieldDefinition = {
+  kind: "array",
+  items: {
+    kind: "object",
+    fields: {
+      name: { kind: "string", minLength: 1 },
+      app: { kind: "integer", min: 1, nullable: true },
+      sources: { kind: "array", items: { kind: "enum", values: ["rule", "protection"] } },
+    },
+  },
+};
+
+const pullChecksField: FieldDefinition = {
+  kind: "union",
+  discriminator: "answer",
+  variants: {
+    conflict: {},
+    "merge-queue": {},
+    "nothing-required": {},
+    failed: pullJudgedCheckList,
+    "not-read": pullJudgedCheckList,
+    running: pullJudgedCheckList,
+    missing: pullJudgedCheckList,
+    skipped: pullJudgedCheckList,
+    neutral: pullJudgedCheckList,
+    passed: pullJudgedCheckList,
+  },
+};
+
+const pullReviewField: FieldDefinition = {
+  kind: "union",
+  discriminator: "kind",
+  variants: {
+    round: {
+      round: {
+        kind: "object",
+        fields: {
+          number: { kind: "integer", min: 1 },
+          result: { kind: "enum", values: ["SHIP", "HOLD", "no-result", "findings-not-recorded", "not-recorded"] },
+          commit: { kind: "string", minLength: 1 },
+          at: { kind: "string", minLength: 1 },
+          worst: { kind: "enum", values: ["critical", "high", "medium", "low", "none", "not-recorded"] },
+          touches: { kind: "array", items: { kind: "enum", values: [...REVIEW_TOUCHES, "not-recorded"] } },
+          missing: { kind: "array", maxItems: REVIEW_MISSING_LIMITS.entries, items: { kind: "string", minLength: 1 }, optional: true },
+          targetBranch: { kind: "string", minLength: 1, nullable: true },
+          note: { kind: "string", minLength: 1, optional: true },
+        },
+      },
+    },
+    "none-for-this-commit": {
+      olderCommit: { kind: "string", minLength: 1, nullable: true },
+    },
+  },
+};
+
+const pullTicketField: FieldDefinition = {
+  kind: "union",
+  discriminator: "kind",
+  variants: {
+    "no-stored-link": {},
+    linked: {
+      link: { kind: "object", fields: { key: { kind: "string", minLength: 1 }, readAt: { kind: "string", minLength: 1 } } },
+      state: pullFactField({
+        kind: "object",
+        fields: {
+          key: { kind: "string", minLength: 1 },
+          title: { kind: "string", minLength: 1 },
+          status: {
+            kind: "object",
+            fields: {
+              name: { kind: "string", minLength: 1 },
+              category: { kind: "enum", values: ["triage", "backlog", "unstarted", "started", "completed", "canceled"] },
+            },
+          },
+          project: { kind: "string", minLength: 1, nullable: true },
+          updatedAt: { kind: "string", minLength: 1 },
+        },
+      }),
+      otherLinksNotRead: { kind: "string", minLength: 1, optional: true },
+    },
+  },
+};
 const balancerMachinesField = {
   kind: "object",
   optional: true,
@@ -2115,6 +2223,47 @@ export const wireMessageTable = {
           "project-not-on-board": {},
           "project-has-no-plan": {},
           /** Says nothing about the ticket, so it never stops a start. */
+          "not-read": { reason: nonEmptyStringField },
+        },
+      },
+    },
+  },
+  "tracked-work.pull-request.get": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.pull-request.get" },
+      requestId: usageRequestIdField,
+      version: { kind: "literal", value: "1" },
+      repository: nonEmptyStringField,
+      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+    },
+  },
+  /** One pull request's fresh reading from GitHub, the review store and Linear. */
+  "tracked-work.pull-request.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.pull-request.result" },
+      requestId: usageRequestIdField,
+      answer: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          reading: {
+            commit: nonEmptyStringField,
+            branch: nonEmptyStringField,
+            headReadAt: nonEmptyStringField,
+            verifiedAt: nonEmptyStringField,
+            required: pullFactField(pullRequiredField),
+            checks: pullFactField(pullChecksField),
+            review: pullFactField(pullReviewField),
+            ticket: pullFactField(pullTicketField),
+          },
+          changed: {
+            firstCommit: nonEmptyStringField,
+            lastCommit: nonEmptyStringField,
+            firstBranch: nonEmptyStringField,
+            lastBranch: nonEmptyStringField,
+          },
           "not-read": { reason: nonEmptyStringField },
         },
       },

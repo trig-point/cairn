@@ -1623,6 +1623,175 @@ export type TrackedWorkMayStartResultMessage = {
   });
 };
 
+export type TrackedWorkPullRequestGetMessage = {
+  type: "tracked-work.pull-request.get";
+  requestId: string;
+  version: "1";
+  repository: string;
+  number: number;
+};
+
+export type TrackedWorkPullRequestResultMessage = {
+  type: "tracked-work.pull-request.result";
+  requestId: string;
+  answer: ({
+    kind: "reading";
+    commit: string;
+    branch: string;
+    headReadAt: string;
+    verifiedAt: string;
+    required: ({
+      kind: "read";
+      value: Array<{
+        name: string;
+        app: number | null;
+        sources: Array<"rule" | "protection">;
+      }>;
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    checks: ({
+      kind: "read";
+      value: ({
+        answer: "conflict";
+      } | {
+        answer: "merge-queue";
+      } | {
+        answer: "nothing-required";
+      } | {
+        answer: "failed";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      } | {
+        answer: "not-read";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      } | {
+        answer: "running";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      } | {
+        answer: "missing";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      } | {
+        answer: "skipped";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      } | {
+        answer: "neutral";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      } | {
+        answer: "passed";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+        }>;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    review: ({
+      kind: "read";
+      value: ({
+        kind: "round";
+        round: {
+          number: number;
+          result: "SHIP" | "HOLD" | "no-result" | "findings-not-recorded" | "not-recorded";
+          commit: string;
+          at: string;
+          worst: "critical" | "high" | "medium" | "low" | "none" | "not-recorded";
+          touches: Array<"security" | "keys" | "money" | "concurrency" | "data-migration" | "not-recorded">;
+          missing?: Array<string> | undefined;
+          targetBranch: string | null;
+          note?: string | undefined;
+        };
+      } | {
+        kind: "none-for-this-commit";
+        olderCommit: string | null;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    ticket: ({
+      kind: "read";
+      value: ({
+        kind: "no-stored-link";
+      } | {
+        kind: "linked";
+        link: {
+          key: string;
+          readAt: string;
+        };
+        state: ({
+          kind: "read";
+          value: {
+            key: string;
+            title: string;
+            status: {
+              name: string;
+              category: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+            };
+            project: string | null;
+            updatedAt: string;
+          };
+          readAt: string;
+        } | {
+          kind: "not-read";
+          reason: string;
+        });
+        otherLinksNotRead?: string | undefined;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+  } | {
+    kind: "changed";
+    firstCommit: string;
+    lastCommit: string;
+    firstBranch: string;
+    lastBranch: string;
+  } | {
+    kind: "not-read";
+    reason: string;
+  });
+};
+
 export type TrackedWorkRegisterMessage = {
   type: "tracked-work.register";
   requestId: string;
@@ -4249,6 +4418,7 @@ export type ClientMessage =
   | TrackedWorkSummaryGetMessage
   | TrackedWorkSliceGetMessage
   | TrackedWorkMayStartGetMessage
+  | TrackedWorkPullRequestGetMessage
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
@@ -4340,6 +4510,7 @@ export type ServerMessage =
   | TrackedWorkSummarySnapshotMessage
   | TrackedWorkSliceSnapshotMessage
   | TrackedWorkMayStartResultMessage
+  | TrackedWorkPullRequestResultMessage
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage

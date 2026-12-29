@@ -26,6 +26,10 @@ import {
 	MAY_START_DEADLINE_MS,
 	MAY_START_UNREACHABLE,
 	type MayStartAnswer,
+	PULL_REQUEST_READ_DEADLINE_MS,
+	PULL_REQUEST_READ_NOTICE,
+	PULL_REQUEST_READ_UNREACHABLE,
+	type PullRequestReadAnswer,
 	PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS,
 	PROVIDER_ENDPOINTS_REASON_TEXT,
 	type ProviderEndpointChange,
@@ -42,6 +46,7 @@ import {
 	agentRestartsRequestSchema,
 	agentSendToolInputSchema,
 	askMayStart,
+	askPullRequestRead,
 	checkAgentMessageText,
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
@@ -57,6 +62,8 @@ import {
 	githubPullRequestRequestSchema,
 	githubRepositoryNameSchema,
 	mayStartNotRead,
+	pullRequestNotRead,
+	pullRequestReadPayload,
 	providerEndpointChangeSchema,
 	providerEndpointsResultSchema,
 	pullRequestAgentLines,
@@ -756,6 +763,20 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 	} finally { link.connection.close("terminate"); }
 }
 
+/** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
+async function readPullRequest(options: DirectorToolOptions, repository: string, number: number) {
+	const normalized = repository.toLowerCase();
+	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
+	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS);
+	if (typeof link === "string") return answerWith(link === "host-unreachable" ? PULL_REQUEST_READ_UNREACHABLE : pullRequestNotRead(FAILURE[link]));
+	try {
+		return answerWith(await askPullRequestRead(
+			() => sendAndWait(link.connection, {type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository: normalized, number}, link.signal),
+			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
+			error => { console.error("[cairn-mcp] no answer to a pull-request read:", error instanceof Error ? error.name : typeof error); }));
+	} finally { link.connection.close("terminate"); }
+}
+
 type ReportUnavailable = Extract<LocalReviewHistoryResult, {kind: "local-unavailable"}>["reason"];
 type ReportRefusal = Extract<Extract<LocalReviewHistoryResult, {kind: "fleet"}>["result"], {outcome: "denied" | "unavailable"}>["reason"];
 
@@ -1365,4 +1386,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));
+	registrar.registerTool("tracked_work_pull_request_read", {
+		roles: LANE_STARTERS,
+		title: "Read one pull request fresh",
+		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
+			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
+			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
+			"A review round without a stored review run has targetBranch null and says so. repository is owner/name and number is the pull request number.",
+		inputSchema: githubPullRequestRequestSchema,
+		annotations: {readOnlyHint: true},
+	}, ({repository, number}) => readPullRequest(options, repository, number));
 }
