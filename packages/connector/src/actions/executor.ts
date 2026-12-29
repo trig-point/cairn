@@ -7426,9 +7426,7 @@ export class ActionExecutor {
   }
 
   /**
-   * A saved switch types only into a shell proved to stand at its prompt, looked at right before each line. What
-   * stands in the input line is dropped, and the prompt the shell draws for that is waited for. Any other resume
-   * is left as it was.
+   * A saved switch checks the prompt immediately before clearing the input line and again before typing.
    */
   private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
     if (local.readyLine === undefined || await this.awaitReadyLine(entry, local.readyLine) === "unproved") return;
@@ -7437,7 +7435,7 @@ export class ActionExecutor {
   }
 
   private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<"ready" | "unproved"> {
-    // A slow prompt hook runs again after each Ctrl+C, so the wait has all of the start's time but the agent's own.
+    // A slow prompt hook can run during this wait. Leave the agent its own share of the start budget.
     const deadline = Deadline.after(Math.max(0, entry.deadline.remainingMs() - RESUME_AFTER_SHELL_RESERVE_MS), this.clock);
     let state = await readyLine();
     while (state === "busy" && !deadline.expired()) {
@@ -7448,13 +7446,16 @@ export class ActionExecutor {
     return state;
   }
 
-  /**
-   * Enter must run our own line alone: an open paste is ended, then Ctrl+C drops the line in every shell. Sent twice,
-   * because PowerShell's first one only copies where text is selected.
-   */
   private async clearPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
     const params = { pane_id: local.paneId };
-    await this.requestDaemon(entry, "pane.send_text", { ...params, text: "\u001b[201~" }, "ok", undefined, { readOnly: true });
+    const endPaste = "\u001b[201~";
+    if (this.platform === "darwin") {
+      // Ctrl+E then Ctrl+U clears to the start of the line without risking a late SIGINT.
+      await this.requestDaemon(entry, "pane.send_text", { ...params, text: `${endPaste}\u0005\u0015` }, "ok", undefined, { readOnly: true });
+      return;
+    }
+    await this.requestDaemon(entry, "pane.send_text", { ...params, text: endPaste }, "ok", undefined, { readOnly: true });
+    // PowerShell's first Ctrl+C only copies when text is selected.
     for (let press = 0; press < 2; press += 1) {
       await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
     }

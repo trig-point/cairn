@@ -3920,7 +3920,7 @@ void test("a saved switch's resume carries its own paid key and route, and asks 
 });
 
 void test("a switch's resume drops whatever stood in the input line before its first key", async (context) => {
-  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32" });
   harness.daemon.cwd = harness.directory;
   await recordLaunch(harness.path, "claude", undefined);
   context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => Promise.resolve());
@@ -3934,6 +3934,38 @@ void test("a switch's resume drops whatever stood in the input line before its f
   assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["pane.send_keys", ["ctrl+c"]]]);
   // Cleared as the start is written, not where the pane is first checked, seconds of other work before it.
   assert.ok(harness.log.indexOf("pane.send_text") > harness.log.indexOf("agent.start"), harness.log.join());
+});
+
+void test("macOS switch setup, CLI probe and launch put only line-editing bytes ahead of the next line", posixLane, async context => {
+  const harness = await world(context, { platform: "darwin", githubLane: true, ownLogins: true, trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  harness.daemon.shellName = "zsh";
+  await recordLaunch(harness.path, "codex", undefined);
+  const pendingInput: [string, unknown[]][] = [];
+  const submitLine = (step: string) => { pendingInput.push([step, harness.daemon.keys.splice(0)]); };
+  harness.daemon.runStart = () => { submitLine("launch"); return Promise.resolve(); };
+  harness.daemon.runShellSetup = async text => {
+    submitLine("GitHub setup");
+    const ready = /'([^']+\/ready)'/u.exec(text)?.[1] ?? assert.fail("Missing shell setup receipt");
+    await writeFile(ready, "");
+  };
+  const request = harness.daemon.request.bind(harness.daemon);
+  context.mock.method(harness.daemon, "request", async (...sent: Parameters<typeof request>) => {
+    const [, method, params, , options] = sent;
+    if (method !== "pane.send_input" || !String(params.text).includes("cairn-command-")) return await request(...sent);
+    await options?.beforeWrite?.();
+    options?.onAdmitted?.(0);
+    submitLine("CLI probe");
+    const output = /'([^']+\/cairn-command-[^'/]+\/path)'/u.exec(String(params.text))?.[1] ?? assert.fail("Missing CLI probe output");
+    await writeFile(output, ["file", process.execPath, harness.directory, harness.directory, harness.directory, "/bin", "", "", "", ""].join("\0"));
+    return { type: "ok" };
+  });
+  await harness.resume({ ...restoreTarget(harness.directory), agentRole: "orchestrator", unasked: true,
+    // ZLE can still report ready while these bytes are queued in the PTY.
+    readyLine: () => Promise.resolve("ready") }, 0);
+  assert.deepEqual(pendingInput, ["GitHub setup", "CLI probe", "launch"].map(step =>
+    [step, [["pane.send_text", "\u001b[201~\u0005\u0015"]]]));
 });
 
 void test("an ordinary Claude, Codex or Gemini restore sends the requests main sends, and nothing to clear a line", async (context) => {
