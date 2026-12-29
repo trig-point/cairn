@@ -206,7 +206,7 @@ async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: 
   // Refused before the recovery changes anything.
   if (insideTakeOverHerdr(context, external)) return { status: "refused", reason: "Run the take-over from a terminal outside this Herdr session." };
   return withTakeOverSignal(context, async own => {
-    const refusal = await withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own));
+    const refusal = await withMemberInstallLock(own, planned.paths, () => recoverInterruptedTakeOver(request, own), { recovery: true });
     return refusal ?? (own.signal?.aborted === true ? { status: "refused", reason: "Cancelled. The old Herdr is running again." } : undefined);
   });
 }
@@ -225,7 +225,7 @@ async function settleGuidedAdmission(prepared: PreparedMember, context: MemberIn
       if (admitted.kind === "outcome") return admitted.outcome;
       const outcome = await applyFleetGateway(request, context, herdr, copies, prepared, admitted.result);
       return finish ? finish(outcome, lock) : outcome;
-    }, marker !== undefined);
+    }, { settle: marker !== undefined });
   } finally { marker?.release(); }
 }
 
@@ -326,17 +326,17 @@ function holdSpawnsUntilDecided(plan: MemberConfigPlan, connectorStateRoot: stri
 }
 
 async function withMemberInstallLock<Result>(context: ResolvedMemberContext, paths: MemberPaths,
-  apply: (ownerships: readonly (readonly [string, Ownership])[], lock: RunLock) => Promise<Result>, settle = false): Promise<Result | Extract<InstallOutcome, { status: "refused" }>> {
+  apply: (ownerships: readonly (readonly [string, Ownership])[], lock: RunLock) => Promise<Result>, options: { settle?: boolean; recovery?: boolean } = {}): Promise<Result | Extract<InstallOutcome, { status: "refused" }>> {
   // Securing the lock folder creates the state folder, so both folders are looked at first; they are recorded once the install is past its refusals.
   const folders = [dirname(paths.configPath), paths.cairnState];
   const ownerships = await Promise.all(folders.map(async (folder) => [folder, await ownershipBefore(folder)] as const));
   const lockRefusal = await installWait(context, "securing install lock", context.clock ?? admissionClock, () => securePrivateDirectories(paths, context, "lock"), result => result === undefined);
   if (lockRefusal !== undefined) return { status: "refused", reason: lockRefusal };
-  const lock = settle ? await waitForAdmissionLock(paths.lockPath, context) : await tryTakeRunLock(paths.lockPath, "cairn install --role member");
+  const lock = options.settle ? await waitForAdmissionLock(paths.lockPath, context) : await tryTakeRunLock(paths.lockPath, "cairn install --role member");
   if (lock.kind !== "held") return { status: "refused", reason: "install-lock: member installation could not take the shared lock" };
   try {
     await requireNoMemberHandoff(context.environment);
-    const moving = await installMoveRefusal(context.environment, lock.lock, paths.lockPath);
+    const moving = options.recovery ? undefined : await installMoveRefusal(context.environment, lock.lock, paths.lockPath);
     if (moving !== undefined) return { status: "refused", reason: moving };
     if (context.platform === "win32") {
       const folderRefusal = await installWait(context, "checking Cairn folder access", context.clock ?? admissionClock,

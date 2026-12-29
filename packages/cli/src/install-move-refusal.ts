@@ -2,6 +2,8 @@ import { hostSaysGatewaysMove } from "@cairn/connector";
 import { ConfigResolutionError, parseExistingConfig, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { assertRunLockHeld, type RunLock } from "@cairn/host-service";
+import { admissionClock } from "./admission-probe.ts";
+import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { readOptionalText } from "./host-install-config.ts";
 
 /**
@@ -18,7 +20,10 @@ export async function checkMoveRefusal(environment: ConfigEnvironment): Promise<
   const own = await readInstallMoveRefusal(environment);
   if (own !== undefined) return own;
   const connector = await installedConnector(environment);
-  return connector !== undefined && await hostSaysGatewaysMove(connector)
+  if (connector === undefined) return undefined;
+  const answer = hostSaysGatewaysMove(connector);
+  return await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true },
+    "checking whether the gateways are moving", admissionClock, () => answer)
     ? "The host says the gateways are moving. On the host, see: cairn role-move status" : undefined;
 }
 

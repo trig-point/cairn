@@ -84,13 +84,12 @@ async function privateLock<Value>(path: string, work: (lock: RunLock) => Promise
   finally { attempt.lock.release(); }
 }
 
-/** Runs the handoff under both locks, and only while nothing moves. */
-export async function underHandoffLocks<Value>(environment: ConfigEnvironment, installLockPath: string, work: () => Promise<Value>): Promise<Value> {
-  return privateLock(resolveSetupLockPath(environment), () => privateLock(installLockPath, async (lock) => {
+/** Recovery runs under both locks. A new handoff checks for a move before it writes. */
+export async function underHandoffLocks<Value>(environment: ConfigEnvironment, installLockPath: string, work: (checkForMove: () => Promise<void>) => Promise<Value>): Promise<Value> {
+  return privateLock(resolveSetupLockPath(environment), () => privateLock(installLockPath, (lock) => work(async () => {
     const moving = await installMoveRefusal(environment, lock, installLockPath);
     if (moving !== undefined) throw new Error(moving);
-    return work();
-  }));
+  })));
 }
 
 type Paths = ReturnType<typeof resolveMemberInstallPaths>;
@@ -149,11 +148,12 @@ export async function runMemberHandoff(request: Request): Promise<"committed" | 
   need(problems.length === 0, "Unsafe member paths.");
   const deadline = handoffDeadline(request.clock);
   try {
-    return await underHandoffLocks(request.environment, paths.lockPath, () => handoffLocked(request, answers, paths, deadline.signal));
+    return await underHandoffLocks(request.environment, paths.lockPath, (checkForMove) =>
+      handoffLocked(request, answers, paths, deadline.signal, checkForMove));
   } finally { deadline.cancel(); }
 }
 
-async function handoffLocked(request: Request, answers: SetupAnswers, paths: Paths, signal: AbortSignal) {
+async function handoffLocked(request: Request, answers: SetupAnswers, paths: Paths, signal: AbortSignal, checkForMove: () => Promise<void>) {
   const problems: string[] = [];
   const journalPath = memberHandoffPath(request.environment);
   const journal = await readMemberHandoffJournal(journalPath);
@@ -171,6 +171,7 @@ async function handoffLocked(request: Request, answers: SetupAnswers, paths: Pat
       confirmManaged: () => Promise.reject(Error("Handoff readiness unavailable during recovery.")) });
   }
 
+  await checkForMove();
   await checkMemberPaths(paths, "darwin", problems);
   need(problems.length === 0, "Unsafe member paths.");
   const repositoryRoot = resolve(request.repositoryRoot);

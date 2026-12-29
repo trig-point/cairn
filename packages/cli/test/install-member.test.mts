@@ -1511,6 +1511,7 @@ void test("CAI-4909: a cancel during the recovery finishes it and stops before t
   const before = await record();
   disabled.add(oldHerdrLabel);
   fixture.launchctl.loaded.delete(oldHerdrLabel);
+  await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "button" }, install.environment);
   const controller = new AbortController();
   const registered: string[] = [];
   fixture.launchctl.control.afterBootstrap = name => { registered.push(name); controller.abort(); return Promise.resolve(); };

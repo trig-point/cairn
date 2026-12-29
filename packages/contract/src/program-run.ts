@@ -87,7 +87,7 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
 
 /** For a machine whose record has a move running and no journal of it. */
 export const endMoveByHand = (environment: ConfigEnvironment = process.env): string =>
-  `If that move is over, connect this machine to the host, or set its outcome in ${resolveHostRecordPaths(environment).recordPath} to done or went-back.`;
+  `If that move is over, connect this machine to the host, or set its outcome in ${resolveHostRecordPaths(environment).recordPath} to done if the new machine took over, or went-back if it did not. Remove receiverKey from that entry.`;
 
 /** Why no install or update may begin on this machine, in one line, or undefined: a move is open here, or nobody can tell. */
 export async function readInstallMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {

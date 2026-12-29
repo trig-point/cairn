@@ -18,7 +18,7 @@ const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1_000).toISOStrin
 const PLAN: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The gateways"], away: { minutes: 5, measuredAt: at(60) }, copyCheckedAt: at(60),
   modelCalls: "stop", agents: [], leftovers: [], notReported: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
 const MOVE = { role: "gateways", number: 7, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
-const leftBack = (old: string, next: string) => [`If host-record.json on ${old} still says open, change it to went-back. Check that ${next} doesn't run, then start ${old} if it isn't running.`,
+const leftBack = (old: string, next: string) => [`If host-record.json on ${old} still says open, change it to went-back and remove receiverKey from that entry. Check that ${next} doesn't run, then start ${old} if it isn't running.`,
   `The record on ${next} may still say open. It can't start then. The next move corrects that.`];
 const LEFT_BACK = leftBack("old", "new");
 const LEFT_DONE = ["The record on new may still say started. It runs with that. The next move corrects that.",
@@ -94,6 +94,13 @@ void test("role-move end removes the journal, the plan, the yes and a question l
     for (const path of exchange) await writeFile(path, "{}");
     if (damaged !== "nothing") await writeFile(made[damaged], "{");
     await made.programSeen(31);
+    if (damaged === "nothing") {
+      assert.equal(await command("status"), 0);
+      assert.equal(lines.at(-1), "To end it: cairn role-move end");
+      await rm(made.journal);
+      assert.equal(await command("status"), 0);
+      assert.deepEqual(lines.slice(-2), ["No move is running.", "To clear leftover move files: cairn role-move end"]);
+    }
     assert.equal(await command("end"), 0, damaged);
     assert.deepEqual(left(), [false, false, false], damaged);
     assert.deepEqual(exchange.map((path) => existsSync(path)), [false, false], damaged);

@@ -50,13 +50,17 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
   for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
   if (reading.kind === "none" || reading.run.end !== null) for (const line of await withoutProgram(environment, reading.kind === "none")) print(line);
   if (reading.kind === "run" && isStuck(reading.run)) for (const line of await wayOut(reading.run, environment)) print(line);
+  else if (reading.kind === "run" && reading.run.end === null && await whoIsAtWork(environment, now()) === undefined) {
+    const entries = await readRecordEntries(environment);
+    if (await whyNotEnd(reading.run, entries, undefined, environment, now()) === undefined) print("To end it: cairn role-move end");
+  }
   return 0;
 }
 
 /** The record can hold a running move on a machine where no move program has an open journal. */
 async function withoutProgram(environment: ConfigEnvironment, isAlone: boolean): Promise<string[]> {
   const move = await readRunningMove(environment);
-  if (move === undefined) return isAlone ? ["No move is running."] : [];
+  if (move === undefined) return isAlone ? ["No move is running.", "To clear leftover move files: cairn role-move end"] : [];
   return [`Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No steps are saved here.`, endMoveByHand(environment)];
 }
 
@@ -110,7 +114,7 @@ function leftBehind(run: ProgramRun, entries: Entries): string[] {
   const mayStillSay = (machine: string, effect: string, word: string) => machine === here ? [] : [`The record on ${machine} may still say ${word}. ${effect} The next move corrects that.`];
   const cannotStart = "It can't start then.";
   if (own?.outcome === "done") return run.steps.some(({ name, state }) => name === "done" && state === "finished") ? [] : [...mayStillSay(next, "It runs with that.", "started"), ...mayStillSay(old, cannotStart, "open")];
-  const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back. `;
+  const correctOld = old === here ? "" : `If host-record.json on ${old} still says open, change it to went-back and remove receiverKey from that entry. `;
   return [
     ...run.direction === "back" && !canStillStartASide(run) ? [] : [`${correctOld}Check that ${next} doesn't run, then start ${old} if it isn't running.`],
     ...mayStillSay(next, cannotStart, "open"),

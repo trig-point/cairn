@@ -60,10 +60,14 @@ void test("a handoff looks at the move under both locks and runs only while none
   const environment = { HOME: root };
   const setup = resolveSetupLockPath(environment), install = resolveInstallLockPath(environment);
   const isBusy = async (path: string) => { const attempt = await tryTakeRunLock(path); if (attempt.kind === "held") attempt.lock.release(); return attempt.kind === "busy"; };
-  const handoff = () => underHandoffLocks(environment, install, async () => Promise.all([setup, install].map(isBusy)));
+  const handoff = (recovering = false) => underHandoffLocks(environment, install, async (checkForMove) => {
+    if (!recovering) await checkForMove();
+    return Promise.all([setup, install].map(isBusy));
+  });
   assert.deepEqual(await handoff(), [true, true]);
   const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: "desk", by: "operator", how: "button" }, environment);
   await assert.rejects(handoff(), { message: `Gateways are moving to studio. ${endMoveByHand(environment)}` });
+  assert.deepEqual(await handoff(true), [true, true]);
   const attempt = await tryTakeRunLock(install);
   assert.ok(attempt.kind === "held", "the refused handoff gave its locks back");
   attempt.lock.release();

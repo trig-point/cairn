@@ -62,7 +62,7 @@ void test("an install is refused while a move is open or started on this machine
     if (journal === "{") await writeFile(journalPath, journal);
     const said = await readInstallMoveRefusal(environment);
     const unreadable = new Map<string | undefined, string>([["record", recordPath], ["journal", journalPath]]).get(refusal);
-    const byHand = `If that move is over, connect this machine to the host, or set its outcome in ${recordPath} to done or went-back.`;
+    const byHand = `If that move is over, connect this machine to the host, or set its outcome in ${recordPath} to done if the new machine took over, or went-back if it did not. Remove receiverKey from that entry.`;
     if (unreadable === undefined) assert.equal(said, refusal?.replace("BY HAND", byHand), name);
     else assert.ok(said?.startsWith(`Can't read ${unreadable}: `), name);
     const logged: string[] = [];

@@ -6256,6 +6256,7 @@ function parseHeartbeatFrame(
   const machineLoad = parseMachineLoad(record.machineLoad);
   if (record.machineLoad !== undefined && machineLoad === undefined) options.onLaunchStatusDropped?.(["machineLoad: invalid sample position"]);
   const openMove = openMoveOf(record.openMove);
+  if (record.openMove !== undefined && openMove === undefined) options.onLaunchStatusDropped?.(["openMove: invalid move reference"]);
   const nonce = requiredString(record, "nonce");
   const heartbeat = {
     type: "connector.heartbeat",
@@ -6442,6 +6443,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   const reviewReceipt = validReviewNonce ? parseReviewCapacityReceipt(record.reviewCapacityReceipt) : undefined;
   const providerUsage = parseProviderUsageEcho(record.providerUsage);
   const endedMove = endedMoveOf(record.endedMove);
+  if (record.endedMove !== undefined && endedMove === undefined) onDropped?.(["endedMove: invalid move outcome"]);
   return {
     type: "connector.heartbeat.ack",
     ...(endedMove === undefined ? {} : { endedMove }),
