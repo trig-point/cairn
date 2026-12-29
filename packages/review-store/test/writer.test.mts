@@ -2150,6 +2150,12 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     const declinedByName = counted(held, { rounds: [judged(held, { declinedHolds: [{ machine: "one", runId: "r1", reviewer: open!.reviewer, reason: "no" }] })] });
     assert.deepEqual([declinedByName.openHolds, sameReviewer(id, open!.reviewer)], [[], true], `${id}: ${open!.reviewer}`);
   }
+  const heliumHold = [countRun("r1", [["hydrogen-agy", "HOLD", { observedModel: "gemini-helium-medium" }]])];
+  const [openHeliumHold] = counted(heliumHold).openHolds;
+  assert.ok(openHeliumHold && sameReviewer("hydrogen-agy", openHeliumHold.reviewer));
+  assert.deepEqual(counted(heliumHold, { rounds: [judged(heliumHold, {
+    declinedHolds: [{ ...openHeliumHold, reason: "declined by the reported name" }],
+  })] }).openHolds, []);
 
   const declined = counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], ["conventions", "SHIP"]])], { rounds: [judged(
     [countRun("r1", [])], { declinedHolds: [{ machine: "one", runId: "r1", reviewer: sol, reason: "not reachable" }] })] });

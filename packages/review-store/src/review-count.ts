@@ -240,7 +240,7 @@ export function countReview(input: CountInput): ReviewCount {
       ({ reviewer, company, models, own, effective, reasons, runs: answered.map(({ machine, runId }) => ({ machine, runId })) })),
     openHolds: voted.filter((voter) => voter.effective === "HOLD").flatMap((voter) => voter.seats
       .filter((seat) => seat.word === "HOLD" && !declineOf(seat, declined))
-      .map(({ machine, runId }) => ({ machine, runId, reviewer: voter.reviewer }))),
+      .map(({ machine, runId, recordedReviewer }) => ({ machine, runId, reviewer: recordedReviewer }))),
     unrecordedRuns: findings.unrecordedRuns,
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
     commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase,
