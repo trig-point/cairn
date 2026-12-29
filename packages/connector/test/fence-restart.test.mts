@@ -834,12 +834,14 @@ void test("StartAttempts keeps a Gemini model mismatch refusal across a connecto
   }), true);
   // While an unended refused gateway start still runs, its pane still counts as a gateway lane.
   const dbCheck = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
-  handles.push(dbCheck);
-  assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), true);
-  assert.equal(first.markModelMismatchEnded("attempt-settled"), true);
-  // Once ended, the refused gateway pane no longer counts as a gateway lane.
-  assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), false);
-  dbCheck.close();
+  try {
+    assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), true);
+    assert.equal(first.markModelMismatchEnded("attempt-settled"), true);
+    // Once ended, the refused gateway pane no longer counts as a gateway lane.
+    assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), false);
+  } finally {
+    dbCheck.close();
+  }
 
   first.consumeCreate("attempt-unsettled", 1);
   first.bind("attempt-unsettled", 1, pane);
