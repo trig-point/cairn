@@ -28,6 +28,8 @@ import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPat
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
 import { memberAdmitLine } from "./install-member.ts";
+import { hasReviewerGatewayChoices, type SetUpRecord } from "./review-request.ts";
+import { readReviewConfig } from "./review-panel/seat-login.ts";
 import { oneCompanyAtSetupEnd, reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
@@ -38,7 +40,6 @@ import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types
 import { cannotReplaceAnswers, replaceableAnswersFile, followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
-import type { SetUpRecord } from "./review-request.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
 import { SYSTEM_TOOL_CLOCK } from "./herdr-signing/mac-tools.ts";
 import { discardTypedAhead } from "./terminal-typed-ahead.ts";
@@ -612,7 +613,9 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
 async function printSetupComplete(answers: SetupAnswers, { environment, platform, print, recordSetUp }: SetupCommandOptions,
   signal: AbortSignal): Promise<void> {
   const reviews = await reviewsNotActiveLine({ answers, environment, platform });
-  const add = { browserOrigin: answers.destination.browserOrigin, gateway: answers.destination.modelGatewayMachine !== null };
+  const gateway = answers.role === "host" ? answers.gatewayKinds.length >= 2
+    : hasReviewerGatewayChoices(readReviewConfig(environment).connector?.modelGateway);
+  const add = { browserOrigin: answers.destination.browserOrigin, gateway };
   const alone = await oneCompanyAtSetupEnd({ environment, platform }, add, signal, recordSetUp);
   print("Setup complete.");
   if (reviews !== undefined) print(reviews);

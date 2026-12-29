@@ -653,8 +653,9 @@ void test("the line about one company links to Providers, says when it was not r
   const config = (fleet: object | undefined, modelGateway: object | undefined) => ({ sidecar: { fleet, allowedOrigins: ["https://web-host"] },
     tunnel: { browserHostname: "web-host" }, connector: { uplink: { browserOrigin: fleet ? undefined : "https://web-member" }, modelGateway } }) as unknown as Parameters<typeof addReviewerFrom>[0];
   const line = (of: Parameters<typeof addReviewerFrom>[0]) => companiesLine(one, addReviewerFrom(of));
-  assert.equal(line(config({}, {})), "Reduced: only Codex reviews.: https://web-host/settings#providers", "a host serves its own address");
-  assert.equal(line(config(undefined, {})), "Reduced: only Codex reviews.: https://web-member/settings#providers");
+  const twoKinds = { mode: "client", codex: { port: 8001 }, claude: { port: 8002 } };
+  assert.equal(line(config({}, twoKinds)), "Reduced: only Codex reviews.: https://web-host/settings#providers", "a host serves its own address");
+  assert.equal(line(config(undefined, twoKinds)), "Reduced: only Codex reviews.: https://web-member/settings#providers");
   assert.equal(line(config({}, undefined)), "Reduced: only Codex reviews.: sign in to it on this computer");
   assert.equal(companiesLine(one, { gateway: true }), "Reduced: only Codex reviews.: Settings on the host, under Providers");
   assert.equal(companiesLine({ state: "not-read" }, { gateway: true }), "Reviewer companies: not read");
@@ -672,5 +673,39 @@ void test("a busy host is asked again about the companies, and a refusal is not 
   assert.equal(progress.mock.callCount(), 0, "setup shows its own progress line only");
   assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(replies.shift()!), signal, clock), { state: "several" });
   assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"code":"BAD_INPUT"}', true)), signal, clock), { state: "not-read" });
+  assert.equal(logged.mock.callCount(), 0);
+});
+
+void test("the Providers link requires two configured gateway kinds", () => {
+  const one = { state: "one", line: "Reduced: only Codex reviews.", settings: "/settings#providers" } as const;
+  const codex = { port: 8001 }, claude = { port: 8002 };
+  for (const mode of ["client", "gateway"] as const) {
+    const line = (modelGateway: object) => companiesLine(one, addReviewerFrom({
+      sidecar: { fleet: {}, allowedOrigins: ["https://web-host"] }, tunnel: { browserHostname: "web-host" },
+      connector: { uplink: {}, modelGateway },
+    } as unknown as Parameters<typeof addReviewerFrom>[0]));
+    assert.equal(line({ mode, codex }), `${one.line}: sign in to it on this computer`);
+    assert.equal(line({ mode, codex, claude }), `${one.line}: https://web-host/settings#providers`);
+  }
+});
+
+void test("ending setup interrupts a busy reviewer retry without a second ask or a late diagnostic", async context => {
+  const controller = new AbortController();
+  const stopped = new Error("setup deadline");
+  const logged = context.mock.method(console, "error", () => undefined);
+  const paused = Promise.withResolvers<AbortSignal | undefined>();
+  const clock = { ...admissionClock, now: () => 0, wait: (_milliseconds: number, signal?: AbortSignal) => {
+    paused.resolve(signal);
+    return new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+  } };
+  let asks = 0;
+  const answer = companiesAnswer("review_set_up_record", () => {
+    asks++;
+    return Promise.resolve({ kind: "local-unavailable", reason: "busy" });
+  }, controller.signal, clock);
+  assert.equal(await paused.promise, controller.signal);
+  controller.abort(stopped);
+  await assert.rejects(answer, stopped);
+  assert.equal(asks, 1);
   assert.equal(logged.mock.callCount(), 0);
 });

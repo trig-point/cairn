@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
-import { canonicalBrowserOrigin, configuredPublicBrowserOrigin, ConfigResolutionError, loadConfig, type CairnConfig, type ConfigFailure } from "@cairn/contract/config";
+import { gatewayClientPorts } from "./fleet-model-gateway.ts";
+import { canonicalBrowserOrigin, configuredPublicBrowserOrigin, ConfigResolutionError, loadConfig, MODEL_BALANCER_IDS, type CairnConfig, type ConfigFailure } from "@cairn/contract/config";
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
@@ -382,12 +383,13 @@ export async function companiesAnswer(name: string, ask: () => Promise<LocalRevi
   try {
     // Setup waits under its own progress line.
     const progress = name === "review_set_up_record" ? undefined : bindInstallProgress();
-    const reply = await waitForHistory(name, () => { signal.throwIfAborted(); return ask(); }, progress, clock);
+    const reply = await waitForHistory(name, () => { signal.throwIfAborted(); return ask(); }, progress, clock, signal);
     if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError) return { state: "not-read" };
     const body = reply.result.result.content[0]?.text;
     const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };
     return companiesNowSchema.parse(answer.companies);
   } catch (error) {
+    if (name === "review_set_up_record") throw error;
     // A host that cannot be asked, or an older one, never reads as fine.
     console.error(`Reviewer companies could not be read: ${error instanceof Error ? error.message : String(error)}`);
     return { state: "not-read" };
@@ -421,13 +423,18 @@ export const recordSetUp: SetUpRecord = (reviewers, signal, environment) => {
 /** Where this computer's person adds a reviewer: the web app's address, and whether accounts are added there at all. */
 export type AddReviewer = Readonly<{ browserOrigin?: string | undefined; gateway: boolean }>;
 
+export function hasReviewerGatewayChoices(gateway: NonNullable<CairnConfig["connector"]>["modelGateway"]): boolean {
+  const routes = gateway?.mode === "gateway" ? gateway : gatewayClientPorts(gateway);
+  return MODEL_BALANCER_IDS.filter(kind => routes[kind] !== undefined).length >= 2;
+}
+
 /** A member's web address is its uplink's; a host's is the one it serves itself. */
 export function addReviewerFrom(config: CairnConfig): AddReviewer {
   const member = config.sidecar.fleet === undefined ? config.connector?.uplink.browserOrigin : undefined;
   return {
     browserOrigin: member === undefined ? configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname)
       : canonicalBrowserOrigin(member),
-    gateway: config.connector?.modelGateway !== undefined,
+    gateway: hasReviewerGatewayChoices(config.connector?.modelGateway),
   };
 }
 
@@ -435,7 +442,6 @@ export function addReviewerFrom(config: CairnConfig): AddReviewer {
 export function companiesLine(companies: CompaniesNow, { browserOrigin, gateway }: AddReviewer): string | undefined {
   if (companies.state === "not-read") return "Reviewer companies: not read";
   if (companies.state !== "one") return undefined;
-  // Without a model gateway Settings cannot add an account.
   if (!gateway) return `${companies.line}: sign in to it on this computer`;
   const link = browserOrigin === undefined ? "Settings on the host, under Providers" : `${browserOrigin}${companies.settings}`;
   return `${companies.line}: ${link}`;
