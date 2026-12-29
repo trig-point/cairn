@@ -841,7 +841,7 @@ function githubTokenReconnectFixture() {
 }
 
 function githubTokenRequestOn(socket: FakeSocket) {
-  const requests = socket.sent.map(parseConnectorFrame).filter(frame => frame.type === "connector.github-token.request");
+  const requests = socket.sent.map((frame) => parseConnectorFrame(frame)).filter(frame => frame.type === "connector.github-token.request");
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.owner, "fixture");
   return requests[0]!;
