@@ -1948,7 +1948,7 @@ export type AgentSessionsListMessage = {
   type: "agent.sessions.list";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
 };
 
@@ -2412,6 +2412,17 @@ export type AgentRestartMessage = {
   epoch: number;
   permissionMode: "default" | "bypass";
   forRole?: true | undefined;
+};
+
+export type AgentModelRestartMessage = {
+  type: "agent.model.restart";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
 };
 
 export type AgentForgetMessage = {
@@ -2903,8 +2914,18 @@ export type AgentStateMessage = {
     id: string;
     permissionMode: "default" | "bypass";
     state: "waiting" | "starting" | "stopped" | "switched" | "closed";
-    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "other-model" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
     detail?: string | undefined;
+    launch?: {
+      to: {
+        model: string;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+      };
+      from?: {
+        model: string;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+      } | undefined;
+    } | undefined;
     forRole?: true | undefined;
   } | undefined;
   away?: boolean | undefined;
@@ -3223,8 +3244,18 @@ export type AgentRestartsResultMessage = {
         id: string;
         permissionMode: "default" | "bypass";
         state: "waiting" | "starting" | "stopped" | "switched" | "closed";
-        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "other-model" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
         detail?: string | undefined;
+        launch?: {
+          to: {
+            model: string;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          };
+          from?: {
+            model: string;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          } | undefined;
+        } | undefined;
         forRole?: true | undefined;
       } | undefined;
     }> | undefined;
@@ -3235,7 +3266,7 @@ export type AgentSessionsListedMessage = {
   type: "agent.sessions.listed";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
   entries: Array<{
     sessionId: string;
@@ -3922,6 +3953,19 @@ export type AgentRestartResultMessage = {
   switchId?: string | undefined;
 };
 
+export type AgentModelRestartResultMessage = {
+  type: "agent.model.restart.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+  outcome: "switching" | "working" | "draft" | "background-task" | "queued" | "question" | "in-progress" | "same-pair" | "model-not-served" | "models-unread" | "model-not-passed" | "mode-unread" | "screen-unread" | "bypass-not-allowed" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "no-name" | "unsupported";
+  sessionId?: string | undefined;
+  switchId?: string | undefined;
+};
+
 export type ClientMessage =
   | FleetHealthGetMessage
   | TerminalOpenMessage
@@ -4012,6 +4056,7 @@ export type ClientMessage =
   | FleetMachineNameSetMessage
   | AgentRenameMessage
   | AgentRestartMessage
+  | AgentModelRestartMessage
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
@@ -4111,7 +4156,8 @@ export type ServerMessage =
   | AgentPaneSizeSetResultMessage
   | AgentTicketSetResultMessage
   | AgentRenameResultMessage
-  | AgentRestartResultMessage;
+  | AgentRestartResultMessage
+  | AgentModelRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

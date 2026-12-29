@@ -32,7 +32,7 @@ import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
 import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
-  type MarkedAgentKind, type ManagedRoute, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
+  type MarkedAgentKind, type ManagedRoute, type ModelPair, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
@@ -52,7 +52,7 @@ import { readSessionSettingsWithin, type SessionSettingsReader } from "../sessio
 import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
-import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
+import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
@@ -228,7 +228,7 @@ import {
   codexComposerRows,
   readDeliveryScreen,
   readClaudeStopScreen,
-  readGeminiSwitchScreen, readIdleEmptyComposer,
+  modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
   readInputLine,
   type InputLineReading,
@@ -501,6 +501,10 @@ export type ActionExecutorOptions = Readonly<{
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
   switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
+  /** agy's own model list, read in the last ten minutes; a connector without it switches no model on agy's login. */
+  geminiModels?: (() => Promise<readonly string[] | undefined>) | undefined;
+  /** The newest answer's model in an agy conversation. */
+  geminiAnswer?: ((sessionId: string) => Promise<Readonly<{ pair: ModelPair; atMs: number }> | undefined>) | undefined;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
    * neither action is offered, because a report built on a table nobody read would claim coverage.
@@ -1269,6 +1273,8 @@ export class ActionExecutor {
   private readonly agyProcesses: ActionExecutorOptions["agyProcesses"];
   private readonly switchRoute: ActionExecutorOptions["switchRoute"];
   private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
+  private readonly geminiModels: ActionExecutorOptions["geminiModels"];
+  private readonly geminiAnswer: ActionExecutorOptions["geminiAnswer"];
   private readonly switchEndWrites: SwitchEndWrites = new Map();
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
@@ -1401,6 +1407,8 @@ export class ActionExecutor {
     this.agyProcesses = options.agyProcesses;
     this.switchRoute = options.switchRoute;
     this.switchGatewayReady = options.switchGatewayReady;
+    this.geminiModels = options.geminiModels;
+    this.geminiAnswer = options.geminiAnswer;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.windowsPrivacy = options.windowsPrivacy;
     this.transcripts = options.transcripts;
@@ -1620,7 +1628,9 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
+          ...(target.launch === undefined
+            ? { ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }) }
+            : switchedStart(target.launch)),
           ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }),
           ...(target.agentRole === undefined ? {} : { agentRole: target.agentRole }),
           ...(target.expectedRoute === undefined ? {} : { expectedRoute: target.expectedRoute }) },
@@ -2087,9 +2097,6 @@ export class ActionExecutor {
     const { kind, workingDirectory, sessionId } = request.payload;
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
-    }
-    if (kind === "muse") {
-      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);
@@ -5284,6 +5291,10 @@ export class ActionExecutor {
     }
     return await runAgentSwitch(payload, {
       identities,
+      model: {
+        refusal: async (paneId, status) => await this.readModelSwitchRefusal(entry, paneId, status),
+        newestAnswer: async (sessionId) => await this.geminiAnswer?.(sessionId),
+      },
       end: {
         preflight: async (owner, saved) => await this.checkSwitchResume(entry, owner, saved),
         send: async (saved, dispatch) => await this.sendSwitchEnd(entry, saved, dispatch),
@@ -5306,6 +5317,35 @@ export class ActionExecutor {
       assertWanted: () => this.assertRunnable(entry),
       ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
     });
+  }
+
+  private async readModelSwitchRefusal(entry: PendingAction, paneId: string, status: unknown): Promise<ModelSwitchRefusal | undefined> {
+    try {
+      const reply = await this.requestDaemon(entry, "pane.read",
+        { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+      return modelSwitchRefusal(status, requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    } catch (error: unknown) {
+      this.onDiagnostic("Switch check failed: input", safeErrorName(error));
+      return "screen-unread";
+    }
+  }
+
+  /** The model is one the agent's route serves, and the command line would name it. Nothing has ended yet. */
+  private async checkGeminiSwitchModel({ model, effort }: ModelPair, gateway: boolean): Promise<void> {
+    const built = buildLaunchFlags({ kind: "gemini", model, ...(effort === null ? {} : { effort }) });
+    if (!built.accepted || !built.flags.includes("--model")) throw switchRefusal("modelNotPassed");
+    const named = built.flags[built.flags.indexOf("--model") + 1]!;
+    if (gateway) {
+      try { requireGatewayModel(true, built.flags); }
+      catch (error: unknown) {
+        this.onDiagnostic("Switch check failed: modelNotServed", safeErrorName(error));
+        throw switchRefusal("modelNotServed");
+      }
+      return;
+    }
+    const listed = await this.switchCheck("modelsUnread", async () => await this.geminiModels?.());
+    if (listed === undefined) throw switchRefusal("modelsUnread");
+    if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
   }
 
   private geminiSwitchRoute(paneId: string, sessionId: string): ManagedRoute | undefined {
@@ -5427,6 +5467,7 @@ export class ActionExecutor {
     });
     try {
       await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
+      if (saved.launch !== undefined) await this.checkGeminiSwitchModel(saved.launch.to, route.childEnv !== undefined);
       // A separate agy answers this, which takes seconds: the last look at the screen comes after.
       const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
         sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
@@ -5730,6 +5771,11 @@ export class ActionExecutor {
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
     }
     const status = asOptionalRecord(current)?.agent_status;
+    if (saved.launch !== undefined) {
+      const refusal = await this.readModelSwitchRefusal(entry, paneId, status);
+      if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
+      return this.wallClock().getTime();
+    }
     if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
       const reply = await this.requestDaemon(entry, "pane.read",
@@ -8711,7 +8757,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(recordedPayload(request.payload, local), entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -10173,6 +10219,22 @@ function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffo
   const effort = apart ?? (geminiNamesEffort(named.model) ? named.effort : undefined);
   const launched = effort === undefined ? model : named.model ?? model;
   return { ...(launched === undefined ? {} : { model: launched }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** A model switch's start takes its pair as it is, and nothing from the record. */
+function switchedStart({ model, effort }: ModelPair) {
+  return { model, ...(effort === null ? {} : { effort }), settingsFinal: true as const };
+}
+
+/** Until a model switch's start is confirmed, the record keeps the pair it had. */
+function recordedPayload(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+  local: LocalResumeAttempt | undefined) {
+  if (local?.target.launch === undefined) return payload;
+  const rest = { ...payload } as { -readonly [Key in "model" | "effort"]?: (typeof payload)[Key] } & typeof payload;
+  delete rest.model;
+  delete rest.effort;
+  const old = local.settings;
+  return { ...rest, ...(old?.model === undefined ? {} : { model: old.model }), ...(old?.effort === undefined ? {} : { effort: old.effort }) };
 }
 
 function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):

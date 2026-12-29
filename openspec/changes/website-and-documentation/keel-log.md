@@ -5,3 +5,6 @@
 - 2026-12-28 | 2.3 | added | operator | What is true today doesn't have to wait for 1.0.0.
 - 2026-12-28 | 2.4 | added | operator | What is wrong today can be put right now.
 - 2026-12-28 | 2.1 | removed | operator | It waits for 1.0.0, so it moved to the project Known issues.
+- 2026-12-28 | 1.5 | added | missed | The publishing test ran only by hand.
+- 2026-12-28 | 2.5 | added | operator | The README is checked claim by claim before the project goes public.
+- 2026-12-28 | 2.6 | added | operator | Release notes are for users, not for our own tests and builds.
