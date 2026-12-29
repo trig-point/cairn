@@ -418,6 +418,21 @@ function registrations(run: Execute, keepSpelling = false) {
 }
 
 export function setupMcpSteps(run: Execute = execute, progress = bindInstallProgress()): SetupStep<SetupAnswers>[] { return mcpSteps(run, progress); }
+
+async function repointRegistration({ agent, inspect, apply }: ReturnType<typeof registrations>[number],
+  context: McpContext, signal: AbortSignal, print: (line: string) => void): Promise<"absent" | "repointed" | undefined> {
+  const before = await inspect(context, signal);
+  if (before.check.state === "unknown" && (before.uninstalled !== true || await codexMayBeRegistered(context))) {
+    print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
+  }
+  if (before.stale === undefined) return before.check.state === "absent" ? "absent" : undefined;
+  await apply(context, signal);
+  const after = await inspect(context, signal);
+  const failure = readBackFailure(agent, after, print);
+  if (failure !== undefined) throw new SetupStepFailed(failure);
+  return "repointed";
+}
+
 /** Repoints each agent's user registration that names an earlier release, so an upgrade does not leave the old bundle registered (CAI-3743). Returns the agents repointed. */
 export async function repointStaleMcpRegistrations(context: McpContext, signal: AbortSignal, run: Execute = execute,
   print: (line: string) => void = line => { process.stderr.write(`${line}\n`); }): Promise<Agent[]> {
@@ -429,21 +444,15 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
   const possiblyMissing: Agent[] = [];
   // Install runs this in its own process, so the receipt run its records open must also end here (CAI-3781).
   // The Windows deploy runner passes an explicit default to this release and to the older one it rolls back to, which compares env exactly.
-  for (const { agent, inspect, apply } of registrations(run, context.platform === "win32")) {
+  for (const registration of registrations(run, context.platform === "win32")) {
+    const { agent } = registration;
     if (agent === "claude" && claudeViaMux) { possiblyMissing.push(agent); continue; }
     // One agent's failure must not leave the other on the earlier release.
     try {
-      const before = await inspect(context, signal);
-      if (before.check.state === "unknown" && (before.uninstalled !== true || await codexMayBeRegistered(context))) print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
-      if (before.stale === undefined) {
-        if (before.check.state === "absent") possiblyMissing.push(agent);
-        continue;
+      switch (await repointRegistration(registration, context, signal, print)) {
+        case "absent": possiblyMissing.push(agent); break;
+        case "repointed": repointed.push(agent); break;
       }
-      await apply(context, signal);
-      const after = await inspect(context, signal);
-      const failure = readBackFailure(agent, after, print);
-      if (failure !== undefined) throw new SetupStepFailed(failure);
-      repointed.push(agent);
     } catch (error) {
       if (error instanceof SetupCancelled || signal.aborted) throw error;
       if (agyMissing(agent, error)) {

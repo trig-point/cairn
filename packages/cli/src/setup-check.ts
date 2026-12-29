@@ -4,7 +4,7 @@ import { hostStandingProblem, readFaultTaker, readHostStanding } from "@cairn/co
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
 import { runSetupPlaneProbe, type SetupFinalOptions } from "./setup-final-check.ts";
-import type { SetupCheckExpectation, SetupCheckMachines } from "./setup-final-types.ts";
+import type { SetupCheckExpectation, SetupCheckMachines, SetupPlaneReport } from "./setup-final-types.ts";
 import { missingPrerequisite, readSetupParts, recordCheckConfirmation, type PartStamp } from "./setup-parts.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -54,6 +54,20 @@ async function stoppedHost(environment: ConfigEnvironment, print: (line: string)
   return true;
 }
 
+function printPlaneFindings(report: SetupPlaneReport, local: string, machine: string | undefined, print: SetupCheckOptions["print"]): void {
+  for (const result of report.results) {
+    if (result.machine !== local && (result.tools === "not-registered" || result.tools === "none-reported-yet")) {
+      print(missingMcpRegistrationWarning(result.kind, result.machine));
+    }
+  }
+  if (machine === undefined) return;
+  const kinds = report.results.map(({ kind, tools }) => {
+    if (tools === "answered" || tools === "answered-locally") return kind;
+    return `${kind}: tools not tried${tools === "disabled" ? " (switched off)" : ""}`;
+  });
+  print(`check: ${machine} passed (${kinds.join(", ")}).`);
+}
+
 /** `cairn setup check`: refuses before starting any agent if it cannot finish, runs the plane probe, then asks the person. */
 export async function runSetupCheck(options: SetupCheckOptions): Promise<number> {
   const { answers, print, signal } = options;
@@ -71,7 +85,7 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   const missing = unattended ? undefined : missingPrerequisite("check", checked)
     ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
   requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
-  if (options.machine === undefined || options.machine === machines.nodeId) {
+  if ((options.machine ?? machines.nodeId) === machines.nodeId) {
     const warnings = await wait("checking for missing MCP registrations", () => missingMcpRegistrationWarnings(options, signal, undefined, options.resolveAgentCli));
     for (const warning of warnings) print(warning);
   }
@@ -81,18 +95,7 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
     ...(options.expect === undefined ? {} : { expect: options.expect }), print }, signal), { recordReceipt: false });
   signal.throwIfAborted();
   if (report === undefined) return 1;
-  for (const result of report.results) {
-    if (result.machine !== machines.nodeId && (result.tools === "not-registered" || result.tools === "none-reported-yet")) {
-      print(missingMcpRegistrationWarning(result.kind, result.machine));
-    }
-  }
-  if (options.machine !== undefined) {
-    const kinds = report.results.map(({ kind, tools }) => {
-      if (tools === "answered" || tools === "answered-locally") return kind;
-      return `${kind}: tools not tried${tools === "disabled" ? " (switched off)" : ""}`;
-    });
-    print(`check: ${options.machine} passed (${kinds.join(", ")}).`);
-  }
+  printPlaneFindings(report, machines.nodeId, options.machine, print);
   if (unattended) return 0;
   const origin = `https://${answers!.cloudflare!.browserHostname}`;
   await withOutsideCommands(options, () => wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
