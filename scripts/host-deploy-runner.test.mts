@@ -38,6 +38,13 @@ const goFields = () => ({
   runnerSha256: "d".repeat(64), track: "herdr",
 });
 const encode = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
+const goBytesOf = (paths: Paths): Buffer => {
+  if (existsSync(paths.go)) return readFileSync(paths.go);
+  const retired = readdirSync(paths.root).find((name) => /^go-[0-9a-f]{64}\.json$/u.test(name));
+  if (retired === undefined) throw new Error(`no go file in ${paths.root}`);
+  return readFileSync(join(paths.root, retired));
+};
+const goDigestOf = (paths: Paths): string => sha256(goBytesOf(paths));
 const canaryHelp = "  cairn lane canary --kind claude|codex --json [--deadline-at <unix-ms>]\n";
 const scratch = (context: { after: (done: () => void) => void }): string => {
   const root = mkdtempSync(join(tmpdir(), "deploy-runner-"));
@@ -516,7 +523,7 @@ function judgedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   const fake = fakeIo();
   wire(steps, releaseDir, { ...fake.io, now: () => now });
   const clock = { now: () => now, pause: (milliseconds: number) => { now += milliseconds; return Promise.resolve(); } };
-  const waits = () => readFileSync(join(paths.receipts[mode], `${sha256(readFileSync(paths.go))}.steps.jsonl`), "utf8").trim().split("\n")
+  const waits = () => readFileSync(join(paths.receipts[mode], `${goDigestOf(paths)}.steps.jsonl`), "utf8").trim().split("\n")
     .map((line) => JSON.parse(line) as { step: string; waitedMs?: number; rounds?: string[]; since?: string; until?: string }).filter((line) => line.waitedMs !== undefined);
   return { paths, calls, compared, fake, began, waits, minute, run: () => runGo(paths, steps, clock) };
 }
@@ -1201,7 +1208,7 @@ void test("the runner never stops or starts Herdr during deploy", async (context
     const fake = fakeIo();
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 0, track);
-    const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
+    const backup = join(paths.owned, `${goDigestOf(paths)}.stores`);
     assert.deepEqual(fake.events, [`stop ${cairnTasks}`, "host-state save", "install --role", `start ${cairnTasks}`], track);
     assert.deepEqual(fake.children[0], ["bin.js", "host-state", "save", backup], track);
     assert.deepEqual(fake.children[1], ["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite", ...(track === "herdr" ? ["--restart-herdr"] : [])], track);
@@ -1276,7 +1283,7 @@ void test("the runner never stops or starts Herdr during rollback", async (conte
     assert.deepEqual([receipt.outcome, receipt.reason], ["ROLLED-BACK", "served stamp or health is wrong"], track);
     assert.deepEqual(receipt.geminiPageOff, { code: 1, timedOut: false, line: "Gemini gateway is not installed." });
     assert.deepEqual(fake.children.find((args) => args[2] === "close"), ["bin.js", "model-gateway", "close", "gemini"], `${track}: the older release has no such command`);
-    const backup = join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`);
+    const backup = join(paths.owned, `${goDigestOf(paths)}.stores`);
     const afterInstall = fake.events.slice(fake.events.indexOf("install --role") + 2);
     const cairnTasks = goFields().expectedTasks.filter((name) => name !== "cairn.herdr").join(",");
     assert.deepEqual(afterInstall, ["model-gateway close", `stop ${cairnTasks}`, "host-state restore", `start ${cairnTasks}`], track);
@@ -1367,7 +1374,7 @@ void test("what an update stops is on disk before the first stop, and a stop tha
   assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
   const tasks = ["cairn.relay", "cairn.sidecar", "cairn.tunnel", "cairn.connector"];
   // Test contract corrected because: announceUpdate pauses 2s before the final judge look and writeStopped.
-  assert.deepEqual(atStop, [{ digest: sha256(readFileSync(paths.go)), at: new Date(2_000).toISOString(), target, rollback, tasks }]);
+  assert.deepEqual(atStop, [{ digest: goDigestOf(paths), at: new Date(2_000).toISOString(), target, rollback, tasks }]);
   assert.deepEqual(fake.events, [`stop ${tasks.join()}`, `start ${tasks.join()}`]);
 });
 
@@ -1427,12 +1434,17 @@ void test("install never sees a disabled Cairn task, judged by install's own own
 void test("after a passed update only its own saved set stays, and after a failed one every set does", async (context) => {
   for (const passed of [true, false]) {
     const { paths, steps } = harness(context, trackGo("cairn"), passed ? {} : { deploy: () => Promise.reject(new Error("fixture")) });
-    const [own, older] = [`${sha256(readFileSync(paths.go))}.stores`, `${"0".repeat(64)}.stores`];
+    const digest = sha256(readFileSync(paths.go));
+    const [own, older] = [`${digest}.stores`, `${"0".repeat(64)}.stores`];
     for (const name of [own, older, "another-folder"]) mkdirSync(join(paths.owned, name), { recursive: true });
     const ownList = own.replace(/\.stores$/u, ".stopped.json"), olderList = older.replace(/\.stores$/u, ".stopped.json");
     for (const name of [ownList, olderList]) writeFileSync(join(paths.owned, name), "{}");
+    const olderRun = runner.runJournalPath(paths, "0".repeat(64));
+    mkdirSync(join(paths.owned, "runs", "0".repeat(64)), { recursive: true });
+    writeFileSync(olderRun, JSON.stringify({ version: 1, run: "host-update", id: "0".repeat(64), startedAt: "2026-12-09T04:00:00.000Z", direction: "forward", reason: null, end: "completed", steps: [{ name: "preflight", state: "finished", at: "2026-12-09T04:00:01.000Z", reason: null }] }));
     await runGo(paths, steps);
-    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, ownList, "another-folder"] : [own, ownList, older, olderList, "another-folder"]).sort());
+    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, ownList, "another-folder", "runs"] : [own, ownList, older, olderList, "another-folder", "runs"]).sort());
+    assert.equal(existsSync(join(paths.owned, "runs", "0".repeat(64))), !passed, "older ended run folder is removed only on pass");
   }
   const { paths, steps } = harness(context, trackGo("cairn"), { canary: () => {
     writeFileSync(join(paths.receipts.run, `${sha256(readFileSync(paths.go))}.json.${String(process.pid)}.tmp`), "in the way");
@@ -1442,10 +1454,10 @@ void test("after a passed update only its own saved set stays, and after a faile
   mkdirSync(older, { recursive: true });
   await assert.rejects(runGo(paths, steps), /EEXIST/u);
   assert.equal(existsSync(older), true, "no set goes before DONE is written");
-  // A folder that cannot be read afterwards.
+  // An unreadable run folder discovered after DONE stays and is recorded in olderSetsLeft.
   const unread = harness(context, trackGo("cairn"), { canary: () => {
-    rmSync(unread.paths.owned, { recursive: true, force: true });
-    writeFileSync(unread.paths.owned, "no folder");
+    mkdirSync(join(unread.paths.owned, "runs", "0".repeat(64)), { recursive: true });
+    writeFileSync(runner.runJournalPath(unread.paths, "0".repeat(64)), "{");
     return Promise.resolve();
   } });
   assert.equal(await runGo(unread.paths, unread.steps), 0);
@@ -1453,7 +1465,7 @@ void test("after a passed update only its own saved set stays, and after a faile
   assert.deepEqual([outcome, olderSetsLeft?.length], ["DONE", 1]);
 });
 
-const planOf = (paths: Paths): string => join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`, runner.RESTORE_PLAN_FILE);
+const planOf = (paths: Paths): string => join(paths.owned, `${goDigestOf(paths)}.stores`, runner.RESTORE_PLAN_FILE);
 /** The folder whose `current` names `folder`, as the link to the running release does. */
 function currentNames(paths: Paths, folder: string): string {
   const releases = join(paths.root, "releases");
@@ -1487,7 +1499,7 @@ const reasonsIn = (paths: Paths): string[] => readdirSync(paths.receipts.run).fi
 
 void test("at sign-in a missing stop list falls back to the matching archived go file", async (context) => {
   const { paths, resume } = await cutOff(context, "files", true);
-  const plan = planOf(paths), bytes = readFileSync(paths.go), digest = sha256(bytes);
+  const plan = planOf(paths), bytes = goBytesOf(paths), digest = sha256(bytes);
   const archived = join(paths.root, `go-${digest}.json`);
   rmSync(join(paths.owned, `${digest}.stopped.json`));
   writeFileSync(paths.go, "{}");
@@ -1697,7 +1709,7 @@ void test("a rollback that fails or runs out of time ends FAILED with its step n
     const receipt = receiptOf(paths);
     assert.equal(receipt.outcome, "FAILED", name);
     assert.match(receipt.reason ?? "", reason, name);
-    assert.equal(receipt.storeBackup?.path, join(paths.owned, `${sha256(readFileSync(paths.go))}.stores`), name);
+    assert.equal(receipt.storeBackup?.path, join(paths.owned, `${goDigestOf(paths)}.stores`), name);
   }
 });
 
@@ -2352,4 +2364,109 @@ void test("the update notice goes out before the last judge look and is removed 
   wire(failSteps, failRelease, failFake.io);
   assert.equal(await runGo(failPaths, failSteps), EXIT_CODES.REFUSED);
   assert.equal(existsSync(failNotice), false, "notice is removed when writing the stopped list fails");
+});
+
+void test("derived phase limits and scheduled task limits follow the steps' own ceilings", () => {
+  assert.equal(runner.PREP_LIMIT_MS, 1_432_000);
+  assert.equal(runner.FORWARD_LIMIT_MS, 1_000_000);
+  assert.equal(runner.CHECK_LIMIT_MS, 190_000);
+  assert.equal(runner.WAY_BACK_LIMIT_MS, 680_000);
+  assert.equal(runner.RUN_LIMIT_MS, runner.PREP_LIMIT_MS + runner.FORWARD_LIMIT_MS + runner.CHECK_LIMIT_MS + runner.WAY_BACK_LIMIT_MS);
+  assert.equal(runner.RESUME_LIMIT_MS, 600_000);
+  assert.equal(runner.RUN_TASK_MINUTES, Math.ceil((runner.RUN_LIMIT_MS + runner.JUDGE_WAIT_MS + 180_000) / 60_000));
+  assert.equal(runner.RESUME_TASK_MINUTES, Math.ceil((runner.RESUME_LIMIT_MS + 120_000) / 60_000));
+});
+
+void test("OUTCOME_JOURNAL_ENDS maps every receipt outcome to one of the five journal ends", () => {
+  assert.deepEqual(runner.OUTCOME_JOURNAL_ENDS, {
+    DONE: "completed",
+    DRY: "completed",
+    REFUSED: "refused",
+    FAILED: "failed",
+    "ROLLED-BACK": "went-back",
+    "RESUME-UNCONFIRMED": "completed",
+    "EXTERNAL-OUTAGE": "stayed",
+    "ROLLBACK-UNSAFE": "stayed",
+  });
+  assert.deepEqual(Object.keys(runner.OUTCOME_JOURNAL_ENDS).sort(), Object.keys(EXIT_CODES).sort());
+});
+
+void test("a dry run writes no journal and no facts", async (context) => {
+  const { paths, steps } = harness(context, { ...trackGo("cairn"), mode: "dry" });
+  const digest = sha256(readFileSync(paths.go));
+  assert.equal(await runGo(paths, steps), 0);
+  assert.equal(existsSync(runner.runJournalPath(paths, digest)), false);
+  assert.equal(existsSync(runner.runFactsPath(paths, digest)), false);
+});
+
+void test("a real run writes its journal and facts, and a kill before stop lets the next update close it and proceed", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  const priorDigest = "1".repeat(64);
+  mkdirSync(runner.runDir(paths, priorDigest), { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, priorDigest), JSON.stringify({
+    version: 1, run: "host-update", id: priorDigest, startedAt: "2026-12-09T03:00:00.000Z", direction: "forward", reason: null, end: null,
+    steps: runner.UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: name === "preflight" ? "begun" : "waiting", at: name === "preflight" ? "2026-12-09T03:00:01.000Z" : null, reason: null })),
+  }));
+  const digest = sha256(readFileSync(paths.go));
+  assert.equal(await runGo(paths, steps), 0);
+  const journal = JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as { end: string; id: string };
+  assert.equal(journal.end, "completed");
+  assert.equal(journal.id, digest);
+  const facts = JSON.parse(readFileSync(runner.runFactsPath(paths, digest), "utf8")) as { digest: string; go: { target: { sha: string } } };
+  assert.equal(facts.digest, digest);
+  assert.equal(facts.go.target.sha, target);
+  assert.equal(existsSync(paths.go), false, "go file is retired after receipt");
+  assert.equal(existsSync(join(paths.root, `go-${digest}.json`)), true);
+});
+
+void test("a kill after the first stop or a damaged journal refuses the next update until closeRunJournal ends it", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  const postStop = "2".repeat(64);
+  mkdirSync(runner.runDir(paths, postStop), { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, postStop), JSON.stringify({
+    version: 1, run: "host-update", id: postStop, startedAt: "2026-12-09T03:00:00.000Z", direction: "forward", reason: null, end: null,
+    steps: runner.UPDATE_JOURNAL_STEPS.map((name, index) => {
+      const installIndex = runner.UPDATE_JOURNAL_STEPS.indexOf("install");
+      return { name, state: index < installIndex ? "finished" : index === installIndex ? "begun" : "waiting", at: index <= installIndex ? "2026-12-09T03:01:00.000Z" : null, reason: null };
+    }),
+  }));
+  assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
+  assert.match(receiptOf(paths).reason ?? "", /stopped at install; follow docs\/wiki\/install\/go-back\.md/u);
+  await runner.closeRunJournal(paths, postStop, "went-back", "Restored by hand");
+
+  // Damaged journal also refuses, and closeRunJournal keeps the damaged copy beside it.
+  const damaged = "3".repeat(64);
+  mkdirSync(runner.runDir(paths, damaged), { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, damaged), "{broken");
+  const secondIssued = new Date(Date.now() - 2_000).toISOString();
+  const secondNotAfter = new Date(Date.now() + 300_000).toISOString();
+  writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), issuedAt: secondIssued, notAfter: secondNotAfter }));
+  assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
+  const receipts = receiptsIn(paths.receipts.run);
+  assert.ok(receipts.some((entry) => /unreadable.*go-back\.md/u.test(entry.reason ?? "")));
+  await runner.closeRunJournal(paths, damaged, "went-back", "Restored after damage");
+  assert.ok(readdirSync(runner.runDir(paths, damaged)).some((name) => name.startsWith("journal.damaged.")));
+
+  // Next update is now free and succeeds.
+  writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(Date.now() - 1_000).toISOString(), notAfter: secondNotAfter }));
+  assert.equal(await runGo(paths, steps), 0);
+});
+
+void test("a kill between result persistence and receipt write remakes the receipt and retires the go file on rerun", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  const digest = sha256(readFileSync(paths.go));
+  mkdirSync(paths.claims, { recursive: true });
+  writeFileSync(join(paths.claims, digest), "2026-12-09T04:00:00.000Z\n");
+  mkdirSync(runner.runDir(paths, digest), { recursive: true });
+  writeFileSync(runner.runResultPath(paths, digest), JSON.stringify({ digest, mode: "run", outcome: "DONE", finishedAt: "2026-12-09T04:05:00.000Z" }));
+  writeFileSync(runner.runJournalPath(paths, digest), JSON.stringify({
+    version: 1, run: "host-update", id: digest, startedAt: "2026-12-09T04:00:00.000Z", direction: "forward", reason: null, end: null,
+    steps: runner.UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: "finished", at: "2026-12-09T04:04:00.000Z", reason: null })),
+  }));
+  assert.equal(await runGo(paths, steps), 0);
+  assert.equal(existsSync(join(paths.receipts.run, `${digest}.json`)), true);
+  assert.equal(existsSync(paths.go), false, "go file is retired only after receipt is remade");
+  assert.equal(existsSync(join(paths.root, `go-${digest}.json`)), true);
+  const journal = JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as { end: string };
+  assert.equal(journal.end, "completed");
 });

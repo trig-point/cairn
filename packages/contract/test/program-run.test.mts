@@ -193,3 +193,30 @@ void test("the move refuses a journal with the failed end", async context => {
   await saveRunJournal(path, { ...opened, end: "failed" });
   assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path, cause: "Not a journal of a move" });
 });
+
+void test("writeRunJournalAtomically retries replacement while the target is held with EPERM or EBUSY", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-held-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const target = join(root, "journal.json");
+  let attempts = 0;
+  await writeRunJournalAtomically(target, "{\"ok\":1}\n", async (temporary, dest) => {
+    attempts += 1;
+    if (attempts <= 2) {
+      const error = Object.assign(new Error("held"), { code: attempts === 1 ? "EPERM" : "EBUSY" });
+      throw error;
+    }
+    await writeFile(dest, await readFile(temporary, "utf8"));
+  });
+  assert.equal(attempts, 3);
+  assert.equal(await readFile(target, "utf8"), "{\"ok\":1}\n");
+
+  let exhausted = 0;
+  await assert.rejects(
+    writeRunJournalAtomically(target, "{\"ok\":2}\n", () => {
+      exhausted += 1;
+      return Promise.reject(Object.assign(new Error("still held"), { code: "EPERM" }));
+    }),
+    /still held/u,
+  );
+  assert.equal(exhausted, 6);
+});

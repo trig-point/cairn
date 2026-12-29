@@ -32,6 +32,9 @@ again. If Cairn works now, stop here.
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data.
+- **The alert says the update died before it stopped anything: do not go back.** Nothing was stopped
+  or changed. Interrupted updates do not go on by themselves yet; the next update ends that journal
+  and goes on.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
@@ -54,8 +57,10 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-If Windows restarted during the restore of the way back, sign in and wait 15 minutes: Cairn goes on with it by
-itself. After a restart before the restore had begun, nothing goes on by itself: follow this page.
+If Windows restarted during the restore of the way back, sign in and wait for `Cairn-deploy-resume` to
+finish: Cairn goes on with it by itself and ends the update's journal. After any other break, an
+interrupted update does not go on by itself yet: follow this page. The sender and watchdog treat an
+interrupted update as dead once its journal timestamp is at least two minutes old by the host's clock.
 
 No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
 update finish before stopping the tunnel or starting the restore:
@@ -84,6 +89,7 @@ $release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.rollback.sha)"
 $new     = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.target.sha)"
 $node    = "$env:LOCALAPPDATA\Cairn\tools\node-v$((Get-Content "$new\package.json" -Raw | ConvertFrom-Json).engines.node)\node.exe"
 Test-Path $backup, $release, $new, $node
+Get-Content "$runner\private\runs\$digest\journal.json" -Raw -ErrorAction SilentlyContinue
 Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
 ```
 
@@ -154,6 +160,7 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
 
    ```powershell
    $tasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
+   node "$runner\host-deploy-runner.mts" close-journal $digest stayed
    ```
 
    If it does not work, run the command that the restore printed, with `--replace-changed`. It goes back and
@@ -168,7 +175,12 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
 
 5. Check that it worked. Run the three commands in
    [Do you need to go back?](#do-you-need-to-go-back) again. Check for `ok`, the old release, and
-   the tasks you started in step 4 `Running`.
+   the tasks you started in step 4 `Running`. Then end the update's journal so the next update can
+   run (if the journal was damaged, this keeps the damaged copy beside it under another name):
+
+   ```powershell
+   node "$runner\host-deploy-runner.mts" close-journal $digest went-back
+   ```
 
 ## If the restore fails
 

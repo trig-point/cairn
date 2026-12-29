@@ -13,11 +13,11 @@ import type { FleetHealthSnapshotMessage } from "../packages/contract/src/genera
 import { DISK_NAMES, diskSpaceText } from "../packages/contract/src/machine-disk.ts";
 import { REPOSITORY } from "./archive-names.mts";
 import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
-import { heldPath, hostJson, isStopped, judgeWaitMs, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD } from "./host-deploy-go.mts";
-import type { JudgeWait } from "./host-deploy-runner.mts";
+import { classifyJournal, heldPath, hostJson, isStopped, judgeWaitMs, POLL_DEADLINE_MS, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD, type JournalReadingInput } from "./host-deploy-go.mts";
+import { JOURNAL_DEAD_AFTER_MS, type JudgeWait } from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
-const UPDATE_WINDOW_MS = 20 * 60_000;
+export const UPDATE_WINDOW_MS = POLL_DEADLINE_MS + JOURNAL_DEAD_AFTER_MS * 2;
 const HOST_TIMEOUT_MS = 45_000;
 const ADDRESS_TIMEOUT_MS = 15_000;
 const SEND_TIMEOUT_MS = 30_000;
@@ -27,7 +27,7 @@ type Deploy = { release: string; previous: string; mode: string; goDigest?: stri
 type State = { expected: string; deploy: Deploy | null };
 type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
-export type HostReading = { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null; wait?: JudgeWait | null };
+export type HostReading = JournalReadingInput & { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null; wait?: JudgeWait | null };
 export type AddressReading = { status: number; open: boolean };
 export type Deps = {
   now: () => number;
@@ -37,7 +37,7 @@ export type Deps = {
   sendAgents?: (text: string) => Promise<void>;
 };
 /** One thing that is wrong. `key` names the incident, so the same one alerts once. Going back repairs no disk. */
-type Incident = { key: string; what: string; release?: string | undefined; disk?: true };
+type Incident = { key: string; what: string; release?: string | undefined; disk?: true; noWayBack?: true };
 type Update = { digest: string; release: string };
 /**
  * `open` holds the conditions that stand and were alerted, `reported` the update events already alerted,
@@ -105,17 +105,34 @@ function updateToRead(state: State, remembered: Update | undefined): Update | un
  * What happened to the update itself. `waiting` means it waits for a review judge and has stopped nothing, so Cairn is
  * judged as always; `running` means it is inside its window, so nothing else is judged.
  */
+function judgeJournalUpdate(installing: Deploy, host: HostReading): Incident | "running" | "waiting" | "continue" | undefined {
+  const lost = (kind: string, what: string, noWayBack?: true): Incident =>
+    ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release, ...(noWayBack ? { noWayBack } : {}) });
+  const status = classifyJournal(host, host.taskState);
+  if (status.kind === "ended") return status.end === "completed" ? undefined : result(String(installing.goDigest), status.end, installing.release);
+  if (status.kind === "unreadable") return lost("dead", `Cairn update journal is unreadable (${status.cause})`);
+  if (status.kind === "dead") {
+    return status.beforeStop
+      ? lost("dead", "Cairn update died before it stopped anything; interrupted runs do not go on by themselves yet", true)
+      : lost("dead", `Cairn update died at ${status.step ?? "an unknown step"} without a result; interrupted runs do not go on by themselves yet`);
+  }
+  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState)) return lost("dead", "Cairn update runner died without a result");
+  if (status.kind === "interrupted") return status.beforeStop ? "waiting" : "running";
+  return "continue";
+}
+
 function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | "waiting" | undefined {
   if (host.receipt) {
     const outcome = receiptOutcome(host.receipt);
     return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release) : undefined;
   }
   if (!installing) return undefined;
-  const lost = (kind: string, what: string): Incident =>
-    ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release });
-  if (host.claimed === true && isStopped(host.taskState)) return lost("dead", "Cairn update runner died without a result");
-  if (now - Date.parse(String(installing.startedAt)) - judgeWaitMs(host.wait, now) < UPDATE_WINDOW_MS) return host.wait?.since === undefined ? "running" : "waiting";
-  return lost("unfinished", `Cairn update has not finished after ${String(UPDATE_WINDOW_MS / 60_000)} min`);
+  const fromJournal = judgeJournalUpdate(installing, host);
+  if (fromJournal !== "continue" && fromJournal !== "running" && fromJournal !== "waiting") return fromJournal;
+  if (now - Date.parse(String(installing.startedAt)) - judgeWaitMs(host.wait, now) < UPDATE_WINDOW_MS) {
+    return fromJournal === "continue" ? (host.wait?.since === undefined ? "running" : "waiting") : fromJournal;
+  }
+  return { key: `unfinished:${String(installing.goDigest)}`, what: `Cairn update has not finished after ${String(Math.round(UPDATE_WINDOW_MS / 60_000))} min`, release: installing.release };
 }
 
 /** Which builds may be served: the receipt settles an installing record the go script has not rewritten. */
@@ -209,7 +226,7 @@ function alertText(incidents: Incident[], now: number): string {
   const since = new Date(now).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const named = incidents.find((incident) => incident.release !== undefined)?.release;
   const release = named === undefined ? "" : `, release ${named.slice(0, 8)}`;
-  const wayBack = incidents.every((incident) => incident.disk) ? [] : [`What to do (going back loses data written since the backup): ${WAY_BACK}`];
+  const wayBack = incidents.every((incident) => (incident.disk ?? incident.noWayBack) === true) ? [] : [`What to do (going back loses data written since the backup): ${WAY_BACK}`];
   return [...incidents.map((incident) => `${incident.what}.`), `Since ${since} ET${release}.`, ...wayBack].join("\n");
 }
 
