@@ -2376,7 +2376,7 @@
       "pointers": [
         {
           "path": "packages/cli/src/install-move-refusal.ts",
-          "symbol": "await hostSaysGatewaysMove("
+          "symbol": "const answer = hostSaysGatewaysMove(connector);"
         },
         {
           "path": "packages/connector/src/gateway-move.ts",
