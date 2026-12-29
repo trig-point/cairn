@@ -235,7 +235,7 @@ export type PanelStopCode = (typeof panelStopCodes)[number];
 
 /** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
 const storedSeat = z.object({
-  seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
+  seatId, askedModel: text, askedEffort: trimmedText.optional(), observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
   status: text, text: z.string(), startedAt: dateTime, durationMs: count,
   /** Runs stored by an older Cairn have none of these. The billing rules of a round's usage are left out: they must not cost the run. */
   reason: text.optional(), durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),

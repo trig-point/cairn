@@ -37,6 +37,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { createHostMoveRoute } from "./host-move.ts";
+import { createMovePipe } from "./move-pipe.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -1311,6 +1312,7 @@ async function composeStartedSidecar(
         hostNumber: options.hostNumber,
         onRoleFault: (nodeId, report) => roleFaultAlerts.current?.take(nodeId, report),
         moveRecord: createMoveRecordRoute(options.stateEnvironment ?? process.env),
+        movePipe: createMovePipe(options.stateEnvironment ?? process.env, diagnostics),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,

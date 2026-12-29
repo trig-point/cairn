@@ -6,7 +6,7 @@ import { requestLocalReviewHistory } from "@cairn/connector";
 import { loadConfig } from "@cairn/contract/config";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { joinAloneSeats, runReviewPanelCommand } from "./command.ts";
-import { parseReviewPanelOptions, reviewHeadOption } from "./options.ts";
+import { parseReviewPanelOptions, requiredPromptFile, reviewHeadOption } from "./options.ts";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 import { adaptReviewEnvelope } from "./review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "./run-state.ts";
@@ -67,6 +67,7 @@ function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, 
 async function runReview(args: string[], execution: PanelExecution, answer: (settle: () => object & { ok: boolean }) => void) {
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Use ship --help for adapter options");
+  requiredPromptFile(parsed);
   const options = parsed.panel ? parsed : joinAloneSeats(parsed, readReviewConfig());
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];

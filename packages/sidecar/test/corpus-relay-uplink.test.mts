@@ -675,7 +675,7 @@ void test("a replaced canonical leg names the unreachable host, and no other leg
     const [serve] = await canonical.served(1);
     member.send({ type: "connector.corpus.serve.reply", requestId: serve!.requestId, result: { ...ANSWERED, text: "forged" } });
     canonical.dial(memory);
-    assert.deepEqual(await readOutcome(member, "before"), { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable` });
+    assert.deepEqual(await readOutcome(member, "before"), { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable: the connection to it was lost during the read` });
     member.send(readFrame("after"));
     await canonical.served(2);
     canonical.answer(1, ANSWERED);
@@ -695,7 +695,7 @@ for (const [name, canonicalProtocol, overrides, refusal] of NOT_SERVED) {
       member.send(readFrame("refused", overrides));
       assert.equal(canonical.serves.length, 0);
       assert.equal(refusalOf(await readOutcome(member, "refused")), refusal);
-      if (refusal === "host-unreachable") assert.deepEqual(await readOutcome(member, "refused"), { outcome: "refused", refusal, canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable` });
+      if (refusal === "host-unreachable") assert.deepEqual(await readOutcome(member, "refused"), { outcome: "refused", refusal, canonicalNodeId: CANONICAL.nodeId, message: `Corpus host ${CANONICAL.nodeId} is unreachable: its connector is not connected (stopped, or the machine is off)` });
     }, name);
   });
 }

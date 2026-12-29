@@ -8,7 +8,7 @@ import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-
 import { pullRequestAgentRecord, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, signedInReviewSeatPins, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
@@ -27,9 +27,10 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
-import { parseReviewPanelOptions, quickPanelSeats, REVIEW_PANEL_USAGE } from "./options.ts";
+import { parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE } from "./options.ts";
 import { decidePanel, fullPanel, noPanelEnvelope, type PanelDecision } from "./panel-choice.ts";
 import { repositoryOf } from "./repository-of.ts";
+import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
 import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, singleMergeBase, storeSavedRun } from "./stored-run.ts";
 import { recordFindings } from "./record-findings.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
@@ -61,7 +62,8 @@ type Checkout = { readonly repo: string; readonly headSha: string; readonly tree
 type SeatContext = { readonly repo: string; readonly head: string; readonly baseRef: string; readonly prompt: string;
   readonly timeoutMs: number; readonly signal: AbortSignal; readonly processGate: SeatProcessGate;
   readonly preparationGate?: SeatProcessGate; readonly qualificationGate?: SeatProcessGate; readonly gitGate?: SeatProcessGate; readonly tools?: ReviewSeatTools;
-  readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void; readonly exclusion?: PatchExclusion };
+  readonly gitCommand?: string; readonly unverifiedDrain?: (words: string) => void; readonly exclusion?: PatchExclusion;
+  readonly withCommitMessages?: boolean };
 type ApiRoutes = Readonly<Record<SeatProviderRoute["kind"], SeatProviderRoute | undefined>>;
 const maxPromptBytes = 256 * 1024;
 const maxStoredOutput = 1024 * 1024;
@@ -221,6 +223,12 @@ export async function launchSeat(seat: Seat, context: SeatContext, options: Pane
   }), seat.pool);
 }
 
+function askedSeatEffort(seat: Seat): string {
+  if (seat.kind === "gateway" || seat.kind === "direct") return seat.effort;
+  if (seat.kind === "neon") return neonReviewEffort;
+  return signedInReviewSeatPins[seat.kind].effort;
+}
+
 function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string): {
   manifest: Extract<ReviewRunManifest, { mode?: undefined }>; runDir: string; sidecarDir: string;
 } {
@@ -238,7 +246,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
     throw error;
   }
   const manifest: Extract<ReviewRunManifest, { mode?: undefined }> = {
-    runId, repo: options.repo, promptFile: basename(options.promptFile), targetBranch: options.targetBranch,
+    runId, repo: options.repo, ...(options.promptFile !== undefined && { promptFile: basename(options.promptFile) }), targetBranch: options.targetBranch,
     baseRemote: options.baseRemote, startedAt: new Date().toISOString(), pid: process.pid,
     selectedSeatIds: options.seats.map(seat => seat.id), expectedSeats: options.seats.length,
     ...(options.panelChoice && { panelChoice: options.panelChoice }),
@@ -319,6 +327,7 @@ export function joinAloneSeats(options: PanelOptions, config: ReviewConfig): Pan
 export function calibrationPanelIdentity(args: string[]) {
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Expected calibration panel options");
+  requiredPromptFile(parsed);
   if (parsed.leftOutPaths) throw new Error("Calibration does not take --leave-out");
   if (parsed.panel) throw new Error("Calibration does not take --panel");
   const billing = requestedBilling() ?? "work";
@@ -337,7 +346,7 @@ export async function runCalibrationPanel(args: string[], identity: string, exec
   if (process.platform === "win32") throw new Error("Review calibration requires macOS or Linux");
   const options = parseReviewPanelOptions(args);
   if (options === "help") throw new Error("Expected calibration panel options");
-  return runPanel(options, readPrompt(options.promptFile), output, { ...execution, profile: identity });
+  return runPanel(options, readPrompt(requiredPromptFile(options)), output, { ...execution, profile: identity });
 }
 
 async function pinnedCommits(options: PanelOptions): Promise<Commits> {
@@ -383,7 +392,8 @@ function automaticFingerprint(options: StartOptions, prompt: string, calibration
   if (calibration !== undefined || options.mode !== undefined || options.panel !== "auto") return undefined;
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
   return createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", repo, targetBranch, baseRemote, expectedHead, timeoutMs,
-    toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt])).digest("hex");
+    toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
+    ...(options.promptFile === undefined ? ["standard-brief"] : [])])).digest("hex");
 }
 
 async function requestedCommits(options: PanelOptions): Promise<Commits> {
@@ -577,7 +587,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     },
     verifyReplay: undefined,
     store: undefined,
-    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, prompt, commits, profile, seatSetup, signal, exclusion),
+    patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion),
     beforeAccept: options.panelChoice?.panel === "quick" ? async () => {
       const repo = realpathSync.native(options.repo);
       const checkout = await checkoutSnapshot(repo, reviewGit(repo));
@@ -615,7 +625,10 @@ async function readSeatSetup(repo: string | undefined, enabled: boolean) {
 
 type SeatSetup = Awaited<ReturnType<typeof readSeatSetup>>;
 
-async function patchRefusal(selected: readonly Seat[], checkout: string, prompt: string, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
+/** Commit messages go with the standard brief only: a caller's own brief decides what its reviewers read. */
+const briefContext = ({ promptFile }: PanelOptions, prompt: string) => ({ prompt, ...(promptFile === undefined && { withCommitMessages: true }) });
+
+async function patchRefusal(selected: readonly Seat[], checkout: string, brief: ReturnType<typeof briefContext>, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
   seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined) {
   // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
   const seats = selected.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
@@ -625,7 +638,7 @@ async function patchRefusal(selected: readonly Seat[], checkout: string, prompt:
   try {
     const repo = realpathSync.native(checkout);
     const { seatTools: { tools }, rules: { text } } = await seatSetup(repo);
-    return await findPatchRefusal({ repo, head, baseRef: base, prompt, seats, signal,
+    return await findPatchRefusal({ repo, head, baseRef: base, ...brief, seats, signal,
       ...(tools && { tools }), ...(text !== undefined && { operatorRules: text }), ...(exclusion && { exclusion }) });
   } catch (error) {
     // Each seat still measures for itself, so a failed check only loses the early refusal.
@@ -891,8 +904,12 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
       base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, pullRequestAgent,
       ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
-      seats: results.map(result => ({ askedModel: result.seat.model, votes: result.seat.voteWeight !== 0,
-        cannotRunHere: result.notSetUp === true, result })),
+      seats: results.map(result => {
+        const selected = options.seats.find(seat => seat.id === result.seat.id);
+        if (!selected) throw new Error(`Missing selected reviewer ${result.seat.id} while recording effort`);
+        const askedEffort = askedSeatEffort(selected);
+        return { askedModel: result.seat.model, askedEffort, votes: result.seat.voteWeight !== 0, cannotRunHere: result.notSetUp === true, result };
+      }),
     });
   } catch (error) {
     process.stderr.write(`cairn review-panel: Run ${options.requestId} is not stored: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -1008,7 +1025,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
     const gitCommand = windows ? git?.command : undefined;
     const context = snapshot && baseCommit && !moved && (!requiresCleanTree || snapshot.treeClean)
-      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, prompt, signal, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
+      ? { repo: snapshot.repo, head: snapshot.headSha, baseRef: baseCommit, ...briefContext(options, prompt), signal, ...(gitCommand && { gitCommand }), ...(exclusion && { exclusion }) } : null;
     if (context) recorded = { ...manifest, baseCommit: context.baseRef };
     const { seatTools, rules } = await execution.seatSetup(context?.repo);
     let originUrl = "";
@@ -1106,8 +1123,8 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
-async function runPullRequestPanel(options: StartOptions & { promptFile: string }, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
-  const exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
+async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {
     execution.beforeDelivery?.(exitCode);

@@ -116,7 +116,9 @@ const READ_ARGUMENTS = new Map<string, Record<string, unknown>>(Object.entries({
 	knowledge_read: {topic: {name: "Raft"}},
 }));
 
-void test("the thirteen member reads preserve host answers and errors without reading a snapshot", async () => {
+void test("the member reads preserve host answers and errors without reading a snapshot; conventions are answered locally", async () => {
+	const hostReads = CORPUS_READ_TOOL_NAMES.filter((name) => name !== "aidb_conventions");
+	assert.equal(hostReads.length, 12);
 	const corpusHome = await snapshotCorpusHome("snapshot-marker-4471");
 	const home = await mkdtemp(join(tmpdir(), "cairn-mcp-home-"));
 	let fail = false;
@@ -125,13 +127,17 @@ void test("the thirteen member reads preserve host answers and errors without re
 		result: {outcome: "answered", isError: fail, text: `host:${request.tool}\nread root: canonical-authoring`}}));
 	try {
 		const config = await configHome(cairnConfig({nodeId: "member-node", canonicalNodeId: "canonical-node", sidecarPort: 8420, corpusRoot: corpusHome, connectorStateRoot: relay.stateRoot}));
-		for (const name of CORPUS_READ_TOOL_NAMES) {
+		for (const name of hostReads) {
 			for (fail of [false, true]) {
 				assert.deepEqual(await callTool(name, {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME}, READ_ARGUMENTS.get(name) ?? {}),
 					{isError: fail, text: `host:${name}\nread root: canonical-authoring`});
 			}
 		}
-		assert.deepEqual(relay.requests.map((request) => request.tool), CORPUS_READ_TOOL_NAMES.flatMap((name) => [name, name]));
+		fail = true;
+		const kinds = await callTool("aidb_conventions", {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME}, {});
+		assert.equal(kinds.isError, false, kinds.text);
+		assert.match(kinds.text, /orchestration-report/u);
+		assert.deepEqual(relay.requests.map((request) => request.tool), hostReads.flatMap((name) => [name, name]));
 		const authoringRoot = await mkdtemp(join(tmpdir(), "member-read-host-"));
 		await writeDoc(authoringRoot, "canonical-local-marker");
 		const localConfig = await configHome(cairnConfig({nodeId: "canonical-node", canonicalNodeId: "canonical-node", sidecarPort: 8420, corpusRoot: corpusHome, authoringRoot}));
