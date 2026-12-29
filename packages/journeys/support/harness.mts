@@ -247,6 +247,19 @@ export class JourneyHarness {
     console.log(`HERDR fixture release=${HERDR_VERSION} asset=${asset}`);
     return executable;
   }
+  private async prepareCorpusPublisher(enabled: boolean | undefined, sidecarEnvironment: NodeJS.ProcessEnv) {
+    if (enabled !== true) return undefined;
+    const publisherEnvironment = {
+      AIDB_CORPUS_CONFIG: join(sidecarEnvironment.HOME!, "publisher.json"), AIDB_ROOT: this.corpusRoot, CAIRN_DISABLE_DENSE: "1",
+    };
+    await writeFile(publisherEnvironment.AIDB_CORPUS_CONFIG, JSON.stringify({
+      corpusHome: join(this.root, "snapshots"), remoteUrl: "file:///unused-journey-remote",
+      fetchIntervalMinutes: 5, freshnessWindowMinutes: 15, canonical: { host: hostname().split(".")[0], authoringRoot: this.corpusRoot },
+    }), { mode: 0o600 });
+    Object.assign(sidecarEnvironment, publisherEnvironment);
+    return publisherEnvironment;
+  }
+
   async start(options: JourneyStartOptions = {}): Promise<Plane> {
     if (options.plane !== undefined) {
       assert.equal(new Set(options.plane.members).size, 2, "Plane must name two distinct members");
@@ -295,6 +308,7 @@ export class JourneyHarness {
       input: { ...base.input, deliveryTimeoutMilliseconds: options.promptWaitMilliseconds ?? base.input.deliveryTimeoutMilliseconds,
         daemonCallDeadlineMilliseconds: options.promptActionDeadlineMilliseconds ?? base.input.daemonCallDeadlineMilliseconds }, sidecar: { ...base.sidecar, authToken: passphrase ?? null,
         webBuildDirectory, access, port: 0, allowedOrigins, fleet } };
+    const publisherEnvironment = await this.prepareCorpusPublisher(options.corpus, sidecarEnvironment);
     const setup = await prepareJourneyStart(options, { root: this.root, hostEnvironment: sidecarEnvironment, hostConfig: sidecarConfig, members: MEMBERS });
     await installStandIn(this.root, options.gatewayKind ?? "claude", this.signal);
     await this.config(sidecarEnvironment, sidecarConfig);
@@ -334,9 +348,7 @@ export class JourneyHarness {
       const gateway = gatewayLaunch(options.gatewayKind, daemonEnvironment.HOME!);
       Object.assign(connectorEnvironment, gateway?.connector);
       if (options.corpus === true && credential.nodeId === MEMBERS[0]) {
-        const publisherPath = join(connectorEnvironment.HOME!, "publisher.json");
-        await writeFile(publisherPath, JSON.stringify({ corpusHome: join(this.root, "snapshots"), remoteUrl: "file:///unused-journey-remote", fetchIntervalMinutes: 5, freshnessWindowMinutes: 15, canonical: { host: hostname().split(".")[0], authoringRoot: this.corpusRoot } }));
-        Object.assign(connectorEnvironment, { AIDB_CORPUS_CONFIG: publisherPath, AIDB_ROOT: this.corpusRoot, CAIRN_DISABLE_DENSE: "1" });
+        Object.assign(connectorEnvironment, publisherEnvironment);
         this.corpusEnvironment = connectorEnvironment;
       }
       const claudeHome = join(daemonEnvironment.HOME!, ".claude");
