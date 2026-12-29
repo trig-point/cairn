@@ -23,6 +23,8 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "muse-1.4.25-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.4.28-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-ask-me-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-after-tool-idle-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-after-tool-working-plain.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.5.5-windows-empty-ansi.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-windows-draft-ansi.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-typed-plain.txt", agentKind: "muse", emptyPrompt: false },

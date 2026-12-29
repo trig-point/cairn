@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the local connector. Install and revoke can report a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command and send, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record or pivot design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
+      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, find PR owners, submit workflow changes (off Mac hosts) and read lane model settings (the director saves them). Non-lanes get Tracked Work, usage with Google limits (waiting up to 20s), role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -598,12 +598,16 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every browser message arrives here after the hello. The router parses JSON against the shared schema and dispatches each message type to its handler, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only a limited set of types. It also sends replies, state updates and host update notices from the host's notice file. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
+      "details": "Every socket message arrives here after hello. It parses JSON against the schema and dispatches each message type, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only their allowed set. Browser sockets cannot send usage.get with limits; machine reads get Gemini limits on a separate host clock and oversized snapshots fail with reply-over-cap instead of dropping Gemini. It sends replies, updates and host update notices from the notice file, and stores transport-drop reports once by outage ID for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/router/router.ts",
           "symbol": "export class MessageRouter {"
+        },
+        {
+          "path": "packages/sidecar/src/connector-uplink/gemini-usage.ts",
+          "symbol": "export function createGeminiUsage("
         }
       ]
     },
@@ -613,7 +617,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass before creating a pane where it cannot show the mode, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass and orchestrators before creating a pane where it cannot read Muse, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
       "parent": "sidecar",
       "pointers": [
         {

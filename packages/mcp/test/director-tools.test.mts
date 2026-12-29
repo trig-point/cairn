@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -111,7 +111,7 @@ type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
 async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined),
-	stateRoot?: string) {
+	stateRoot?: string, timeoutSignal?: (milliseconds: number) => AbortSignal) {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
@@ -128,7 +128,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	const server = new McpServer({name: "director-tools-test", version: "1"});
 	let time = 0;
 	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
-	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane};
+	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane, ...(timeoutSignal === undefined ? {} : {timeoutSignal})};
 	registerDirectorTools(createToolRegistrar(server, environment), options);
 	const client = new Client({name: "director-tools-test", version: "1"});
 	const [near, far] = InMemoryTransport.createLinkedPair();
@@ -382,8 +382,69 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
 	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
+});
+
+void test("account_usage_read waits on one connection while Gemini limits are being read, retries connecting, and returns the last good answer at 20 seconds", async context => {
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	let polls = 0;
+	const settling = await host(context, () => usageReply(JSON.stringify(++polls < 3 ? reading : SNAPSHOT)), {startingConnections: 2});
+	const caller = await machine(context, settling.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const settled = await caller.call(USAGE);
+	assert.equal(settled.isError, false);
+	assert.equal(settling.connections.length, 3, "two retried connect attempts plus one open connection");
+	assert.equal(settling.connections.filter(connection => connection.frames.some(frame => frame.type === "usage.get")).length, 1, "one connection across the polling loop");
+	assert.equal(polls, 3);
+	assert.deepEqual(JSON.parse(settled.text.split("\n").at(-1)!), SNAPSHOT);
+
+	let capPolls = 0;
+	const capped = await host(context, () => { capPolls += 1; return usageReply(JSON.stringify(reading)); });
+	const capCaller = await machine(context, capped.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const timedOut = await capCaller.call(USAGE);
+	assert.equal(timedOut.isError, false);
+	assert.equal(capped.connections.length, 1);
+	assert.equal(capPolls, 20);
+	assert.match(timedOut.text, /Gemini: limits are being read/u);
+	assert.deepEqual(JSON.parse(timedOut.text.split("\n").at(-1)!), reading);
+});
+
+void test("account_usage_read returns the last good snapshot when its outer timeout ends, even after a slow connection, and no-answer when none arrived", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+	for (const [label, startingConnections] of [["fast connection", 0], ["slow connection", 2]] as const) {
+		const outer = new AbortController();
+		const budgets: number[] = [];
+		let polls = 0;
+		const sidecar = await host(context, () => {
+			polls += 1;
+			if (polls === 2) {
+				outer.abort(timeoutReason());
+				return undefined;
+			}
+			return usageReply(JSON.stringify(reading));
+		}, {startingConnections});
+		const caller = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, milliseconds => {
+			budgets.push(milliseconds);
+			return outer.signal;
+		});
+		const answer = await caller.call(USAGE);
+		assert.deepEqual(budgets, [CONNECT_RETRY_BUDGET_MILLISECONDS + USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS], label);
+		assert.equal(answer.isError, false, label);
+		assert.deepEqual(JSON.parse(answer.text.split("\n").at(-1)!), reading, label);
+	}
+
+	const silentOuter = new AbortController();
+	const silent = await host(context, () => {
+		silentOuter.abort(timeoutReason());
+		return undefined;
+	});
+	const silentCaller = await machine(context, silent.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, () => silentOuter.signal);
+	const none = await silentCaller.call(USAGE);
+	assert.equal(none.isError, true);
+	assert.match(none.text, /^\[no-answer\] [^\n]+\.$/u);
 });
 
 void test("a usage read with no readable snapshot fails by name and never says a change was made", async context => {
@@ -395,6 +456,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		["usage-version-mismatch", {}, {type: "error", code: "unknown-message-type", message: "Usage version unsupported"}],
 		["usage-version-mismatch", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}],
 		["refused", {}, {type: "error", code: "not-implemented", message: "Usage unavailable"}],
+		["usage-too-large", {}, {type: "error", code: "reply-over-cap", message: "Usage reply too large"}],
 		["usage-unreadable", {}, {type: "error", code: "internal", message: "detail"}],
 		["no-answer", {closeOnRequest: 1011}, {}],
 	] as [string, FakeOptions, Record<string, unknown>][]) {
@@ -403,6 +465,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		const answer = await call(USAGE);
 		assert.equal(answer.isError, true, code);
 		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+		if (code === "usage-too-large") assert.equal(answer.text, "[usage-too-large] Usage reply too large.");
 		assert.doesNotMatch(answer.text, /may have been made/u);
 	}
 });
@@ -768,7 +831,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
-		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool.*5-hour and weekly windows.*30 minutes/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
