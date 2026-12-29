@@ -2,7 +2,7 @@ import { open, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
-import type { ModelPair } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_MODELS, type ModelPair } from "@cairn/contract/fleet";
 
 import {
   plausibleModel,
@@ -21,6 +21,9 @@ const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
 const GEMINI_FOOTER_PATTERN = /^\? for shortcuts\s{2,}(.+)$/u;
 const FOOTER_DOT_EFFORT_PATTERN = /^(.+?)\s*·\s*(none|minimal|low|medium|high|xhigh|max)$/iu;
 const LAUNCH_BANNER_PATTERN = /\bAntigravity CLI\b/u;
+const GEMINI_GATEWAY_BASE_MODELS: ReadonlySet<string> = new Set(
+  GEMINI_GATEWAY_MODELS.map((model) => parseGeminiModelAndEffort(model).model ?? model),
+);
 
 /** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
 export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
@@ -220,6 +223,9 @@ export function geminiModelMismatch(
   }
   const footer = readGeminiFooterModel(screen);
   if (footer === undefined || requestedPair === undefined) return undefined;
+  const requestedBase = parseGeminiModelAndEffort(requestedPair.model).model ?? requestedPair.model;
+  const footerBase = parseGeminiModelAndEffort(footer.pair.model).model ?? footer.pair.model;
+  if (!GEMINI_GATEWAY_BASE_MODELS.has(requestedBase) || !GEMINI_GATEWAY_BASE_MODELS.has(footerBase)) return undefined;
   return matchesRequestedPair(requestedPair, footer.pair) ? undefined : { requestedModel: formattedRequested, actualModel: footer.label };
 }
 

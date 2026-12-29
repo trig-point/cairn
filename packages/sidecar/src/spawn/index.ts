@@ -2543,16 +2543,14 @@ export class SpawnHandler {
   private async geminiModelMismatch(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
     failure: string, agentEnded: boolean, dispatch: string): Promise<ErrorMessage> {
     const sentence = failure.replace(` (${dispatch})`, "");
-    const line = agentEnded ? sentence
-      : sentence.replace("the agent still runs because", `the agent still runs in pane ${createdPane.paneId} because`);
-    this.#onDiagnostic(`Gemini model mismatch on ${message.nodeId}, pane ${createdPane.paneId}: ${line}`);
+    this.#onDiagnostic(`Gemini model mismatch on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
     if (!agentEnded) {
-      return { ...this.errorMessage(message, "spawn-failed", line, dispatch), daemonCode: GEMINI_MODEL_MISMATCH_FAILURE };
+      return { ...this.errorMessage(message, "spawn-failed", sentence, dispatch), daemonCode: GEMINI_MODEL_MISMATCH_FAILURE };
     }
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
     if (closeOutcome.kind === "closed") requester.onStartRefused?.(GEMINI_MODEL_MISMATCH_FAILURE);
     const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
-      ? line : `${line.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+      ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
     return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GEMINI_MODEL_MISMATCH_FAILURE } : reply;
   }

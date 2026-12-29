@@ -180,6 +180,10 @@ void test("gemini model mismatch flags the captured wrapped warning, ignores har
     ">",
   ].join("\n");
   assert.equal(geminiModelMismatch(noLevelWarning, { model: "gemini-4-neon", effort: "medium" }), undefined);
+  // Footer alone only refuses when both requested and footer models are in GEMINI_GATEWAY_MODELS.
+  assert.equal(geminiModelMismatch(footerOnlyMismatch.replace("Gemini 4 Neon · high", "Claude Sonnet 5.6"), {
+    model: "claude-sonnet-5-6",
+  }), undefined);
   assert.equal(geminiModelMismatch(footerOnlyMismatch.replace("Gemini 4 Neon · high", "unrecognized footer text"), {
     model: "gemini-3.1-flash-lite-preview",
   }), undefined);

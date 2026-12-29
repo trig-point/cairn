@@ -163,18 +163,22 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   });
   const unprovedReply: SpawnRelayReply = {
     relay: 1, outcome: "placement", status: "consumed", nodeId: placementOffer("offer").nodeId,
-    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview; the agent still runs in pane pane-1 because the process could not be proved.",
+    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; end it there.",
   };
   refusal = unprovedReply;
   const unprovedCommand = command.map((part) => part === "capacity-worker" ? "gemini-unproved" : part);
   const unprovedMismatch = await callCli(managed, unprovedCommand);
+  const unprovedStartId = lastPlacement().placement.startId;
   refusal = undefined;
+  await callCli(managed, unprovedCommand);
+  const replayedStartId = lastPlacement().placement.startId;
   await placementContext.test("the CLI keeps the journal entry when an unproved Gemini mismatch leaves the agent running", () => {
     assert.deepEqual([
       unprovedMismatch.exit,
-      unprovedMismatch.stderr.includes("still runs in pane pane-1"),
+      unprovedMismatch.stderr.includes("It still runs in pane pane-1; end it there."),
       confirmedLaneReusable(undefined as never, undefined as never, unprovedReply),
-    ], [1, true, false], unprovedMismatch.stderr);
+      replayedStartId === unprovedStartId,
+    ], [1, true, false, true], unprovedMismatch.stderr);
   });
   await placementContext.test("a guarded start refused with stale-fence starts again from a fresh offer, or names the refusal", async () => {
     const fenceRefusal: SpawnRelayReply = { relay: 1, outcome: "refused", code: "stale-fence", message: "Pane w1:p1 was closed." };
