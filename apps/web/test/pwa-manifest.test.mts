@@ -24,6 +24,7 @@ interface WebManifest {
   readonly start_url: string;
   readonly scope: string;
   readonly display: string;
+  readonly display_override?: readonly string[];
   readonly icons: readonly ManifestIcon[];
 }
 
@@ -48,6 +49,11 @@ void test("Chrome's install criteria are met: a 192 and a 512 icon, and a maskab
   const sizesFor = (purpose: string): string[] => manifest.icons.filter((icon) => icon.purpose === purpose).map((icon) => icon.sizes);
   assert.deepEqual(sizesFor("any"), ["192x192", "512x512"]);
   assert.deepEqual(sizesFor("maskable"), ["512x512"]);
+});
+
+void test("the manifest requests window-controls-overlay with standalone as its fallback", () => {
+  assert.equal(manifest.display, "standalone");
+  assert.deepEqual(manifest.display_override, ["window-controls-overlay"]);
 });
 
 void test("the page links the manifest with credentials, so Cloudflare Access does not redirect the fetch", () => {

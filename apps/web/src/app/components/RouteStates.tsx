@@ -48,7 +48,7 @@ export function UnauthenticatedState({
 
 export function ExpiredSignInBanner(): React.JSX.Element {
   return (
-    <div className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 border-b border-border bg-surface px-3 py-1">
+    <div className="cairn-expired-sign-in-banner fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 border-b border-border bg-surface px-3 py-1">
       <span role="status">Your sign-in expired.</span>
       <button type="button" onClick={() => window.location.reload()}>Sign in</button>
     </div>

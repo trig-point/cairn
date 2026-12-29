@@ -155,7 +155,7 @@ export function LocalSignInNotice(): React.JSX.Element | null {
   const state = useContext(signInsContext);
   if (state === null || (state.notices.length === 0 && state.endFailed === undefined)) return null;
   return (
-    <aside aria-label="New local sign-ins" aria-live="polite" className="max-h-[28dvh] overflow-y-auto border-b border-caution bg-bg-sunk px-5 py-2 text-ink">
+    <aside aria-label="New local sign-ins" aria-live="polite" className="cairn-local-sign-in-notice max-h-[28dvh] overflow-y-auto border-b border-caution bg-bg-sunk px-5 py-2 text-ink">
       {state.notices.length === 0 ? null : <p>A program on this computer can sign in too.</p>}
       {state.notices.map(row => (
         <div key={row.ownerId} className="flex flex-wrap items-center gap-3">

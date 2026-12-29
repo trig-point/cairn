@@ -496,3 +496,41 @@ h1 {
     animation: none;
   }
 }
+
+/* Installed desktop apps with window-controls-overlay move the page's top strip into the title bar. */
+@media (display-mode: window-controls-overlay) {
+  :root {
+    --cairn-titlebar-top: env(titlebar-area-y, 0px);
+    --cairn-titlebar-height: env(titlebar-area-height, 0px);
+    --cairn-titlebar-bottom: calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 0px));
+    --cairn-titlebar-inset-left: env(titlebar-area-x, 0px);
+    --cairn-titlebar-inset-right: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  }
+
+  .page-shell {
+    padding-top: calc(var(--cairn-titlebar-bottom) + var(--spacing-5));
+  }
+
+  .cairn-expired-sign-in-banner {
+    top: var(--cairn-titlebar-bottom);
+  }
+
+  .cairn-local-sign-in-notice {
+    padding-top: calc(var(--cairn-titlebar-top) + var(--spacing-2));
+    padding-right: calc(var(--cairn-titlebar-inset-right) + var(--spacing-5));
+    padding-left: calc(var(--cairn-titlebar-inset-left) + var(--spacing-5));
+  }
+
+  [data-slot="dialog-content"]:not([data-side-drawer]) {
+    top: calc(50% + var(--cairn-titlebar-bottom) / 2);
+    max-height: calc(100dvh - var(--cairn-titlebar-bottom) - 2rem);
+  }
+
+  [data-side-drawer],
+  [data-detail-host-overlay] {
+    top: var(--cairn-titlebar-bottom);
+    bottom: 0;
+    height: auto;
+    max-height: calc(100dvh - var(--cairn-titlebar-bottom));
+  }
+}
