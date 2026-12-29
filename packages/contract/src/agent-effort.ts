@@ -10,6 +10,13 @@ export const GEMINI_HELIUM_MODEL = "gemini-helium";
 export const GEMINI_HELIUM_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 export const GEMINI_HELIUM_MODELS = [GEMINI_HELIUM_MODEL,
   ...GEMINI_HELIUM_EFFORTS.map(effort => `${GEMINI_HELIUM_MODEL}-${effort}` as const)] as const;
+// An explicit Gemini provider routes plain model IDs through GOOGLE_GEMINI_BASE_URL.
+// https://github.com/google-antigravity/antigravity-cli/issues/2708
+export const GEMINI_HELIUM_CUSTOM_MODELS = {
+  customModels: Object.fromEntries(GEMINI_HELIUM_MODELS.map(model => [
+    model, { modelName: model, label: model, apiProvider: "API_PROVIDER_GOOGLE_GEMINI" },
+  ])),
+};
 
 export type AgentEffortLevel = (typeof AGENT_EFFORT_LEVELS)[number];
 

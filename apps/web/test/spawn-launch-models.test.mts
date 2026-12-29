@@ -64,6 +64,7 @@ void test("Spawn offers a Gemini catalog ID with its effort and no separate effo
 
 void test("Spawn offers the five Helium efforts on the base model", () => {
   assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium"), ["minimal", "low", "medium", "high", "xhigh"]);
+  assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium-minimal"), []);
   assert.equal(effortOptionsForKind("gemini", "gemini-4-neon").includes("minimal"), false);
 });
 

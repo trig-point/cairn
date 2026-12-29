@@ -2,9 +2,9 @@ import { MCP_LIST_REFUSAL_CAUSES, type ManagedRoute, type StartRefusalCause } fr
 import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   CORPUS_MCP_TOOL_NAMES,
+  GEMINI_HELIUM_CUSTOM_MODELS,
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
-  GEMINI_HELIUM_MODELS,
   INSTALLED_CORPUS_MCP_SERVER_NAMES,
   isSafeLaneSkillName,
   normalizeRepositoryKey,
@@ -118,13 +118,8 @@ function geminiModelWithEffort(model: string, effort: AgentEffortLevel): LaunchF
 // agy's feedback survey takes a pasted Herdr prompt, and the prompt's Enter dismisses it (CAI-5850).
 const GEMINI_SURVEY_SETTINGS = { showFeedbackSurvey: false };
 const GEMINI_LAUNCH_SETTINGS = JSON.stringify(GEMINI_SURVEY_SETTINGS);
-// The explicit Gemini provider uses GOOGLE_GEMINI_BASE_URL; URL inference can select Evergreen.
-// https://github.com/google-antigravity/antigravity-cli/issues/2708
-const customModels = Object.fromEntries(GEMINI_HELIUM_MODELS.map(model => [
-  model, { modelName: model, label: model, apiProvider: "API_PROVIDER_GOOGLE_GEMINI" },
-]));
 export const GEMINI_GATEWAY_SETTINGS = JSON.stringify({
-  ...GEMINI_SURVEY_SETTINGS, modelProvider: "gemini", customModelsConfig: { customModels },
+  ...GEMINI_SURVEY_SETTINGS, modelProvider: "gemini", customModelsConfig: GEMINI_HELIUM_CUSTOM_MODELS,
 });
 
 /**

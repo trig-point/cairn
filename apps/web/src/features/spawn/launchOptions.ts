@@ -3,6 +3,7 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   isDirectStartKind,
   SUPPORTED_AGENT_KINDS,
   agentKindAcceptsEffort,
@@ -43,7 +44,8 @@ export function usesGeminiModelEffort(
 ): boolean {
   const suffixStart = model?.lastIndexOf("-") ?? -1;
   return kind === "gemini" && model !== undefined
-    && machineFeed?.launchModels?.gemini?.includes(model) === true
+    && (GEMINI_HELIUM_MODELS.some(variant => variant !== GEMINI_HELIUM_MODEL && variant === model)
+      || machineFeed?.launchModels?.gemini?.includes(model) === true)
     && suffixStart > 0 && agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 
