@@ -152,12 +152,20 @@ export async function createReviewSnapshot(
 ): Promise<ReviewSnapshot> {
   signal.throwIfAborted();
   const pinned = /^(?:[\da-f]{40}|[\da-f]{64})$/u;
+  // Full commit IDs pin the snapshot to immutable Git objects.
   const key = cache !== undefined && pinned.test(head) && pinned.test(baseRef)
     ? JSON.stringify([repo, head, baseRef, env.PATH, command, patchBound, exclusion?.paths, exclusion?.files]) : undefined;
   const cached = key === undefined ? undefined : cache?.get(key);
   if (cached !== undefined && Date.now() < deadline) return cached;
   const remember = (snapshot: ReviewSnapshot) => {
-    if (key !== undefined) cache?.set(key, snapshot);
+    if (key !== undefined) {
+      signal.throwIfAborted();
+      for (const file of snapshot.files) Object.freeze(file);
+      Object.freeze(snapshot.files);
+      Object.freeze(snapshot.omitted);
+      if (snapshot.excluded) Object.freeze(snapshot.excluded);
+      cache?.set(key, Object.freeze(snapshot));
+    }
     return snapshot;
   };
   const supervised = reviewPreparation(gate, signal);
@@ -189,7 +197,7 @@ export async function createReviewSnapshot(
   const entries = readCommittedTree(tree);
   const omitted = decoder.decode(tree).split("\0").filter(row => LINK_ROW.test(row)).map(row => row.slice(row.indexOf("\t") + 1));
   const range = `${base}...${head}`;
-  const excluded = exclusion && { excluded: exclusion.files };
+  const excluded = exclusion && { excluded: [...exclusion.files] };
   let patch: Buffer;
   try {
     patch = await git(["diff", "--no-ext-diff", "--no-textconv",

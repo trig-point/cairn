@@ -19,16 +19,20 @@ import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibrati
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 import { apiStageBudgetMs, reviewReservationMarginMs, reviewSlotWaitMs } from "../review-time-limits.ts";
 
-let ownDarwinBirth: ProcessEvidence | undefined;
-
-function inspectAdmissionProcess(pid: number, remainingMs?: number): ProcessEvidence {
-  if (process.platform !== "darwin" || pid !== process.pid) return platform.inspect(pid, remainingMs);
-  if (remainingMs !== undefined && !(Math.floor(remainingMs) >= 1)) return "unknown";
-  if (ownDarwinBirth !== undefined) return ownDarwinBirth;
-  const observed = platform.inspect(pid, remainingMs);
-  if (observed.startsWith("darwin:")) ownDarwinBirth = observed;
-  return observed;
+export function cacheOwnDarwinBirth(inspect: typeof platform.inspect): typeof platform.inspect {
+  let ownBirth: ProcessEvidence | undefined;
+  return (pid, remainingMs) => {
+    if (process.platform !== "darwin" || pid !== process.pid) return inspect(pid, remainingMs);
+    if (remainingMs !== undefined && !(Math.floor(remainingMs) >= 1)) return "unknown";
+    // This process keeps the same birth for as long as the cache can be read.
+    if (ownBirth !== undefined) return ownBirth;
+    const observed = inspect(pid, remainingMs);
+    if (observed.startsWith("darwin:")) ownBirth = observed;
+    return observed;
+  };
 }
+
+const inspectAdmissionProcess = cacheOwnDarwinBirth(platform.inspect);
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";

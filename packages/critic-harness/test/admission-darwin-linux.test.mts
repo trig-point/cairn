@@ -16,7 +16,7 @@ import { runInNewContext } from "node:vm";
 import { setImmediate as checkpoint } from "node:timers/promises";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { ReviewCapacityUnavailable, superviseJudgeSeat } from "../src/judge-seat-supervisor.ts";
-import { provisionReviewAdmission, ReviewAdmission, reviewAdmissionNotSetUp, reviewRanPastEnd } from "../src/review-admission/admission.ts";
+import { cacheOwnDarwinBirth, provisionReviewAdmission, ReviewAdmission, reviewAdmissionNotSetUp, reviewRanPastEnd } from "../src/review-admission/admission.ts";
 import { reviewBootIdentity, reviewProcessIdentity } from "../src/review-admission/admission-host.ts";
 import { inspectReviewProcess, observeCalibrationProcesses, reviewProcessCensus, signalCalibrationProcess } from "../src/review-admission/calibration-processes.ts";
 import type { ProcessRow } from "../src/review-admission/process-ownership.ts";
@@ -950,4 +950,18 @@ void test("a review group that ignores SIGTERM is killed", { skip: process.platf
   context.mock.timers.tick(DRAIN_MS / 3);
   await stopped;
   assert.equal(preparationGroupGone(pid), true);
+});
+
+void test("only the running command's successful macOS birth is reused", { skip: process.platform !== "darwin" }, () => {
+  const asked: number[] = [];
+  const otherPid = process.pid + 1;
+  const inspect = cacheOwnDarwinBirth(pid => {
+    asked.push(pid);
+    if (pid === otherPid) return "darwin:20";
+    return asked.length === 1 ? "unknown" : asked.length === 2 ? "dead" : "darwin:10";
+  });
+  assert.deepEqual([inspect(process.pid), inspect(process.pid), inspect(process.pid), inspect(process.pid), inspect(process.pid, 0)],
+    ["unknown", "dead", "darwin:10", "darwin:10", "unknown"]);
+  assert.deepEqual([inspect(otherPid), inspect(otherPid)], ["darwin:20", "darwin:20"]);
+  assert.deepEqual(asked, [process.pid, process.pid, process.pid, otherPid, otherPid]);
 });
