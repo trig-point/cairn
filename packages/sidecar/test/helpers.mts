@@ -1,5 +1,7 @@
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { connect } from "node:net";
+import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_WEBSOCKET_PATH } from "@cairn/contract";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import WebSocket from "ws";
 import type { Deadline } from "@cairn/herdr-client";
@@ -187,11 +189,35 @@ export async function openWebSocket(
   const webSocketUrl = new URL("/ws", "ws://127.0.0.1");
   webSocketUrl.hostname = handle.address.host;
   webSocketUrl.port = String(handle.address.port);
-  const webSocket = new WebSocket(
-    webSocketUrl,
-    [...protocols],
-    { origin: ALLOWED_ORIGIN },
-  );
+  return connectWebSocket(webSocketUrl, protocols, ALLOWED_ORIGIN);
+}
+
+export async function localPageCredentials(port: number, token: string) {
+  const signal = AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS);
+  const codeResponse = await fetch(`http://127.0.0.1:${port}${LOCAL_SIGN_IN_CODE_PATH}`, {
+    method: "POST", headers: { authorization: `Bearer ${token}` }, redirect: "error", signal,
+  });
+  assert.equal(codeResponse.status, 200, "Issue a local sign-in code");
+  const { origin, code } = await codeResponse.json() as { origin: string; code: string };
+  assert.ok(typeof origin === "string" && typeof code === "string" && code.length > 0);
+  const signInResponse = await fetch(origin + LOCAL_SIGN_IN_PATH, {
+    method: "POST", headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ code }), redirect: "error", signal,
+  });
+  assert.equal(signInResponse.status, 200, "Redeem the local sign-in code");
+  const { signIn } = await signInResponse.json() as { signIn: string };
+  assert.ok(typeof signIn === "string" && signIn.length > 0);
+  return { origin, signIn };
+}
+
+export async function openLocalPage(port: number, token: string): Promise<WebSocket> {
+  const { origin, signIn } = await localPageCredentials(port, token);
+  return connectWebSocket(new URL(SIDECAR_WEBSOCKET_PATH, origin),
+    [SIDECAR_AUTH_SUBPROTOCOL, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX + signIn], origin);
+}
+
+async function connectWebSocket(url: URL, protocols: readonly string[], origin: string): Promise<WebSocket> {
+  const webSocket = new WebSocket(url, [...protocols], { origin });
   await withTestDeadline(
     new Promise<void>((resolve, reject) => {
       webSocket.once("open", resolve);

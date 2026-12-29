@@ -15,8 +15,18 @@ import type { InputLineRows } from "@cairn/contract";
 import { clearPhotoNote, refusePhoto, takePhotoNote, type PhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
-import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
-import { useFleetSource } from "../../shared/fleet/source.js";
+import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.ts";
+import { useFleetSource } from "../../shared/fleet/source.ts";
+
+const KEPT_DRAFTS_KEY = "cairn.drafts-kept";
+
+type KeptComposerDraft = Readonly<{
+  paneKey: string;
+  text: string;
+  route: string | null;
+  terminalId?: string;
+  occurrenceIds?: readonly string[];
+}>;
 
 /** A sent message, kept until the machine says whether it refused it. */
 export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }> & {
@@ -46,7 +56,7 @@ export interface ComposerDraft {
 }
 
 type PaneIdentity = Readonly<Pick<AgentRow, "machine" | "paneId">>;
-export type PaneOccupant = PaneIdentity & Readonly<{ id: string; occurrenceId?: string | undefined }>;
+export type PaneOccupant = PaneIdentity & Readonly<{ id: string; occurrenceId?: string | undefined; sessionId?: string | null | undefined }>;
 
 /**
  * The occupant a pane's draft was written for: its terminal, and every launch the feed named it
@@ -81,7 +91,7 @@ function successorExpected(snapshot: FleetSnapshot, machine: string, owner: Draf
 }
 
 /** Unsent drafts by pane, held in memory for the life of the page. */
-class ComposerDrafts {
+export class ComposerDrafts {
   readonly #drafts = new Map<string, ComposerDraft>();
   readonly #owners = new Map<string, DraftOwner>();
   readonly #handledDepartures = new Set<string>();
@@ -89,10 +99,41 @@ class ComposerDrafts {
   readonly #createImages: () => DraftImageList;
   #nextId = 1;
   /** Waits for its owner's box, or for the roster to say the owner is gone. */
-  #lostPhoto: PhotoNote | null = takePhotoNote();
+  #lostPhoto: PhotoNote | null = typeof sessionStorage === "undefined" ? null : takePhotoNote();
 
   public constructor(createImages: () => DraftImageList) {
     this.#createImages = createImages;
+  }
+
+  /** True when a reload would lose attached pictures or an unsettled held send; never for a lost-photo note or settled sends. */
+  public holdsUncarried(sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean {
+    return [...this.#drafts.values()].some((draft) => draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading
+      || draft.held.some((sent) => {
+        const status = sendStore?.get(sent.requestId)?.status;
+        return status === "sent" || status === "unknown" || status === "failed";
+      }));
+  }
+
+  public keep(storage: Pick<Storage, "setItem">): void {
+    const composers: KeptComposerDraft[] = [...this.#drafts.values()].filter((draft) => draft.text !== "").map(({ paneKey, text, route }) => {
+      const owner = this.#owners.get(paneKey);
+      return { paneKey, text, route, ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }) };
+    });
+    storage.setItem(KEPT_DRAFTS_KEY, JSON.stringify(composers));
+  }
+
+  public restore(storage: Pick<Storage, "getItem" | "removeItem">): void {
+    const stored = storage.getItem(KEPT_DRAFTS_KEY);
+    if (stored === null) return;
+    storage.removeItem(KEPT_DRAFTS_KEY);
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return;
+    for (const { paneKey, text, route, terminalId, occurrenceIds } of parsed as KeptComposerDraft[]) {
+      if (typeof paneKey !== "string" || typeof text !== "string" || text === "") continue;
+      this.#drafts.set(paneKey, { id: this.#nextId, paneKey, photoLost: false, text, route: route ?? null, images: this.#createImages(), held: [] });
+      this.#nextId += 1;
+      if (terminalId !== undefined) this.#owners.set(paneKey, { terminalId, occurrenceIds: new Set(occurrenceIds) });
+    }
   }
 
   public subscribe = (listener: () => void): (() => void) => {
@@ -225,6 +266,18 @@ const browserPreviews = {
 };
 
 const pageComposerDrafts = new ComposerDrafts(() => new DraftImageList(browserPreviews));
+try {
+  if (typeof sessionStorage !== "undefined") pageComposerDrafts.restore(sessionStorage);
+} catch (error) {
+  console.warn("kept drafts not read", error);
+}
+
+export const composerDraftsHoldUncarried = (sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean =>
+  pageComposerDrafts.holdsUncarried(sendStore);
+
+export function keepComposerDrafts(storage: Pick<Storage, "setItem">): void {
+  pageComposerDrafts.keep(storage);
+}
 
 /** The pane's current draft; after a release it is a fresh one. Reading it never claims it. */
 export function useComposerDraft(occupant: PaneOccupant): ComposerDraft {

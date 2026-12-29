@@ -14,6 +14,7 @@ import { AgentPage, PreSessionAgentPage } from "./pages/AgentPage.js";
 import { HomePage } from "./pages/HomePage.js";
 import { LoginPage } from "./pages/LoginPage.js";
 import { MovePage } from "./pages/MovePage.tsx";
+import { ProfileReviewPage } from "./pages/ProfileReviewPage.tsx";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
 import { SpawnPage } from "./pages/SpawnPage.js";
 import { TerminalPage } from "./pages/TerminalPage.tsx";
@@ -24,7 +25,7 @@ import { validateTrackedWorkSearch } from "../features/tracked-work/search.ts";
 import { validateArchitectureSearch } from "../features/architecture/levels.ts";
 import { OperatorAskDetailPage, OperatorAsksPage } from "./pages/OperatorAsksPage.tsx";
 import { OperatorAnswerDetailPage, OperatorAnswersPage } from "./pages/OperatorAnswersPage.tsx";
-import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
+import { CORPUS_PATH, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, PROFILE_PAGE_PATH } from "@cairn/contract";
 import { MOVE_PATH } from "@cairn/contract/host-move-view";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 import { WorkflowChangePage, WorkflowChangesPage } from "./pages/WorkflowChangesPage.tsx";
@@ -192,6 +193,15 @@ const moveRoute = createRoute({
   component: MovePage,
 });
 
+const profileReviewRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: `${PROFILE_PAGE_PATH}/$reviewId`,
+  validateSearch: (search: Record<string, unknown>) => ({
+    digest: typeof search.digest === "string" ? search.digest : undefined,
+  }),
+  component: ProfileReviewPage,
+});
+
 const operatorAsksRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: OPERATOR_ASKS_PATH,
@@ -232,7 +242,7 @@ export const routeTree = rootRoute.addChildren([
   loginRoute,
   authenticatedRoute.addChildren([indexRoute, agentRoute, preSessionAgentRoute, spawnRoute, terminalRoute, corpusRoute, corpusInboxRoute, usageRoute, trackedWorkRoute, architectureRoute, fleetHealthRoute, settingsRoute, moveRoute,
     operatorAsksRoute, operatorAskDetailRoute, operatorAnswersRoute, operatorAnswerDetailRoute,
-    workflowChangesRoute, workflowChangeRoute]),
+    workflowChangesRoute, workflowChangeRoute, profileReviewRoute]),
 ]);
 
 export function createAppRouter(history: RouterHistory) {

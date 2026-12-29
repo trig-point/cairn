@@ -19,6 +19,8 @@ A host without Cloudflare Access signs your browser in itself.
 2. If no browser opens, open the printed address on the host computer and enter the printed code
    within 60 seconds. A code works once.
 
+Programs running under your computer account can request a sign-in code too.
+
 The browser keeps the sign-in, and every tab uses it. It ends when you choose **Sign out**, or after
 30 days without a click or a key press in Cairn. Then the page says "Signed out. Run cairn open."
 

@@ -1295,7 +1295,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read how much review a commit needs",
 		description: "Returns as JSON the recorded risk answer for one commit: none, quick or full with its reasons and score, " +
 			"could-not-decide with the input that was not read, or calculating, after which ask again. " +
-			"It records only and is no permission to skip a panel. repo is owner/name and commit the full 40 characters.",
+			"picksPanel says whether this host's switch lets the level pick the panel of cairn review-panel --panel auto. " +
+			"The answer itself is no permission to skip a panel. repo is owner/name and commit the full 40 characters.",
 		inputSchema: riskReadInput,
 		annotations: {readOnlyHint: true},
 	}, question => readRiskAnswer(options, question));

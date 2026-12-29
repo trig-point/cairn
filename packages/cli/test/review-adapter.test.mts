@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildPanelEnvelope } from "../src/review-panel/panel-envelope.ts";
+import { noPanelEnvelope } from "../src/review-panel/panel-choice.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 
 interface CapturedReview {
@@ -122,4 +123,14 @@ void test("reads a stopped round's envelope and refuses a blank stop reason", ()
   assert.equal(adaptReviewEnvelope({ ...envelope, stopReason: " " }, transcripts).ok, false);
   assert.deepEqual(adaptReviewEnvelope({ ...envelope, filesNotInPatch: ["generated.ts"] }, transcripts), accepted);
   assert.equal(adaptReviewEnvelope({ ...envelope, filesNotInPatch: [""] }, transcripts).ok, false);
+});
+
+void test("a result of no panel is refused as a review, also with every field of one", () => {
+  const change = { runId: "no-panel-1", repository: "owner/repo", commit: "a".repeat(40), targetBranch: "main", mergeBase: "b".repeat(40), scoreVersion: 1, rulesVersion: 2 };
+  const none = noPanelEnvelope(change, { level: "none", reasons: ["harmless-text"], scoreVersion: 1, rulesVersion: 2 });
+  const alone = adaptReviewEnvelope(none, {});
+  assert.equal(alone.ok, false);
+  const dressed = adaptReviewEnvelope({ ...envelope, panelStatus: none.panelStatus }, transcripts);
+  assert.ok(!dressed.ok);
+  assert.deepEqual([dressed.rejection.field, dressed.rejection.reason], ["panelStatus", "panelStatus must be passed or failed"]);
 });

@@ -383,11 +383,19 @@ type AskHandler = Extract<RouterDispositionTable[OperatorAskRequestMessage["type
 type AskImageStore = ReturnType<typeof askImageStore>;
 type StagedImages = NonNullable<Awaited<ReturnType<AskImageStore["stage"]>>>;
 
-export function operatorAskDisposition(path: string, browserOrigin: string | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
+type AskPageAddress = Readonly<{ origin: string | undefined; hostNodeId: string }>;
+
+export function operatorAskDisposition(path: string, browserOrigin: string | AskPageAddress | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
   knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
   checkFolder?: CheckFolder,
   imageOptions: { limit?: number; ready?: () => Promise<void> } = {}): AskDisposition {
-  const origin = browserOrigin === undefined ? undefined : new URL(browserOrigin);
+  const address = typeof browserOrigin === "string" ? browserOrigin : browserOrigin?.origin;
+  const origin = address === undefined ? undefined : new URL(address);
+  const originFor = (context: RouterHandlerContext): URL | undefined => {
+    if (typeof browserOrigin !== "object" || origin?.protocol === "https:") return origin;
+    if (context.laneNodeId !== undefined) return context.laneNodeId === browserOrigin.hostNodeId ? origin : undefined;
+    return context.operatorAccess !== undefined && context.operatorAccess.assertion === undefined && isLiveOperator(context) ? origin : undefined;
+  };
   const lifetime = new AbortController();
   const sending = new Set<string>();
   const subscribers = new Set<RouterHandlerContext>();
@@ -635,7 +643,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
     if (operation.action === "list-decisions") return send({ kind: "decisions", decisions: listDesignDecisionSummaries(database, operation.ended) });
-    const link = origin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, origin).href;
+    const callerOrigin = originFor(context);
+    const link = callerOrigin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, callerOrigin).href;
     const signedIn = operator && context.operatorAccess !== undefined;
     const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine,
       repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
@@ -788,7 +797,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | und
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
     if (!isAnswerOperation(operation)) return handleAsk({ ...request, operation }, context);
     const machine = context.laneNodeId;
-    context.send(answerReply(request.requestId, store, operation, { operator: isLiveOperator(context), machine, owner: context.laneAskOwner, origin, delivery,
+    context.send(answerReply(request.requestId, store, operation, { operator: isLiveOperator(context), machine, owner: context.laneAskOwner, origin: originFor(context), delivery,
       current: !closed && (machine === undefined || isCurrentLane(context)) }));
   } };
 }

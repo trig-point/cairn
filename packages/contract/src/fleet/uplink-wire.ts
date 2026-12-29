@@ -1532,6 +1532,8 @@ type TranscriptToolItem = TranscriptItemBase & Readonly<{
   abandoned: boolean;
   /** The reader of this conversation serves no full output. */
   noFullOutput?: true;
+  /** The agent's own record says that the call failed, or was refused or canceled. */
+  failed?: true;
 }>;
 
 type TranscriptDividerItem = TranscriptItemBase & Readonly<{
@@ -4144,6 +4146,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         clip,
         abandoned: requiredBoolean(item, "abandoned"),
         ...(item.noFullOutput === true ? { noFullOutput: true as const } : {}),
+        ...(item.failed === true ? { failed: true as const } : {}),
       };
     }
     case "divider":

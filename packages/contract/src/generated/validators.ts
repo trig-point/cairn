@@ -93,6 +93,7 @@ import type {
   GlossaryDefinitionMessage,
   FleetJoinAnswerMessage,
   FleetJoinResultMessage,
+  UpdateNoticeMessage,
   FleetJoinRequestsMessage,
   HelloMessage,
   TransportDropMessage,
@@ -2306,6 +2307,11 @@ export const fleetJoinResultSchema = zod.object({
   "reason": zod.enum(["Request already answered", "Request expired", "Host unavailable", "Waiting for host", "Admission failed", "Admission timed out", "Admission unconfirmed", "Host setup unconfirmed", "Only members can join", "Members cannot have a crew", "Invalid admission request"]).optional(),
   "refusal": zod.enum(["Unsafe protected path", "Protected ancestor unreadable", "Unsafe protected ancestor", "Protected directory unreadable", "Unsafe protected directory", "Protected file unreadable", "Unsafe protected file", "Protected file changed", "Protected read failed", "Invalid protected JSON", "Invalid host config", "Host config missing", "Install record changed", "Host service unavailable", "Host registry unavailable", "Host registry rejected admission", "Host install or admission busy", "Host repair required", "Member credential conflict", "Member credential missing", "Node already in use"]).optional(),
 }).strip();
+export const updateNoticeSchema = zod.object({
+  "type": zod.literal("update.notice"),
+  "state": zod.enum(["begins", "ended"]),
+  "usualSeconds": zod.number().int().min(1).optional(),
+}).strip();
 export const fleetJoinRequestsSchema = zod.object({
   "type": zod.literal("fleet.join.requests"),
   "requests": zod.array(zod.object({
@@ -3541,7 +3547,7 @@ export const agentFeedStatusSchema = zod.object({
   "corpusTools": zod.object({
     "claude": zod.enum(["registered", "missing"]).optional(),
     "codex": zod.enum(["registered", "missing"]).optional(),
-    "gemini": zod.enum(["registered", "missing"]).optional(),
+    "gemini": zod.enum(["registered", "missing", "disabled"]).optional(),
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
   "updateBuild": zod.string().min(1).optional(),
@@ -4207,6 +4213,7 @@ export const transcriptPageSchema = zod.object({
 }),
     "abandoned": zod.boolean(),
     "noFullOutput": zod.boolean().optional(),
+    "failed": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("divider"),
     "itemId": zod.string().min(1),
@@ -4953,6 +4960,7 @@ export const wireMessageSchemas = {
   "glossary.definition": glossaryDefinitionSchema,
   "fleet.join.answer": fleetJoinAnswerSchema,
   "fleet.join.result": fleetJoinResultSchema,
+  "update.notice": updateNoticeSchema,
   "fleet.join.requests": fleetJoinRequestsSchema,
   "hello": helloSchema,
   "transport.drop": transportDropSchema,
@@ -5209,6 +5217,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkBoardSettingResultSchema,
   glossaryDefinitionSchema,
   fleetJoinResultSchema,
+  updateNoticeSchema,
   fleetJoinRequestsSchema,
   agentSpawnPlacementSchema,
   profileResultSchema,
@@ -5410,6 +5419,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkBoardSettingResultSchema,
   glossaryDefinitionSchema,
   fleetJoinResultSchema,
+  updateNoticeSchema,
   fleetJoinRequestsSchema,
   agentSpawnPlacementSchema,
   profileResultSchema,
@@ -5651,6 +5661,8 @@ type FleetJoinAnswerMessageConformance = AssertMutuallyAssignable<FleetJoinAnswe
 void (true satisfies FleetJoinAnswerMessageConformance);
 type FleetJoinResultMessageConformance = AssertMutuallyAssignable<FleetJoinResultMessage, zod.infer<typeof fleetJoinResultSchema>>;
 void (true satisfies FleetJoinResultMessageConformance);
+type UpdateNoticeMessageConformance = AssertMutuallyAssignable<UpdateNoticeMessage, zod.infer<typeof updateNoticeSchema>>;
+void (true satisfies UpdateNoticeMessageConformance);
 type FleetJoinRequestsMessageConformance = AssertMutuallyAssignable<FleetJoinRequestsMessage, zod.infer<typeof fleetJoinRequestsSchema>>;
 void (true satisfies FleetJoinRequestsMessageConformance);
 type HelloMessageConformance = AssertMutuallyAssignable<HelloMessage, zod.infer<typeof helloSchema>>;

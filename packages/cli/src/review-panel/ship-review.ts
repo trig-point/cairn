@@ -39,25 +39,28 @@ function readSeat(path: string) {
   return jsonObject(text);
 }
 
-function readEvidence(raw: string, options: PanelOptions, expectedHead: string, artifactRoot?: string) {
+function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, expectedHead: string, artifactRoot?: string) {
   const root = artifactRoot ?? resolveReviewRunsRoot();
-  const envelope = jsonObject(raw);
   if (envelope.headSha !== expectedHead || envelope.treeClean !== true) {
     throw new Error("Review evidence does not cover the requested clean head");
   }
   const runDir = join(root, options.requestId);
   const sidecarDir = join(artifactRoot ?? options.sidecarDir ?? root, options.requestId);
-  const seats = options.seats.map(seat => seat.id);
   const read = readReviewRunManifest(runDir);
   if (read.kind !== "ok") throw new Error(read.message);
   const { manifest } = read;
+  const seats = options.panel !== "auto" ? options.seats.map(seat => seat.id)
+    : manifest.mode === undefined && manifest.panelChoice?.panel === "quick" ? manifest.selectedSeatIds : envelope.selectedSeatIds;
+  if (!Array.isArray(seats) || !seats.every((seat): seat is string => typeof seat === "string" && /^[a-z0-9][a-z0-9.-]*$/iu.test(seat))) {
+    throw new Error("Invalid reviewer IDs in the panel result");
+  }
   if (manifest.mode !== undefined || manifest.status !== "completed" || manifest.runId !== options.requestId ||
     manifest.repo !== realpathSync.native(options.repo) || manifest.targetBranch !== options.targetBranch ||
     manifest.baseRemote !== options.baseRemote || (manifest.sidecarDir ?? runDir) !== sidecarDir ||
     manifest.expectedSeats !== seats.length || !isDeepStrictEqual(manifest.selectedSeatIds, seats)) {
     throw new Error("Run manifest does not match the requested review");
   }
-  return { envelope, manifest, runDir, sidecarDir, seats };
+  return { manifest, runDir, sidecarDir, seats };
 }
 
 /** `answer` runs as soon as the panel's result is out, before the run is sent to the store. */
@@ -65,8 +68,7 @@ async function runReview(args: string[], execution: PanelExecution, answer: (set
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Use ship --help for adapter options");
   requiredPromptFile(parsed);
-  // The panel adds a lone company's second model, so the evidence is checked against the same choice.
-  const options = joinAloneSeats(parsed, readReviewConfig());
+  const options = parsed.panel ? parsed : joinAloneSeats(parsed, readReviewConfig());
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
   let answered = false;
@@ -86,9 +88,12 @@ async function runReview(args: string[], execution: PanelExecution, answer: (set
 function readResult(exit: number, outputs: string[], options: PanelOptions, expectedHead: string, artifactRoot: string | undefined) {
   if (exit !== 0 || outputs.length !== 1) throw new Error("Review panel did not complete with one result");
   const raw = outputs[0]!;
-  const { envelope, manifest, runDir, sidecarDir, seats } = readEvidence(
-    raw, options, expectedHead, artifactRoot,
-  );
+  const envelope = jsonObject(raw);
+  if (options.panel && envelope.panelStatus === "not-needed") {
+    if (envelope.headSha !== expectedHead || envelope.runId !== options.requestId) throw new Error("The no-panel result does not cover the requested run and head");
+    return { ok: true, kind: "no-panel", envelope };
+  }
+  const { manifest, runDir, sidecarDir, seats } = readEvidence(envelope, options, expectedHead, artifactRoot);
   if (envelope.sidecarRunDir !== sidecarDir || envelope.targetBranch !== options.targetBranch ||
     envelope.baseRef !== `refs/remotes/${options.baseRemote}/${options.targetBranch}` ||
     envelope.expectedSeats !== seats.length || !isDeepStrictEqual(envelope.selectedSeatIds, seats)) {

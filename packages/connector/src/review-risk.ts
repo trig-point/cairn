@@ -14,6 +14,7 @@ const RETRY_AT_ONCE = 25;
 export const KEPT = { trees: 4, blobs: 200 } as const;
 const fixedObject = /\/git\/(trees|blobs)\/[0-9a-f]{40}(\?|$)/u;
 const NOTE = "recording only, this is no permission to skip a panel";
+const PICKS_NOTE = "cairn review-panel --panel auto picks its panel by this; nothing else may skip one";
 
 type Reader = Pick<ReturnType<typeof openReviewHistory>, "readRiskAnswer" | "readRiskAnswers" | "earliestRoundTime" | "readTransaction">;
 
@@ -21,6 +22,8 @@ export type ReviewRiskOptions = Readonly<{
   /** Each call opens the store, runs and closes it. */
   read: <Result>(run: (reader: Reader) => Result) => Result;
   write: (answer: StoredRiskAnswer) => void;
+  /** The host's switch: whether the level picks the panel of `--panel auto`. */
+  picksPanel?: boolean;
   requestToken: (owner: string, signal: AbortSignal) => Promise<GitHubTokenResult>;
   report: (message: string, cause: unknown) => void;
   fetch?: typeof fetch;
@@ -67,6 +70,8 @@ async function presentHead(request: (endpoint: string) => Promise<unknown>, repo
 export async function createReviewRisk(options: ReviewRiskOptions) {
   const { assessReview, botRound, riskCausePasses, RISK_RULES, SCORE_VERSION } = await (options.load ?? (() => import("@cairn/review-store/risk")))();
   const now = options.now ?? (() => new Date());
+  const picksPanel = options.picksPanel === true;
+  const said = { picksPanel, note: picksPanel ? PICKS_NOTE : NOTE };
   const waiting = new Map<string, Question>();
   const running = new Set<string>();
   const closing = new AbortController();
@@ -184,14 +189,14 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
     /** The stored answer or "calculating", at once. An unread answer is shown and calculated again. */
     ask(input: RiskReadInput): Record<string, unknown> {
       const commit = fullCommit(input.commit);
-      if (commit === undefined) return { state: "could-not-decide", input: "no commit", note: NOTE };
+      if (commit === undefined) return { state: "could-not-decide", input: "no commit", ...said };
       const key = keyOf(input.repo, commit);
       const stored = options.read((reader) => reader.readRiskAnswer(key));
       if (!stored?.level) start({ key, base: input.base ?? "", baseCommit: input.baseCommit?.toLowerCase(), pr: input.pr, askedBy: "panel-start" });
-      if (stored === undefined) return { state: "calculating", note: NOTE };
+      if (stored === undefined) return { state: "calculating", ...said };
       return {
         state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
-        ...stored.answer, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, note: NOTE,
+        ...stored.answer, pr: stored.pr, mergeBase: stored.mergeBase, quickSeats: RISK_RULES.quickSeats, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
       };
     },
     /** A round was recorded; a review bot's rounds are no panel and start nothing. */
