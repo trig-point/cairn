@@ -20,7 +20,8 @@ import { BUILDS_TAG, NIGHTLY_TAG_PREFIX, REPOSITORY, archiveName } from "./archi
 import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
-import { agentProblems, combineRunnerHashes, runnerBundleHash, RUN_JOURNAL_FILENAME, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track } from "./host-deploy-runner.mts";
+import { isRunJournal, programRunProgress, type JournalDirection, type JournalEnd, type RunJournal } from "../packages/contract/src/run-journal.ts";
+import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUN_DEADLINE_MS, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -36,8 +37,8 @@ const RUNNER_ACTION = /^--headless "([A-Za-z]:\\[^"]+\\node\.exe)" "[A-Za-z]:\\[
 const MAX_SKEW_MS = 30_000;
 const GO_VALID_MS = 10 * 60_000;
 const START_WINDOW_MS = 90_000;
-/** Without the runner's waits for a review judge. The runner ends itself after 14 minutes, and this sits inside the watchdog's 20. */
-const POLL_DEADLINE_MS = 16 * 60_000;
+/** Without the runner's waits for a review judge; derived from the runner's deadline. */
+export const POLL_DEADLINE_MS = RUN_DEADLINE_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
@@ -65,7 +66,7 @@ function readAsset(asset: AssetReading | undefined, sha: string): Asset {
   return { id: asset.id, digest, size: asset.size };
 }
 
-type WatchdogDeploy = { release: string; previous: string; stage: string; previousStage: string; mode: string; startedAt?: string; goDigest?: string };
+type WatchdogDeploy = { release: string; previous: string; stage: string; previousStage: string; mode: string; startedAt?: string; goDigest?: string; senderFolder?: string };
 export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 
 export type GateFacts = {
@@ -208,15 +209,66 @@ export function buildGo(input: GoInput): Go {
   };
 }
 
+export type JournalReadingInput = {
+  journal?: RunJournal | { unreadable: true; cause?: string } | null;
+  journalMtime?: string | null;
+  hostNow?: string | null;
+  stoppedList?: boolean;
+  resumeTaskState?: unknown;
+};
+
+export type JournalStatus =
+  | { kind: "none" }
+  | { kind: "unreadable"; cause: string }
+  | { kind: "ended"; end: JournalEnd; reason: string | null }
+  | { kind: "running"; direction: JournalDirection; step: string | null; reason: string | null }
+  | { kind: "interrupted"; direction: JournalDirection; step: string | null; beforeStop: boolean }
+  | { kind: "dead"; direction: JournalDirection; step: string | null; beforeStop: boolean };
+
+/** Classifies a run journal using the host's own clock. Dead means no sign for two minutes and neither update task is Running. */
+export function classifyJournal(reading: JournalReadingInput | undefined, taskState: unknown, resumeTaskState: unknown = reading?.resumeTaskState): JournalStatus {
+  const raw = reading?.journal;
+  if (raw === undefined || raw === null) return { kind: "none" };
+  if (typeof raw === "object" && "unreadable" in raw && raw.unreadable === true) {
+    return { kind: "unreadable", cause: typeof raw.cause === "string" ? raw.cause : "unreadable journal" };
+  }
+  if (!isRunJournal(raw)) return { kind: "unreadable", cause: "invalid run journal" };
+  if (raw.end !== null) return { kind: "ended", end: raw.end, reason: raw.reason };
+  const beforeStop = raw.direction === "forward"
+    && !raw.steps.some((entry) => FORWARD_JOURNAL_STEPS.includes(entry.name as UpdateJournalStep) && entry.state !== "waiting")
+    && reading?.stoppedList !== true;
+  const hostNowMs = Date.parse(String(reading?.hostNow ?? ""));
+  const mtimeMs = Date.parse(String(reading?.journalMtime ?? ""));
+  const ageMs = Number.isFinite(hostNowMs) && Number.isFinite(mtimeMs) ? hostNowMs - mtimeMs : 0;
+  const { step, reason } = programRunProgress(raw);
+  const taskRunning = taskState === "Running" || resumeTaskState === "Running";
+  if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS) return { kind: "dead", direction: raw.direction, step, beforeStop };
+  if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop };
+  return { kind: "running", direction: raw.direction, step, reason };
+}
+
+/** True when this digest's journal has ended, or a DONE receipt with stopped tasks settled it, or (legacy/dry) task is stopped. */
+function isRunSettled(reading: Record<string, unknown> | undefined, digest?: string): boolean {
+  if (reading === undefined) return false;
+  const tasksStopped = isStopped(reading.taskState) && reading.resumeTaskState !== "Running";
+  const receipt = record(reading.receipt);
+  if (receipt?.outcome === "DONE" && tasksStopped) return true;
+  if (reading.journal !== undefined && reading.journal !== null) {
+    if (!isRunJournal(reading.journal)) return false;
+    return reading.journal.end !== null && (digest === undefined || reading.journal.id === digest);
+  }
+  return tasksStopped;
+}
+
 /** ConvertTo-Json writes a missing receipt as null. */
-type Poll = { claimed: boolean; taskState: string; receipt: { outcome?: unknown; reason?: unknown } | null | undefined; wait?: JudgeWait | null };
+type Poll = JournalReadingInput & { claimed: boolean; taskState: string; receipt: { outcome?: unknown; reason?: unknown } | null | undefined; wait?: JudgeWait | null };
 /** How far a go got, in order. The M5 knows the steps up to published itself; the host's readings show the rest. */
 export const STEPS = ["not-started", "staged", "placed", "armed", "published", "started", "claimed", "receipt"] as const;
 export type Step = (typeof STEPS)[number];
 /** What the retire's reading of the host says about the step reached; an unread host never confirms anything. */
 export type Reading = "confirmed" | "contradicted" | "unread";
 export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live" | "alert-only"; exitCode: number };
-type Progress = { reached: Step; outcome?: string; wait?: JudgeWait };
+type Progress = { reached: Step; outcome?: string; wait?: JudgeWait; journalStatus?: JournalStatus; unreadableCount?: number };
 
 /** The time the runner has spent waiting for review judges. A running wait counts up to its latest end, so a host that is not read again stops counting there. */
 export function judgeWaitMs(wait: JudgeWait | null | undefined, now: number): number {
@@ -251,31 +303,54 @@ const later = (left: Step, right: Step): Step => (STEPS.indexOf(left) >= STEPS.i
  * stopped, on a host that shows no runner after an unacknowledged publish or after a start, on a no-start past the
  * start window, and at the deadline, which waits for a review judge push back. A reading that never came decides nothing.
  */
-export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartMs: number, sinceArmMs: number, now = Date.now()): { progress: Progress; done: boolean } {
-  let reached = progress.reached;
-  const wait = poll?.wait ?? progress.wait;
-  if (poll !== undefined) {
-    if (poll.receipt !== undefined && poll.receipt !== null) return { progress: { reached: "receipt", outcome: receiptOutcome(poll.receipt) }, done: true };
-    if (poll.claimed) {
-      reached = later(reached, "claimed");
-      if (isStopped(poll.taskState)) return { progress: { reached }, done: true };
-    } else if (poll.taskState === "Running") {
-      reached = later(reached, "started");
-    } else if (isStopped(poll.taskState) && (reached === "armed" || reached === "started" || (reached === "published" && sinceStartMs >= START_WINDOW_MS))) {
-      return { progress: { reached }, done: true };
-    }
-  }
-  return { progress: { reached, ...(wait === undefined ? {} : { wait }) }, done: sinceArmMs - judgeWaitMs(wait, now) >= POLL_DEADLINE_MS };
+function pollDoneFromClaim(status: JournalStatus, taskState: unknown, resumeTaskState: unknown, unreadableCount: number): boolean {
+  const taskRunning = taskState === "Running" || resumeTaskState === "Running";
+  if (status.kind === "dead") return true;
+  if (status.kind === "unreadable") return !taskRunning && unreadableCount >= 2;
+  if (status.kind === "ended" || status.kind === "none") return !taskRunning && isStopped(taskState);
+  return false;
 }
 
-type Retired = { claimed?: unknown; taskState?: unknown; receipt?: { outcome?: unknown } | null } | undefined;
+function pollUnclaimed(reached: Step, taskState: unknown, sinceStartMs: number): { reached: Step; done: boolean } {
+  if (taskState === "Running") return { reached: later(reached, "started"), done: false };
+  const done = isStopped(taskState) && (reached === "armed" || reached === "started" || (reached === "published" && sinceStartMs >= START_WINDOW_MS));
+  return { reached, done };
+}
+
+export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartMs: number, sinceArmMs: number, now = Date.now()): { progress: Progress; done: boolean } {
+  const wait = poll?.wait ?? progress.wait;
+  let reached = progress.reached;
+  let journalStatus = progress.journalStatus;
+  let unreadableCount = progress.unreadableCount ?? 0;
+  if (poll !== undefined) {
+    if (poll.receipt != null) return { progress: { reached: "receipt", outcome: receiptOutcome(poll.receipt) }, done: true };
+    const status = classifyJournal(poll, poll.taskState, poll.resumeTaskState);
+    unreadableCount = status.kind === "unreadable" ? unreadableCount + 1 : 0;
+    journalStatus = status.kind === "none" ? journalStatus : status;
+    const claimed = poll.claimed || status.kind !== "none";
+    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState, poll.resumeTaskState, unreadableCount) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
+    reached = step.reached;
+    if (step.done) return { progress: { reached, ...(journalStatus === undefined ? {} : { journalStatus }), ...(unreadableCount > 0 ? { unreadableCount } : {}) }, done: true };
+  }
+  return { progress: { reached, ...(wait === undefined ? {} : { wait }), ...(journalStatus === undefined ? {} : { journalStatus }), ...(unreadableCount > 0 ? { unreadableCount } : {}) },
+    done: sinceArmMs - judgeWaitMs(wait, now) >= POLL_DEADLINE_MS };
+}
+
+type Retired = (JournalReadingInput & { claimed?: unknown; taskState?: unknown; receipt?: { outcome?: unknown } | null }) | undefined;
 
 /** Confirmed means the host was read and shows the runner went no further than the step reached and is not running. */
 export function classifyReading(step: Step, retired: Retired): Reading {
   if (retired === undefined) return "unread";
-  const stopped = isStopped(retired.taskState);
-  if (step === "claimed" || step === "receipt") return stopped ? "confirmed" : "contradicted";
-  return retired.claimed === false && stopped ? "confirmed" : "contradicted";
+  const taskRunning = retired.taskState === "Running" || retired.resumeTaskState === "Running";
+  if (step === "claimed" || step === "receipt") {
+    const status = classifyJournal(retired, retired.taskState, retired.resumeTaskState);
+    if (status.kind !== "none") {
+      if (status.kind === "unreadable") return taskRunning ? "contradicted" : "confirmed";
+      return status.kind === "ended" || status.kind === "dead" ? "confirmed" : "contradicted";
+    }
+    return !taskRunning && isStopped(retired.taskState) ? "confirmed" : "contradicted";
+  }
+  return retired.claimed === false && !taskRunning && isStopped(retired.taskState) ? "confirmed" : "contradicted";
 }
 
 /** The retire reads the receipt too: a host unread through the last polls may have finished, and its receipt is the result. */
@@ -284,32 +359,233 @@ export function unwindFrom(progress: Progress, retired: Retired): { step: Step; 
   return { step: settled.reached, reading: classifyReading(settled.reached, retired), outcome: settled.outcome };
 }
 
-export function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string | undefined): Plan {
+export type SenderFolderReading =
+  | { ok: true; folder: string; beforeBytes: Buffer; before: WatchdogState }
+  | { ok: false; reason: string };
+
+export type HostSettlementReading = JournalReadingInput & {
+  claimed?: boolean;
+  taskState?: unknown;
+  receipt?: { outcome?: unknown; [key: string]: unknown } | null;
+  served?: unknown;
+  health?: unknown;
+  unfinishedRestores?: unknown;
+};
+
+export type SettleUpdateInput = {
+  phase: "takeover" | "unwind";
+  mode: Go["mode"];
+  step?: Step | undefined;
+  m5Problems?: number | undefined;
+  deploy: WatchdogDeploy;
+  /** Receipt already seen during polling if the final retire read failed in unwind. */
+  polledReceipt?: { outcome?: unknown; [key: string]: unknown } | null | undefined;
+  host: { unread: true; error?: string; seconds?: number } | { unread: false; reading: HostSettlementReading };
+  sender: SenderFolderReading;
+  nowMs: number;
+};
+
+export type Settlement = {
+  record: Plan["watchdog"];
+  retireGo: boolean;
+  sentence: string;
+  exitCode: number;
+  outcome?: string;
+};
+
+const shortDigest = (deploy: WatchdogDeploy): string => (deploy.goDigest ?? "unknown").slice(0, 12);
+const updateSubject = (phase: "takeover" | "unwind", deploy: WatchdogDeploy): string =>
+  `${phase === "takeover" ? "Earlier" : "This"} update ${shortDigest(deploy)}`;
+const unchangedRecord = (phase: "takeover" | "unwind"): Plan["watchdog"] => (phase === "takeover" ? "untouched" : "keep");
+const GO_EXPIRE_WINDOW_MS = GO_VALID_MS + MAX_SKEW_MS;
+
+/** Maps a known receipt outcome to its watchdog record action and exit code; undefined means FAILED/unknown (check journal or hold). */
+export function outcomeRecord(mode: Go["mode"], outcome: string | undefined, unread = false): Plan | undefined {
   if (isHeldOutcome(outcome)) return { watchdog: "alert-only", exitCode: 3 };
   if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
   if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
   if (mode === "run" && outcome === "RESUME-UNCONFIRMED") return { watchdog: "live", exitCode: EXIT_CODES[outcome] };
-  if (outcome === (mode === "run" ? "DONE" : "DRY")) return { watchdog: "live", exitCode: reading === "unread" ? 1 : 0 };
-  return { watchdog: "keep", exitCode: 1 };
+  if (outcome === (mode === "run" ? "DONE" : "DRY")) return { watchdog: mode === "run" ? "live" : "untouched", exitCode: unread ? 1 : 0 };
+  return undefined;
+}
+
+function settleStayedOutcome(subject: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, reading: HostSettlementReading, prefix: string, exitOnLive: number): Settlement {
+  const retireGo = phase === "takeover";
+  if (reading.health === "ok" && reading.served === deploy.release) {
+    return { record: "live", retireGo, exitCode: exitOnLive, sentence: `${subject} ${prefix} on the new release; record updated to live.` };
+  }
+  if (reading.health === "ok" && reading.served === deploy.previous) {
+    return { record: "restore", retireGo, exitCode: 1, sentence: `${subject} ${prefix} on the previous release; previous record restored.` };
+  }
+  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, sentence: `${subject} ${prefix}, but host is not healthy on either release; follow docs/wiki/install/go-back.md.` };
+}
+
+function settleFromReceipt(
+  subject: string,
+  mode: Go["mode"],
+  phase: "takeover" | "unwind",
+  deploy: WatchdogDeploy,
+  receiptObj: Record<string, unknown>,
+  reading: HostSettlementReading | undefined,
+  unread: boolean,
+): Settlement {
+  const outcome = receiptOutcome(receiptObj);
+  const retireGo = phase === "takeover";
+  const mapped = outcomeRecord(mode, outcome, unread);
+  if (mapped !== undefined) {
+    if (mapped.watchdog === "alert-only") {
+      return { record: "alert-only", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `${subject} held (${outcome}); run --adopt-held ${deploy.goDigest ?? shortDigest(deploy)}.` };
+    }
+    if (mapped.watchdog === "restore") {
+      return { record: "restore", retireGo, exitCode: mapped.exitCode, outcome, sentence: `${subject} ended ${outcome}; previous record restored.` };
+    }
+    if (mapped.watchdog === "live") {
+      return { record: "live", retireGo, exitCode: mapped.exitCode, outcome, sentence: `${subject} ended ${outcome}; record updated to live.` };
+    }
+    return { record: "untouched", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `Dry run ended ${outcome}; watchdog record untouched.` };
+  }
+  if (reading !== undefined) {
+    const jStatus = classifyJournal(reading, reading.taskState, reading.resumeTaskState);
+    if (jStatus.kind === "ended" && jStatus.end === "went-back") {
+      return { record: "restore", retireGo, exitCode: 1, outcome, sentence: `${subject} was closed as went-back; previous record restored.` };
+    }
+    if (jStatus.kind === "ended" && jStatus.end === "stayed") {
+      return { ...settleStayedOutcome(subject, phase, deploy, reading, "was closed as stayed", 1), outcome };
+    }
+  }
+  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, outcome, sentence: `${subject} ended ${outcome}; follow docs/wiki/install/go-back.md.` };
+}
+
+function settleUnarrived(subject: string, deploy: WatchdogDeploy, nowMs: number): Settlement {
+  const startedAtMs = Date.parse(deploy.startedAt ?? "");
+  if (!Number.isFinite(startedAtMs)) {
+    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `${subject} has no valid start time and never reached the host; follow docs/wiki/install/go-back.md.` };
+  }
+  const ageMs = nowMs - startedAtMs;
+  if (ageMs < GO_EXPIRE_WINDOW_MS) {
+    const agoMin = Math.max(0, Math.round(ageMs / 60_000));
+    const until = new Date(startedAtMs + GO_EXPIRE_WINDOW_MS).toISOString();
+    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `${subject} was sent ${String(agoMin)} min ago and has not started; wait until ${until}.` };
+  }
+  return { record: "restore", retireGo: true, exitCode: 1, sentence: `${subject} never reached the host; previous record restored.` };
+}
+
+function settleEndedJournal(subject: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, reading: HostSettlementReading, end: JournalEnd): Settlement {
+  const retireGo = phase === "takeover";
+  if (end === "completed") return { record: "live", retireGo, exitCode: 0, sentence: `${subject} completed by its journal; record updated to live.` };
+  if (end === "went-back" || end === "refused") {
+    return { record: "restore", retireGo, exitCode: end === "refused" ? 2 : 1, sentence: `${subject} ended ${end} by its journal; previous record restored.` };
+  }
+  if (end === "stayed") return settleStayedOutcome(subject, phase, deploy, reading, "ended stayed", 0);
+  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, sentence: `${subject} ended failed by its journal; follow docs/wiki/install/go-back.md.` };
+}
+
+function settleWithoutReceipt(subject: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, reading: HostSettlementReading, nowMs: number): Settlement {
+  const taskRunning = reading.taskState === "Running" || reading.resumeTaskState === "Running";
+  const jStatus = classifyJournal(reading, reading.taskState, reading.resumeTaskState);
+  const unchanged = unchangedRecord(phase);
+  const retireGo = phase === "takeover";
+  if (taskRunning || jStatus.kind === "running" || jStatus.kind === "interrupted") {
+    const where = jStatus.kind === "running" || jStatus.kind === "interrupted" ? jStatus.step ?? "an unknown step" : "an unknown step";
+    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} is still active at ${where}; wait for it to finish.` };
+  }
+  if (jStatus.kind === "unreadable") {
+    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} has an unreadable journal (${jStatus.cause}); follow docs/wiki/install/go-back.md.` };
+  }
+  if (jStatus.kind === "dead") {
+    return jStatus.beforeStop
+      ? { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` }
+      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died at ${jStatus.step ?? "an unknown step"}; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` };
+  }
+  if (jStatus.kind === "ended") return settleEndedJournal(subject, phase, deploy, reading, jStatus.end);
+  if (!isStopped(reading.taskState)) {
+    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} has unknown task state; wait for it to finish.` };
+  }
+  if (reading.claimed === true) {
+    return reading.stoppedList === true
+      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died after stopping tasks without a journal; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` }
+      : { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` };
+  }
+  return settleUnarrived(subject, deploy, nowMs);
+}
+
+const unreadAfterGoWarning = (): string =>
+  `The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.`;
+
+function settlePreClaim(step: Step, host: SettleUpdateInput["host"]): Settlement | undefined {
+  if (step === "not-started") return { record: "untouched", retireGo: false, exitCode: 2, sentence: "This update did not start." };
+  if (step === "staged" || step === "placed") return { record: "untouched", retireGo: false, exitCode: 1, sentence: "This update stopped before arming the watchdog." };
+  if (step !== "armed" && step !== "started" && step !== "published") return undefined;
+  if (host.unread) {
+    return { record: "keep", retireGo: false, exitCode: 1, sentence: unreadAfterGoWarning() };
+  }
+  const reading = host.reading;
+  const confirmed = reading.claimed === false && reading.taskState !== "Running" && reading.resumeTaskState !== "Running" && isStopped(reading.taskState);
+  if (!confirmed) {
+    return { record: "keep", retireGo: false, exitCode: 1, sentence: "The host did not confirm this update stopped before running; follow docs/wiki/install/go-back.md." };
+  }
+  return { record: "restore", retireGo: false, exitCode: step === "published" ? 2 : 1, sentence: "This update did not run on the host; previous record restored." };
+}
+
+function settleCore(input: SettleUpdateInput): Settlement {
+  const id = shortDigest(input.deploy);
+  const subject = updateSubject(input.phase, input.deploy);
+  if (input.phase === "takeover" && input.mode === "dry") {
+    return { record: "untouched", retireGo: false, exitCode: 1, sentence: "Dry run does not take over an earlier update." };
+  }
+  if (input.phase === "unwind" && input.step !== undefined) {
+    const preClaim = settlePreClaim(input.step, input.host);
+    if (preClaim !== undefined) return preClaim;
+  }
+  if (input.host.unread) {
+    const polled = input.phase === "unwind" ? record(input.polledReceipt) : undefined;
+    if (polled !== undefined) return settleFromReceipt(subject, input.mode, input.phase, input.deploy, polled, undefined, true);
+    if (input.phase === "unwind") {
+      return { record: "keep", retireGo: false, exitCode: 1, sentence: unreadAfterGoWarning() };
+    }
+    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `Could not check earlier update ${id} (${String(input.host.seconds ?? 0)} s): ${input.host.error ?? "host unread"}.` };
+  }
+  const reading = input.host.reading;
+  const receiptObj = record(reading.receipt) ?? (input.phase === "unwind" ? record(input.polledReceipt) : undefined);
+  if (receiptObj !== undefined) {
+    const taskRunning = reading.taskState === "Running" || reading.resumeTaskState === "Running";
+    if (input.phase === "takeover" && taskRunning) {
+      return { record: "untouched", retireGo: false, exitCode: 1, sentence: `${subject} has a receipt, but its task is still finishing.` };
+    }
+    return settleFromReceipt(subject, input.mode, input.phase, input.deploy, receiptObj, reading, false);
+  }
+  return settleWithoutReceipt(subject, input.phase, input.deploy, reading, input.nowMs);
 }
 
 /**
- * The watchdog result and exit code for every step reached and reading; the PR body holds the same table. Only a
- * host-confirmed reading restores the watchdog's state file, a dry go never touches it, and a dry go with M5 problems cannot pass.
+ * The ONE pure decision function for both taking over an earlier installing record and unwinding this sender's own run.
+ * Enforces dry-mode isolation, blocks live/restore on unfinished restores, and requires the sender folder only for restore and hold.
  */
-export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: string | undefined, m5Problems: number): Plan {
-  const keep: Plan = { watchdog: "keep", exitCode: 1 };
-  const confirmed = reading === "confirmed";
-  let plan: Plan;
-  if (step === "not-started") plan = { watchdog: "untouched", exitCode: 2 };
-  else if (step === "staged" || step === "placed") plan = { watchdog: "untouched", exitCode: 1 };
-  else if (step === "armed" || step === "started") plan = confirmed ? { watchdog: "restore", exitCode: 1 } : keep;
-  else if (step === "published") plan = confirmed ? { watchdog: "restore", exitCode: 2 } : keep;
-  else if (step === "claimed") plan = keep;
-  else plan = receiptPlan(mode, reading, outcome);
-  if (mode === "dry") plan = { watchdog: "untouched", exitCode: plan.exitCode };
-  if (mode === "dry" && plan.exitCode === 0 && m5Problems > 0) plan = { watchdog: "untouched", exitCode: 2 };
-  return plan;
+export function settleUpdate(input: SettleUpdateInput): Settlement {
+  let result = settleCore(input);
+  const needsUnreadWarning = input.phase === "unwind" && input.host.unread
+    && input.step !== "not-started" && input.step !== "staged" && input.step !== "placed";
+  const withUnreadNote = (sentence: string): string =>
+    needsUnreadWarning && !sentence.includes(unreadAfterGoWarning()) ? `${sentence} ${unreadAfterGoWarning()}` : sentence;
+  if (input.mode === "dry") {
+    const exitCode = result.exitCode === 0 && (input.m5Problems ?? 0) > 0 ? 2 : result.exitCode;
+    const baseSentence = input.phase === "takeover"
+      ? result.sentence
+      : result.outcome !== undefined
+        ? `Dry run ended ${result.outcome}; watchdog record untouched.`
+        : `Dry run stopped at ${input.step ?? "unwind"}; watchdog record untouched.`;
+    return { ...result, record: "untouched", retireGo: false, exitCode, sentence: withUnreadNote(baseSentence) };
+  }
+  const subject = updateSubject(input.phase, input.deploy);
+  const unchanged = unchangedRecord(input.phase);
+  const hasUnfinishedRestores = !input.host.unread && typeof input.host.reading.unfinishedRestores === "number" && input.host.reading.unfinishedRestores > 0;
+  if (hasUnfinishedRestores && (result.record === "restore" || result.record === "live")) {
+    result = { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} left an unfinished restore on the host; follow docs/wiki/install/go-back.md.` };
+  }
+  if ((result.record === "restore" || result.record === "alert-only") && !input.sender.ok) {
+    result = { record: unchanged, retireGo: false, exitCode: 1, sentence: `Cannot settle ${subject.toLowerCase()}: ${input.sender.reason}. Restore or update the watchdog state file before the next run.` };
+  }
+  return { ...result, sentence: withUnreadNote(result.sentence) };
 }
 
 /** The runner's own go-file refusals, checked on a first build before anything is staged. */
@@ -441,12 +717,19 @@ export function readTargetArchive(target: string, api = gh): { asset: Asset } | 
   }
 }
 
+export const CMD_LIMIT = 8191;
+export class CommandLengthError extends Error {}
+
+export function hostScriptWithHeader(script: string): string {
+  return `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${ASCII_EMIT}${script}`;
+}
+
 /** Runs one script on the host and returns the one object it emits. cmd.exe on the host caps the line at 8,191 characters. */
 export function hostJson(alias: string, operation: string, script: string, timeout = 120_000): Record<string, unknown> {
-  const invocation = encodedInvocation(operation, `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${ASCII_EMIT}${script}`);
+  const invocation = encodedInvocation(operation, hostScriptWithHeader(script));
   if ("failure" in invocation) throw new Error(invocation.failure.message);
   const command = `${invocation.executable} -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(invocation.script, "utf16le").toString("base64")}`;
-  if (command.length > 8191) throw new Error(`${operation}: the host command is ${String(command.length)} characters, over cmd.exe's 8,191`);
+  if (command.length > CMD_LIMIT) throw new CommandLengthError(`${operation}: the host command is ${String(command.length)} characters, over cmd.exe's 8,191`);
   const result = spawnSync("ssh", ["-T", "-oBatchMode=yes", "-oConnectTimeout=15", alias, command], { encoding: "utf8", env: cleanEnv, maxBuffer: 64 * 1024 ** 2, timeout, windowsHide: true });
   const outcome = readScriptResult(operation, { exitCode: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" });
   if ("failure" in outcome) throw new Error(`${outcome.failure.step}: ${outcome.failure.message}`);
@@ -526,18 +809,25 @@ ${hostReading(digest)}`;
 
 /** Health as the runner reads it, and the restores that began and did not end. A read that fails is no answer. */
 const ADOPTION_READS = String.raw`try { $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz'); $health=$(if($body.status -ceq 'ok' -and $body.accessVerification -ceq 'on'){'ok'}else{'not ok'}) } catch { $health='unreadable: '+$_ }
-$private=Join-Path $root 'private'
-$unfinishedRestores=@(Get-ChildItem -LiteralPath $private -Directory -ErrorAction Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -ErrorAction Stop).Count }).Count`;
+$p="$root\private"; $ur=@(Get-ChildItem -LiteralPath $p -Directory -EA Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -EA Stop).Count }).Count`;
 
-const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$unfinishedRestores")}`;
+export const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$ur")}`;
 
 function hostReading(digest: string, more = ""): string {
-  return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`claims\\${digest}`)})
+  const claimRel = literal(`${CLAIMS_DIR}\\${digest}`);
+  const journalRel = literal(`${RUNS_DIR}\\${digest}\\${JOURNAL_FILE}`);
+  const stoppedRel = literal(`${digest}${STOPPED_SUFFIX}`);
+  const receiptFile = literal(`${digest}.json`);
+  const stepsRel = literal(`receipts\\${digest}.steps.jsonl`);
+  return String.raw`$p="$root\private"; $claimed=Test-Path -LiteralPath (Join-Path $root ${claimRel})
 $state=(Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}).State.ToString()
-$receipt=$null; foreach($folder in @('receipts','receipts-dry')){ $path=Join-Path (Join-Path $root $folder) ${literal(`${digest}.json`)}; if(Test-Path -LiteralPath $path){ $receipt=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } }
-$wait=$null; $steps=Join-Path $root ${literal(`receipts\\${digest}.steps.jsonl`)}
-if(Test-Path -LiteralPath $steps){ $line=Get-Content -LiteralPath $steps -Encoding UTF8 | Where-Object { $_.Contains('"waitedMs"') } | Select-Object -Last 1; if($line){ $wait=$line | ConvertFrom-Json } }
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt;wait=$wait${more}})`;
+$rt=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -EA SilentlyContinue; $rs=$(if($rt){$rt.State.ToString()}else{''})
+$receipt=$null; foreach($f in 'receipts','receipts-dry'){ $rp=Join-Path (Join-Path $root $f) ${receiptFile}; if(Test-Path -LiteralPath $rp){ $receipt=Get-Content -LiteralPath $rp -Encoding UTF8 -Raw | ConvertFrom-Json } }
+$wait=$null; $sp=Join-Path $root ${stepsRel}; if(Test-Path -LiteralPath $sp){ $l=Get-Content -LiteralPath $sp -Encoding UTF8 | Where-Object { $_.Contains('"waitedMs"') } | Select-Object -Last 1; if($l){ $wait=$l | ConvertFrom-Json } }
+$hn=[DateTime]::UtcNow.ToString('o'); $jp=Join-Path $p ${journalRel}; $j=$null; $jm=$null
+if(Test-Path -LiteralPath $jp){ $jm=(Get-Item -LiteralPath $jp).LastWriteTimeUtc.ToString('o'); try { $j=Get-Content -LiteralPath $jp -Encoding UTF8 -Raw | ConvertFrom-Json } catch { $j=@{unreadable=$true;cause=$_.Exception.Message} } }
+$sl=Test-Path -LiteralPath (Join-Path $p ${stoppedRel})
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;resumeTaskState=$rs;receipt=$receipt;wait=$wait;hostNow=$hn;journal=$j;journalMtime=$jm;stoppedList=$sl${more}})`;
 }
 
 /**
@@ -684,10 +974,10 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string)
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-/** The installing record names the go digest so the watchdog can find this attempt's claim and receipt. */
-export function watchdogRecord(mode: "installing" | "live", target: string, targetStage: string, live: WatchdogDeploy, at: number, goDigest: string): string {
+/** The installing record names the go digest and sender run folder so late takeover and watchdog can find them. */
+export function watchdogRecord(mode: "installing" | "live", target: string, targetStage: string, live: WatchdogDeploy, at: number, goDigest: string, senderFolder?: string): string {
   const deploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode, goDigest,
-    ...(mode === "installing" ? { startedAt: new Date(at).toISOString() } : {}) };
+    ...(mode === "installing" ? { startedAt: new Date(at).toISOString(), ...(senderFolder === undefined ? {} : { senderFolder }) } : {}) };
   return `${JSON.stringify({ expected: mode === "installing" ? live.release : target, deploy }, null, 2)}\n`;
 }
 
@@ -701,11 +991,21 @@ async function pollUntilDone(alias: string, digest: string, armedAt: number, rea
     try { poll = hostJson(alias, "host-deploy-poll", pollScript(digest)) as Poll; } catch { poll = undefined; }
     const next = pollNext(progress, poll, Date.now() - startedAt, Date.now() - armedAt);
     progress = next.progress;
-    const line = judgeWaitLine(progress.wait, Date.now());
+    const line = judgeWaitLine(progress.wait, Date.now()) ?? journalStatusLine(progress.journalStatus);
     if (line !== undefined && line !== said) console.error(line);
     said = line;
     if (next.done) return { progress, poll };
   }
+}
+
+export function journalStatusLine(status: JournalStatus | undefined): string | undefined {
+  if (status === undefined) return undefined;
+  if (status.kind === "interrupted") {
+    const where = status.beforeStop ? "before it stopped anything" : `at ${status.step ?? "an unknown step"}`;
+    return `Update interrupted ${where}; interrupted runs do not go on by themselves yet`;
+  }
+  if (status.kind === "running" && status.direction === "back") return `Update is going back (${status.step ?? "rolling back"})`;
+  return undefined;
 }
 
 export function readArgs(args: string[]) {
@@ -731,7 +1031,7 @@ export const readPublishOnlyArgs = (args: string[]) => readDigestArgs(args, "pub
 
 type PublicationReceipt = { digest?: unknown; mode?: unknown; outcome?: unknown; earlier?: { outcome?: unknown }; target?: { sha?: unknown; stage?: unknown }; rollback?: { sha?: unknown; stage?: unknown } };
 
-export function adoptHeld(statePath: string, originalState: Buffer, digest: string, readHost: () => Record<string, unknown>): void {
+export function adoptHeld(statePath: string, originalState: Buffer, digest: string, readHost: (operation?: string, script?: string) => Record<string, unknown>): void {
   const state = JSON.parse(originalState.toString("utf8")) as WatchdogState;
   const hold = state.deploy === null ? readHeldDeploy(statePath, state.expected) : undefined;
   if (hold?.digest !== digest) throw new Error("No matching held deployment");
@@ -743,23 +1043,25 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
   const previous = before.deploy;
   if (go.mode !== "run" || go.target.sha !== hold.target || previous?.mode !== "live" || previous.release !== go.rollback.sha
     || before.expected !== previous.release || basename(previous.stage) !== go.rollback.stage) throw new Error("Held deployment records do not match");
-  const reading = readHost();
+  const reading = readHost("host-deploy-adopt-readback", adoptionScript(digest));
   const receipt = reading.receipt as PublicationReceipt | undefined;
   // The old release came back since: by a person, or by the restore at sign-in, which keeps the held receipt in its own.
   const wentBack = reading.served === go.rollback.sha && reading.unfinishedRestores === 0;
   const heldReceipt = wentBack && receipt?.outcome === "ROLLED-BACK" ? receipt.earlier : receipt;
-  if (!wentBack && reading.served !== hold.target || reading.health !== "ok" || reading.claimed !== true || !isStopped(reading.taskState)
+  if (!wentBack && reading.served !== hold.target || reading.health !== "ok" || reading.claimed !== true || !isRunSettled(reading, digest)
     || receipt?.digest !== digest || receipt.mode !== "run" || heldReceipt?.outcome !== hold.outcome
     || receipt.target?.sha !== hold.target || receipt.target.stage !== go.target.stage
     || receipt.rollback?.sha !== go.rollback.sha || receipt.rollback.stage !== go.rollback.stage) throw new Error("Adoption requires a matching held receipt and a healthy served build, and the old one only without an unfinished restore");
   if (!readFileSync(statePath).equals(originalState) || readHeldDeploy(statePath, hold.target)?.digest !== digest) throw new Error("Watchdog hold changed during adoption");
+  // Move the held update's go.json aside on the host before changing the watchdog record.
+  readHost("host-deploy-adopt-retire", retireScript(digest));
   replaceFile(statePath, wentBack ? readFileSync(hold.beforePath) : watchdogRecord("live", hold.target, go.target.stage, previous, Date.now(), digest));
   rmSync(heldPath(statePath), { force: true });
 }
 
 function livePublicationReadback(live: WatchdogDeploy | null, expected: string, digest: string, reading: Record<string, unknown>): boolean {
   return live?.mode === "live" && live.goDigest === digest && expected === live.release && reading.served === live.release
-    && reading.claimed === true && isStopped(reading.taskState);
+    && reading.claimed === true && isRunSettled(reading, digest);
 }
 
 function receiptMatchesDeploy(receipt: PublicationReceipt | null | undefined, live: WatchdogDeploy, digest: string): boolean {
@@ -841,11 +1143,136 @@ function deployArgs(args: string[]) {
   return { ...options, targetStage: options.targetStage ?? `cairn-stage-${options.target.slice(0, 8)}-ci-${day}` };
 }
 
-export function readDeployRequest(args: string[]) {
+/** Reads and parses `watchdog-before.json` from the sender run folder, verifying `go.json` matches `digest`. Never throws. */
+export function readSenderFolder(senderFolder: string | undefined, digest: string): SenderFolderReading {
+  if (senderFolder === undefined) return { ok: false, reason: "sender folder is missing from the installing record" };
+  const goFile = join(senderFolder, "go.json"), beforeFile = join(senderFolder, "watchdog-before.json");
+  if (!existsSync(goFile) || !existsSync(beforeFile)) {
+    return { ok: false, reason: `sender folder ${senderFolder} is missing go.json or watchdog-before.json` };
+  }
+  try {
+    if (sha256(readFileSync(goFile)) !== digest) return { ok: false, reason: `go.json in ${senderFolder} does not match ${digest}` };
+    const beforeBytes = readFileSync(beforeFile);
+    const parsed: unknown = JSON.parse(beforeBytes.toString("utf8"));
+    const fields = record(parsed);
+    if (fields === undefined || typeof fields.expected !== "string") {
+      return { ok: false, reason: `watchdog-before.json in ${senderFolder} is not a watchdog state` };
+    }
+    return { ok: true, folder: senderFolder, beforeBytes, before: parsed as WatchdogState };
+  } catch (error) {
+    return { ok: false, reason: `cannot read sender folder ${senderFolder}: ${errorMessage(error)}` };
+  }
+}
+
+function previousDeployFrom(sender: SenderFolderReading, deploy: WatchdogDeploy): WatchdogDeploy {
+  if (sender.ok && sender.before.deploy !== null) return sender.before.deploy;
+  return { release: deploy.previous, previous: deploy.previous, stage: deploy.previousStage, previousStage: deploy.previousStage, mode: "live" };
+}
+
+export type ApplySettlementContext = {
+  statePath: string;
+  deploy: WatchdogDeploy;
+  digest: string;
+  sender: SenderFolderReading;
+  receipt?: unknown;
+  retireGo?: () => void;
+  announce?: (line: string) => void;
+};
+
+/**
+ * The ONE place that carries out a settlement: moves the old go.json aside on the host first (when required),
+ * then updates the watchdog record, then announces the sentence. A failed retire leaves the record untouched.
+ */
+export function applySettlement(decision: Settlement, ctx: ApplySettlementContext): { applied: boolean; liveRecord?: string | undefined; sentence: string } {
+  const announce = ctx.announce ?? console.error;
+  if (decision.retireGo) {
+    try {
+      if (ctx.retireGo === undefined) throw new Error("missing retire callback");
+      ctx.retireGo();
+    } catch (error) {
+      if (error instanceof CommandLengthError) throw error;
+      const line = `Could not move go.json aside for earlier update ${ctx.digest.slice(0, 12)}: ${errorMessage(error)}; watchdog record left untouched.`;
+      announce(line);
+      return { applied: false, sentence: line };
+    }
+  }
+  let liveRecord: string | undefined;
+  const plan: Plan = { watchdog: decision.record, exitCode: decision.exitCode };
+  if (decision.record === "restore" || decision.record === "alert-only") {
+    if (!ctx.sender.ok) {
+      const line = `Cannot settle earlier update ${ctx.digest.slice(0, 12)}: ${ctx.sender.reason}. Restore or update ${ctx.statePath} before the next run.`;
+      announce(line);
+      return { applied: false, sentence: line };
+    }
+    applyWatchdogPlan(plan, {
+      statePath: ctx.statePath, originalState: ctx.sender.beforeBytes, outcome: decision.outcome,
+      target: ctx.deploy.release, digest: ctx.digest, folder: ctx.sender.folder, receipt: ctx.receipt,
+    }, () => "");
+  } else if (decision.record === "live") {
+    liveRecord = applyWatchdogPlan(plan, {
+      statePath: ctx.statePath, originalState: ctx.sender.ok ? ctx.sender.beforeBytes : Buffer.alloc(0),
+      outcome: decision.outcome, target: ctx.deploy.release, digest: ctx.digest,
+      folder: ctx.sender.ok ? ctx.sender.folder : "", receipt: ctx.receipt,
+    }, () => watchdogRecord("live", ctx.deploy.release, basename(ctx.deploy.stage.replaceAll("\\", "/")), previousDeployFrom(ctx.sender, ctx.deploy), Date.now(), ctx.digest));
+  }
+  if (decision.sentence) announce(decision.sentence);
+  return { applied: decision.record === "restore" || decision.record === "live" || decision.record === "alert-only", liveRecord, sentence: decision.sentence };
+}
+
+/** Checks an earlier installing record on the host, decides through settleUpdate, and carries it out through applySettlement. */
+export function settleInstallingRecord(
+  statePath: string,
+  watchdogBytes: Buffer,
+  mode: Go["mode"],
+  runHost: (operation: string, script: string) => Record<string, unknown>,
+  nowMs = Date.now(),
+  announce: (line: string) => void = console.error,
+): { watchdogBytes: Buffer; watchdog: WatchdogState; decision?: Settlement; applied: boolean } {
+  const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
+  const deploy = watchdog.deploy;
+  if (deploy?.mode !== "installing" || deploy.goDigest === undefined) return { watchdogBytes, watchdog, applied: false };
+  const digest = deploy.goDigest;
+  if (mode === "dry") {
+    const decision = settleUpdate({ phase: "takeover", mode, deploy, host: { unread: true }, sender: { ok: false, reason: "dry run" }, nowMs });
+    announce(decision.sentence);
+    return { watchdogBytes, watchdog, decision, applied: false };
+  }
+  const began = Date.now();
+  announce(`Checking earlier update ${digest.slice(0, 12)} on the host...`);
+  let host: SettleUpdateInput["host"];
+  try {
+    const reading = runHost("host-deploy-late-receipt", adoptionScript(digest)) as HostSettlementReading;
+    announce(`Checked earlier update ${digest.slice(0, 12)} (${String(Math.round((Date.now() - began) / 1000))} s)`);
+    host = { unread: false, reading };
+  } catch (error) {
+    if (error instanceof CommandLengthError) throw error;
+    host = { unread: true, error: errorMessage(error), seconds: Math.round((Date.now() - began) / 1000) };
+  }
+  const sender = readSenderFolder(deploy.senderFolder, digest);
+  const decision = settleUpdate({ phase: "takeover", mode, deploy, host, sender, nowMs });
+  const result = applySettlement(decision, {
+    statePath, deploy, digest, sender, receipt: host.unread ? undefined : host.reading.receipt,
+    retireGo: () => {
+      const retireBegan = Date.now();
+      announce(`Moving go.json aside for earlier update ${digest.slice(0, 12)}...`);
+      runHost("host-deploy-late-retire", retireScript(digest));
+      announce(`Moved go.json aside for earlier update ${digest.slice(0, 12)} (${String(Math.round((Date.now() - retireBegan) / 1000))} s)`);
+    },
+    announce,
+  });
+  if (!result.applied) return { watchdogBytes, watchdog, decision, applied: false };
+  const updatedBytes = readFileSync(statePath);
+  return { watchdogBytes: updatedBytes, watchdog: JSON.parse(updatedBytes.toString("utf8")) as WatchdogState, decision, applied: true };
+}
+
+export function readDeployRequest(args: string[], runHost?: (alias: string, operation: string, script: string) => Record<string, unknown>) {
   const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
   const statePath = readMachine(request.machinePath).stateFile;
-  const watchdogBytes = readFileSync(statePath);
-  const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
+  const current = readFileSync(statePath);
+  const mode: Go["mode"] = "mode" in request ? request.mode : "run";
+  const { watchdogBytes, watchdog } = runHost === undefined
+    ? { watchdogBytes: current, watchdog: JSON.parse(current.toString("utf8")) as WatchdogState }
+    : settleInstallingRecord(statePath, current, mode, (operation, script) => runHost(request.alias, operation, script));
   return { request, statePath, watchdogBytes, watchdog, live: requireLiveDeploy(statePath, watchdog) };
 }
 
@@ -869,17 +1296,39 @@ export function readDeployFacts(
   return { facts, skewMs, windows, spawnEvidence, readings };
 }
 
+function sendAndArm(folder: string, alias: string, goBytes: Buffer, digest: string, mode: Go["mode"],
+  statePath: string, watchdogBytes: Buffer, armRecord: (at: number) => string): { earlyStep?: "staged" | "placed"; armedAt: number } {
+  // The watchdog is armed only once the go file is on the host under its temp name, which nothing starts.
+  journal(folder, { step: "send", digest });
+  try { sendGo(alias, goBytes, digest); } catch (error) {
+    journal(folder, { step: "send-failed", error: String(error) });
+    return { earlyStep: "staged", armedAt: Date.now() };
+  }
+  const armedAt = Date.now();
+  if (mode !== "run") return { armedAt };
+  try {
+    copyFileSync(statePath, join(folder, "watchdog-before.json"));
+    journal(folder, { step: "arm", statePath, beforeSha256: sha256(watchdogBytes), goDigest: digest });
+    replaceFile(statePath, armRecord(armedAt));
+    return { armedAt };
+  } catch (error) {
+    journal(folder, { step: "arm-failed", error: String(error) });
+    return { earlyStep: "placed", armedAt };
+  }
+}
+
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === "--adopt-held") {
     const { digest, alias, machinePath } = readDigestArgs(args, "adopt-held");
     const statePath = readMachine(machinePath).stateFile;
-    adoptHeld(statePath, readFileSync(statePath), digest, () =>
-      hostJson(alias, "host-deploy-adopt-readback", adoptionScript(digest), PUBLICATION_READ_TIMEOUT_MS));
+    adoptHeld(statePath, readFileSync(statePath), digest, (operation, script) =>
+      hostJson(alias, operation ?? "host-deploy-adopt-readback", script ?? adoptionScript(digest), PUBLICATION_READ_TIMEOUT_MS));
     console.log(JSON.stringify({ adopted: digest }));
     return 0;
   }
-  const { request, statePath, watchdogBytes, watchdog, live } = readDeployRequest(args);
+  const { request, statePath, watchdogBytes, watchdog, live } = readDeployRequest(args, (host, operation, script) =>
+    hostJson(host, operation, script));
   if ("digest" in request) return publishOnly(request.digest, statePath, watchdog, watchdogBytes, readPublicationFacts(request.alias, watchdog, request.digest));
   const { target, mode, track, nodeId, alias, machinePath, targetStage } = request;
   const folder = join(homedir(), ".local", "state", "cairn", "host-deploy", `${new Date().toISOString().replaceAll(":", "")}-${target.slice(0, 8)}-${String(process.pid)}`);
@@ -890,7 +1339,7 @@ async function main(): Promise<number> {
   const refuse = (found: string[]): number => {
     journal(folder, { step: "refused", by: "m5", problems: found });
     console.log(JSON.stringify({ outcome: "REFUSED", by: "m5", problems: found, journal: folder }));
-    return decide(mode, "not-started", "unread", undefined, found.length).exitCode;
+    return settleUpdate({ phase: "unwind", mode, step: "not-started", m5Problems: found.length, deploy: { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode: "installing" }, host: { unread: true }, sender: { ok: true, folder, beforeBytes: watchdogBytes, before: watchdog }, nowMs: Date.now() }).exitCode;
   };
   const archive = readTargetArchive(target);
   if ("problem" in archive) {
@@ -935,12 +1384,19 @@ async function main(): Promise<number> {
   const goBytes = Buffer.from(`${JSON.stringify(makeGo(Date.now()), null, 2)}\n`);
   const digest = sha256(goBytes);
   writeFileSync(join(folder, "go.json"), goBytes, { flag: "wx", mode: 0o600 });
-  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest);
+  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest, deployMode === "installing" ? folder : undefined);
+  const deployInfo: WatchdogDeploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode: "installing", goDigest: digest, senderFolder: folder };
+  const senderInfo: SenderFolderReading = { ok: true, folder, beforeBytes: watchdogBytes, before: watchdog };
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired): Promise<number> => {
-    const plan = decide(mode, step, reading, outcome, checked.problems.length);
+    const decision = settleUpdate({
+      phase: "unwind", mode, step, m5Problems: checked.problems.length, deploy: deployInfo,
+      polledReceipt: receipt as { outcome?: unknown } | null | undefined,
+      host: retired === undefined ? { unread: true } : { unread: false, reading: retired as HostSettlementReading },
+      sender: senderInfo, nowMs: Date.now(),
+    });
+    const plan: Plan = { watchdog: decision.record, exitCode: decision.exitCode };
     journal(folder, { step: "unwind", reached: step, reading, outcome, plan, receipt, retired });
-    const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receipt },
-      () => record("live", Date.now()));
+    const { liveRecord } = applySettlement(decision, { statePath, deploy: deployInfo, digest, sender: senderInfo, receipt, announce: console.error });
     const publication = await releasePublication(mode, plan.exitCode, outcome, () => {
       if (liveRecord === undefined) throw new Error("Publication requires the live watchdog record");
       const liveState = JSON.parse(liveRecord) as WatchdogState;
@@ -957,32 +1413,14 @@ async function main(): Promise<number> {
       (result) => journal(folder, { step: "stage-cleanup", result }));
     if (cleanup !== undefined) console.error(cleanup);
     console.log(JSON.stringify({ outcome: outcome ?? step, reading, m5Problems: checked.problems, receipt, watchdog: plan.watchdog, journal: folder, publication }));
-    if (reading === "unread" && STEPS.indexOf(step) >= STEPS.indexOf("armed")) console.error(`The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.`);
-    if (plan.watchdog === "keep") console.error("FAILED or unknown after the go: the watchdog alerts but does not roll back. Do not rerun; follow docs/wiki/install/go-back.md.");
     // Last, so the failed step is the line the operator is left looking at.
     if (publication && "error" in publication) {
       console.error(`Release publication failed: ${publication.error}. Retry with --publish-only ${digest}, the same --ssh-host and --watchdog.`);
     }
     return plan.exitCode;
   };
-  // The watchdog is armed only once the go file is on the host under its temp name, which nothing starts.
-  journal(folder, { step: "send", digest });
-  try { sendGo(alias, goBytes, digest); } catch (error) {
-    journal(folder, { step: "send-failed", error: String(error) });
-    return finish("staged", "unread", undefined, undefined, undefined);
-  }
-  let armedAt = Date.now();
-  if (mode === "run") {
-    try {
-      copyFileSync(statePath, join(folder, "watchdog-before.json"));
-      journal(folder, { step: "arm", statePath, beforeSha256: sha256(watchdogBytes), goDigest: digest });
-      armedAt = Date.now();
-      replaceFile(statePath, record("installing", armedAt));
-    } catch (error) {
-      journal(folder, { step: "arm-failed", error: String(error) });
-      return finish("placed", "unread", undefined, undefined, undefined);
-    }
-  }
+  const { earlyStep, armedAt } = sendAndArm(folder, alias, goBytes, digest, mode, statePath, watchdogBytes, (at) => record("installing", at));
+  if (earlyStep !== undefined) return finish(earlyStep, "unread", undefined, undefined, undefined);
   journal(folder, { step: "publish", digest });
   let reached: Step = "armed";
   try {

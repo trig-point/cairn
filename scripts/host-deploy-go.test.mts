@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
-import { parseGo, sha256, type JudgeWait } from "./host-deploy-runner.mts";
+import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
+import { JOURNAL_DEAD_AFTER_MS, parseGo, RUN_DEADLINE_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
+import type { RunJournal } from "../packages/contract/src/run-journal.ts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
 import * as hostDeploy from "./host-deploy-go.mts";
@@ -33,7 +34,7 @@ const successfulWindows = {
 
 const facts = (candidate = target): GateFacts => ({
   target: candidate, track: "herdr", checkConclusions: ["success"], compareStatus: "ahead", processes: ["/bin/zsh -l"], agents: [idle], skewMs: 1200,
-  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", runnerLimit: "PT1H20M", resumeState: "Ready", served: live, watchdog, launcher: direct,
+  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", runnerLimit: `PT${String(Math.floor(RUN_TASK_MINUTES / 60))}H${String(RUN_TASK_MINUTES % 60)}M`, resumeState: "Ready", served: live, watchdog, launcher: direct,
   runnerAction: { execute: "C:\\Windows\\System32\\conhost.exe", arguments: '--headless "D:\\op\\.local\\node-v22\\node.exe" "D:\\op\\.local\\cairn-deploy-runner\\host-deploy-runner.mts"' },
   windows: successfulWindows, archiveSha256: digest,
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
@@ -327,8 +328,8 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["that task switched off", { resumeState: "Disabled" }, /Cairn-deploy-resume is Disabled; run the runner's register/u],
     ["a restore that goes on right now", { resumeState: "Running" }, /Cairn-deploy-resume is Running$/u],
     ["a runner already running", { runnerState: "Running" }, /runner task is Running/u],
-    ["a runner task that may run only 15 minutes", { runnerLimit: "PT15M" }, /runner task limit is PT15M, less than 80 min; .*node scripts\/host-deploy-runner\.mts register$/u],
-    ["a runner task without a readable limit", { runnerLimit: "" }, /runner task limit is missing, less than 80 min/u],
+    ["a runner task that may run only 15 minutes", { runnerLimit: "PT15M" }, new RegExp(`runner task limit is PT15M, less than ${String(RUN_TASK_MINUTES)} min; .*node scripts/host-deploy-runner\\.mts register$`, "u")],
+    ["a runner task without a readable limit", { runnerLimit: "" }, new RegExp(`runner task limit is missing, less than ${String(RUN_TASK_MINUTES)} min`, "u")],
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
     ["target already live", { target: live, spawnEvidence: facts(live).spawnEvidence }, /already the live release/u],
@@ -537,6 +538,19 @@ const UNWIND_SPEC: Record<"run" | "dry", Record<string, [string, string, string]
   },
 };
 
+const testUnwindPlan = (mode: "run" | "dry", step: (typeof STEPS)[number], reading: Reading, outcome: string | undefined, m5Problems: number, beforeStop?: boolean): Plan => {
+  const host: SettleUpdateInput["host"] = reading === "unread"
+    ? { unread: true }
+    : { unread: false, reading: { claimed: step === "claimed" || step === "receipt" || reading === "contradicted", taskState: reading === "confirmed" ? "Ready" : "Running", receipt: step === "receipt" && outcome !== undefined ? { outcome } : null, stoppedList: beforeStop !== true } };
+  const settled = settleUpdate({
+    phase: "unwind", mode, step, m5Problems,
+    deploy: { release: target, previous: live, stage: "C:/work/new", previousStage: "C:/work/old", mode: "installing", goDigest: digest },
+    polledReceipt: step === "receipt" && outcome !== undefined ? { outcome } : null,
+    host, sender: { ok: true, folder: "/tmp/test", beforeBytes: Buffer.from(JSON.stringify(watchdog)), before: watchdog }, nowMs: 0,
+  });
+  return { watchdog: settled.record, exitCode: settled.exitCode };
+};
+
 void test("every step reached and host reading has one watchdog result and exit code", () => {
   const letter: Record<Plan["watchdog"], string> = { untouched: "U", restore: "R", keep: "K", live: "L", "alert-only": "A" };
   const readings: Reading[] = ["confirmed", "contradicted", "unread"];
@@ -553,14 +567,14 @@ void test("every step reached and host reading has one watchdog result and exit 
     for (const row of rows) {
       const [step, outcome] = row.split(" ") as [(typeof STEPS)[number], string | undefined];
       const actual = readings.map((reading) => {
-        const plan = decide(mode, step, reading, outcome, 0);
+        const plan = testUnwindPlan(mode, step, reading, outcome, 0);
         return `${letter[plan.watchdog]}${String(plan.exitCode)}`;
       });
       assert.deepEqual(actual, UNWIND_SPEC[mode][row], `${mode} ${row}`);
     }
   }
   // A dry go with M5 problems cannot pass, though its outcome stays DRY.
-  assert.deepEqual(decide("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
+  assert.deepEqual(testUnwindPlan("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
 });
 
 void test("a held outcome records no deploy in run mode and never publishes", async (context) => {
@@ -574,11 +588,11 @@ void test("a held outcome records no deploy in run mode and never publishes", as
     writeFileSync(statePath, originalState);
     const details = { statePath, originalState, outcome, target, digest, folder };
     const makeLive = () => { throw new Error("a held outcome must never build a live record"); };
-    const dry = decide("dry", "receipt", "confirmed", outcome, 0);
+    const dry = testUnwindPlan("dry", "receipt", "confirmed", outcome, 0);
     assert.deepEqual(dry, { watchdog: "untouched", exitCode: 3 });
     assert.equal(hostDeploy.applyWatchdogPlan(dry, details, makeLive), undefined);
     assert.deepEqual(readFileSync(statePath), originalState);
-    const plan = decide("run", "receipt", "unread", outcome, 0);
+    const plan = testUnwindPlan("run", "receipt", "unread", outcome, 0);
     assert.deepEqual(plan, { watchdog: "alert-only", exitCode: 3 });
     assert.equal(hostDeploy.applyWatchdogPlan(plan, details, makeLive), undefined);
     const held = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
@@ -604,14 +618,14 @@ void test("a held restore that left Cairn off sends a person to the page, never 
   const outcome = "ROLLBACK-UNSAFE";
   const details = { statePath, originalState, outcome, target, digest, folder,
     receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
-  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
+  hostDeploy.applyWatchdogPlan(testUnwindPlan("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
   const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog", machineFile(folder)];
   const recovery = `Cairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${digest} only once the new release or the old one serves again.`;
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
     assert.match(error.message, new RegExp(`${recovery}$`, "u"));
     return true;
   });
-  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), {
+  hostDeploy.applyWatchdogPlan(testUnwindPlan("run", "receipt", "confirmed", outcome, 0), {
     ...details, receipt: { ...details.receipt, rollbackRestart: { healthy: false } },
   }, () => assert.fail("unexpected live record"));
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
@@ -634,7 +648,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const goDigest = sha256(goBytes);
   writeFileSync(join(folder, "go.json"), goBytes);
   writeFileSync(join(folder, "watchdog-before.json"), originalState);
-  const plan = decide("run", "receipt", "confirmed", outcome, 0);
+  const plan = testUnwindPlan("run", "receipt", "confirmed", outcome, 0);
   assert.equal(plan.watchdog, "alert-only");
   hostDeploy.applyWatchdogPlan(plan, { statePath, originalState, outcome, target, digest: goDigest, folder }, () => assert.fail("unexpected live record"));
   const held = readFileSync(statePath);
@@ -690,21 +704,22 @@ void test("the poll follows the host to the furthest step and stops only on evid
     ["a receipt", next("claimed", read(true, "Ready", "DONE")), { progress: { reached: "receipt", outcome: "DONE" }, done: true }],
     ["a receipt the runner rolled back itself", next("claimed", read(true, "Ready", "ROLLED-BACK")), { progress: { reached: "receipt", outcome: "ROLLED-BACK" }, done: true }],
     ["a receipt with an unknown outcome", next("claimed", read(true, "Ready", "MAYBE")), { progress: { reached: "receipt", outcome: "FAILED" }, done: true }],
-    ["the deadline", next("claimed", undefined, 16 * 60_000, 16 * 60_000), { progress: { reached: "claimed" }, done: true }],
+    ["the deadline", next("claimed", undefined, POLL_DEADLINE_MS, POLL_DEADLINE_MS), { progress: { reached: "claimed" }, done: true }],
   ];
   for (const [name, actual, expected] of cases) assert.deepEqual(actual, expected, name);
 });
 
 void test("the poll leaves the runner's wait for a judge out of its deadline, also once the wait is over or the host is not read", () => {
   const armed = Date.parse("2026-12-09T05:00:00.000Z"), at = (minutes: number) => armed + minutes * 60_000;
+  const deadlineMin = POLL_DEADLINE_MS / 60_000;
   const wait = { waitedMs: 0, rounds: ["round-1"], since: new Date(at(1)).toISOString(), until: new Date(at(41)).toISOString() };
   const poll = (minutes: number, seen: JudgeWait | undefined, read = true) =>
     pollNext({ reached: "claimed", ...(read || seen === undefined ? {} : { wait: seen }) }, read ? { claimed: true, taskState: "Running", receipt: null, wait: seen ?? null } : undefined, 0, at(minutes) - armed, at(minutes)).done;
-  assert.deepEqual([poll(15.9, undefined), poll(16, undefined)], [false, true]);
+  assert.deepEqual([poll(deadlineMin - 0.1, undefined), poll(deadlineMin, undefined)], [false, true]);
   assert.equal(poll(40, wait), false, "a running wait");
-  assert.deepEqual([poll(55.9, wait, false), poll(56, wait, false)], [false, true], "an unread host counts up to the last known end");
+  assert.deepEqual([poll(deadlineMin + 39.9, wait, false), poll(deadlineMin + 40, wait, false)], [false, true], "an unread host counts up to the last known end");
   const over = { waitedMs: 30 * 60_000 };
-  assert.deepEqual([poll(45.9, over), poll(46, over)], [false, true], "a finished wait");
+  assert.deepEqual([poll(deadlineMin + 29.9, over), poll(deadlineMin + 30, over)], [false, true], "a finished wait");
   assert.equal(judgeWaitLine(wait, at(20)), "Waiting for the review judge of round round-1: 19 min so far, until 12:41 AM ET at the latest");
   assert.equal(judgeWaitLine(over, at(20)), undefined);
   assert.equal(judgeWaitMs({ ...wait, until: "never" }, at(20)), 0, "an unreadable wait never holds the poll open");
@@ -744,7 +759,7 @@ void test("a receipt read at the retire is the result when the last polls were u
   // The host was unreadable until the deadline and readable again at the retire, after the runner finished.
   const finished = unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: { outcome: "DONE" } });
   assert.deepEqual(finished, { step: "receipt", reading: "confirmed", outcome: "DONE" });
-  assert.deepEqual(decide("run", finished.step, finished.reading, finished.outcome, 0), { watchdog: "live", exitCode: 0 });
+  assert.deepEqual(testUnwindPlan("run", finished.step, finished.reading, finished.outcome, 0), { watchdog: "live", exitCode: 0 });
   assert.deepEqual(unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null }), { step: "claimed", reading: "confirmed", outcome: undefined });
   assert.deepEqual(unwindFrom({ reached: "receipt", outcome: "REFUSED" }, undefined), { step: "receipt", reading: "unread", outcome: "REFUSED" });
 });
@@ -754,7 +769,7 @@ void test("a Queued or Unknown task keeps the watchdog armed and the poll waitin
     for (const step of ["armed", "published", "started"] as const) {
       const reading = classifyReading(step, { claimed: false, taskState });
       assert.equal(reading, "contradicted", `${taskState} at ${step}`);
-      assert.deepEqual(decide("run", step, reading, undefined, 0), { watchdog: "keep", exitCode: 1 }, `${taskState} at ${step}`);
+      assert.deepEqual(testUnwindPlan("run", step, reading, undefined, 0), { watchdog: "keep", exitCode: 1 }, `${taskState} at ${step}`);
     }
     assert.equal(classifyReading("claimed", { claimed: true, taskState }), "contradicted", taskState);
     assert.equal(pollNext({ reached: "armed" }, { claimed: false, taskState, receipt: null }, 10_000, 10_000).done, false, taskState);
@@ -856,4 +871,285 @@ void test("the build copy gets the long limit and the go file keeps the usual on
   sendGo("host", Buffer.from("{}"), digest, command);
   assert.deepEqual(limits, [15 * 60_000, undefined]);
   assert.deepEqual(announced.mock.calls.map((call) => call.arguments), [["Copying 0.2 MB to the host (up to 15 min)"]]);
+});
+
+const makeJournal = (overrides: Partial<RunJournal> = {}): RunJournal => ({
+  version: 1, run: "host-update", id: digest, startedAt: "2026-12-29T10:00:00.000Z",
+  direction: "forward", reason: null, end: null,
+  steps: UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: name === "preflight" ? "begun" : "waiting", at: name === "preflight" ? "2026-12-29T10:00:01.000Z" : null, reason: null })),
+  ...overrides,
+});
+
+void test("sender distinguishes interrupted from dead by the host clock, reports way-back, and ignores task state alone when a journal exists", () => {
+  const mtime = "2026-12-29T10:00:00.000Z";
+  const freshNow = new Date(Date.parse(mtime) + JOURNAL_DEAD_AFTER_MS - 1_000).toISOString();
+  const deadNow = new Date(Date.parse(mtime) + JOURNAL_DEAD_AFTER_MS).toISOString();
+  const prepJournal = makeJournal();
+  const interrupted = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null, journal: prepJournal, journalMtime: mtime, hostNow: freshNow, stoppedList: false }, 10_000, 10_000);
+  assert.equal(interrupted.done, false, "task Ready alone does not end polling before two minutes");
+  assert.deepEqual(interrupted.progress.journalStatus, { kind: "interrupted", direction: "forward", step: "preflight", beforeStop: true });
+  assert.match(journalStatusLine(interrupted.progress.journalStatus) ?? "", /interrupted before it stopped anything; interrupted runs do not go on by themselves yet/u);
+
+  const deadPrep = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null, journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: false }, 10_000, 10_000);
+  assert.equal(deadPrep.done, true);
+  assert.deepEqual(deadPrep.progress.journalStatus, { kind: "dead", direction: "forward", step: "preflight", beforeStop: true });
+
+  const backJournal = makeJournal({
+    direction: "back",
+    steps: [...UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: name === "stop-tasks" ? "finished" as const : "waiting" as const, at: "2026-12-29T10:01:00.000Z", reason: null })),
+      { name: "rollback-restore", state: "undoing" as const, at: "2026-12-29T10:01:30.000Z", reason: null }],
+  });
+  const goingBack = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Running", receipt: null, journal: backJournal, journalMtime: mtime, hostNow: freshNow, stoppedList: true }, 10_000, 10_000);
+  assert.equal(goingBack.done, false);
+  assert.equal(journalStatusLine(goingBack.progress.journalStatus), "Update is going back (rollback-restore)");
+
+  // Rule 4: a live run (runner OR resume task Running) is never called dead, even past 2 min.
+  assert.equal(classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: false }, "Running", "Ready").kind, "running");
+  assert.equal(classifyJournal({ journal: backJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready", "Running").kind, "running");
+  // Unreadable while either task is Running never stops polling or confirms; when both tasks are stopped, a second consecutive unreadable stops polling.
+  const unreadRunning1 = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 10_000, 10_000);
+  const unreadRunning2 = pollNext(unreadRunning1.progress, { claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 15_000, 15_000);
+  assert.equal(unreadRunning2.done, false);
+  assert.equal(classifyReading("claimed", { claimed: true, taskState: "Running", resumeTaskState: "Ready", journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }), "contradicted");
+  assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", resumeTaskState: "Running", journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }), "contradicted");
+  const firstUnread = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 10_000, 10_000);
+  assert.equal(firstUnread.done, false);
+  const secondUnread = pollNext(firstUnread.progress, { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 15_000, 15_000);
+  assert.equal(secondUnread.done, true);
+  assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", resumeTaskState: "Ready", journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }), "confirmed");
+  assert.ok(pollScript(digest).includes("-Encoding UTF8"));
+  assert.equal(POLL_DEADLINE_MS, RUN_DEADLINE_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
+  assert.equal(RUN_TASK_MINUTES, 80);
+
+  // Dead before stop restores watchdog in settleUpdate.
+  assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, true), { watchdog: "restore", exitCode: 1 });
+  assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, false), { watchdog: "keep", exitCode: 1 });
+
+  // classifyReading uses the ended journal, not taskState alone; stoppedList flips beforeStop to false even on a prep step.
+  assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", journal: prepJournal, journalMtime: mtime, hostNow: freshNow }), "contradicted");
+  assert.equal(classifyReading("receipt", { claimed: true, taskState: "Running", journal: makeJournal({ end: "completed" }), journalMtime: mtime, hostNow: freshNow }), "confirmed");
+  const deadWithStoppedList = classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready");
+  assert.deepEqual(deadWithStoppedList, { kind: "dead", direction: "forward", step: "preflight", beforeStop: false });
+});
+
+void test("settleUpdate and applySettlement cover every prior-update and unwind row, retire go.json first, enforce command length, and agree with gateProblems", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "host-deploy-settle-"));
+  context.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const statePath = join(root, "state.json");
+  const senderFolder = join(root, "sender-runs", "20261229-run-1");
+  mkdirSync(senderFolder, { recursive: true });
+  const beforeState: WatchdogState = { expected: live, deploy: { release: live, previous: "f".repeat(40), stage: "C:/work/cairn-stage-1642a099-20261208", previousStage: "C:/work/cairn-stage-ffffffff-20261208", mode: "live", goDigest: "9".repeat(64) } };
+  const beforeBytes = Buffer.from(`${JSON.stringify(beforeState, null, 2)}\n`);
+  const startedAtMs = Date.parse("2026-12-29T10:00:00.000Z");
+  const expiredNowMs = startedAtMs + 11 * 60_000;
+  const youngNowMs = startedAtMs + 3 * 60_000;
+  const mtime = "2026-12-29T10:00:00.000Z";
+  const freshNow = new Date(Date.parse(mtime) + 60_000).toISOString();
+  const deadNow = new Date(Date.parse(mtime) + JOURNAL_DEAD_AFTER_MS).toISOString();
+  const goObj = buildGo({ mode: "run", track: "cairn", nodeId: "host-a", now: startedAtMs, target, targetStage: "cairn-stage-a226ca4a-ci-20261229", digest: "3".repeat(64), watchdog: beforeState, rollbackArchiveSha256: "4".repeat(64), agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64) });
+  const goBytes = Buffer.from(`${JSON.stringify(goObj, null, 2)}\n`);
+  const runDigest = sha256(goBytes);
+  writeFileSync(join(senderFolder, "go.json"), goBytes);
+  writeFileSync(join(senderFolder, "watchdog-before.json"), beforeBytes);
+  const installingStr = watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261229", beforeState.deploy!, startedAtMs, runDigest, senderFolder);
+  const installingState = JSON.parse(installingStr) as WatchdogState;
+  const installingDeploy = installingState.deploy!;
+  const okSender = readSenderFolder(senderFolder, runDigest);
+  assert.equal(okSender.ok, true);
+  const missingSender = readSenderFolder(join(root, "gone"), runDigest);
+  assert.equal(missingSender.ok, false);
+  // Malformed watchdog-before.json never throws a bare SyntaxError.
+  const brokenFolder = join(root, "sender-runs", "broken");
+  mkdirSync(brokenFolder, { recursive: true });
+  writeFileSync(join(brokenFolder, "go.json"), goBytes);
+  writeFileSync(join(brokenFolder, "watchdog-before.json"), "{broken");
+  const brokenSender = readSenderFolder(brokenFolder, runDigest);
+  assert.equal(brokenSender.ok, false);
+
+  const postStopJournal = makeJournal({ id: runDigest, steps: UPDATE_JOURNAL_STEPS.map((name, i) => ({ name, state: i <= UPDATE_JOURNAL_STEPS.indexOf("install") ? "finished" : "waiting", at: mtime, reason: null })) });
+  const nextTarget = "b".repeat(40);
+  const checkGate = (watchdogState: WatchdogState, served: string): boolean => {
+    const base = facts();
+    const targetForNext = served === target ? nextTarget : target;
+    const spawnEvidence = base.spawnEvidence.kind === "receipt"
+      ? { ...base.spawnEvidence, receipt: { ...base.spawnEvidence.receipt, sha: targetForNext, installedBuildSha: targetForNext } }
+      : base.spawnEvidence;
+    return gateProblems({ ...base, target: targetForNext, spawnEvidence, watchdog: watchdogState, served }).length === 0;
+  };
+
+  type Row = {
+    name: string;
+    input: Partial<SettleUpdateInput>;
+    record: Plan["watchdog"];
+    retireGo: boolean;
+    sentence: RegExp;
+    nextUpdateAllowed: boolean;
+    servedForGate?: string;
+  };
+  const rows: Row[] = [
+    // 1. Dry mode never takes over.
+    { name: "row 1: mode=dry", input: { mode: "dry", host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Dry run does not take over/u, nextUpdateAllowed: false },
+    // 2. Host unread.
+    { name: "row 2: host unread", input: { host: { unread: true, error: "ssh timed out", seconds: 4 } }, record: "untouched", retireGo: false, sentence: /Could not check earlier update .*ssh timed out/u, nextUpdateAllowed: false },
+    // Never arrived: expired restores + retires; younger waits; missing startedAt leaves untouched.
+    { name: "never arrived (expired)", input: { nowMs: expiredNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "restore", retireGo: true, sentence: /never reached the host; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "never arrived (younger than valid window)", input: { nowMs: youngNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /was sent 3 min ago and has not started; wait until/u, nextUpdateAllowed: false },
+    { name: "never arrived without valid startedAt", input: { deploy: { ...installingDeploy, startedAt: "not-a-date" }, nowMs: expiredNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /no valid start time.*go-back\.md/u, nextUpdateAllowed: false },
+    // Receipt present while update or resume task is still Running.
+    { name: "receipt while runner Running", input: { host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Running", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /still finishing/u, nextUpdateAllowed: false },
+    { name: "receipt while resume Running", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Running" } } }, record: "untouched", retireGo: false, sentence: /still finishing/u, nextUpdateAllowed: false },
+    // Active run: interrupted (< 2 min) or only the resume task Running without receipt and journal.
+    { name: "active interrupted (<2m)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: postStopJournal, journalMtime: mtime, hostNow: freshNow } } }, record: "untouched", retireGo: false, sentence: /still active/u, nextUpdateAllowed: false },
+    { name: "only resume task Running without receipt or journal", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Running", receipt: null } } }, record: "untouched", retireGo: false, sentence: /still active/u, nextUpdateAllowed: false },
+    // Receipt DONE / RESUME-UNCONFIRMED (works even without sender folder).
+    { name: "receipt DONE without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: true, sentence: /ended DONE; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "receipt RESUME-UNCONFIRMED", input: { host: { unread: false, reading: { receipt: { outcome: "RESUME-UNCONFIRMED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: true, sentence: /ended RESUME-UNCONFIRMED; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    // Receipt REFUSED / ROLLED-BACK.
+    { name: "receipt REFUSED", input: { host: { unread: false, reading: { receipt: { outcome: "REFUSED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended REFUSED; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "receipt ROLLED-BACK", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended ROLLED-BACK; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    // Held receipts.
+    { name: "receipt EXTERNAL-OUTAGE", input: { host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(EXTERNAL-OUTAGE\); run --adopt-held/u, nextUpdateAllowed: false },
+    { name: "receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(ROLLBACK-UNSAFE\); run --adopt-held/u, nextUpdateAllowed: false },
+    // Receipt FAILED + manual close-journal override.
+    { name: "FAILED + closed went-back", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /closed as went-back; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "FAILED + closed stayed unhealthy", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /not healthy on either release; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    { name: "FAILED without close", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /ended FAILED; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    // No receipt + dead journal (before vs after stop).
+    { name: "dead before stop (no go-back.md)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false, journal: makeJournal({ id: runDigest }), journalMtime: mtime, hostNow: deadNow } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed and previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "dead after stop", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true, journal: postStopJournal, journalMtime: mtime, hostNow: deadNow } } }, record: "untouched", retireGo: false, sentence: /died at .*; interrupted runs do not go on by themselves yet; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    // Claimed, no journal, no receipt: stopped tasks (with or without stoppedList) and Queued/Unknown task.
+    { name: "claimed, no journal, no stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "claimed, no journal, with stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true } } }, record: "untouched", retireGo: false, sentence: /died after stopping tasks without a journal.*go-back\.md/u, nextUpdateAllowed: false },
+    { name: "claimed with Queued task and no journal", input: { host: { unread: false, reading: { claimed: true, taskState: "Queued", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /unknown task state; wait for it to finish/u, nextUpdateAllowed: false },
+    // No receipt + ended/unreadable journal.
+    { name: "journal ended completed without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "completed" }) } } }, record: "live", retireGo: true, sentence: /completed by its journal; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "journal ended went-back", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /ended went-back by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended refused", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "refused" }) } } }, record: "restore", retireGo: true, sentence: /ended refused by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended stayed unhealthy", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /ended stayed, but host is not healthy.*go-back\.md/u, nextUpdateAllowed: false },
+    { name: "journal ended failed", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "failed" }) } } }, record: "untouched", retireGo: false, sentence: /ended failed by its journal; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    { name: "unreadable journal (tasks stopped)", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "corrupt" } } } }, record: "untouched", retireGo: false, sentence: /unreadable journal \(corrupt\); follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    // Unfinished restore blocks restore and live.
+    { name: "unfinishedRestores blocks live", input: { host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 1 } } }, record: "untouched", retireGo: false, sentence: /unfinished restore.*go-back\.md/u, nextUpdateAllowed: false },
+    { name: "unfinishedRestores blocks restore", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 1 } } }, record: "untouched", retireGo: false, sentence: /unfinished restore.*go-back\.md/u, nextUpdateAllowed: false },
+    // Missing or broken sender folder blocks restore and hold and names the watchdog state file as next step.
+    { name: "missing folder blocks restore", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update.*watchdog state file/u, nextUpdateAllowed: false },
+    { name: "broken JSON blocks hold", input: { sender: brokenSender, host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update.*watchdog state file/u, nextUpdateAllowed: false },
+    // Unwind pre-claim, unread, DONE, polled-receipt unread, and DRY rows in the same table.
+    { name: "unwind staged", input: { phase: "unwind", step: "staged", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /^This update stopped before arming/u, nextUpdateAllowed: false },
+    { name: "unwind placed", input: { phase: "unwind", step: "placed", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /^This update stopped before arming/u, nextUpdateAllowed: false },
+    { name: "unwind armed confirmed", input: { phase: "unwind", step: "armed", host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: false, sentence: /^This update did not run on the host; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "unwind published unread", input: { phase: "unwind", step: "published", host: { unread: true } }, record: "keep", retireGo: false, sentence: /could not be read after the go/u, nextUpdateAllowed: false },
+    { name: "unwind receipt DONE", input: { phase: "unwind", step: "receipt", host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: false, sentence: /^This update .* ended DONE; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "unwind polled DONE with unread host warns about go.json", input: { phase: "unwind", step: "receipt", polledReceipt: { outcome: "DONE" }, host: { unread: true } }, record: "live", retireGo: false, sentence: /The host could not be read after the go: check that .*go\.json is moved aside/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "unwind dry DRY", input: { phase: "unwind", mode: "dry", step: "receipt", host: { unread: false, reading: { receipt: { outcome: "DRY" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /^Dry run ended DRY; watchdog record untouched\.$/u, nextUpdateAllowed: false },
+  ];
+
+  for (const row of rows) {
+    const fullInput: SettleUpdateInput = {
+      phase: row.input.phase ?? "takeover",
+      mode: row.input.mode ?? "run",
+      step: row.input.step,
+      polledReceipt: row.input.polledReceipt,
+      deploy: row.input.deploy ?? installingDeploy,
+      host: row.input.host ?? { unread: true },
+      sender: row.input.sender ?? okSender,
+      nowMs: row.input.nowMs ?? expiredNowMs,
+    };
+    const decision = settleUpdate(fullInput);
+    assert.equal(decision.record, row.record, `${row.name}: record`);
+    assert.equal(decision.retireGo, row.retireGo, `${row.name}: retireGo`);
+    assert.match(decision.sentence, row.sentence, `${row.name}: sentence`);
+    if (row.name.includes("dead before stop")) assert.ok(!decision.sentence.includes("go-back.md"), "dead-before-stop never names go-back.md");
+
+    writeFileSync(statePath, installingStr);
+    rmSync(`${statePath}.held.json`, { force: true });
+    const events: string[] = [];
+    applySettlement(decision, {
+      statePath, deploy: installingDeploy, digest: runDigest, sender: fullInput.sender,
+      receipt: fullInput.host.unread ? undefined : fullInput.host.reading.receipt,
+      retireGo: () => { events.push("retire"); assert.equal(readFileSync(statePath, "utf8"), installingStr, `${row.name}: retire runs BEFORE state change`); },
+      announce: () => {},
+    });
+    assert.equal(events.includes("retire"), row.retireGo, `${row.name}: retire executed iff retireGo`);
+    const afterState = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
+    assert.equal(checkGate(afterState, row.servedForGate ?? live), row.nextUpdateAllowed, `${row.name}: gateProblems agrees`);
+  }
+
+  // Failed retire leaves watchdog record untouched; CommandLengthError is rethrown loudly.
+  writeFileSync(statePath, installingStr);
+  const doneDecision = settleUpdate({ phase: "takeover", mode: "run", deploy: installingDeploy, host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready" } }, sender: okSender, nowMs: expiredNowMs });
+  const failedRetire = applySettlement(doneDecision, {
+    statePath, deploy: installingDeploy, digest: runDigest, sender: okSender,
+    retireGo: () => { throw new Error("ssh dropped"); }, announce: () => {},
+  });
+  assert.equal(failedRetire.applied, false);
+  assert.equal(readFileSync(statePath, "utf8"), installingStr, "failed retire leaves record untouched");
+  assert.throws(() => settleInstallingRecord(statePath, readFileSync(statePath), "run", () => { throw new CommandLengthError("too long"); }, expiredNowMs, () => {}), CommandLengthError);
+
+  // readDeployRequest with runHost settles an installing record at startup and retires go.json before updating the state file.
+  writeFileSync(statePath, installingStr);
+  const startupOps: string[] = [];
+  const startedRequest = hostDeploy.readDeployRequest(
+    ["--target", nextTarget, "--track", "cairn", "--mode", "run", "--node-id", "host-a", "--ssh-host", "host", "--watchdog", machineFile(root)],
+    (_alias, operation) => {
+      startupOps.push(operation);
+      return { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" };
+    },
+  );
+  assert.deepEqual(startupOps, ["host-deploy-late-receipt", "host-deploy-late-retire"]);
+  assert.equal(startedRequest.live.mode, "live");
+  assert.equal(startedRequest.live.release, target);
+
+  // --adopt-held retires go.json before changing record, leaves held state untouched if retire fails, and settles DONE receipt with open journal.
+  for (const outcome of ["EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"] as const) {
+    writeFileSync(statePath, installingStr);
+    const heldResult = settleInstallingRecord(statePath, readFileSync(statePath), "run", () => ({ receipt: { outcome }, taskState: "Ready" }), expiredNowMs, () => {});
+    assert.equal(heldResult.applied, true);
+    const heldBytes = readFileSync(statePath);
+    const adoptReading: HostSettlementReading = {
+      served: target, health: "ok", claimed: true, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 0,
+      journal: makeJournal({ id: runDigest, end: "stayed" }),
+      receipt: { digest: runDigest, mode: "run", outcome, target: goObj.target, rollback: goObj.rollback },
+    };
+    assert.throws(() => adoptHeld(statePath, heldBytes, runDigest, (op) => {
+      if (op === "host-deploy-adopt-retire") throw new Error("retire failed");
+      return adoptReading;
+    }), /retire failed/u);
+    assert.deepEqual(readFileSync(statePath), heldBytes, "failed adopt retire leaves held state untouched");
+    const ops: string[] = [];
+    adoptHeld(statePath, heldBytes, runDigest, (op) => {
+      ops.push(op ?? "");
+      if (op === "host-deploy-adopt-retire") assert.deepEqual(readFileSync(statePath), heldBytes, "adopt retires before changing state");
+      return adoptReading;
+    });
+    assert.deepEqual(ops, ["host-deploy-adopt-readback", "host-deploy-adopt-retire"]);
+    assert.equal((JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState).deploy?.mode, "live");
+  }
+
+  // DONE receipt with stopped tasks settles even if journal stayed open (end === null).
+  const liveState: WatchdogState = { expected: target, deploy: { release: target, previous: live, stage: `C:/work/${goObj.target.stage}`, previousStage: `C:/work/${goObj.rollback.stage}`, mode: "live", goDigest: runDigest } };
+  assert.equal(hostDeploy.retryDeployPublication(liveState, runDigest, {
+    served: target, claimed: true, taskState: "Ready", resumeTaskState: "Ready",
+    journal: makeJournal({ id: runDigest, end: null }),
+    receipt: { digest: runDigest, mode: "run", outcome: "DONE", target: goObj.target, rollback: goObj.rollback },
+  }, () => "v0.25.0"), "v0.25.0");
+
+  // All encoded host commands stay under cmd.exe's 8,191-character limit and name -TaskPath and -TaskName explicitly.
+  const encodedLen = (script: string): number =>
+    `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(hostScriptWithHeader(script), "utf16le").toString("base64")}`.length;
+  for (const [label, script] of [
+    ["adoptionScript", adoptionScript(runDigest)],
+    ["retireScript", retireScript(runDigest)],
+    ["pollScript", pollScript(runDigest)],
+    ["factsScript(cairn)", factsScript("cairn", goObj.target.stage, target, beforeState.deploy!)],
+    ["factsScript(herdr)", factsScript("herdr", goObj.target.stage, target, beforeState.deploy!)],
+  ] as const) {
+    assert.ok(encodedLen(script) < CMD_LIMIT, `${label} is ${String(encodedLen(script))} chars, must stay under ${String(CMD_LIMIT)}`);
+    assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-runner'"), `${label} must name -TaskPath and -TaskName for runner task`);
+    assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-resume'"), `${label} must name -TaskPath and -TaskName for resume task`);
+  }
 });
