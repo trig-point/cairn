@@ -109,6 +109,35 @@ void test("the runner loads from an empty folder with its journal and hashes bot
   assert.equal(runner.combineRunnerHashes(runner.sha256(readFileSync(runnerPath)), null), null);
 });
 
+void test("registration keeps matching tasks and refreshes only the runner files", async () => {
+  const calls: string[] = [];
+  const tasks = { [runner.TASK_NAME]: "kept", [runner.RESUME_TASK_NAME]: "kept" };
+  await runner.registerDeployTasks(apply => {
+    calls.push(apply ? "apply" : "inspect both");
+    return Promise.resolve(tasks);
+  }, () => { calls.push("refresh files"); return Promise.resolve(); });
+  assert.deepEqual(calls, ["inspect both", "refresh files"]);
+});
+
+void test("registration makes a missing or outdated owned task", async () => {
+  const calls: string[] = [];
+  const result = await runner.registerDeployTasks(apply => {
+    calls.push(apply ? "apply" : "inspect both");
+    return Promise.resolve({ [runner.TASK_NAME]: "kept", [runner.RESUME_TASK_NAME]: apply ? "made" : "needed" });
+  }, () => { calls.push("refresh files"); return Promise.resolve(); });
+  assert.deepEqual(calls, ["inspect both", "refresh files", "apply"]);
+  assert.deepEqual(result, { [runner.TASK_NAME]: "kept", [runner.RESUME_TASK_NAME]: "made" });
+});
+
+void test("registration refuses before any writes when the second task is read-only", async () => {
+  const calls: string[] = [];
+  await assert.rejects(runner.registerDeployTasks(apply => {
+    calls.push(apply ? "apply" : "inspect both");
+    return Promise.resolve({ [runner.TASK_NAME]: "needed", [runner.RESUME_TASK_NAME]: "refused" });
+  }, () => { calls.push("refresh files"); return Promise.resolve(); }), /Cairn-deploy-resume: refused\. When neither deploy task is Running, run Unregister-ScheduledTask -TaskName 'Cairn-deploy-resume' in an administrator window\. Then run register in a normal window\./u);
+  assert.deepEqual(calls, ["inspect both"]);
+});
+
 void test("a reused go file finds its claim and never replaces the first receipt", (context) => {
   const claim = join(scratch(context), "claim");
   assert.equal(writeOnce(claim, "first"), true);

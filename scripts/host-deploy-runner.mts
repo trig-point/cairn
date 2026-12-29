@@ -2643,28 +2643,98 @@ const REGISTER_SCRIPT = String.raw`$user=[Security.Principal.WindowsIdentity]::G
 $action=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'"') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
 $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Limited
 function Limited($minutes){ New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $minutes) -RestartCount 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries }
-Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK -Action $action -Principal $principal -Settings (Limited $env:CAIRN_RUNNER_MINUTES) -Force | Out-Null
 $resume=New-ScheduledTaskAction -Execute $env:CAIRN_RUNNER_CONHOST -Argument ('--headless "'+$env:CAIRN_RUNNER_NODE+'" "'+$env:CAIRN_RUNNER_FILE+'" resume') -WorkingDirectory $env:CAIRN_RUNNER_ROOT
-Register-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME -Action $resume -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user.Name) -Principal $principal -Settings (Limited $env:CAIRN_RUNNER_RESUME_MINUTES) -Force | Out-Null
-$task=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK
-$second=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME
-[pscustomobject]@{resume=$second.TaskName;resumeTriggers=@($second.Triggers | Where-Object { $_ }).Count;name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit;resumeLimit=$second.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
+$specs=@(
+  @{ TaskName=$env:CAIRN_RUNNER_TASK; Action=$action; Principal=$principal; Settings=(Limited $env:CAIRN_RUNNER_MINUTES) },
+  @{ TaskName=$env:CAIRN_RUNNER_RESUME; Action=$resume; Principal=$principal; Settings=(Limited $env:CAIRN_RUNNER_RESUME_MINUTES); Trigger=(New-ScheduledTaskTrigger -AtLogOn -User $user.Name) }
+)
+function IsUser($name){
+  if(-not $name){ return $false }
+  if($name -like 'S-1-*'){ return $name -eq $user.User.Value }
+  try { return [Security.Principal.NTAccount]::new($name).Translate([Security.Principal.SecurityIdentifier]).Value -eq $user.User.Value }
+  catch {
+    if($_.Exception -is [Security.Principal.IdentityNotMappedException] -or $_.Exception.InnerException -is [Security.Principal.IdentityNotMappedException]){ return $false }
+    throw
+  }
+}
+function Matches($task,$spec){
+  $actions=@($task.Actions | Where-Object { $_ }); $triggers=@($task.Triggers | Where-Object { $_ })
+  if($actions.Count -ne 1 -or $actions[0].Execute -ne $spec.Action.Execute -or $actions[0].Arguments -ne $spec.Action.Arguments -or $actions[0].WorkingDirectory -ne $spec.Action.WorkingDirectory){ return $false }
+  if(-not (IsUser $task.Principal.UserId) -or $task.Principal.LogonType -ne 'Interactive' -or $task.Principal.RunLevel -ne 'Limited'){ return $false }
+  foreach($key in @('MultipleInstances','RestartCount','DisallowStartIfOnBatteries','StopIfGoingOnBatteries','AllowDemandStart','RunOnlyIfIdle','RunOnlyIfNetworkAvailable')){
+    if($task.Settings.$key -ne $spec.Settings.$key){ return $false }
+  }
+  if(-not $task.Settings.Enabled -or [Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit) -ne [Xml.XmlConvert]::ToTimeSpan($spec.Settings.ExecutionTimeLimit)){ return $false }
+  if(-not $spec.Trigger){ return $triggers.Count -eq 0 }
+  return $triggers.Count -eq 1 -and $triggers[0].CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
+    $triggers[0].Enabled -and (IsUser $triggers[0].UserId) -and -not $triggers[0].StartBoundary -and
+    -not $triggers[0].EndBoundary -and $triggers[0].Delay -in @($null,'','PT0S') -and -not $triggers[0].Repetition.Interval
+}
+$scheduler=New-Object -ComObject 'Schedule.Service'
+$scheduler.Connect()
+$folder=$scheduler.GetFolder('\')
+$existing=@{}
+Get-ScheduledTask -TaskPath '\' | ForEach-Object { $existing[$_.TaskName]=$_ }
+$states=@{}
+foreach($spec in $specs){
+  $name=$spec.TaskName; $task=$existing[$name]
+  if(-not $task){ $states[$name]='needed'; continue }
+  if(Matches $task $spec){ $states[$name]='kept'; continue }
+  $owner=[Security.AccessControl.RawSecurityDescriptor]::new($folder.GetTask($name).GetSecurityDescriptor(1)).Owner
+  $states[$name]=if($owner -eq $user.User){'needed'}else{'refused'}
+}
+if($env:CAIRN_RUNNER_APPLY -eq '1' -and 'refused' -notin $states.Values){
+  foreach($spec in $specs){
+    $name=$spec.TaskName
+    if($states[$name] -ne 'needed'){ continue }
+    try {
+      Register-ScheduledTask @spec -TaskPath '\' -Force | Out-Null
+      if(-not (Matches (Get-ScheduledTask -TaskPath '\' -TaskName $name) $spec)){ throw 'Task did not read back as registered.' }
+    } catch { throw ('{0}: {1}' -f $name,$_.Exception.Message) }
+    $states[$name]='made'
+  }
+}
+$states | ConvertTo-Json -Compress`;
 
-/** Copies the runner and its journal module outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
+export async function registerDeployTasks(read: (apply: boolean) => Promise<Record<string, unknown>>, refreshFiles: () => Promise<void>): Promise<Record<string, unknown>> {
+  const names = [TASK_NAME, RESUME_TASK_NAME];
+  const verify = (states: Record<string, unknown>, allowed: readonly string[]): void => {
+    const refusals = names.filter((name) => states[name] === "refused");
+    if (refusals.length > 0) throw new Error(names.map((name) => {
+      if (states[name] === "kept") return `${name}: kept`;
+      if (!refusals.includes(name)) return `${name}: refused because the other task needs attention.`;
+      return `${name}: refused. When neither deploy task is Running, run Unregister-ScheduledTask -TaskName '${name}' in an administrator window. Then run register in a normal window.`;
+    }).join("\n"));
+    if (names.some((name) => !allowed.some((state) => states[name] === state))) throw new Error("Could not verify both deploy tasks");
+  };
+  const before = await read(false);
+  verify(before, ["kept", "needed"]);
+  await refreshFiles();
+  if (names.every((name) => before[name] === "kept")) return before;
+  const after = await read(true);
+  verify(after, ["kept", "made"]);
+  return after;
+}
+
+/** Copies the runner and its journal module outside every release and makes any needed tasks. Node runs under `conhost.exe --headless` because an
  * Interactive Node task opens a terminal the operator could close mid-install; conhost drops the exit code, so the
  * receipt is the result. */
 async function register(paths: Paths): Promise<void> {
   if (process.execPath.toLowerCase().startsWith(STAGE_ROOT.toLowerCase())) throw new Error("register with a Node outside the stage root");
-  mkdirSync(paths.owned, { recursive: true });
   const journal = join(paths.root, RUN_JOURNAL_FILENAME);
-  const journalSource = runnerJournalSource();
-  if (win32.resolve(journalSource) !== win32.resolve(journal)) copyFileSync(journalSource, journal);
-  const runnerSource = fileURLToPath(import.meta.url);
-  if (win32.resolve(runnerSource) !== win32.resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
-  await makePrivate(paths.owned);
-  const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME,
-    CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES), CAIRN_RUNNER_RESUME_MINUTES: String(RESUME_TASK_MINUTES) }, 60_000);
-  console.log(JSON.stringify({ ...result, runnerSha256: runnerBundleHash(paths.runner, journal), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
+  const tasks = await registerDeployTasks((apply) => powershell(REGISTER_SCRIPT, {
+    CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root,
+    CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME, CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES),
+    CAIRN_RUNNER_RESUME_MINUTES: String(RESUME_TASK_MINUTES), CAIRN_RUNNER_APPLY: apply ? "1" : "0",
+  }, 60_000), async () => {
+    mkdirSync(paths.owned, { recursive: true });
+    const journalSource = runnerJournalSource();
+    if (win32.resolve(journalSource) !== win32.resolve(journal)) copyFileSync(journalSource, journal);
+    const runnerSource = fileURLToPath(import.meta.url);
+    if (win32.resolve(runnerSource) !== win32.resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
+    await makePrivate(paths.owned);
+  });
+  console.log(JSON.stringify({ tasks, runnerSha256: runnerBundleHash(paths.runner, journal), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 
 /** register() installs the runner outside the checkout, so it repeats scripts/main-module.mts inline instead of importing it. */
