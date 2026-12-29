@@ -101,7 +101,7 @@ function linkedTickets(store: TrackedWorkStore, address: string, linkScopesToRea
     for (const { projectRef } of store.listItems()) {
       const membership = store.readObservation(projectRef, { role: "membership" });
       const confirmed = "confirmed" in membership ? membership.confirmed : null;
-      if (confirmed?.outcome !== "read" || !("latest" in membership) || membership.latest.outcome !== "read") {
+      if (confirmed === null || !("latest" in membership) || membership.latest.outcome === "failed") {
         reason ??= `Membership of ${projectRef.externalId} was not read`;
       } else include(confirmed.readAt);
       const expected = linkScopesToRead(projectRef);

@@ -145,9 +145,11 @@ const refusesChecks = ({ type, path }: Fields): boolean => isRefusedCheck({ type
 function headCommit(data: Fields, { head, base }: CommitAddress): Readonly<{ pull: Fields; commit: Fields }> | UnreadCommit {
   const repository = fields(data.repository);
   const pull = fields(repository?.pullRequest);
+  if (typeof pull?.headRefOid !== "string") return { failure: "malformed-response" };
+  if (pull.headRefOid !== head) return { failure: "head-changed" };
   const commit = fields(repository?.object);
-  if (pull === undefined || commit === undefined) return { failure: "malformed-response" };
-  if (pull.headRefOid !== head || commit.oid !== head) return { failure: "head-changed" };
+  if (commit === undefined) return { failure: "malformed-response" };
+  if (commit.oid !== head) return { failure: "head-changed" };
   // Another target branch keeps the head, and the list was read for the old one.
   return pull.baseRefName === base ? { pull, commit } : { failure: "base-changed" };
 }

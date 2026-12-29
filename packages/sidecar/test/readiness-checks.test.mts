@@ -23,7 +23,7 @@ const workflowRun = (id: number, state: "completed" | "queued" = "completed", at
 /** `runs` and `jobs` are pages. `then` is what a second full read answers. */
 type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; mergeMore?: boolean;
   jobs?: readonly number[][]; total?: number; counts?: readonly number[]; base?: string; refuse?: "runs" | "jobs"; cursor?: string; mergeable?: string; queue?: boolean;
-  errors?: readonly Fields[]; head?: string; then?: Commit; endless?: boolean }>;
+  errors?: readonly Fields[]; head?: string; missingCommit?: boolean; then?: Commit; endless?: boolean }>;
 
 function source(first: Commit): ReadinessSource {
   let reads = 0;
@@ -37,7 +37,7 @@ function source(first: Commit): ReadinessSource {
       const rollup = { contexts: { totalCount: counts?.[page] ?? contexts.flat().length, pageInfo, nodes: contexts[page] ?? [] } };
       const pullRequest = { headRefOid: head, baseRefName: base, mergeable, isMergeQueueEnabled: queue,
         potentialMergeCommit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: mergeMore }, nodes: merge } } } };
-      return Promise.resolve({ data: { repository: { pullRequest, object: { oid: variables.head, statusCheckRollup: rollup } } }, errors: [...errors], readAt: new Date(0) });
+      return Promise.resolve({ data: { repository: { pullRequest, object: commit.missingCommit ? null : { oid: variables.head, statusCheckRollup: rollup } } }, errors: [...errors], readAt: new Date(0) });
     },
     rest: (path) => {
       const jobs = path.includes("/jobs?");
@@ -149,4 +149,10 @@ void test("Refuses a repeated check across pages even when the number of rows ma
 void test("Refuses a rollup that ends before returning its stated total", async () => {
   assert.deepEqual(await named({ contexts: [[OLD_PASS]], counts: [2], runs: [[workflowRun(1)]] }),
     ["not-read", "ci-result: not-read"]);
+});
+
+void test("Reports a changed head when the old commit object is gone", async () => {
+  const answer = await judge({ head: "def", missingCommit: true });
+  assert.ok("checks" in answer);
+  assert.equal(answer.checks[0]?.reason, "head-changed");
 });

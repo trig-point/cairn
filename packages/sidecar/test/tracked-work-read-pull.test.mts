@@ -403,3 +403,16 @@ void test("Final verification bypasses a late key lookup and another reading for
     world.releaseAccess.resolve();
   }
 });
+
+void test("Dates no stored link from a deleted project and a fully read project", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  const deleted = { ...PROJECT, externalId: "deleted" };
+  assert.equal(world.store.register({ projectRef: deleted, words: "deleted", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const older = new Date(Date.parse(STORED_AT) - 1_000).toISOString();
+  const started = world.store.beginRefresh(deleted, { role: "membership" }, older);
+  assert.equal(started.kind, "begun");
+  assert.equal(world.store.commitRefresh(started.ticket, { outcome: "absent", readAt: older, sourceChangedAt: null }).kind, "accepted");
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: older });
+});
