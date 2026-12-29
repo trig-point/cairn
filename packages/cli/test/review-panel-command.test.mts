@@ -2835,6 +2835,15 @@ void test("a pull request panel stores each answer for the exact commit without 
   // The Gemini reviewer is not set up here, so it is stored without a vote.
   assert.deepEqual(write.seats.map(seat => [seat.seatId, seat.status, seat.text.endsWith("VERDICT: SHIP"), seat.cannotRunHere, seat.votes]).sort(),
     [["codex-gpt-6.2-sol", "reviewed", true, false, true], ["neon-agy", "unavailable", false, true, false]]);
+  assert.deepEqual(write.seats.map(seat => [seat.seatId, seat.askedEffort]).sort(),
+    [["codex-gpt-6.2-sol", "xhigh"], ["neon-agy", "medium"]]);
+  const defaultEffort = await fixture.run("provider-default-effort", "--include", "qwen3.8");
+  assert.equal(defaultEffort.exitCode, 0, fixture.errors.join(""));
+  const defaultRun = fixture.sent.find(({ arguments: run }) => run.runId === "provider-default-effort");
+  assert.ok(defaultRun, fixture.errors.join(""));
+  const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
+  assert.ok(qwen);
+  assert.equal(qwen.askedEffort, "default");
   // Every reviewer it knows is named, chosen or not.
   assert.deepEqual(write.setUp!.map(entry => entry.seatId), reviewPanelRoster.map(seat => seat.id));
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
