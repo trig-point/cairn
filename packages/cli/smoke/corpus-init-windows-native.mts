@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { withPowerShellScript } from "@cairn/host-service";
+import { readWindowsFileDescriptor, withPowerShellScript } from "@cairn/host-service";
 import { execFile, spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { runWindowsCorpusMove, windowsCorpusMoveScript } from "../src/windows-corpus-files.ts";
@@ -234,7 +234,7 @@ async function qualify(): Promise<void> {
       console.log(`ACL installed ${path} ${await powershell("$acl=Get-Acl -LiteralPath $data.path\n$raw=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)\n[Console]::Out.WriteLine((ConvertTo-Json @{owner=$raw.Owner.Value;protected=$acl.AreAccessRulesProtected;controlFlags=[string]$raw.ControlFlags;controlFlagsValue=[int]$raw.ControlFlags;sddl=$acl.Sddl;rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|ForEach-Object { @{sid=$_.IdentityReference.Value;type=[string]$_.AccessControlType;rights=[string]$_.FileSystemRights;inherited=$_.IsInherited} })} -Depth 5 -Compress))", { path })}`);
     }
   });
-  await row("installed-config-private", async () => { await files.requirePrivateFile(installedPath, "CORPUS_CONFIG_UNSAFE"); console.log(`ACL installed-config ${JSON.stringify(await acl.readWindowsKeyDescriptor(installedPath))}`); });
+  await row("installed-config-private", async () => { await files.requirePrivateFile(installedPath, "CORPUS_CONFIG_UNSAFE"); console.log(`ACL installed-config ${JSON.stringify(await readWindowsFileDescriptor(installedPath))}`); });
   await row("foreign-grant-refused", async () => {
     const path = join(scratch, "foreign-acl"); await writer.writeNewFile(path, "scratch");
     await powershell("$acl=Get-Acl -LiteralPath $data.path\n$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'),'Read','Allow'))\nSet-Acl -LiteralPath $data.path -AclObject $acl", { path });
@@ -250,7 +250,7 @@ async function qualify(): Promise<void> {
   await row("strict-written-acls", async () => {
     const path = join(privateDirectory, "private-file");
     await writer.writeNewFile(path, "scratch");
-    const result = await acl.readWindowsKeyDescriptor(path);
+    const result = await readWindowsFileDescriptor(path);
     assert.ok(result.kind === "read"); assert.equal(result.descriptor.owner, result.descriptor.user);
     assert.equal(result.descriptor.entries.length, 1); assert.equal(result.descriptor.entries[0]!.flags, 0);
     console.log(`ACL written ${path} ${JSON.stringify(result)}`);

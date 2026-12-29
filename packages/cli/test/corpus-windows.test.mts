@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
+import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { windowsDescriptor } from "./support/windows-descriptor.mts";
 import { exclusiveCorpusMove, requirePrivateFile } from "../src/corpus-files.ts";
 import { legacyCorpusFileIsPrivate } from "../src/corpus-older-install.ts";
@@ -103,6 +105,44 @@ void test("Windows file and pending reads share the DACL policy and preserve ref
     await chmod(path, 0o600); await requirePrivateFile(path, "CORPUS_KEY_UNSAFE", "darwin");
     await writeFile(path, ""); await assert.rejects(readCorpusPending(path, template, "win32", () => Promise.resolve(windowsDescriptor())), /CORPUS_PENDING_UNSAFE/u);
     await rm(path); assert.equal(await readCorpusPending(path, template, "win32", () => Promise.resolve(windowsDescriptor())), undefined);
+  });
+});
+
+type HostAnswer = Readonly<{ exitCode: number; stdout: string; stderr: string }>;
+
+/** Stands in for the shared session's process: it answers each request with `answer`, or dies when there is none. */
+function scriptHost(answer: HostAnswer | undefined) {
+  return () => {
+    const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+    let exit = (): void => undefined;
+    stdin.on("data", (chunk: Buffer) => {
+      if (answer === undefined) return exit();
+      const { id } = JSON.parse(chunk.toString("utf8")) as { id: number };
+      stdout.write(`cairn-task-result:${JSON.stringify({ id, ...answer })}\n`);
+    });
+    return { stdin, stdout, stderr, kill: () => true, on: (event: "exit" | "error", listener: () => void) => { if (event === "exit") exit = listener; } };
+  };
+}
+
+void test("private file checks use the open PowerShell session and refuse when it answers nothing usable", options, async () => {
+  await scratch(async (root) => {
+    const path = join(root, "private.json");
+    await writeFile(path, "{}");
+    const { descriptor } = windowsDescriptor();
+    const framed = { status: "read", reparse: false, directory: false, ...descriptor, label: "none" };
+    const good = { exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\n`, stderr: "" };
+    const reports: SharedPowerShellReport[] = [];
+    const inSession = <Result,>(answer: HostAnswer | undefined, work: () => Promise<Result>) =>
+      withSharedPowerShell(work, { platform: "win32", startProcess: scriptHost(answer), report: (report) => { reports.push(report); } });
+    await inSession(good, async () => {
+      await requirePrivateFile(path, "CORPUS_KEY_UNSAFE", "win32");
+      await requirePrivateFile(path, "CORPUS_CONFIG_UNSAFE", "win32");
+    });
+    assert.deepEqual(reports.map(({ requests, starts }) => ({ requests, starts })), [{ requests: 2, starts: 1 }]);
+    for (const answer of [undefined, { exitCode: 0, stdout: "", stderr: "" }, { exitCode: 1, stdout: "", stderr: "Access is denied." }]) {
+      await inSession(answer, () => assert.rejects(requirePrivateFile(path, "CORPUS_KEY_UNSAFE", "win32"), /CORPUS_KEY_UNSAFE/u));
+    }
+    assert.equal(reports.length, 4);
   });
 });
 
