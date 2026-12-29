@@ -1444,7 +1444,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.deepEqual(await parts(), whole("gateway-b", 3));
   connector.start();
   assert.deepEqual((await uplink.waitFor(hello.promise)).roles, [{ role: "gateways", number: 3, machine: "gateway-b" }]);
-  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing" });
+  assert.deepEqual((await hello.promise).corpusTools, { claude: "missing", codex: "missing", gemini: "missing" });
   greet!(choice("gateway-a", 4, caA));
   await uplink.until(() => !existsSync(join(stateRoot, "fleet-gateway-change.json")) && readFileSync(join(stateRoot, "fleet-mode.json"), "utf8").includes("gateway-a"));
   assert.deepEqual(await parts(), whole("gateway-a", 4));
@@ -1474,9 +1474,9 @@ void test("the connector finishes an unfinished move at start, follows the host'
     assert.equal(connector.gatewaysMoving(), moving);
   }
   for (const [content, expected] of [
-    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing" }],
-    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing" }],
-    ["{", { codex: "missing" }],
+    [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing", gemini: "missing" }],
+    [JSON.stringify({ mcpServers: {} }), { claude: "missing", codex: "missing", gemini: "missing" }],
+    ["{", { codex: "missing", gemini: "missing" }],
   ] as const) {
     await writeFile(join(root, ".claude.json"), content);
     const before = heartbeats.length;

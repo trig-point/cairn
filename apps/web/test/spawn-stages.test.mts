@@ -222,6 +222,11 @@ void test("a resumed Muse conversation goes to the chosen machine as a direct ag
   assert.deepEqual([sent.type, sent.nodeId, sent.resumeSessionId], ["agent.spawn", draft.machine, "session-a"]);
 });
 
+void test("muse sends direct agent.spawn on an explicit machine", () => {
+  const message = new SpawnStateStore().prepareRequest({ ...draft, kind: "muse" }, "direct-muse");
+  assert.equal(message?.type, "agent.spawn");
+});
+
 void test("an unconfirmed direct gemini spawn releases the form for a new spawn", () => {
   const store = new SpawnStateStore();
   assert.equal(store.prepareRequest({ ...draft, kind: "gemini" }, "direct-pending")?.type, "agent.spawn");

@@ -40,7 +40,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName } from "@cairn/contract";
+import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -409,6 +409,7 @@ export class FeedLeaseRouterController {
       "receipt-check.request": { kind: "unsupported" },
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
+      "agent.message.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
       "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
@@ -645,7 +646,8 @@ export class FeedLeaseRouterController {
     if (revoked?.aborted === true) {
       this.releaseLaneLeases(context);
     } else {
-      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true });
+      // One sign-in outlives many page connections, so a closed one stops listening.
+      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true, signal: this.connectionSignal(context) });
     }
   }
 
@@ -2275,7 +2277,8 @@ function oneShotRefusalField({ kind, name }: Readonly<{ kind: string | undefined
 
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";
-  if (message.type === "agent.spawn" && message.kind === "gemini") return "gemini";
+  // Neither kind takes a profile.
+  if (isDirectStartKind(message.kind)) return message.kind;
   if (message.resumeSessionId !== undefined) return "resume";
   // Fresh direct Codex uses the target's own configuration after a profile is published.
   if (message.type === "agent.spawn" && message.kind === "codex") return "unmanaged";

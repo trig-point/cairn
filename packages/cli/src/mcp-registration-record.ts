@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity } from "@cairn/host-service";
 import type { OwnedCorpusDefinition } from "./corpus-launch.ts";
 
-export { configFile, registeredEntry } from "@cairn/connector/mcp-registration";
+export { configFile, registeredEntry, switchedOff } from "@cairn/connector/mcp-registration";
 
 export class RegistrationError extends Error {}
 export type RegistrationDefinition = OwnedCorpusDefinition & Readonly<{ claudeTarget: string }>;
