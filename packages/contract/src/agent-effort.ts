@@ -45,6 +45,9 @@ export const AGENT_EFFORT_LEVELS_BY_KIND: Readonly<
   gemini: [...GEMINI_HELIUM_EFFORTS, "max"],
 };
 
+/** The effort levels each Codex model accepts, from the machine's own catalog. A model not listed is unknown. */
+export type CodexModelEfforts = readonly Readonly<{ model: string; efforts: readonly AgentEffortLevel[] }>[];
+
 export function isAgentEffortLevel(candidate: string): candidate is AgentEffortLevel {
   return (AGENT_EFFORT_LEVELS as readonly string[]).includes(candidate);
 }

@@ -232,7 +232,7 @@ export {
   geminiEffortsInModelName,
   isAgentEffortLevel,
 } from "./agent-effort.ts";
-export type { AgentEffortLevel } from "./agent-effort.ts";
+export type { AgentEffortLevel, CodexModelEfforts } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
@@ -316,7 +316,16 @@ export {
   type PromptDeliveryTakenAt,
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
-export { AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  AGENT_MESSAGE_ID_CONFLICT,
+  AGENT_MESSAGE_MAX_BYTES,
+  agentSendToolInputSchema,
+  checkAgentMessageText,
+  formatAgentMessageAnswer,
+  formatAgentSendCommand,
+  type AgentMessageAnswer,
+  type AgentMessageText,
+} from "./agent-message.ts";
 export {
   READINESS_CHECK_NAMES,
   REQUIRED_CHECK_ANSWERS,

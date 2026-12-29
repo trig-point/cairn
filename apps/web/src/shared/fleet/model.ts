@@ -7,6 +7,7 @@ import type {
   FleetParentRef,
   FleetJoinRequestsMessage,
   LaunchModels,
+  CodexModelEfforts,
   SupportedAgentKind,
 } from "@cairn/contract";
 
@@ -296,6 +297,7 @@ export interface MachineFeed {
   bypass?: "allowed" | "not-allowed";
   /** Absent until this machine's connector reports; a kind it could not list is absent too. */
   launchModels?: LaunchModels;
+  codexModelEfforts?: CodexModelEfforts;
   agentCliPresence?: NonNullable<AgentFeedStatusMessage["agentCliPresence"]>;
   /** Each CLI's route as the machine reported it; absent if the machine has not reported one (CAI-2049). */
   launchRoutes?: MachineLaunchRoutes;
