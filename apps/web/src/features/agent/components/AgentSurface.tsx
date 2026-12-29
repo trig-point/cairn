@@ -1299,28 +1299,26 @@ function PromptInput({
     />
   );
 
-  const inputLine = images.inputLine === undefined ? null : (
-    <InputLineNotice
-      className={boxHidden ? "absolute inset-x-0 bottom-0 z-20 max-h-full overflow-y-auto border-t border-border bg-bg p-2" : "order-first basis-full"}
-      inputLine={images.inputLine}
-      onClear={onClearLine}
-      onChange={setInputLine}
-    />
-  );
   // One tree in every range, so crossing a range boundary keeps the text box and its draft.
-  const composer = (
+  return (
     <form
       className={boxHidden ? "hidden!" : composerClasses.form}
       ref={composerFormRef}
       aria-label="Message to the agent"
       data-composer-layout="row"
-      style={phone || boxHidden ? undefined : composerHeightStyle(composerHeight.height)}
+      style={phone ? undefined : composerHeightStyle(composerHeight.height)}
       onSubmit={handleSubmit}
       onDragOver={images.onDragOver}
       onDrop={images.onDrop}
     >
       {phone ? null : <ComposerResizeHandle {...composerHeight} />}
-      {boxHidden ? null : inputLine}
+      <ComposerInputLine
+        inputLine={images.inputLine}
+        onClear={onClearLine}
+        onChange={setInputLine}
+        terminal={boxHidden}
+        region={terminalRegion}
+      />
       <AttachImageButton
         visible={attachmentsAvailable}
         disabled={promptIsDisabled}
@@ -1369,12 +1367,26 @@ function PromptInput({
       )}
     </form>
   );
-  return (
-    <>
-      {boxHidden && terminalRegion !== null ? createPortal(inputLine, terminalRegion) : null}
-      {composer}
-    </>
+}
+
+function ComposerInputLine({ inputLine, onClear, onChange, terminal, region }: {
+  inputLine: React.ComponentProps<typeof InputLineNotice>["inputLine"] | undefined;
+  onClear: React.ComponentProps<typeof InputLineNotice>["onClear"];
+  onChange: React.ComponentProps<typeof InputLineNotice>["onChange"];
+  terminal: boolean;
+  region: HTMLDivElement | null;
+}): ReactNode {
+  if (inputLine === undefined) return null;
+  const notice = (
+    <InputLineNotice
+      className={terminal ? "absolute inset-x-0 bottom-0 z-20 max-h-full overflow-y-auto border-t border-border bg-bg p-2" : "order-first basis-full"}
+      inputLine={inputLine}
+      onClear={onClear}
+      onChange={onChange}
+    />
   );
+  if (!terminal) return notice;
+  return region === null ? null : createPortal(notice, region);
 }
 
 /** Says which plain terminal ends with an agent that runs inside one. */
