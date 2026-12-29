@@ -38,7 +38,10 @@ const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: I
 const MERGEABLE_QUERY = `query ReadinessMergeable($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { headRefOid baseRefName mergeable }
+    pullRequest(number: $number) {
+      headRefOid baseRefName mergeable
+      potentialMergeCommit { statusCheckRollup { contexts(first: 100) { ${CONTEXTS} } } }
+    }
   }
 }`;
 /** External merge queues recognized from their head check run: present means a queue is active, running means in it. */
@@ -241,25 +244,29 @@ function queueStateOf(pull: Fields, runs: readonly CommitCheckRun[]): Readonly<{
   return { queue, inQueue };
 }
 
-async function readMergeable(source: ReadinessSource, { owner, name, number, head, base }: CommitAddress): Promise<Readonly<{ conflict: CommitFacts["conflict"] }> | UnreadCommit> {
+async function readMergeable(source: ReadinessSource, { owner, name, number, head, base }: CommitAddress): Promise<Readonly<{ conflict: CommitFacts["conflict"]; pull: Fields }> | UnreadCommit> {
   const reply = await source.query({ query: MERGEABLE_QUERY, variables: { owner, name, number } });
   if ("failure" in reply) return { failure: reply.failure };
+  if (reply.errors.some(refusesChecks)) return { failure: "checks-refused" };
   if (reply.errors.length > 0) return { failure: "read-error" };
   const pull = fields(fields(reply.data.repository)?.pullRequest);
   if (typeof pull?.headRefOid !== "string") return { failure: "malformed-response" };
   if (pull.headRefOid !== head) return { failure: "head-changed" };
   if (pull.baseRefName !== base) return { failure: "base-changed" };
-  return { conflict: mergeableOf(pull.mergeable) };
+  return { conflict: mergeableOf(pull.mergeable), pull };
 }
 
-async function resolveMergeable(source: ReadinessSource, address: CommitAddress): Promise<Readonly<{ conflict: CommitFacts["conflict"] }> | UnreadCommit> {
+async function resolveMergeable(source: ReadinessSource, address: CommitAddress, initialPull: Fields): Promise<Readonly<{ conflict: CommitFacts["conflict"]; pull: Fields }> | UnreadCommit> {
   const wait = source.wait ?? defaultWait;
+  let lastPull = initialPull;
   for (const delay of MERGEABLE_RETRY_MS) {
     if (!(await wait(delay))) return { failure: "aborted" };
     const next = await readMergeable(source, address);
-    if ("failure" in next || next.conflict !== "unknown") return next;
+    if ("failure" in next) return next;
+    lastPull = next.pull;
+    if (next.conflict !== "unknown") return next;
   }
-  return { conflict: "unknown" };
+  return { conflict: "unknown", pull: lastPull };
 }
 
 async function readCommitFacts(source: ReadinessSource, address: CommitAddress, waitOnUnknown: boolean): Promise<CommitFacts | UnreadCommit> {
@@ -267,12 +274,14 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress, 
   if ("failure" in read) return read;
   const { pull, runs, statuses } = read;
   let conflict = mergeableOf(pull.mergeable);
+  let mergePull = pull;
   if (conflict === "unknown" && waitOnUnknown) {
-    const retried = await resolveMergeable(source, address);
+    const retried = await resolveMergeable(source, address, pull);
     if ("failure" in retried) return retried;
     conflict = retried.conflict;
+    mergePull = retried.pull;
   }
-  const merged = fields(fields(fields(pull.potentialMergeCommit)?.statusCheckRollup)?.contexts);
+  const merged = fields(fields(fields(mergePull.potentialMergeCommit)?.statusCheckRollup)?.contexts);
   const mergeRuns: CommitCheckRun[] = [];
   const mergeStatuses: CommitStatus[] = [];
   if (!addContexts(list(merged?.nodes), mergeRuns, mergeStatuses)) return { failure: "malformed-response" };

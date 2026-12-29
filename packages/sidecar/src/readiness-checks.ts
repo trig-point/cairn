@@ -101,7 +101,9 @@ function withoutOwn(commit: CommitFacts, own: (name: string) => boolean, ownApp:
 }
 
 const markUnknown = (check: JudgedCheck, conflict: CommitFacts["conflict"]): JudgedCheck =>
-  conflict === "unknown" && check.answer === "passed" ? { ...check, answer: "running", reason: "mergeable-unknown" } : check;
+  conflict === "unknown" && (check.answer === "passed" || check.answer === "missing" || check.answer === "from-queue")
+    ? { ...check, answer: "running", reason: "mergeable-unknown" }
+    : check;
 
 const queueMark = (inQueue: boolean): Readonly<{ inQueue?: true }> => (inQueue ? { inQueue: true } : {});
 

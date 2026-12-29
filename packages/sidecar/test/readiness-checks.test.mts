@@ -23,7 +23,7 @@ const workflowRun = (id: number, state: "completed" | "queued" = "completed", at
   ({ id, run_attempt: attempt, workflow_id: workflow, event: "pull_request", status: state });
 
 /** `runs` and `jobs` are pages. `then` is what a second full read answers. */
-type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; mergeMore?: boolean;
+type Commit = Readonly<{ contexts?: readonly unknown[][]; runs?: readonly unknown[][]; merge?: readonly unknown[]; retryMerge?: readonly unknown[]; mergeMore?: boolean;
   jobs?: readonly number[][]; total?: number; counts?: readonly number[]; base?: string; refuse?: "runs" | "jobs"; cursor?: string;
   mergeable?: string | readonly string[]; queue?: boolean; inQueue?: boolean; retryHead?: string; retryBase?: string; abortWait?: boolean;
   errors?: readonly Fields[]; head?: string; missingCommit?: boolean; then?: Commit; endless?: boolean }>;
@@ -44,8 +44,9 @@ function fullQueryReply(commit: Commit, mergeable: string, variables: Record<str
 }
 
 function mergeableQueryReply(commit: Commit, mergeable: string) {
-  const { head = "abc", base = "main", retryHead, retryBase, errors = [] } = commit;
-  return { data: { repository: { pullRequest: { headRefOid: retryHead ?? head, baseRefName: retryBase ?? base, mergeable } } }, errors: [...errors], readAt: new Date(0) };
+  const { head = "abc", base = "main", retryHead, retryBase, merge = [], retryMerge, mergeMore = false, errors = [] } = commit;
+  const potentialMergeCommit = { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: mergeMore }, nodes: retryMerge ?? merge } } };
+  return { data: { repository: { pullRequest: { headRefOid: retryHead ?? head, baseRefName: retryBase ?? base, mergeable, potentialMergeCommit } } }, errors: [...errors], readAt: new Date(0) };
 }
 
 function restReply(commit: Commit, path: string) {
@@ -151,6 +152,9 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?, boolean?]
   ["a conflict", { contexts: [[OLD_PASS]], mergeable: "CONFLICTING" }, "conflict"],
   ["a conflict while in a merge queue", { contexts: [[OLD_PASS]], mergeable: "CONFLICTING", queue: true, inQueue: true }, "conflict"],
   ["a merge state GitHub has not worked out", { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], mergeable: "UNKNOWN" }, "running"],
+  ["unknown once, then known with the check only on the test merge commit", { mergeable: ["UNKNOWN", "MERGEABLE"], retryMerge: [OLD_PASS] }, "not-read"],
+  ["an absent check when mergeable stays unknown, without a queue", { contexts: [[check("lint", "SUCCESS", [1])]], runs: [[workflowRun(1)]], mergeable: "UNKNOWN" }, "running"],
+  ["an absent check when mergeable stays unknown, with a queue", { contexts: [[check("lint", "SUCCESS", [1])]], runs: [[workflowRun(1)]], queue: true, mergeable: "UNKNOWN" }, "running"],
   ["a failed check when mergeable stays unknown", { contexts: [[check("ci-result", "FAILURE", [1])]], runs: [[workflowRun(1)]], mergeable: "UNKNOWN" }, "failed"],
   ["a list of required checks that was not read", { contexts: [[OLD_PASS]] }, "list-not-read", { failure: "http-403" }],
   ["a private repository that refuses single checks", { errors: [{ type: "FORBIDDEN", path: ["repository", "object", "statusCheckRollup", "contexts", "nodes", 0] }] }, "not-read"],
@@ -224,7 +228,7 @@ void test("Unknown mergeable retries with the small query after 1s and 3s, count
   assert.equal((await readReadinessChecks(once.source, address, CI, OWN)).answer, "passed");
   assert.deepEqual(once.waits, [1_000]);
   assert.deepEqual(once.queries.map((query) => query.includes("ReadinessMergeable")), [false, true, false]);
-  assert.equal(once.queries[1]!.includes("statusCheckRollup"), false);
+  assert.equal(once.queries[1]!.includes("object(expression"), false);
 
   const secondReadUnknown = trackedSource({ contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], mergeable: "MERGEABLE", then: { contexts: [[OLD_PASS]], runs: [[workflowRun(1)]], mergeable: "UNKNOWN" } });
   const secondAnswer = await readReadinessChecks(secondReadUnknown.source, address, CI, OWN);

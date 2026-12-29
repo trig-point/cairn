@@ -109,6 +109,11 @@ The host SHALL judge each required check on the newest workflow run for the exac
 - **WHEN** a required check has no run on the commit
 - **THEN** the answer names that check as missing
 
+#### Scenario: The merge queue brings a required check
+
+- **WHEN** a required check has no run on the commit, the commit's other runs have ended, and the pull request can go through a merge queue
+- **THEN** the answer says that the check comes from the queue, and whether the pull request is in it now
+
 #### Scenario: A failed run was replaced
 
 - **WHEN** a check failed, ran again on the same commit and passed
