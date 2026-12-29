@@ -38,6 +38,7 @@ type Options = Readonly<{
 }>;
 
 const MAX_IN_FLIGHT = 2;
+const VERIFY_RESERVE_MS = 2_000;
 const notRead = (reason: string): NotRead => ({ kind: "not-read", reason });
 const read = <Value>(value: Value, readAt: string): Fact<Value> => ({ kind: "read", value, readAt });
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
@@ -102,7 +103,8 @@ export function createReadPullNow(options: Options): ReadPullNow {
   let running = 0;
   return async (repository, number) => {
     if (running >= MAX_IN_FLIGHT) return notRead("busy");
-    if (options.github === undefined) return notRead("GitHub reader is not configured");
+    const githubReader = options.github;
+    if (githubReader === undefined) return notRead("GitHub reader is not configured");
     const names = storedRepositoryNames(options.store());
     const match = PULL_REQUEST_REF.exec(presentAddress(`${repository}#${number}`, names).toLowerCase());
     if (match === null || Number(match[3]) !== number) return notRead("Invalid pull request");
@@ -110,35 +112,33 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const name = match[2]!;
     const present = `${owner}/${name}`;
     const limit = new AbortController();
+    const sources = new AbortController();
     const cancel = options.schedule(MAY_START_LIMIT_MS, () => limit.abort());
+    const cancelSources = options.schedule(MAY_START_LIMIT_MS - VERIFY_RESERVE_MS, () => sources.abort());
     const signal = AbortSignal.any([limit.signal, options.shutdown]);
-    const stopReason = () => notRead(limit.signal.aborted ? "Read timed out" : "Host stopped the read");
-    const within = async <Value>(work: () => Promise<Fact<Value>>): Promise<Fact<Value>> => {
-      if (signal.aborted) return stopReason();
+    const sourceSignal = AbortSignal.any([signal, sources.signal]);
+    const stopReason = () => notRead(options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
+    const within = async <Value>(work: () => Promise<Fact<Value>>, phase = sourceSignal): Promise<Fact<Value>> => {
+      if (phase.aborted) return stopReason();
       const stopped = Promise.withResolvers<NotRead>();
       const stop = () => stopped.resolve(stopReason());
-      signal.addEventListener("abort", stop, { once: true });
+      phase.addEventListener("abort", stop, { once: true });
       try {
         return await Promise.race([stopped.promise, work()]);
       } catch (error) {
         options.diagnostics(error);
         return notRead("Source read failed");
       } finally {
-        signal.removeEventListener("abort", stop);
+        phase.removeEventListener("abort", stop);
       }
     };
     running++;
     try {
-      const github = options.github.freshSource(owner, signal);
+      const github = githubReader.freshSource(owner, sourceSignal);
       const first = await within(() => head(github, owner, name, number));
       if (first.kind === "not-read") return first;
       const address = first.value;
-      let sourcesRead = 0;
-      const counted = <Value>(fact: Fact<Value>): Fact<Value> => {
-        if (fact.kind === "read") sourcesRead++;
-        return fact;
-      };
-      const readingReview = within(() => review(options, present, address, now, signal)).then(counted);
+      const readingReview = within(() => review(options, present, address, now, sourceSignal));
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
@@ -150,10 +150,9 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const state = await within(async (): Promise<Fact<LinearTicket>> => {
           const chosen = options.choose(link.key.slice(0, link.key.lastIndexOf("-")));
           if ("refusal" in chosen) return notRead(chosen.refusal);
-          const result = await chosen.reader.readTicket(link.key, signal);
+          const result = await chosen.reader.readTicket(link.key, sourceSignal);
           return result.kind === "read" ? read(result.ticket, now().toISOString()) : notRead("reason" in result ? result.reason : result.kind);
         });
-        if (state.kind === "read") sourcesRead++;
         return read({ kind: "linked", link, state }, readAt);
       })().catch((error: unknown) => {
         options.diagnostics(error);
@@ -167,24 +166,17 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const answer = await readReadinessChecks(github, address, { checks: required.value }, null);
         return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
       });
-      // Verify while independent sources are pending, so a timeout there does not discard completed facts.
-      const beforeVerification = sourcesRead;
-      let last = await within(() => head(github, owner, name, number));
-      const changed = (latest: CommitAddress) => address.head !== latest.head || address.base !== latest.base;
-      const change = (latest: CommitAddress): FreshPullReading => ({
-        kind: "changed", firstCommit: address.head, lastCommit: latest.head, firstBranch: address.base, lastBranch: latest.base,
-      });
-      if (last.kind === "not-read") return last;
-      if (changed(last.value)) return change(last.value);
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
-      if (sourcesRead !== beforeVerification) {
-        last = await within(() => head(github, owner, name, number));
-        if (last.kind === "not-read") return last;
-        if (changed(last.value)) return change(last.value);
+      cancelSources();
+      const last = await within(() => head(githubReader.freshSource(owner, signal), owner, name, number), signal);
+      if (last.kind === "not-read") return last;
+      if (address.head !== last.value.head || address.base !== last.value.base) {
+        return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };
       }
       return { kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
         required, checks, review: reviewFact, ticket: ticketFact };
     } finally {
+      cancelSources();
       cancel();
       limit.abort();
       running--;

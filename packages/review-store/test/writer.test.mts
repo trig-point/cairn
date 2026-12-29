@@ -2467,6 +2467,16 @@ void test("the board's read answers a head commit from the count of its stored r
   // A commit without any stored run keeps the typed round.
   record(10, "4".repeat(40), "pr:10", { roundVerdict: "SHIP" });
   assert.deepEqual(round(10, { head: pushed }), round(10));
+  const earlier = "4".repeat(40), laterCommit = "7".repeat(40);
+  const laterRound = { roundVerdict: "HOLD", census: [{ seatId: "sonnet", inspected: [],
+    outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null, startedAt: "2030-01-01T00:00:00.000Z" } }] };
+  record(10, laterCommit, "pr:10 later", laterRound);
+  assert.equal(round(10)!.commit, laterCommit);
+  assert.deepEqual([round(10, { head: earlier })!.commit, round(10, { head: earlier })!.result], [earlier, "SHIP"]);
+  record(8, laterCommit, "pr:8 later", laterRound);
+  assert.equal(round(8)!.commit, laterCommit);
+  assert.deepEqual([round(8, { head: clean })!.commit, round(8, { head: clean })!.result], [clean, "SHIP"]);
+
   const twice = "3".repeat(40);
   stored("twice", twice);
   record(11, twice, "first", { ...named("twice"), findings: [{ id: "a", severity: "high", summary: "Found", locations: [], foundBy: "sonnet",

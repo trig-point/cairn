@@ -298,13 +298,18 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
 export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"],
   required: readonly ReviewCompany[] = []): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
-  const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }) => ({ repository, number, count: own?.length ?? 0, last: own?.at(-1) }));
-  const open = readOpenFindings(database, asked.flatMap(({ last }) => last ?? []));
-  return asked.map(({ repository, number, count, last }, index) => {
-    const typed = last === undefined ? null
-      : { number: count, result: last.result ?? "not-recorded" as const, commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
-        ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> };
+  const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }, index) => {
     const group = pullRequests[index]!;
+    const last = own?.at(-1);
+    const exact = group.head === undefined ? undefined : own?.findLast((round) => commitOf(round.commit) === group.head);
+    return { repository, number, count: own?.length ?? 0, last, exact, group };
+  });
+  const open = readOpenFindings(database, asked.flatMap(({ last, exact }) => [...new Set([last, exact])].flatMap((round) => round ?? [])));
+  return asked.map(({ repository, number, count, last, exact, group }) => {
+    const fallback = exact ?? last;
+    const typed = fallback === undefined ? null
+      : { number: count, result: fallback.result ?? "not-recorded" as const, commit: commitOf(fallback.commit), at: new Date(fallback.at).toISOString(),
+        ...open.get(fallback.key) as Pick<ReviewRound, "worst" | "touches"> };
     return { repository, number, round: group.head === undefined ? typed
       : countedRound(database, { ...group, head: group.head }, typed, count, required) };
   });
@@ -312,14 +317,14 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
 
 /**
  * The round of a head commit as its stored reviews count it, with the findings of every recorded round of the commit.
- * A head no run was stored for gets the count of the last reviewed commit, and the typed round where that has none either.
+ * Without a stored run, use the recorded round of that commit if present, or fall back to the last reviewed commit.
  */
 function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
   required: readonly ReviewCompany[]): ReviewRound | null {
   let commit = asked.head;
   let counted = countHead(database, asked, required);
   if (!counted.stored) {
-    if (last === null) return null;
+    if (last === null || last.commit === asked.head) return last;
     commit = last.commit;
     // Merging the target branch changes the merge base, so the asked one says nothing about the older commit.
     counted = countHead(database, { repository: asked.repository, head: commit, targetBranch: asked.targetBranch }, required);

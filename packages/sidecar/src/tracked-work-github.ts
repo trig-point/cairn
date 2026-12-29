@@ -295,7 +295,10 @@ export class GitHubMergeReader {
     slots.set(owner, ahead.then(() => held.promise));
     try {
       await settledOnAbort(ahead, signal, () => undefined);
-      return signal.aborted ? aborted() : await send();
+      if (signal.aborted) return aborted();
+      const sending = send();
+      // The live read's final check needs the slot even if an aborted dependency never settles.
+      return await (slots === this.#freshSlots ? settledOnAbort(sending, signal, aborted) : sending);
     } finally {
       held.resolve();
     }

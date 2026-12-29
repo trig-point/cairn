@@ -42,10 +42,18 @@ function trackedStore(context: TestContext, linkCount: number) {
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
-  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number } = {}) {
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean } = {}) {
   const store = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
   const verified = Promise.withResolvers<void>();
+  const rulesEntered = Promise.withResolvers<void>();
+  const ticketEntered = Promise.withResolvers<void>();
+  const releaseTicket = Promise.withResolvers<void>();
+  const releaseVerification = Promise.withResolvers<void>();
+  const advance = (elapsed: number) => {
+    clock = LIVE_TIME + elapsed;
+    for (const [expire, due] of deadlines) if (due <= elapsed) expire();
+  };
   const enteredBoard = Promise.withResolvers<void>();
   const releaseBoard = Promise.withResolvers<Response>();
   let heads = 0;
@@ -73,9 +81,14 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       let repository: object;
       if (query.includes("ReadinessHead")) {
         heads++;
-        if (heads > 1) verified.resolve();
+        if (heads > 1) {
+          verified.resolve();
+          if (options.holdVerification) await releaseVerification.promise;
+        }
         repository = { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && heads > 1 ? OTHER : HEAD, baseRefName: options.retargeted && heads > 1 ? "next" : "main" } };
       } else if (query.includes("RequiredChecks")) {
+        rulesEntered.resolve();
+        if (options.hangRules) return new Promise<Response>(() => undefined);
         if (options.rulesDown) return Response.json({}, { status: 503 });
         const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
           .map((check) => ({ context: check, integrationId: null }));
@@ -96,10 +109,15 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
     schedule: (delay, callback) => { deadlines.set(callback, delay); return () => { deadlines.delete(callback); }; },
     choose: () => ({ scope: { holder: "linear", context: "fixture" }, reader: {
-      readTicket: async () => ({ kind: "read", ticket: TICKET, earlierKeys: [], project: null }) } }),
+      readTicket: async () => {
+        ticketEntered.resolve();
+        if (options.lateTicket) await releaseTicket.promise;
+        return { kind: "read", ticket: TICKET, earlierKeys: [], project: null };
+      } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified };
+  return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
+    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification };
 }
 
 test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
@@ -145,18 +163,47 @@ test("Returns both commits and no facts when the head changes", async (context) 
     { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
 });
 
-test("Uses one ten-second deadline and keeps completed facts when the review hangs", async (context) => {
-  const world = fixture(context, { hangReview: true });
+test("Keeps a late ticket when the review hangs and verifies within ten seconds", async (context) => {
+  const world = fixture(context, { hangReview: true, lateTicket: true });
   const pending = world.read();
-  await world.verified.promise;
+  await world.ticketEntered.promise;
+  assert.deepEqual([...world.deadlines.values()], [10_000, 8_000]);
+  world.advance(7_900);
+  world.releaseTicket.resolve();
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual([...world.deadlines.values()], [10_000]);
-  for (const expire of world.deadlines.keys()) expire();
+  world.advance(8_000);
   const answer = await pending;
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.review, { kind: "not-read", reason: "Read timed out" });
   assert.equal(answer.checks.kind, "read");
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.ticket.value.kind, "linked");
+  assert.equal(answer.ticket.value.state.kind, "read");
   assert.equal(world.deadlines.size, 0);
+});
+
+test("Verifies the head even when the required check list hangs", async (context) => {
+  const world = fixture(context, { hangRules: true });
+  const pending = world.read();
+  await world.rulesEntered.promise;
+  world.advance(8_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.required, { kind: "not-read", reason: "Read timed out" });
+  assert.deepEqual(answer.checks, answer.required);
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.review.kind, "read");
+});
+
+test("Returns changed when final verification sees a push in the last second", async (context) => {
+  const world = fixture(context, { hangReview: true, holdVerification: true, changed: true });
+  const pending = world.read();
+  await world.rulesEntered.promise;
+  world.advance(8_000);
+  await world.verified.promise;
+  world.advance(9_500);
+  world.releaseVerification.resolve();
+  assert.deepEqual(await pending, { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
 });
 
 test("Names an older reviewed commit without using its result for the head", async (context) => {
@@ -183,7 +230,7 @@ test("Refuses a third reading while two are in flight", async (context) => {
   const world = fixture(context, { hangReview: true });
   const first = world.read();
   const second = world.read();
-  assert.equal(world.deadlines.size, 2);
+  assert.equal(world.deadlines.size, 4);
   assert.deepEqual(await world.read(), { kind: "not-read", reason: "busy" });
   for (const expire of world.deadlines.keys()) expire();
   await Promise.all([first, second]);
