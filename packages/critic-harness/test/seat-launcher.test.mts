@@ -4045,3 +4045,37 @@ void test("Muse read_file outside the view or for a missing file does not count"
     assert.equal(outcome.status, "no_output", printed);
   }
 });
+
+void test("Muse accepts read-only workspace search tool with a view and still refuses write or web tools", { skip: process.platform === "win32" }, context => {
+  const scratch = mkdtempSync(join("/tmp", "cairn-muse-search-tool-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repository"), workspace = join(scratch, "workspace"), view = join(scratch, "committed-view");
+  const home = join(scratch, "operator"), auth = join(home, "auth.json");
+  for (const directory of [repo, workspace, view, home]) mkdirSync(directory, { mode: 0o700 });
+  writeFileSync(auth, JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  context.mock.property(process, "env", { ...process.env, MUSE_AUTH_PATH: auth });
+  const withView = prepareCli("muse", "muse", "", repo, home, join(scratch, "run"), workspace, false, view);
+
+  const allowed = captureSeatOutput("muse", "muse-ember-1.1", "", withView.toolSurface);
+  for (const [payload_type, payload] of [
+    ["run.model.configured", { model_id: "muse-ember-1.1" }],
+    ["task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } }],
+    ["task.lifecycle.side_effect_intent", { event: { operation: "tool:search" } }],
+    ["tool.result", { call_id: "call_search_1", correlation_facts: { outcome: "success", tool_name: "search" }, text: "src/a.ts:1:match" }],
+    ["task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model: "muse-ember-1.1", stream: { last_wire_event_type: "response.completed" } } }] } } }],
+    ["run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed patch using workspace search across the repository.\nVERDICT: SHIP" }],
+  ] as const) allowed.record(JSON.stringify({ payload_type, payload }));
+  const outcome = allowed.finish({ code: 0, diagnostic: "", droppedRow: false });
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
+  assert.deepEqual(outcome.toolCalls, { search: 1 });
+
+  for (const disallowed of ["web_search", "write_file"] as const) {
+    const blocked = captureSeatOutput("muse", "muse-ember-1.1", "", withView.toolSurface);
+    blocked.record(JSON.stringify({ payload_type: "task.lifecycle.side_effect_intent", payload: { event: { operation: "model.meta.response" } } }));
+    blocked.record(JSON.stringify({ payload_type: "task.lifecycle.side_effect_intent", payload: { event: { operation: `tool:${disallowed}` } } }));
+    blocked.record(JSON.stringify({ payload_type: "tool.result", payload: { call_id: `call_${disallowed}`, correlation_facts: { outcome: "success", tool_name: disallowed }, text: "blocked" } }));
+    const blockedOutcome = blocked.finish({ code: 0, diagnostic: "", droppedRow: false });
+    assert.equal(blockedOutcome.status, "unavailable", disallowed);
+    assert.match(blockedOutcome.reason, /^CLI tool configuration is unqualified:/u, disallowed);
+  }
+});

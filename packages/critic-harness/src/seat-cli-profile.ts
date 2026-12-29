@@ -356,7 +356,7 @@ export function windowsSeatVariables(home: string, temp: string, source: NodeJS.
 }
 
 const museReadTools: readonly string[] = [
-  "read_file", "list_dir", "grep", "glob", "search_files", "list_files", "search_text",
+  "read_file", "list_dir", "grep", "glob", "search", "search_files", "list_files", "search_text",
 ];
 
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
