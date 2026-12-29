@@ -309,8 +309,9 @@ void test("the wide Fleet page words each agent as the rail's word function does
   const page = await component<Record<string, unknown>>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
   const markup = renderToStaticMarkup(createElement(page, { ...pageProps, railGroups: noGroups }));
   assert.deepEqual(worded.map((row) => printed(markup, row.name, "data-status-word")?.trim()), worded.map(wordOf));
-  assert.match(markup, /title="stale: the feed stopped, last seen: question">stale<span class="sr-only">: stale: the feed stopped, last seen: question</u);
+  assert.match(markup, /title="stale: the feed stopped, last seen: question">stale<span class="sr-only">: the feed stopped, last seen: question</u);
   assert.match(markup, /class="sr-only">: pull request #12</u);
+  assert.match(markup, />waiting on run<span class="sr-only">: web tests<\/span>/u);
   assert.match(markup, />idle<[\s\S]*?data-lanes-working="">1 lane working</u);
 });
 
@@ -321,6 +322,8 @@ void test("the phone and tablet Fleet page words each agent as the rail's word f
   }));
   assert.deepEqual(worded.map((row) => printed(markup, row.name, "data-card-status")?.trim()), worded.map(wordOf));
   assert.match(markup, /data-lanes-working="">1 lane working</u);
+  assert.equal(/title="(waiting on run: web tests[^"]*)"/u.exec(markup)?.[1], "waiting on run: web tests, 12m");
+  assert.match(markup, />waiting on run<span class="sr-only">: web tests<\/span> <span[^>]*>12m</u);
 });
 
 void test("the agent page words its agent as the rail's word function does", ceiling, async () => {
@@ -332,10 +335,11 @@ void test("the agent page words its agent as the rail's word function does", cei
     { LeaseYours: { args: AgentSurfaceProps } },
   ];
   const shown = worded.map((row) => renderToStaticMarkup(createElement(surface.OwnCardContext, { value: row.role === "orchestrator" },
-    createElement(surface.AgentSurface, { ...stories.LeaseYours.args, agent: row as AgentSurfaceProps["agent"] }))));
+    createElement(surface.AgentSurface, { ...stories.LeaseYours.args, agent: row }))));
   assert.deepEqual(shown.map((markup) => /data-agent-status="([^"]*)"/u.exec(markup)?.[1]), worded.map(wordOf));
   // A run shows its own age there, not how long the terminal has been quiet.
   assert.match(shown[4]!, /data-agent-feed="live">12m</u);
+  assert.match(shown[4]!, />waiting on run<span class="sr-only">: web tests<\/span>/u);
 });
 
 void test("the hover on an agent's name words it as the rail's word function does", ceiling, async () => {
@@ -351,7 +355,7 @@ void test("the hover on an agent's name words it as the rail's word function doe
   renderToStaticMarkup(createElement(page.LiveAgents, { snapshot: { agents: worded, feeds } }, createElement(Read)));
   assert.deepEqual(worded.map((row) => linked.get(row.name)?.state), worded.map(wordOf));
   assert.equal(linked.get("orch-1")?.doing, "idle · 1 lane working");
-  assert.equal(linked.get("run-1")?.doing, "waiting on run: web tests, 12m");
+  assert.equal(linked.get("run-1")?.doing, "web tests, 12m");
 });
 
 void test("an empty group on the wide page says No agents under its name", ceiling, async () => {
@@ -369,6 +373,6 @@ void test("the rail's card head says what a stopped feed last saw, as a word and
   ];
   const [wide, narrow] = [560, 180].map((railWidth) =>
     renderToStaticMarkup(createElement(rail, { rows, machineFeeds: feeds, railWidth })));
-  assert.match(wide!, />stale<span class="fleet-rail__hidden-text">: stale: the feed stopped, last seen: question</u);
+  assert.match(wide!, />stale<span class="fleet-rail__hidden-text">: the feed stopped, last seen: question</u);
   assert.match(narrow!, /class="fleet-rail__hidden-text">stale: the feed stopped, last seen: question</u);
 });

@@ -55,7 +55,7 @@ import {
 } from "../surfaceState.js";
 import { lineageLabel, machineLabel } from "../identityText.js";
 import { markedRole } from "../../../shared/fleet/roleMarks.ts";
-import { agentWord, isReadyWithoutSession, runAgeText, StatusWordBadge } from "../../fleet/index.ts";
+import { agentWord, isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
 import { stopsWithInterrupt } from "../../../shared/fleet/inputReading.ts";
 import {
@@ -597,21 +597,20 @@ function renderQuietLabel(label: string, feed: FeedState): React.JSX.Element | n
 /** Whether the shown agent heads lanes of its own; the page knows the roster, the surface does not. */
 export const OwnCardContext = createContext(false);
 
-// One line that truncates, so a status change never moves the terminal; a tap or Enter shows the full reading.
+// The status can wrap at narrow widths; a tap or Enter shows the full reading.
 function StatusReadings({ agent, quietLabel: quiet }: { agent: AgentRow; quietLabel: string }): React.JSX.Element {
   const ownCard = useContext(OwnCardContext);
   const status = agentWord(agent, ownCard);
   // A waiting run shows its own age, not how long the terminal has been quiet.
-  const quietLabel = status.word === "waiting on run" ? runAgeText(agent, status) : quiet;
+  const quietLabel = status.run === undefined ? quiet : status.run.age;
   return (
     <Popover>
       <PopoverTrigger className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left" data-ui-button="">
-        <StatusWordBadge row={agent} ownCard={ownCard} className="shrink-0 font-mono" />
+        <StatusWordBadge status={status} runAgeShown className="min-w-0 whitespace-normal wrap-break-word font-mono" />
         {renderQuietLabel(quietLabel, agent.feed)}
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="Agent status" className="whitespace-normal wrap-break-word p-2 text-step--1">
-        <p className="m-0 font-mono">{[status.word, quietLabel].filter((part) => part.length > 0).join(", ")}</p>
-        {status.title === status.word ? null : <p className="m-0 text-ink-2">{status.title}</p>}
+        <p className="m-0 font-mono">{[status.title, status.run === undefined ? quiet : ""].filter(Boolean).join(", ")}</p>
       </PopoverContent>
     </Popover>
   );

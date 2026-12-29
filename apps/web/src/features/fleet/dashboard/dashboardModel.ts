@@ -5,7 +5,7 @@ import { needsYouItems } from "../../../shared/fleet/derive.ts";
 import { launchPartsForRow, launchSourceText } from "../../../shared/fleet/launchText.ts";
 import type { AgentRow, MachineFeed, NeedsYouItem } from "../../../shared/fleet/model.ts";
 import type { StatusTone } from "../../../shared/fleet/statusWord.ts";
-import { agentWord, runAgeText, unsaidText } from "../railCardWords.ts";
+import { agentWord, unsaidText } from "../railCardWords.ts";
 import type { RailGroupsDocument } from "../railGroups.ts";
 import { placeRailGroups, type RailUnit } from "../railGroupsPlacement.ts";
 import { groupAgents, workingLanesStatus } from "../rollup.ts";
@@ -106,10 +106,10 @@ export function cardStatus(card: DashboardCard, lanes?: readonly AgentRow[]): Ca
   const lanesText = workingLanesStatus(row, lanes ?? [])?.word ?? "";
   const { word, tone, title } = status;
   // A pull request and working lanes take no age, which leaves the name its room on a phone.
-  const activity = word === "waiting on run" ? { time: runAgeText(row, status), stale: false }
+  const activity = status.run !== undefined ? { time: status.run.age, stale: false }
     : lanesText !== "" || word === "in PR" ? { time: "", stale: false }
     : activityTime(row);
-  return { word, tone, title, unsaid: unsaidText(status), lanesText, ...activity, stuck: isStartingAgentStuck(row) };
+  return { word, tone, title, unsaid: unsaidText(status, true), lanesText, ...activity, stuck: isStartingAgentStuck(row) };
 }
 
 /** How a board card was launched and where it runs; a value the row does not carry is left out. */

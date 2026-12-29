@@ -1,5 +1,5 @@
-import type { StatusTone, StatusWordRow } from "../../../shared/fleet/statusWord.ts";
-import { agentWord, unsaidText } from "../railCardWords.ts";
+import type { StatusTone } from "../../../shared/fleet/statusWord.ts";
+import { unsaidText, type AgentWord } from "../railCardWords.ts";
 
 const toneClass: Record<StatusTone, string> = {
   ok: "text-ok",
@@ -11,16 +11,15 @@ const toneClass: Record<StatusTone, string> = {
 
 /** The fleet row's one status word, in its colour, for surfaces outside the rail and dashboard. */
 export function StatusWordBadge({
-  row,
+  status,
   className,
-  ownCard,
+  runAgeShown = false,
 }: {
-  row: StatusWordRow;
-  ownCard: boolean;
+  status: AgentWord;
+  runAgeShown?: boolean;
   className: string;
 }): React.JSX.Element {
-  const status = agentWord(row, ownCard);
-  const unsaid = unsaidText(status);
+  const unsaid = unsaidText(status, runAgeShown);
   return (
     <span className={`${className} ${toneClass[status.tone]}`} data-agent-status={status.word} title={status.title}>
       {status.word}

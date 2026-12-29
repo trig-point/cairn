@@ -2,7 +2,7 @@ import { LiveAgentsProvider, type LiveAgent } from "@cairn/chat-view/agentHover"
 import { useRouter } from "@tanstack/react-router";
 import { useMemo, type ReactNode } from "react";
 
-import { agentWord, feedAsOfText, groupAgents, groupRows, startingAgeText, workingLanesStatus } from "../features/fleet/index.ts";
+import { agentWord, feedAsOfText, groupAgents, groupRows, startingAgeText, unsaidText, workingLanesStatus } from "../features/fleet/index.ts";
 import { formatQuietAge } from "../shared/chromeFormat.ts";
 import { machineNamesFromFeeds } from "../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../shared/fleet/model.ts";
@@ -20,9 +20,8 @@ function pageOf(row: AgentRow): string | undefined {
 function doingOf(row: AgentRow, lanes: readonly AgentRow[] | undefined): string {
   const status = agentWord(row, lanes !== undefined);
   const lanesStatus = workingLanesStatus(row, lanes ?? []);
-  // A run's hover already carries its own age.
-  const age = status.word === "waiting on run" ? ""
-    : row.liveness === "starting" ? startingAgeText(row)
+  if (status.run !== undefined) return unsaidText(status) ?? "";
+  const age = row.liveness === "starting" ? startingAgeText(row)
     : row.feed !== "live" ? feedAsOfText(row.asOf)
     : row.quietSeconds === null ? "" : formatQuietAge(row.quietSeconds);
   return [status.title, lanesStatus?.word ?? age].filter((part) => part !== "").join(" · ");

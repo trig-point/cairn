@@ -19,7 +19,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 | `in PR` | A lane is at rest and its ticket has an open pull request, drafts included. Only tickets that Tracked work reads pull requests for: started or ready ones. Hover it for the number. An orchestrator reads `idle` here. | Nothing until the review ends. |
 | `paid` | The rail's mark for a paid key, or a paid conversation that isn't on its key. Hover it for which. | Check that the key is the one you meant. |
 | `shared` | The rail's mark for a row that shares a conversation with another. Hover it for which. | Close one of them. |
-| `waiting on run` | The agent is idle while a run it started in the background is still going. A row or card without lanes shows `waiting on run · <label>, <age>` where there's room: the label names the run and the age counts from its start. | Nothing, unless the run should have finished. |
+| `waiting on run` | The agent is idle while a run it started in the background is still going. Fleet cards show the run’s age. Hover the status to see the run’s name. Where there’s room, rail rows show the name beside the status. | Nothing, unless the run should have finished. |
 | `question` | Cairn read a question off the agent's screen. | Open the agent and answer it. |
 | `blocked` | herdr says the agent is blocked, and Cairn hasn't read its screen yet. | Open the agent and look. |
 | `starting` | The agent has no session yet and isn't ready for a prompt. A spawn you just made reads `starting` too, until its machine reports it. | Wait. |

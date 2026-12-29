@@ -665,3 +665,33 @@ void test("a complete list without the agent shows Agent not found", async () =>
   await page.getByRole("region", { name: "Agent not found" }).waitFor();
   await page.close();
 });
+
+void test("a paused agent keeps its last status when the roster goes away", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    const status = page.locator("[data-agent-status]");
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { role: "orchestrator", parentId: null, parentRef: undefined, assignment: "working", background: true },
+    }));
+    await page.locator('[data-agent-status="working"]').waitFor();
+    await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
+    await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+    assert.equal(await status.getAttribute("data-agent-status"), "working");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a sessionless page header says stale when its agent's feed stops", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { sessionId: null, liveness: "starting", assignment: "waiting", feed: "dropped" },
+    }, "/agents/on/orbit/invoice-retry?occurrence=occurrence-invoice-retry"));
+    const header = page.locator("header").filter({ hasText: /starting agent|stale/u }).first();
+    await header.waitFor();
+    assert.equal(await header.locator('[data-agent-status="stale"]').count(), 1);
+  } finally {
+    await page.close();
+  }
+});
