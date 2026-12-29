@@ -5,6 +5,7 @@ import { COUNTED_ROUND_RESULTS, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, type Revi
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
 import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
+import { noPanelReader } from "./risk/no-panel.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
@@ -377,14 +378,17 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
     const exact = group.head === undefined ? undefined : own?.findLast((round) => commitOf(round.commit) === group.head);
     return { repository, number, count: own?.length ?? 0, last, exact, exactNumber: exact === undefined ? 0 : own!.indexOf(exact) + 1, group };
   });
+  const readNoPanel = noPanelReader(database, pullRequests);
   const open = readOpenFindings(database, asked.flatMap(({ last, exact }) => [...new Set([last, exact])].flatMap((round) => round ?? [])));
   return asked.map(({ repository, number, count, last, exact, exactNumber, group }) => {
     const typed = (round: ReportRound | undefined, number: number): ReviewRound | null => round === undefined ? null
       : { number, result: round.result ?? "not-recorded", commit: commitOf(round.commit), at: new Date(round.at).toISOString(),
         ...open.get(round.key) as Pick<ReviewRound, "worst" | "touches"> };
     const latest = typed(last, count);
+    const noPanel = readNoPanel(group);
     return { repository, number, round: group.head === undefined ? latest
-      : countedRound(database, { ...group, head: group.head }, latest, typed(exact, exactNumber), count, required) };
+      : countedRound(database, { ...group, head: group.head }, latest, typed(exact, exactNumber), count, required),
+      ...(noPanel === undefined ? {} : { noPanel }) };
   });
 }
 

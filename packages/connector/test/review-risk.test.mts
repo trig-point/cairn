@@ -536,6 +536,22 @@ void test("no panel is stored only with the switch on, and only for the text cha
   assert.match(JSON.stringify(before), /not-recorded/u);
   assert.deepEqual([await store(text, {}, "same"), await store(text, {}, "same")], ["recorded", "recorded"]);
   assert.deepEqual(await readings(), before, "no reader of reviews takes the row for one");
+  const head = commit("a"), targetBranch = "main";
+  const pulls = [
+    { repository: "owner/repo", number: 1, noPanel: { head, targetBranch } },
+    { repository: "owner/repo", number: 1, noPanel: { head: commit("b"), targetBranch } },
+    { repository: "owner/repo", number: 1, noPanel: { head, targetBranch: "release" } },
+    { repository: "owner/repo", number: 2, noPanel: { head, targetBranch } },
+    { repository: "other/repo", number: 1, noPanel: { head, targetBranch } },
+    { repository: "owner/repo", number: 1 },
+  ];
+  const answer = await text.send({ name: "host_reviews", arguments: { pullRequests: pulls, tickets: [] } });
+  assert.ok(answer.outcome === "tool-result", JSON.stringify(answer));
+  const body = JSON.parse((answer.result.content[0] as unknown as { text: string }).text) as { pullRequests?: unknown };
+  assert.deepEqual(body.pullRequests, pulls.map(({ repository, number }, index) => ({
+    repository, number, round: null, ...(index === 0 && { noPanel: { head, targetBranch } }),
+  })));
+
   // Its printed result is no run and no round either.
   const printed = { version: 11, panelStatus: "not-needed", headSha: commit("a"), ...change(), level: "none", reasons: said.reasons } as unknown as Record<string, string>;
   for (const name of ["review_run_record", "review_record"] as const) {

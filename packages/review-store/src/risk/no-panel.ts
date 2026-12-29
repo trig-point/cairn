@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { NoPanelRecord } from "@cairn/contract/review-history-tools";
+import type { NoPanelRecord, ReviewsInput } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "../judge-owner.ts";
 import { changeOneReviewRow } from "../write-round.ts";
 import { readRiskAnswerWithin } from "./answers.ts";
@@ -20,6 +20,16 @@ const definition = `CREATE TABLE ${table} (
   recorded_at TEXT NOT NULL,
   PRIMARY KEY (node_id, run_id)
 ) STRICT, WITHOUT ROWID`;
+
+export function noPanelReader(database: DatabaseSync, pulls: ReviewsInput["pullRequests"]) {
+  const match = pulls.some(({ noPanel }) => noPanel !== undefined) &&
+    exactTableExists(database, table, definition, "No-panel table is incompatible")
+    ? database.prepare(`SELECT 1 FROM main.${table}
+        WHERE repo = ? COLLATE NOCASE AND pr = ? AND commit_sha = ? AND target_branch = ? AND level = 'none' LIMIT 1`)
+    : undefined;
+  return ({ repository, number, noPanel }: ReviewsInput["pullRequests"][number]) =>
+    noPanel !== undefined && match?.get(repository, number, noPanel.head, noPanel.targetBranch) !== undefined ? noPanel : undefined;
+}
 
 /** Stores that this commit needs no panel, only where the host's own answer says so for exactly this change of text. */
 export function recordNoPanelWithin(database: DatabaseSync, nodeId: string, input: NoPanelRecord, recordedAt: string) {

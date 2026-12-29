@@ -271,7 +271,9 @@ export function createReviewHistoryHost(
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
         queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
         startRepair: (asked) => read((reader) => reader.startRepair(asked)),
-        queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
+        queryLastReviews: (input) => read((reader) => reader.queryLastReviews(picksPanel ? input : {
+          ...input, pullRequests: input.pullRequests.map(({ noPanel: _noPanel, ...pull }) => pull),
+        })),
         changeRepositoryLink: (change) => write(writer => writer.changeRepositoryLink(change)),
         write(request) {
           const operationId = reviewHistoryOperationId(operation);
