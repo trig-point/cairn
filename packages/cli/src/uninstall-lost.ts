@@ -166,7 +166,7 @@ export async function writeNote(personal: PersonalData | undefined, state: State
 
 const uncheckedLine = (what: string, { path, reason }: Place) => `Could not check ${what} at ${path}: ${reason ?? "unknown"}.`;
 
-type Gateways = readonly Readonly<{ gateway: ModelGatewayInstallRecord | undefined; docker: ModelGatewayDockerAdapter }>[];
+type Gateways = readonly Readonly<{ gateway: ModelGatewayInstallRecord | undefined; docker: ModelGatewayDockerAdapter; named: (line: string) => string }>[];
 type Lists = Readonly<{ kept: string[]; files: string[]; unchecked: string[]; lost: string[] }>;
 
 /** Names what stays. Only what lies at the place itself gets into the delete command, never what a link leads to. */
@@ -202,18 +202,34 @@ async function listImages(images: Place, removing: readonly string[], lists: Lis
   else listKept(what, images.path, [images], lists);
 }
 
+/** What stays of the gateways, and whether the person can still choose to keep them. */
+export type KeepChoice = Readonly<{ stays: readonly string[]; option: boolean }>;
+
 /** `replayed`: a volume that only the install receipt still names. */
-async function listGateways(gateways: Gateways, replayed: ReplayPlan["docker"], { unchecked, lost }: Lists): Promise<void> {
-  const answers = new Set<boolean>(replayed.some(({ object }) => object === "volume") ? [true] : []);
-  for (const { gateway, docker } of gateways) if ((await previewGateway(gateway, docker)).includes(BALANCER_SIGN_OUT)) answers.add(await dockerAvailable(docker));
-  if (answers.has(true)) lost.push("  Model gateway sign-ins");
+async function listGateways(gateways: Gateways, replayed: ReplayPlan["docker"], { unchecked, lost }: Lists, option: boolean): Promise<string[]> {
+  const signIns = "  Model gateway sign-ins";
+  const going: string[] = [];
+  let unanswered = false, here = false;
+  for (const [index, { gateway, docker, named }] of gateways.entries()) {
+    if (!(await previewGateway(gateway, docker)).includes(BALANCER_SIGN_OUT)) continue;
+    if (!await dockerAvailable(docker)) { unanswered = true; continue; }
+    if (!going.includes(named(signIns))) going.push(named(signIns));
+    here ||= index === 0;
+  }
+  if (going.length === 0 && replayed.some(({ object }) => object === "volume")) { going.push(signIns); here = true; }
+  lost.push(...going);
+  const wsl = gateways.some(({ docker }) => docker.commandPrefix?.startsWith("wsl.exe") === true);
+  // The option keeps the present gateway only.
+  const moved = gateways.slice(1).some(({ gateway }) => gateway !== undefined);
+  const hint = !here || !option || wsl ? [] : [moved ? "To keep this machine's, add --keep-gateways." : "To keep them, add --keep-gateways."];
   // Uninstall leaves the volumes of a Docker that does not answer.
-  if (answers.has(false)) unchecked.push("Could not check the model gateway sign-ins: Docker did not answer.");
+  if (unanswered) unchecked.push("Could not check the model gateway sign-ins: Docker did not answer.");
+  return hint;
 }
 
 /** What stays of the person's, what could not be checked, then what is deleted for good: that list goes last, next to the question. */
 export async function keptAndLostLines(personal: PersonalData, state: StatePlan, replay: Pick<ReplayPlan, "docker" | "state">, gateways: Gateways,
-  cairnState: string, platform: NodeJS.Platform): Promise<string[]> {
+  cairnState: string, platform: NodeJS.Platform, keep: KeepChoice): Promise<string[]> {
   const lists: Lists = { kept: [], files: [], unchecked: [], lost: [] };
   const { kept, files, unchecked, lost } = lists;
   for (const history of personal.histories) {
@@ -223,10 +239,12 @@ export async function keptAndLostLines(personal: PersonalData, state: StatePlan,
   for (const fleet of personal.fleets) listFleet(fleet, lists);
   for (const place of personal.fleets.flatMap(({ images }) => images)) await listImages(place, [...state.remove, ...replay.state.remove], lists);
   if (files.length > 0 && noteArrives(state.kept) && !personal.note.place.behind) files.push(personal.note.place.path);
+  // Above the delete command, so that they do not read as part of it.
+  kept.push(...keep.stays);
   if (files.length > 0) kept.push(`  To delete them for good: ${removalCommand([...new Set(files)], platform)}`);
   for (const keys of await lostKeys(state, cairnState)) lost.push(`  ${keys}`);
   const unplanned = VAULT_DIRECTORIES.map((directory) => join(cairnState, directory)).filter((folder) => !state.remove.includes(folder));
   for (const folder of unplanned) if (await holdsKeys(folder)) unchecked.push(`Could not check for saved keys at ${folder}.`);
-  await listGateways(gateways, replay.docker, lists);
-  return [...kept.length === 0 ? [] : ["Kept:", ...kept], ...unchecked, ...lost.length === 0 ? [] : ["Deleted for good:", ...lost]];
+  const hint = await listGateways(gateways, replay.docker, lists, keep.option);
+  return [...kept.length === 0 ? [] : ["Kept:", ...kept], ...unchecked, ...hint, ...lost.length === 0 ? [] : ["Deleted for good:", ...lost]];
 }

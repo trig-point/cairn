@@ -191,6 +191,10 @@
     "count": 4,
     "reason": "measured when this guard was added; not reduced yet"
   },
+  "packages/cli/test/uninstall-gateway.test.mts": {
+    "count": 2,
+    "reason": "one case writes the kept folder with the real Windows file protection"
+  },
   "packages/cli/test/uninstall-legacy-corpus.test.mts": {
     "count": 2,
     "reason": "measured when this guard was added; not reduced yet"

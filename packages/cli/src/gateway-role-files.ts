@@ -193,7 +193,7 @@ async function readCheckedRecord(path: string, text: string): Promise<InstallRec
 }
 
 /** Nothing unfinished moves along, so it has to be finished on this machine first. */
-function needFinished({ modelGateway }: InstallRecord, balancers: readonly ModelBalancerId[]): void {
+export function needFinished({ modelGateway }: InstallRecord, balancers: readonly ModelBalancerId[]): void {
   const unfinished = modelGateway?.unfinished ?? [], missing = Object.keys(modelGateway?.missingImages ?? {});
   need(unfinished.length === 0, `The sign-in or setup of ${unfinished.join(", ")} is not finished. Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(missing.length === 0, `A gateway container is missing: ${missing.join(", ")}. Run cairn install on this machine first.`);
