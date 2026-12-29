@@ -89,6 +89,7 @@ export {
   corpusNoHostMessage,
   corpusOwnLinkLostMessage,
   corpusWrongHostMessage,
+  corpusHostConnectorNeedsRestartMessage,
   corpusHostSilentMessage,
   corpusHostUnreachableMessage,
   corpusLinkNotReadyMessage,
@@ -243,6 +244,25 @@ export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
+export {
+  askPullRequestRead,
+  normalizePullRequestAnswer,
+  parsePullRequestRef,
+  PULL_REQUEST_GITHUB_LIMIT_TEXT,
+  PULL_REQUEST_POINTS_BUDGET_TEXT,
+  PULL_REQUEST_READ_CHANGED,
+  PULL_REQUEST_READ_DEADLINE_MS,
+  PULL_REQUEST_READ_NOTICE,
+  PULL_REQUEST_READ_UNREACHABLE,
+  PULL_REQUEST_REPOSITORY_NOT_CONNECTED,
+  PULL_REQUEST_REVIEW_NO_TARGET_BRANCH,
+  pullRequestConnectReason,
+  pullRequestNotRead,
+  pullRequestReadPayload,
+  pullRequestReasonText,
+  type PullRequestConnectFailure,
+  type PullRequestReadAnswer,
+} from "./tracked-work-pull-request.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";
 export { parseReviewRoundReceipt, receiptTuple, reviewRoundObject, validReviewRoundAnswer, type ReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "./review-round-receipt.ts";
 

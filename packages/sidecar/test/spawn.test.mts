@@ -2,7 +2,7 @@ import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
@@ -11,9 +11,13 @@ import { createPaidKeyRefusal, type PaidKeyRefusal } from "../src/gateway-accoun
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { ReadinessStartStore } from "../src/readiness-start-store.ts";
-import { createStartJudge, type EarlierWork } from "../src/tracked-work-judge-start.ts";
+import { createStartJudge, type EarlierWork, type StartReasons } from "../src/tracked-work-judge-start.ts";
+import { steppedTimers } from "./fleet-spawn-harness.mts";
 import {
+  NOT_DISPATCHED,
+  START_STOP_WAIT_MS,
   SpawnHandler,
   SpawnAdapterFailure,
   type CreatedPane,
@@ -1664,3 +1668,218 @@ class PanePerStartPort extends FakeSpawnPort {
     return { ...started, agentId: pane.terminalId, paneId: pane.paneId, sessionId: `session-${pane.paneId}` };
   }
 }
+
+async function startStopWorld(context: test.TestContext, options: { pool?: LaneReservations; read: () => Promise<StartReasons>; onSave?: (start: Parameters<ReadinessStartStore["judged"]>[0], judgment: Parameters<ReadinessStartStore["judged"]>[1]) => void; liftsForJudge?: (issue: NonNullable<StartReasons["issue"]>) => ReturnType<LiftedStopStore["list"]> }) {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-switch-"));
+  const startsPath = join(folder, "starts.sqlite");
+  const liftsPath = join(folder, "lifts.sqlite");
+  const clock = steppedTimers();
+  const lifts = new LiftedStopStore(liftsPath, clock.clock);
+  const starts = new ReadinessStartStore({ path: startsPath, lookup: () => ({ kind: "none" }), now: clock.clock, schedule: (drain) => { setImmediate(drain); } });
+  const diagnostics: string[] = [];
+  context.after(async () => { starts.close(); lifts.close(); options.pool?.close(); await rm(folder, { recursive: true, force: true }); });
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
+  starts.judgeWith(createStartJudge({
+    reasons: () => options.read,
+    lifts: (issue) => (options.liftsForJudge ?? ((subject) => lifts.list({ kind: "start", ...subject })))(issue),
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts, pulls: () => Promise.resolve("no") },
+    save: (start, judgment) => (options.onSave ?? ((row, judged) => starts.judged(row, judged)))(start, judgment),
+    schedule: (delayMs, callback) => clock.timer(callback, delayMs), now: clock.clock, diagnostics: () => undefined,
+  }));
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const port = new FakeSpawnPort();
+  const handler = new SpawnHandler({
+    starts, startStops: lifts, ...(options.pool === undefined ? {} : { reservations: options.pool }),
+    accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["machine-a"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  return { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler };
+}
+
+void test("start switch off never waits, and on refuses each hold reason on web and managed starts with ticket-waits and frees slot", async (context) => {
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  let nextReasons: StartReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0,
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+  const { startsPath, clock, lifts, starts, port, handler } = await startStopWorld(context, { pool, read: () => Promise.resolve(nextReasons) });
+  const caller = { ownerId: "op", admissionOwner: "op", ticket: "CAI-1" };
+
+  assert.equal((await handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: "off-1", name: "lane-off" }, caller)).type, "agent.spawned");
+  assert.equal(clock.armed(), 0);
+  port.calls.length = 0;
+
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  for (const [label, reasons, clause] of [
+    ["blocker", [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }] as const, "blocked by CAI-2"],
+    ["plan-task", [{ kind: "plan-task", repository: "acme/app", change: "plan", task: "3.2", holds: true }] as const, "waits for task 3.2 of its plan"],
+    ["wait", [{ kind: "wait", where: "description", words: "the release", holds: true }] as const, "waits for the release"],
+  ] as const) {
+    nextReasons = { issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [...reasons], unread: [] };
+    const direct = await handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: `web-${label}`, name: `lane-${label}` }, caller);
+    assert.equal(direct.type, "error", label);
+    assert.deepEqual([direct.code, direct.fieldPath, direct.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED], label);
+    assert.ok(direct.message.includes(clause) && direct.message.includes("Stops on Operator asks."), direct.message);
+  }
+  for (const [index, browserOutcome] of ([true, false] as const).entries()) {
+    const startId = `14a3b319-dded-49aa-b61e-47eca196ffc${String(index)}`;
+    const managedMsg: AgentSpawnManagedMessage = { ...SPAWN_MESSAGE, type: "agent.spawn.managed", requestId: `m-${String(index)}`, name: "shared-lane", placement: { version: "1", mode: "explicit", nodeId: "machine-a", startId } };
+    const preview = await handler.handleManagedMessage(managedMsg, caller, undefined, undefined, browserOutcome);
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer !== undefined);
+    const refused = await handler.handleManagedMessage({ ...managedMsg, placement: { ...managedMsg.placement, confirmation: preview.offer } }, caller, undefined, undefined, browserOutcome);
+    assert.equal(refused.type, "error");
+    assert.deepEqual([refused.code, refused.fieldPath, refused.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED]);
+  }
+  assert.deepEqual(port.calls, []);
+
+  nextReasons = { keys: ["CAI-1"], factsAt: 0, reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [{ kind: "ticket" }] };
+  assert.equal((await handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: "unread-1", name: "shared-lane" }, caller)).type, "agent.spawned");
+  starts.drain();
+  const database = new DatabaseSync(startsPath);
+  const refusedCount = (database.prepare("SELECT COUNT(*) AS total FROM refused_starts WHERE cause = 'ticket-waits'").get() as { total: number }).total;
+  database.close();
+  assert.equal(refusedCount, 5);
+
+  // Managed refusal still returns ticket-waits when recording the reservation settlement fails.
+  nextReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0,
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+  for (const [index, browserOutcome] of ([true, false] as const).entries()) {
+    const failingPath = join(dirname(startsPath), `failing-reservations-${String(index)}.sqlite`);
+    const failingPool = LaneReservations.open(failingPath, { ceilings: { "machine-a": 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    try {
+      const triggerDb = new DatabaseSync(failingPath);
+      try { triggerDb.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON lane_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END"); }
+      finally { triggerDb.close(); }
+      const route = { label: "Own login", revision: "a".repeat(64) };
+      const failingDiagnostics: string[] = [];
+      const failingHandler = new SpawnHandler({
+        starts, startStops: lifts, reservations: failingPool,
+        accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
+        directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+        placement: { nodes: () => ["machine-a"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
+        onDiagnostic: (message) => failingDiagnostics.push(message),
+      });
+      const startId = `24a3b319-dded-49aa-b61e-47eca196ffc${String(index)}`;
+      const managedMsg: AgentSpawnManagedMessage = { ...SPAWN_MESSAGE, type: "agent.spawn.managed", requestId: `m-fail-${String(index)}`, name: "shared-lane", placement: { version: "1", mode: "explicit", nodeId: "machine-a", startId } };
+      const preview = await failingHandler.handleManagedMessage(managedMsg, caller, undefined, undefined, browserOutcome);
+      assert.ok(preview.type === "agent.spawn.placement" && preview.offer !== undefined);
+      const refused = await failingHandler.handleManagedMessage({ ...managedMsg, placement: { ...managedMsg.placement, confirmation: preview.offer } }, caller, undefined, undefined, browserOutcome);
+      assert.equal(refused.type, "error");
+      assert.deepEqual([refused.code, refused.fieldPath, refused.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED]);
+      assert.ok(failingDiagnostics.some((line) => line.includes("Could not record start settlement")), failingDiagnostics.join("\n"));
+    } finally { failingPool.close(); }
+  }
+});
+
+void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender disconnect, and lift given during wait", async (context) => {
+  const blockerReason = { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true } as const;
+  const heldFacts: StartReasons = { issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [blockerReason], unread: [] };
+  const clearFacts: StartReasons = { issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [], unread: [] };
+  let gate = Promise.withResolvers<StartReasons>();
+  let entered = Promise.withResolvers<void>();
+  let beforeSave: (() => void) | undefined;
+  const { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler } = await startStopWorld(context, {
+    read: () => { entered.resolve(); return gate.promise; },
+    onSave: (start, judgment) => { beforeSave?.(); beforeSave = undefined; starts.judged(start, judgment); },
+  });
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  const beginWait = (requestId: string, extra: Partial<SpawnRequester> = {}) => {
+    gate = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    return handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId }, { ownerId: "op", ticket: "CAI-1", ...extra });
+  };
+
+  // 9.9s judgment reaches web caller as refusal and as start before time limits.
+  const slowRefuse = beginWait("slow-9900-refuse");
+  await entered.promise;
+  clock.stepTo(clock.clock() + 9_900);
+  gate.resolve(heldFacts);
+  const slowReply = await slowRefuse;
+  assert.equal(slowReply.type === "error" && slowReply.code, "ticket-waits");
+
+  const slowClear = beginWait("slow-9900-clear");
+  await entered.promise;
+  clock.stepTo(clock.clock() + 9_900);
+  gate.resolve(clearFacts);
+  assert.equal((await slowClear).type, "agent.spawned");
+
+  // 11s timeout goes on; late answer refuses nothing.
+  const stalled = beginWait("stall-11s");
+  await entered.promise;
+  clock.stepTo(clock.clock() + START_STOP_WAIT_MS);
+  assert.equal((await stalled).type, "agent.spawned");
+  gate.resolve(heldFacts);
+  await new Promise(setImmediate);
+
+  // Switch turned off during wait ends wait immediately.
+  const switchedOff = beginWait("switch-off");
+  await entered.promise;
+  lifts.setStartStops(false, "operator@cairn.invalid");
+  assert.equal((await switchedOff).type, "agent.spawned");
+  gate.resolve(heldFacts);
+  await new Promise(setImmediate);
+  lifts.setStartStops(true, "operator@cairn.invalid");
+
+  // Sender disconnects during wait or right before refusal: no pane and no refusal row written.
+  port.calls.length = 0;
+  for (const raceAtSave of [false, true]) {
+    let connected = true;
+    const senderAbort = new AbortController();
+    const pending = beginWait(`sender-gone-${String(raceAtSave)}`, {
+      signal: senderAbort.signal, isCurrent: () => connected && !senderAbort.signal.aborted,
+    });
+    await entered.promise;
+    if (raceAtSave) { beforeSave = () => { connected = false; }; gate.resolve(heldFacts); }
+    else { senderAbort.abort(); }
+    const goneReply = await pending;
+    assert.equal(goneReply.type === "error" && goneReply.code, "machine-not-connected");
+    if (!raceAtSave) { gate.resolve(heldFacts); await new Promise(setImmediate); }
+  }
+  assert.deepEqual(port.calls, []);
+
+  // Lift lands after judge returned wouldRefuse=true and before refusal check: start proceeds.
+  let racedLiftId = "";
+  beforeSave = () => {
+    racedLiftId = lifts.lift({ subject: { kind: "start", connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1", why: "approved", by: "operator@cairn.invalid", reasons: [blockerReason] })!.id;
+  };
+  const lifted = beginWait("raced-lift");
+  await entered.promise;
+  gate.resolve(heldFacts);
+  assert.equal((await lifted).type, "agent.spawned");
+
+  // Two reasons where one was lifted at judgment time, then taken back before refusal: both are named.
+  const secondBlocker = { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-3", ticket: "CAI-3", holds: true } as const;
+  beforeSave = () => { lifts.takeBack(racedLiftId, "operator@cairn.invalid"); };
+  const takenBack = beginWait("taken-back-lift");
+  await entered.promise;
+  gate.resolve({ ...heldFacts, reasons: [blockerReason, secondBlocker] });
+  const takenBackReply = await takenBack;
+  assert.equal(takenBackReply.type, "error");
+  assert.equal(takenBackReply.code, "ticket-waits");
+  assert.ok(takenBackReply.message.includes("blocked by CAI-2") && takenBackReply.message.includes("blocked by CAI-3"), takenBackReply.message);
+
+  // Lifts unreadable at the last look right before refusal: logs diagnostic, refuses nothing, and starts.
+  beforeSave = () => {
+    const tamper = new DatabaseSync(liftsPath);
+    try { tamper.exec("DROP TABLE lifts"); } finally { tamper.close(); }
+  };
+  const unreadableLifts = beginWait("unreadable-lifts-recheck");
+  await entered.promise;
+  gate.resolve(heldFacts);
+  assert.equal((await unreadableLifts).type, "agent.spawned");
+  assert.ok(diagnostics.some((line) => line.includes("Could not recheck lifted stops for CAI-1")), diagnostics.join("\n"));
+
+  starts.drain();
+  const database = new DatabaseSync(startsPath);
+  const refusedRows = database.prepare("SELECT cause FROM refused_starts").all();
+  database.close();
+  assert.equal(refusedRows.length, 2);
+});

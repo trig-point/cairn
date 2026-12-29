@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -59,6 +59,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_board_setting_change",
 	"tracked_work_board_setting_read",
 	"tracked_work_may_start",
+	"tracked_work_pull_request_read",
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
@@ -79,6 +80,7 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
+const PULL_READ = {name: "tracked_work_pull_request_read", arguments: {repository: "Acme/App", number: 42}};
 const notBack = (machine?: string) => ({name: "agents_not_back_read", arguments: machine === undefined ? {} : {machine}});
 const DISMISS = {name: "agents_not_back_dismiss", arguments: {machine: "alpha", agentId: "agent-1"}};
 const LISTED = {nodeId: "alpha", state: "listed", since: "2026-12-24T10:00:00.000Z",
@@ -506,6 +508,89 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.may-start.get");
 		assert.deepEqual(frames.map(({version, key}) => [version, key]), Array.from({length: asked}, () => ["1", "CAI-1"]));
 	}
+});
+
+void test("tracked_work_pull_request_read returns the same fresh reading as pr-read, names a missing review branch, handles quota limits, connection failures and caller abort", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const stamp = "2026-12-28T00:01:00.000Z";
+	const head = "a".repeat(40);
+	const other = "b".repeat(40);
+	const reading = {
+		kind: "reading" as const,
+		commit: head,
+		branch: "main",
+		headReadAt: stamp,
+		verifiedAt: stamp,
+		required: {kind: "read" as const, value: [{name: "ci-result", app: null, sources: ["rule" as const]}], readAt: stamp},
+		checks: {kind: "read" as const, value: {answer: "passed" as const, checks: [{name: "ci-result", app: null, answer: "passed" as const}]}, readAt: stamp},
+		review: {kind: "read" as const, value: {kind: "round" as const, round: {number: 1, result: "SHIP" as const, commit: head, at: stamp, worst: "none" as const, touches: [], targetBranch: null}}, readAt: stamp},
+		ticket: {kind: "not-read" as const, reason: "Membership of board was not read"},
+	};
+	const changed = {kind: "changed" as const, firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "main"};
+	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
+	for (const [replies, options, asked, expected] of [
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {}, 1, pullRequestReadPayload("acme/app", 42, reading)],
+		[[{type: "tracked-work.pull-request.result", answer: changed}], {}, 1, pullRequestReadPayload("acme/app", 42, changed)],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "points-budget"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "rate-limited"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "rate-limited-sent"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "request-budget"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[tooSoon, {type: "tracked-work.pull-request.result", answer: reading}], {}, 2, pullRequestReadPayload("acme/app", 42, reading)],
+		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: "Update Cairn on the host"})],
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {closeOnRequest: 1011}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("host-unreachable")})],
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {startingConnections: Number.POSITIVE_INFINITY}, 0, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("host-unreachable")})],
+	] as [Record<string, unknown>[], FakeOptions, number, object][]) {
+		const sidecar = await host(context, () => replies.shift(), options);
+		const {call} = await machine(context, sidecar.port, {});
+		const result = await call(PULL_READ);
+		assert.deepEqual(result, {text: JSON.stringify(expected), isError: false});
+		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
+		assert.deepEqual(frames.map(({version, repository, number}) => [version, repository, number]), Array.from({length: asked}, () => ["1", "acme/app", 42]));
+	}
+	// Shared connection failure reasons: not-configured and refused match the CLI.
+	const refusedSidecar = await host(context, () => undefined, {helloAnswer: {type: "error", code: "unauthorized", message: "refused"}});
+	const refusedMachine = await machine(context, refusedSidecar.port, {});
+	assert.deepEqual(await refusedMachine.call(PULL_READ), {text: JSON.stringify(pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("refused")})), isError: false});
+	await writeFile(refusedMachine.credentialPath, "not-json", {mode: 0o600});
+	assert.deepEqual(await refusedMachine.call(PULL_READ), {text: JSON.stringify(pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("not-configured")})), isError: false});
+
+	// Caller abort during the 4s too-soon pause stops any second request from being sent.
+	const pauseSidecar = await host(context, () => tooSoon);
+	const pauseHome = await machine(context, pauseSidecar.port, {});
+	let markWaitStarted: () => void = () => undefined;
+	const waitStarted = new Promise<void>(resolve => { markWaitStarted = resolve; });
+	const abortServer = new McpServer({name: "abort-test", version: "1"});
+	registerDirectorTools(createToolRegistrar(abortServer, {}), {
+		environment: pauseHome.options.environment,
+		clock: {
+			now: () => 0,
+			wait: (_milliseconds, signal) => {
+				markWaitStarted();
+				return new Promise(resolve => {
+					if (signal?.aborted === true) { resolve(); return; }
+					signal?.addEventListener("abort", () => resolve(), {once: true});
+				});
+			},
+		},
+	});
+	const abortClient = new Client({name: "abort-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await abortServer.connect(far);
+	await abortClient.connect(near);
+	context.after(() => abortClient.close());
+	const abortController = new AbortController();
+	const pending = abortClient.callTool(PULL_READ, undefined, {signal: abortController.signal}).catch(error => error as Error);
+	await waitStarted;
+	abortController.abort();
+	await pending;
+	await new Promise<void>(resolve => setImmediate(resolve));
+	const pauseFrames = pauseSidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
+	assert.equal(pauseFrames.length, 1);
+
+	assert.equal(pullRequestReadPayload("acme/app", 42, reading).notice, PULL_REQUEST_READ_NOTICE);
+	assert.equal(pullRequestReadPayload("acme/app", 42, changed).message, PULL_REQUEST_READ_CHANGED);
+	const parsed = pullRequestReadPayload("acme/app", 42, reading);
+	assert.equal(parsed.kind === "reading" && parsed.review.kind === "read" && parsed.review.value.kind === "round" ? parsed.review.value.round.note : undefined, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH);
 });
 
 void test("the start-up asks read sends the pane ID, returns the list and says in words when it is empty", async context => {
