@@ -28,8 +28,9 @@ import { keptGatewaysRefusal } from "./kept-gateways.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
-import { memberAdmitLine } from "./install-member.ts";
-import { reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
+import { memberAdmitLine, recoverSetupHerdr } from "./install-member.ts";
+import type { SetUpRecord } from "./review-request.ts";
+import { oneCompanyAtSetupEnd, reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
@@ -64,6 +65,7 @@ import { readAbsentAgents } from "./setup-prerequisites.ts";
 import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
 import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
 import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
+import { installMoveRefusal } from "./install-move-refusal.ts";
 import { bindInstallProgress, installTiming, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
@@ -75,6 +77,8 @@ interface SetupCommandOptions {
   /** Consent to restart Herdr, which ends its panes; setup sets the install request's field from it. */
   restartHerdr?: boolean;
   takeOverHerdr?: boolean;
+  /** Uses the installed state when a move holds back a fresh takeover. */
+  recoverHerdr?: typeof recoverSetupHerdr;
   hostOnly?: boolean;
   addGateway?: boolean;
   environment: ConfigEnvironment & NodeJS.ProcessEnv;
@@ -99,6 +103,8 @@ interface SetupCommandOptions {
   browser?: DashboardBrowser;
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
+  /** Tells the host what is set up on this computer; tests pass a fake. */
+  recordSetUp?: SetUpRecord;
   /** Looks up an agent before its question; tests pass a fake. */
   resolveAgentCli?: Parameters<typeof readAbsentAgents>[0];
   /** Says which keys the host has saved; tests pass a fake. */
@@ -511,6 +517,8 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     if (selected !== "check") await refuseKeptGateways(options);
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
+      const moving = selected === "check" ? undefined : await installMoveRefusal(options.environment, heldLock.lock, resolveSetupLockPath(options.environment));
+      if (moving !== undefined) await refuseSetupDuringMove(moving, values, options);
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
       if (confirmSaved && lockedAnswers === undefined) await reportUnusableAnswers(options, readError);
@@ -529,6 +537,16 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
+}
+
+async function refuseSetupDuringMove(moving: string, values: SetupValues, options: SetupCommandOptions): Promise<never> {
+  if (values["take-over-herdr"] === true) {
+    const recovery = await (options.recoverHerdr ?? recoverSetupHerdr)({
+      ...options, runningNodeVersion: process.versions.node, progress: bindInstallProgress(),
+    });
+    if (recovery?.status === "refused") throw new SetupInputError(recovery.reason);
+  }
+  throw new SetupInputError(moving);
 }
 
 function setupSelection(values: SetupValues, positionals: readonly string[], signal: AbortSignal) {
@@ -620,10 +638,16 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
 }
 
 /** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
-async function printSetupComplete(answers: SetupAnswers, { environment, platform, print }: SetupCommandOptions): Promise<void> {
-  const reviews = await reviewsNotActiveLine({ answers, environment, platform });
-  print("Setup complete.");
+async function printSetupEnd(answers: SetupAnswers, options: SetupCommandOptions, signal: AbortSignal,
+  part: RunnablePart | undefined, legacySetup: LegacySetup, succeeded: boolean, exitCode: number): Promise<void> {
+  const complete = exitCode === 0 && canPrintSetupComplete(part, options, legacySetup);
+  if (!complete && (!succeeded || options.steps !== undefined || options.partSteps !== undefined)) return;
+  const { environment, platform, print, recordSetUp } = options;
+  const reviews = complete ? await reviewsNotActiveLine({ answers, environment, platform }) : undefined;
+  const alone = await oneCompanyAtSetupEnd({ environment, platform }, signal, recordSetUp);
+  if (complete) print("Setup complete.");
   if (reviews !== undefined) print(reviews);
+  if (alone !== undefined) print(alone);
 }
 
 /** An install that left agents out still finished, so only a clean run takes the manual-resume code. */
@@ -692,7 +716,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
-    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) await printSetupComplete(answers, options);
+    await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode);
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     return exitCode;

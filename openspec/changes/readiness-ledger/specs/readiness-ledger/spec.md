@@ -283,7 +283,7 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 
 After setup on one computer with one login, Claude, Codex or Gemini, and without a second company, Linear, a web address, a second machine or a gateway beyond what setup installs, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
 
-While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and link to the setting. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
+While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and the step that adds it. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
 
 #### Scenario: The first pull request after setup
 

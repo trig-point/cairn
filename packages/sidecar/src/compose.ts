@@ -68,7 +68,7 @@ import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { composeMachineCheck } from "./machine-check.ts";
-import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
+import { createMachineUpdates, type MachineUpdates, updateHoldReader } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { fleetDisks } from "./fleet-disks.ts";
 import { createTerminalView } from "./terminal-view.ts";
@@ -132,7 +132,7 @@ import {
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
-import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readEndedMoveSync, readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -1389,8 +1389,12 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
-        gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
-          (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
+        gatewaysMoving: () => {
+          const move = readRunningMoveSync(options.stateEnvironment ?? process.env, diagnostics);
+          return move === "unread" ? "move-unknown" : move?.role === "gateways";
+        },
+        endedMove: (move) => readEndedMoveSync(move, options.stateEnvironment ?? process.env,
+          (error) => diagnostics(error)),
         onCorpusTools: (nodeId, report) => {
           if (isDeepStrictEqual(reportedCorpusTools.get(nodeId), report)) return;
           reportedCorpusTools.set(nodeId, report);
@@ -2165,6 +2169,8 @@ async function composeStartedSidecar(
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
+    moving: updateHoldReader(options.stateEnvironment ?? process.env, diagnostics),
+    onMoveChange: () => consumer.restateStatuses(consumer.availability().keys()),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
     runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
@@ -2256,7 +2262,7 @@ async function composeStartedSidecar(
         tracked: () => trackedWork.access, fleet: readLanes, onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
-        lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
+        lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, postQuestion: asks.postDecisionAsk, onError: error => diagnostics(error) }),
       "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,
@@ -2578,6 +2584,7 @@ async function composeStartedSidecar(
   recoverLaneReservations();
   const loadTimer = setInterval(() => {
     recoverLaneReservations();
+    updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();

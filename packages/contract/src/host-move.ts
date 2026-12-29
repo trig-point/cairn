@@ -70,7 +70,11 @@ export const MOVE_PIPE_KEY_HEADER = "x-cairn-move-key";
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();
 const entriesSchema = z.array(hostRecordEntrySchema);
-const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: z.string().min(1).max(1_000).optional(),
+const reasonSchema = z.string().min(1).max(1_000);
+/** What installs or updates Cairn on the machine now: its name, null for nothing, or why the machine can't tell. */
+const installingSchema = z.union([z.strictObject({ running: reasonSchema.nullable() }), z.strictObject({ failed: reasonSchema })]);
+/** `installing` comes with an answer to a question without `save`. Left out, it means "can't tell" and never "nothing". */
+const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: reasonSchema.optional(), installing: installingSchema.optional(),
   /** Fingerprint of the key the machine made because `makeKey` asked for one. */
   receiverKey: keyFingerprintSchema.optional() };
 /** Asks the new machine for a new key pair, which it keeps in memory only. */

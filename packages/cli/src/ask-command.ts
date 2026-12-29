@@ -175,10 +175,11 @@ function replyLine(action: AskOperation["action"], reply: Extract<AskResult, { k
     return reply.link;
   }
   if (reply.kind === "detail") {
-    const { status, answer, command: posted, run, delivery, deliveryPane, deliveryAgent, deliveryReason, machine, createdAt, updatedAt } = reply.ask;
+    const { status, answer, decisionOutcome, command: posted, run, delivery, deliveryPane, deliveryAgent, deliveryReason, machine, createdAt, updatedAt } = reply.ask;
     return JSON.stringify(deliveryOnly
       ? { status, delivery: delivery ?? null, target: { machine, pane: deliveryPane ?? null, agent: deliveryAgent ?? null }, createdAt, updatedAt, deliveryReason }
-      : { status, answer, ...(posted === undefined ? {} : { command: { machine: posted.nodeId, folder: posted.folder, command: posted.text } }),
+      : { status, answer, ...(decisionOutcome === undefined ? {} : { decisionOutcome }),
+        ...(posted === undefined ? {} : { command: { machine: posted.nodeId, folder: posted.folder, command: posted.text } }),
         ...(run === undefined ? {} : { run: { state: run.state, exitCode: run.exitCode } }) });
   }
   const { crew, title, question, body, readAt } = reply.answer;

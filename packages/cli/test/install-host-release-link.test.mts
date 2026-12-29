@@ -12,7 +12,9 @@ import { isAbsolute, join, relative, win32 } from "node:path";
 import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, type CairnConfigInput } from "@cairn/contract/config";
 import { ConfigPublicationError, nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { endMoveByHand } from "@cairn/contract/program-run";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { flipReleaseLink, readReleaseLink, type ReleaseLinkFileSystem, type RetentionInputs } from "../src/release-link.ts";
 import { LinkedInstall } from "../src/install-release-link.ts";
@@ -867,7 +869,7 @@ void test("Windows host setup leaves the live launcher and its pinned release fo
   assert.ok((await lstat(fixture.release("a"))).isDirectory());
 }));
 
-void test("finalizing a published Windows launcher records its release and prunes with the new pin", windowsOnly, () => linked(async (fixture) => {
+void test("finalizing a published Windows launcher records its release and prunes with the new pin, but not while a move is open", windowsOnly, () => linked(async (fixture) => {
   for (const digit of ["a", "b"]) {
     const context = await fixture.from(digit, { deferLauncher: true });
     await installed(digit === "a" ? request : rerun, context);
@@ -878,7 +880,15 @@ void test("finalizing a published Windows launcher records its release and prune
       await writeFile(fixture.paths.recordPath, JSON.stringify({ ...prior, releaseLink: { ...prior.releaseLink, launcherPin: fixture.release("9") } }));
     }
     await publishLauncher(fixture, digit);
-    await hostInstall("finalize-launcher", { ...context, host: { ...context.host, ...nothingRuns } });
+    const finalize = () => hostInstall("finalize-launcher", { ...context, host: { ...context.host, ...nothingRuns } });
+    if (digit === "b") {
+      const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: request.nodeId, by: "operator", how: "button" }, context.environment);
+      const before = await readFile(fixture.paths.recordPath, "utf8");
+      await assert.rejects(finalize(), { message: `Gateways are moving to studio. ${endMoveByHand(context.environment)}` });
+      assert.equal(await readFile(fixture.paths.recordPath, "utf8"), before);
+      await recordMoveOutcome(move, "went-back", context.environment);
+    }
+    await finalize();
     assert.equal((await fixture.record()).releaseLink?.launcherPin, fixture.release(digit));
   }
   await assert.rejects(lstat(fixture.release("9")), { code: "ENOENT" });

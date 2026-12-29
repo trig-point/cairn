@@ -498,7 +498,7 @@ export type WorkflowChangeResultMessage = {
 export type DesignDecisionRequestMessage = {
   type: "design-decision.request";
   requestId: string;
-  action: "list" | "add" | "build";
+  action: "list" | "add" | "build" | "pivot";
   paneId?: string | undefined;
   offset?: number | undefined;
   id?: string | undefined;
@@ -513,6 +513,11 @@ export type DesignDecisionRequestMessage = {
   conversation?: string | undefined;
   tickets?: Array<string> | undefined;
   different?: boolean | undefined;
+  tried?: string | undefined;
+  showed?: string | undefined;
+  evidence?: string | undefined;
+  instead?: string | undefined;
+  end?: boolean | undefined;
 };
 
 export type ReceiptCheckRequestMessage = {
@@ -552,6 +557,10 @@ export type DesignDecisionResultMessage = {
     decision: {
       id: string;
       words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -591,6 +600,10 @@ export type DesignDecisionResultMessage = {
     decision: {
       id: string;
       words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -626,10 +639,18 @@ export type DesignDecisionResultMessage = {
       writtenAt: string;
     };
   } | {
+    kind: "asked";
+    askId: string;
+    outcome: string;
+  } | {
     kind: "list";
     decisions: Array<{
       id: string;
       words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -1193,6 +1214,9 @@ export type OperatorAskRequestMessage = {
   } | {
     action: "list-answers";
     offset: number;
+  } | {
+    action: "list-decisions";
+    ended: boolean;
   });
 };
 
@@ -1347,6 +1371,8 @@ export type OperatorAskResultMessage = {
         terminalId?: string | undefined;
       } | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
+      decision?: string | undefined;
+      decisionOutcome?: string | undefined;
       startup?: {
         nodeId: string;
         agentId: string;
@@ -1441,6 +1467,27 @@ export type OperatorAskResultMessage = {
       name: string | null;
       paneId: string;
       occurrenceId: string;
+    }>;
+  } | {
+    kind: "decisions";
+    decisions: Array<{
+      id: string;
+      words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      how?: "said" | "chosen" | "not-known" | undefined;
+      saidAt: string;
+      tickets: Array<string>;
+      writtenBy?: string | undefined;
+      node: string;
+      openAsk?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
+      ended?: {
+        at: string;
+        question: string;
+        replacedBy?: string | undefined;
+      } | undefined;
     }>;
   } | {
     kind: "run";
@@ -3091,7 +3138,7 @@ export type AgentFeedStatusMessage = {
   } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
-  updateBlocked?: "mac-password" | "no-terminal" | "updating" | undefined;
+  updateBlocked?: "mac-password" | "move-stuck" | "move-unknown" | "moving" | "no-terminal" | "updating" | undefined;
   hostUpdate?: {
     build: string;
     updateFirst?: Array<string> | undefined;

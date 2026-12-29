@@ -867,6 +867,18 @@ try {
   return { value: present ? value : undefined, ...warning === "" ? {} : { warning } };
 }
 
+/** Whether a task in the root folder whose name begins with this runs. A task that does not exist is not running. */
+export async function isAnyTaskRunning(nameStart: string, runTool: ToolRunner = runToolProcess): Promise<boolean> {
+  const outcome = await runScript(runTool, "read-task-states", `${ASCII_EMIT}Emit @{ tasks = @(Find-Task '*' | ForEach-Object { @{ name = [string]$_.TaskName; state = [string]$_.State } }) }`);
+  if ("failure" in outcome) throw new Error(`Can't read the tasks ${nameStart}*: ${outcome.failure.message}`);
+  const { tasks } = outcome.answer;
+  if (!Array.isArray(tasks)) throw new Error(`Can't read the tasks ${nameStart}*.`);
+  const named = (tasks as readonly Readonly<Record<string, unknown>>[]).filter(({ name }) => typeof name === "string" && name.startsWith(nameStart));
+  const unclear = named.find(({ state }) => typeof state !== "string" || state === "" || state === "Unknown");
+  if (unclear !== undefined) throw new Error(`Can't read the state of the task ${String(unclear.name)}.`);
+  return named.some(({ state }) => state === "Running" || state === "Queued");
+}
+
 /** Each task's definition as Task Scheduler exports it; a task that does not exist is left out. */
 export async function readTaskXml(names: readonly string[], runTool: ToolRunner = runToolProcess): Promise<Readonly<{ tasks: Readonly<Record<string, string>> }> | StepFailure> {
   const body = `${ASCII_EMIT}$present = @(Get-ScheduledTask -TaskPath '\\' | ForEach-Object { $_.TaskName })
