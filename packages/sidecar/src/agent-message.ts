@@ -138,6 +138,13 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
     if (agents[to]!.roleUnread === true) return "wait";
     if (isOrchestrator(agents, to)) return "yes";
   }
+  const why = uncertainPermission(agents, from, to, orchestrator, up, down);
+  if (why !== undefined) return why;
+  return { refused: orchestrator ? "an orchestrator writes only down its chain and to other orchestrators" : "a lane writes only up its chain" };
+}
+
+function uncertainPermission(agents: readonly Row[], from: number, to: number, orchestrator: boolean,
+  up: ReturnType<typeof parentWalk>, down: ReturnType<typeof parentWalk>): MayWrite | undefined {
   // Without a saved role, an unread link may hide an agent under this one, which makes it an orchestrator.
   const unread = agents.filter((agent) => agent.linksUnreadable);
   const unsure = (at: number) => agents[at]!.role === undefined && unread.length > 0 && !isOrchestrator(agents, at);
@@ -154,13 +161,11 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
     return { refused: `${roles}: ${unread[0]!.nameless!}${others === 0 ? "" : `, and ${String(others)} more ${others === 1 ? "has" : "have"} none`}` };
   };
   // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
-  const why = orchestrator
+  return orchestrator
     ? doubt(down, to, `Cairn can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and Cairn can't tell whether it is an orchestrator`)
     : up.end === "unknown" || down.end === "unknown" || agents[to]!.roleUnread === true || isOrchestrator(agents, to)
       ? doubt(up, from, `Cairn can't tell whether ${target} is above you`, `${target} isn't above you, and Cairn can't tell whether you are an orchestrator`)
       : undefined;
-  if (why !== undefined) return why;
-  return { refused: orchestrator ? "an orchestrator writes only down its chain and to other orchestrators" : "a lane writes only up its chain" };
 }
 
 const sameRef = (left: WireRef, right: WireRef): boolean =>
