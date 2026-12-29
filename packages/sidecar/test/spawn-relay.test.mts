@@ -117,13 +117,14 @@ void test("an orchestrator start is refused before anything starts unless it is 
     [{ ...asked, senderPane: "lane-pane" }, /not the director/u],
     [{ ...asked, resumeSessionId: "session" }, /resume/u],
     [{ ...asked, oneShot: true }, /one-shot/u],
-    [{ ...asked, kind: "muse" as const, profile: null }, /Muse/u],
   ] as const) {
     const reply = await relay.relay("source", request, new AbortController().signal);
     assert.ok("outcome" in reply && reply.outcome === "refused");
     assert.match(reply.message ?? "", message);
   }
   assert.deepEqual(calls, []);
+  const museReply = await relay.relay("source", { ...asked, kind: "muse", profile: null }, new AbortController().signal);
+  assert.partialDeepStrictEqual(museReply, { outcome: "started", orchestratorRole: "set" });
 });
 
 void test("a director's fresh start is recorded before its brief and a resume is not recorded", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {

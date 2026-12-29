@@ -274,12 +274,17 @@ void test("only the operator's own page starts an orchestrator, and its role is 
     assert.equal(await said({ ...fresh, setupCheck: true, name: "setup-check-0123456789abcdef0123", workingDirectory: ".cairn/setup-check" }, setup),
       "Only your own page can start an orchestrator");
     for (const [change, why] of [[{ resumeSessionId: ENDED_SESSION }, "a resume cannot start an orchestrator"],
-      [{ kind: "muse" }, "Muse cannot be an orchestrator"]] as const) {
+      [{ parentAgentId: "term-parent", oneShot: true }, "a one-shot lane cannot be an orchestrator"]] as const) {
       assert.equal(await said({ ...fresh, ...change }, operator), why);
     }
     assert.deepEqual([start.mock.callCount(), saved], [0, []]);
     assert.equal(await said(fresh, operator), "saved");
     assert.equal(saved[0], `cairn:${start.mock.calls[0]?.arguments[2].cairnAgentId}:orchestrator`);
+    await said({ ...fresh, requestId: "spawn-muse", name: "boss-muse", kind: "muse" }, operator);
+    assert.equal(start.mock.callCount(), 2);
+    assert.equal(start.mock.calls[1]?.arguments[2].kind, "muse");
+    assert.equal(start.mock.calls[1]?.arguments[2].agentRole, "orchestrator");
+    assert.equal(saved[1], `cairn:${start.mock.calls[1]?.arguments[2].cairnAgentId}:orchestrator`);
     storeFails = true;
     assert.equal(await said({ ...fresh, requestId: "spawn-unsaved", name: "boss-two" }, operator), "not-set");
   });

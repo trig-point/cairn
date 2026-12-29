@@ -146,7 +146,7 @@ The director can make an agent an orchestrator without you, so a new crew's orch
 director inbox at once. It can give only **Orchestrator**, never to itself.
 
 - On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
-  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
+  with `--resume` or `--one-shot`. If the host could not record the new agent's ID, the start
   still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
@@ -532,7 +532,7 @@ arrive, the field reads `Agent decides` whenever no level is selected. When resu
 you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
-and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
+and no parent. The choice is off for a resumed conversation and a one-shot start, and a saved
 template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one

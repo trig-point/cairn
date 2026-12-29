@@ -12,7 +12,7 @@ import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRela
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { agentKindAcceptsEffort, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
+import { agentKindAcceptsEffort, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, orchestratorStartRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
@@ -36,7 +36,7 @@ import { runAgentCommandCommand } from "./agent-command.ts";
 import { LANE_NOT_BACK_USAGE, runLaneNotBackCommand } from "./lane-not-back.ts";
 
 export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|codex|muse|gemini|agy] [--cwd <dir>] --brief <file> [--parent <name> [--parent-machine <node>] | --standalone] --model <model> [--effort <effort>] [--bypass] [--one-shot] [--resume <Claude, Codex or Gemini session ID>] [--managed] [--ticket <KEY>] [--orchestrator]\n"
-  + "  --orchestrator is the named director's: the new agent gets the role Orchestrator. Not with --resume, --one-shot or Muse.\n"
+  + "  --orchestrator is the named director's: the new agent gets the role Orchestrator. Not with --resume or --one-shot.\n"
   + "  --template <id> loads machine, kind, folder (--cwd), model and effort from lane-templates.json; explicit flags override it.\n"
   + "  --model and --effort are required unless --template sets them. --resume may omit both; with --ticket, an installed lane checker can ask for them.\n"
   + "  Gemini model IDs with an effort suffix can omit --effort.\n"
@@ -388,9 +388,10 @@ function checkOneShot(kind: string | undefined, name: string, { "one-shot": oneS
   if (refusal !== undefined) throw new LaneStartRefusal(refusal);
 }
 
-function checkOrchestrator(kind: string | undefined, values: Readonly<{ orchestrator?: boolean | undefined; resume?: string | undefined; "one-shot"?: boolean | undefined }>): void {
-  if (values.orchestrator !== true || (kind !== "muse" && values.resume === undefined && values["one-shot"] !== true)) return;
-  throw new LaneStartRefusal("--orchestrator does not work with --resume, --one-shot or Muse");
+function checkOrchestrator(values: Readonly<{ orchestrator?: boolean | undefined; resume?: string | undefined; "one-shot"?: boolean | undefined }>): void {
+  if (values.orchestrator !== true) return;
+  const refusal = orchestratorStartRefusal({ resumed: values.resume !== undefined, oneShot: values["one-shot"] === true });
+  if (refusal !== undefined) throw new LaneStartRefusal(refusal);
 }
 
 export function parseLaneStartArguments(args: readonly string[], environment: NodeJS.ProcessEnv = process.env): LaneStartArguments {
@@ -418,7 +419,7 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   checkLaneTicket(values.ticket, values.parent, values.standalone === true);
   checkOneShot(normalizedKind, positionals[1]!, values);
   if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
-  checkOrchestrator(normalizedKind, values);
+  checkOrchestrator(values);
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");
   }

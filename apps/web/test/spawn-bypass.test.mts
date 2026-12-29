@@ -148,8 +148,9 @@ void test("an orchestrator start sends no parent, keeps the one chosen for a lan
   };
   const chosen = { ...lane, orchestrator: true };
   assert.deepEqual(sent(chosen), [true, null, undefined]);
+  assert.deepEqual(sent({ ...chosen, kind: "muse" }), [true, null, undefined]);
   assert.deepEqual(sent({ ...chosen, orchestrator: false }), [undefined, "term-parent", "mac"]);
-  for (const off of [{ kind: "muse" }, { oneShot: true }, { resumeSessionId: "0198c1de-0000-7000-8000-000000000000" }]) {
+  for (const off of [{ oneShot: true }, { resumeSessionId: "0198c1de-0000-7000-8000-000000000000" }]) {
     assert.equal(sent({ ...chosen, ...off })[0], undefined, JSON.stringify(off));
   }
   assert.equal(updateSpawnDraft(chosen, "machine", "other").orchestrator, true);
