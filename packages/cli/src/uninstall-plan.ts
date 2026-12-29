@@ -44,6 +44,8 @@ import { readHerdrSigning, type HerdrSigningPlan } from "./uninstall-herdr-signi
 import { mcpNotices, mcpSafeState, readMcp, removesMcp, type AgentMcpRemove, type McpPlan } from "./uninstall-mcp.ts";
 import { retainedPath, socketPath } from "./member-install-record.ts";
 import { isDeepStrictEqual } from "node:util";
+import { staying, withoutKept, type Keeping } from "./kept-gateways.ts";
+import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 
 export type UninstallContext = ProgressContext & Readonly<{
   clock?: Pick<AdmissionClock, "now" | "schedule"> & Partial<Pick<AdmissionClock, "wait">>;
@@ -73,6 +75,8 @@ export type UninstallContext = ProgressContext & Readonly<{
   darwinPublisherTool?: DarwinConnectorInspectionOptions["runTool"];
   /** The checkout this CLI runs from, named as kept. */
   sourceCheckout?: string;
+  /** The gateways this run leaves running. */
+  keeping?: Keeping | undefined;
   /** Without `ask`, agent CLIs are kept unless --remove-agent-clis is passed. */
   ask?: (question: string) => Promise<boolean>;
   removeAgentClis?: boolean;
@@ -255,11 +259,12 @@ function recordedGateways({ record, config, paths }: ArtifactInputs, context: Un
   if (record.member?.retainedAdmission !== undefined) return { gateway: undefined, keptGateways: [] };
   const block = config?.connector?.modelGateway;
   const presentHost = block?.mode === "gateway" ? block.dockerHost : undefined;
-  return recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, (host) => {
+  const recorded = recordedGateway(record, teamClaudeCaPath(paths.cairnState), presentHost, (host) => {
     if (host === presentHost) return context.docker;
     if (context.gatewayDocker === undefined) throw new Error("No Docker adapter for a moved gateway.");
     return context.gatewayDocker(host);
   });
+  return { ...recorded, gateway: withoutKept(recorded.gateway, context.keeping) };
 }
 
 /** `recordRemovals` are removed first by the recorded plan; listing them lets an emptied Cairn folder go too. */
@@ -284,7 +289,8 @@ async function planNamedState(inputs: ArtifactInputs, context: UninstallContext,
   // A restore's copy of a person's store is named in the "Kept:" list.
   const kept = [...layout.kept.map((entry): KeptPath => inputs.personal.guarded.includes(entry.path) ? { ...entry, listed: true } : entry), ...await keptNote(inputs.personal, layout.entries)];
   const dockers = codexLoginDockers(recordedGateways(inputs, context), context.docker);
-  for (const held of await heldCodexLogins(inputs.paths.cairnState, dockers)) if (!await inputs.retained.protects(held.path)) kept.push(held);
+  // A kept codex-lb has its own copy of the logins, so these go with the state folder.
+  for (const held of !staying(context.keeping, "container", MODEL_GATEWAY_CONTAINER_NAMES.codex) ? await heldCodexLogins(inputs.paths.cairnState, dockers) : []) if (!await inputs.retained.protects(held.path)) kept.push(held);
   for (const path of uninstallLockFiles(inputs)) {
     if (await entryAt(path) !== undefined) kept.push({ path, reason: "shared setup or install lock" });
   }
@@ -710,7 +716,7 @@ async function recordlessCleanup(inputs: ArtifactInputs, context: UninstallConte
   const unused: string[] = [];
   // The adapter's own routes include Docker that lives only inside WSL, which no PATH search finds.
   const dockerInstalled = dockerOnPath(context.environment, context.platform) || await context.docker.installed?.() === true;
-  const gateway = await discoverGateway(inputs.paths.cairnState, context.docker, inputs.left, inputs.problems, unused, dockerInstalled);
+  const gateway = withoutKept(await discoverGateway(inputs.paths.cairnState, context.docker, inputs.left, inputs.problems, unused, dockerInstalled, context.keeping), context.keeping);
   inputs.left.push(...unused);
   remaining.push(...unused);
   return { state, gateway };

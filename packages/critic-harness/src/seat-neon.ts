@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
+import { GEMINI_HELIUM_CUSTOM_MODELS, GEMINI_HELIUM_MODEL } from "@cairn/contract";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, setViewDirectories } from "./approach-view.ts";
 import { windowsSeatVariables, type GeminiGatewayRoute } from "./seat-cli-profile.ts";
@@ -112,8 +113,9 @@ export function captureNeonOutput(patchPath: string, logPath?: string, platform 
 }
 
 /** The seat's settings. Not "strict": that asks before every read, and a headless run cannot answer. */
-function neonSettings(folder: string) {
+function neonSettings(folder: string, model: string) {
   return { modelProvider: "gemini", useG1Credits: false, toolPermission: "request-review", agentMode: "", trustedWorkspaces: [folder],
+    ...(model === GEMINI_HELIUM_MODEL ? { customModelsConfig: GEMINI_HELIUM_CUSTOM_MODELS } : {}),
     permissions: { allow: [`read_file(${folder})`],
       // command(*) covers unsandboxed commands too; agy ignores an "unsandboxed" rule.
       deny: ["write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] } };
@@ -203,7 +205,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     mkdirSync(home, { mode: 0o700 });
     const settings = join(scratch, "settings.json");
     const log = join(scratch, "agy.log");
-    writeFileSync(settings, JSON.stringify(neonSettings(view.root)), { mode: 0o600 });
+    writeFileSync(settings, JSON.stringify(neonSettings(view.root, rowModel)), { mode: 0o600 });
     const prompt = neonPrompt(input, view.root, snapshot.omitted, snapshot.excluded);
     signal.throwIfAborted();
     const capture = captureNeonOutput(join(view.root, NEON_PATCH_FILE), log, process.platform, timeoutMs, rowModel);
