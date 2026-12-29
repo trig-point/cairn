@@ -343,8 +343,9 @@ void test("CAI-7813: the map wraps task chips and fits them inside the measured 
       trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail,
     });
     await page.getByRole("tab", { name: "Map" }).click();
-    await page.getByLabel("Show", { exact: true }).selectOption({ label: "1. Build" });
+    await page.locator(".tracked-map__choose select").selectOption({ label: "1. Build" });
     const card = page.locator(".react-flow__node[data-id='task:2.1'] .diagram-card");
+    await card.waitFor();
     const dimensions = await card.evaluate((element) => {
       const drawn = element as HTMLElement;
       const chip = drawn.querySelector<HTMLElement>(".diagram-chip:last-child")!;
