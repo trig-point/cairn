@@ -1118,9 +1118,10 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     operation: { action: "escalate", id } });
   assert.ok(escalated?.type === "director.inbox.result" && escalated.result.kind === "entry" && escalated.result.entry.askId);
   const directorGuide = roleGuideLine("director", { name: "lane-target", nodeId: LANE_NODE_ID })!;
-  const isDirectorGuide = (frame: ConnectorActionRequestFrame) =>
-    frame.action === "agent.prompt" && String(frame.payload.text).includes(directorGuide);
-  assert.equal(world.actionRequests.filter(frame => frame.action === "agent.prompt" && !isDirectorGuide(frame)).length, 0);
+  const answerPrompts = () => world.actionRequests
+    .filter(frame => frame.action === "agent.prompt")
+    .filter(frame => !frame.payload.text.includes(directorGuide));
+  assert.equal(answerPrompts().length, 0);
   const opened = await exchange(browser, { type: "operator.ask.request", requestId: "open-ask", operation: { action: "get", id: escalated.result.entry.askId } });
   assert.ok(opened?.type === "operator.ask.result" && opened.result.kind === "detail");
   const { ask } = opened.result;
@@ -1128,7 +1129,7 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     operation: { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Ship" } });
   assert.ok(answered?.type === "operator.ask.result" && answered.result.kind === "detail");
   assert.equal(answered.result.ask.delivery, "sending");
-  const prompt = () => world.actionRequests.find(frame => frame.action === "agent.prompt" && !isDirectorGuide(frame));
+  const prompt = () => answerPrompts()[0];
   await waitFor(() => prompt() !== undefined, "the director receives the answer prompt");
   assert.partialDeepStrictEqual(prompt(), { payload: {
     paneId: PANE_ID, expectedAgent: { sessionId: SESSION_ID, terminalId: "lane-target-terminal" },
