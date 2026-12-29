@@ -113,6 +113,9 @@ void test("only the lane's parent, the director or the operator may stop it", as
   assert.deepEqual([demoted.code, demoted.warned, kills(demoted.fake)], [1, ["cairn: stop refused: lanes do not stop lanes"], []]);
   const unlistedPaneLane = await run(["build-1"], {}, { HERDR_PANE_ID: "w9:p9", CAIRN_AGENT_KIND: "lane" });
   assert.deepEqual([unlistedPaneLane.code, unlistedPaneLane.warned, kills(unlistedPaneLane.fake)], [1, ["cairn: stop refused: lanes do not stop lanes"], []]);
+  const directorNamedLane = await run(["build-1"], { roster: [...ROSTER, agent("fix-director", HERE, "lane", under("other-orch", HERE))] }, inPane("fix-director"));
+  assert.deepEqual([directorNamedLane.code, directorNamedLane.warned, kills(directorNamedLane.fake)],
+    [1, ["cairn: stop refused: fix-director is not build-1's parent (crew-orch), the director, or the operator"], []]);
   for (const [args, environment, line] of [
     [["build-1"], inPane("other-orch"), "cairn: stop refused: other-orch is not build-1's parent (crew-orch), the director, or the operator"],
     [["build-1"], inPane("fresh-lane"), "cairn: stop refused: fresh-lane is not build-1's parent (crew-orch), the director, or the operator"],

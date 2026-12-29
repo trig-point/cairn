@@ -106,21 +106,26 @@ function ownCopyBytes(ticket: string | undefined, workingDirectory: string): num
 }
 
 function startGuideRole(
-  request: Pick<PromptRelayFrame, "name" | "orchestrator">,
+  request: Pick<PromptRelayFrame, "name" | "orchestrator" | "resumeSessionId">,
   orchestratorRole?: "set" | "not-set",
-): AgentRole {
+): AgentRole | undefined {
+  // A resume keeps its stored role rather than deriving one from the flag or name.
+  if (request.resumeSessionId !== undefined) return undefined;
   if (orchestratorRole === "set") return "orchestrator";
   if (orchestratorRole === "not-set") return roleForAgentName(request.name);
   return request.orchestrator === true ? "orchestrator" : roleForAgentName(request.name);
 }
 
-function roleGuideText(role: AgentRole, name: string, nodeId: string): string[] {
+function roleGuideText(role: AgentRole | undefined, name: string, nodeId: string): string[] {
+  if (role === undefined) return [];
   const line = roleGuideLine(role, { name, nodeId });
   return line === undefined ? [] : [line];
 }
 
-function roleGuideBytes(request: Pick<PromptRelayFrame, "name" | "orchestrator">, fleet: FleetBrief): number {
-  const line = roleGuideLine(startGuideRole(request), { name: request.name, nodeId: fleet.longestNodeId });
+function roleGuideBytes(request: Pick<PromptRelayFrame, "name" | "orchestrator" | "resumeSessionId">, fleet: FleetBrief): number {
+  const role = startGuideRole(request);
+  if (role === undefined) return 0;
+  const line = roleGuideLine(role, { name: request.name, nodeId: fleet.longestNodeId });
   return line === undefined ? 0 : Buffer.byteLength(line) + 1;
 }
 

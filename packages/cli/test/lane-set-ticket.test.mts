@@ -84,10 +84,12 @@ void test("an approved ticket is set on a lane of this machine or another by its
 
 void test("another crew's orchestrator, a lane that is a parent, and a name that may be elsewhere change nothing", async () => {
   await installChecker();
-  const roster = [...ROSTER, agent("sub-lane", HERE, "lane", under("fresh-lane", HERE)), agent("build-1", THERE, "lane", under("crew-orch", HERE))];
+  const roster = [...ROSTER, agent("sub-lane", HERE, "lane", under("fresh-lane", HERE)), agent("build-1", THERE, "lane", under("crew-orch", HERE)),
+    agent("fix-director", HERE, "lane", under("other-orch", HERE))];
   const pending = { ...feed(THERE, "feed-available"), rosterComplete: false };
   for (const [lane, environment, script, code, line] of [
     ["review-1", inPane("other-orch"), {}, 1, "set-ticket refused: other-orch is not review-1's parent (crew-orch), the director, or the operator"],
+    ["review-1", inPane("fix-director"), { roster }, 1, "set-ticket refused: fix-director is not review-1's parent (crew-orch), the director, or the operator"],
     ["sub-lane", inPane("fresh-lane"), { roster }, 1, "set-ticket refused: lanes do not change tickets"],
     ["sub-lane", { ...inPane("fresh-lane"), CAIRN_AGENT_KIND: "orchestrator" }, { roster }, 1, "set-ticket refused: lanes do not change tickets"],
     ["build-1", { HERDR_PANE_ID: "w9:p9", CAIRN_AGENT_KIND: "lane" }, {}, 1, "set-ticket refused: lanes do not change tickets"],

@@ -135,6 +135,7 @@ If it passed, don't review again. Run in the background: cairn review-repair --r
 const ORCHESTRATOR_GUIDE = `# Run agents as an orchestrator
 
 You don't change code yourself: give every change to an agent. Reading, checking and merging are yours.
+You need the Orchestrator role: a name with "orch" as its own word, or ask the person to set it in Cairn. Without it, a start with a ticket is refused, and one without a ticket has no parent, so no notice comes back.
 When you start, finish or report any ticket you are already on, or ask the person what to work on.
 In Git Bash on Windows, type cairn.cmd for cairn.
 
@@ -166,9 +167,9 @@ When an agent asks about its work, reply with \`cairn agent send <name> --file <
 At a permission question the person answers in Cairn; tell them which agent waits.
 
 ## Review, merge and stop
-1. Read the \`review\` guide (\`cairn guide review\`) and review the pull request, then check \`gh pr diff\` and \`gh pr checks\` at the current head.
+1. Read the \`review\` guide (\`cairn guide review\`) and review the pull request, then check \`gh pr diff <number>\` and \`gh pr checks <number>\` at the current head.
 2. Pending isn't green; "no checks reported" isn't red. Send red checks or open findings back to the same agent.
-3. Merge with \`gh pr merge --squash\` (or another method) only when the person allowed merging.
+3. Merge with \`gh pr merge <number> --squash\` (or another method) only when the person allowed merging.
 4. The change counts once it is on the repository's default branch at GitHub. Then run \`cairn lane stop <name>\`.
 `;
 

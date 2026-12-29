@@ -1985,11 +1985,17 @@ void test("both orchestrator briefs close to the 64 KiB limit count the role gui
     requesters.push(requester);
     return Promise.resolve(spawned);
   };
+  const managedPlain = {
+    ...withoutNode,
+    name: "lead",
+    placement: { version: "1" as const, mode: "auto" as const, startId: "34a3b319-dded-49aa-b61e-47eca196ffcd" },
+  };
   await relay.relay("source", managedOrch, new AbortController().signal);
+  await relay.relay("source", managedPlain, new AbortController().signal);
   const longestGuide = roleGuideLine("orchestrator", { name: "lead", nodeId: longNodeId })!;
-  const counted = requesters[0]!.kickoffBytes!({ kind: "standalone" });
-  const plainBytes = Buffer.byteLength(frame.firstPrompt) + Buffer.byteLength("No parent orchestrator") + 2;
-  assert.ok(counted >= plainBytes + Buffer.byteLength(longestGuide) + 1, `expected ${counted} to include longest guide line`);
+  const countedOrch = requesters[0]!.kickoffBytes!({ kind: "standalone" });
+  const countedPlain = requesters[1]!.kickoffBytes!({ kind: "standalone" });
+  assert.equal(countedOrch - countedPlain, Buffer.byteLength(longestGuide) + 1);
 
   const guideLine = roleGuideLine("orchestrator", { name: "crew-orch", nodeId: "target" })!;
   const parent = "No parent orchestrator";
@@ -2023,4 +2029,26 @@ void test("both orchestrator briefs close to the 64 KiB limit count the role gui
   const lines = promptCall.prompt.split("\n");
   assert.deepEqual(lines.slice(-2), [guideLine, parent]);
   assert.equal(lines.some(line => line.includes("LOCALAPPDATA")), false);
+});
+
+void test("a resumed orchestrator-named agent gets no role guide line in its brief or size", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const resumeSessionId = "11111111-1111-4111-8111-111111111111";
+  const fleet = () => [
+    { nodeId: "target", name: "Box Target", connected: true },
+    { nodeId: "peer-machine", name: "Box Peer", connected: true },
+  ];
+  const { options, calls, requesters } = harness();
+  const relay = new SpawnRelay({ ...options, fleet });
+  const resumedOrch = { ...frame, name: "crew-orch", resumeSessionId };
+  const resumedPlain = { ...frame, name: "worker", resumeSessionId };
+  const reply = await relay.relay("source", resumedOrch, new AbortController().signal);
+  assert.equal(reply.outcome, "started");
+  const promptCall = calls.at(-1)!.message;
+  assert.equal(promptCall.type, "session.prompt");
+  assert.equal(promptCall.prompt.includes("cairn guide orchestrator"), false);
+
+  await relay.relay("source", resumedPlain, new AbortController().signal);
+  const orchBytes = requesters[0]!.kickoffBytes!({ kind: "standalone" });
+  const plainBytes = requesters[1]!.kickoffBytes!({ kind: "standalone" });
+  assert.equal(orchBytes, plainBytes);
 });

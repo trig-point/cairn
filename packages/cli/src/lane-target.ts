@@ -104,7 +104,7 @@ function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent
   if (pane === undefined || pane === "") return undefined;
   if (roster.feed(localNode) !== "available") throw new LaneRefusal("this machine's feed is unavailable; retry");
   const caller = roster.agents.find(agent => agent.nodeId === localNode && agent.paneId === pane);
-  if (caller === undefined || liveRole(caller) === "director") return caller;
+  if (caller === undefined || caller.role === "director") return caller;
   // Unreadable parent links can leave a stale reference, so they are not trusted for this check.
   if (lane.parentLinksUnavailable === true) throw new LaneRefusal(`${lane.name}'s parent links are unavailable; retry`);
   const parent = parentOf(roster.agents, lane);

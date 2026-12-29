@@ -16,7 +16,7 @@ import {
 /** Shapes a public text must not hold; no list of real names. */
 function privateShapes(text: string): string[] {
   const paths = text.match(/(?:\/Users\/|\/home\/|[A-Z]:\\Users\\|~\/)\S*|\b[A-Z]{2,}-\d+\b|agent-config/gu) ?? [];
-  const names = (text.match(/[\w-]+/gu) ?? []).filter(word => (/orch/iu.test(word) && !/^orchestrat(?:e|es|or|ors|ion|ing)$/iu.test(word)) || /-director$/iu.test(word));
+  const names = (text.match(/[\w-]+/gu) ?? []).filter(word => (/orch/iu.test(word) && !/^(?:orch|orchestrat(?:e|es|or|ors|ion|ing))$/iu.test(word)) || /-director$/iu.test(word));
   return [...paths, ...names];
 }
 

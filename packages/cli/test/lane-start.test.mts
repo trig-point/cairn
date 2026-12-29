@@ -536,9 +536,9 @@ void test("standalone with parent refuses", () => {
   assert.partialDeepStrictEqual(parseLaneStartArguments([...flags, "--standalone", "--ticket", "CAI-4200"]), { ticket: "CAI-4200", standalone: true });
 });
 
-void test("a ticketed start without --parent or --machine takes the calling agent and this computer, and refuses with no caller", () => withNativeFileHelper(() => withSharedPowerShell(async () => {
-  const { root, environment, parent, agents, requests, hooks, facts, args, options, warnings, plane, state } = managedStarts();
-  const [agentCount, onRelay] = [agents.length, hooks.onRelay];
+void test("ordinary and managed ticketed starts without --parent take the calling agent, and refuse with no caller", () => withNativeFileHelper(() => withSharedPowerShell(async () => {
+  const { root, environment, parent, agents, requests, hooks, facts, args, options, warnings, plane, state, lastPlacement, placementOffer } = managedStarts();
+  const [agentCount, onRelay, fenceSettled] = [agents.length, hooks.onRelay, hooks.fenceSettled];
   const herdr = await installFakeHerdr(join(root, "ticket-caller"));
   const withoutMachine = args.filter(value => value !== "--machine" && value !== "member");
   try {
@@ -555,6 +555,34 @@ void test("a ticketed start without --parent or --machine takes the calling agen
     assert.equal(await runLaneStartCommand([...withoutMachine, "--ticket", "CAI-4200"], inPane), 0, warnings.join("\n"));
     assert.partialDeepStrictEqual(requests.at(-1), { nodeId: "host", parentName: "promoted-lead", ticket: "CAI-4200" });
 
+    // Managed start with a ticket and no --parent also carries the calling agent as its parent.
+    hooks.fenceSettled = true;
+    const managedBefore = requests.length;
+    const managedParentRef = { kind: "name" as const, node: "host", value: "promoted-lead" };
+    hooks.onRelay = () => {
+      const count = requests.length - managedBefore;
+      const { placement } = lastPlacement();
+      if (count === 1) {
+        hooks.reply = { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) };
+      } else if (count === 2) {
+        hooks.reply = { ...facts, outcome: "started" };
+        plane.broadcast({ ...state, ...facts, name: lastPlacement().name, cairnAgentIdStatus: "bound", cairnAgentId: facts.agentId,
+          parentRef: managedParentRef });
+      } else {
+        hooks.reply = { relay: 1, outcome: "placement", status: "replay", result: {
+          nodeId: facts.nodeId, paneId: facts.paneId, occurrenceId: facts.occurrenceId, agentId: "terminal",
+          cairnAgentId: facts.agentId, name: lastPlacement().name, sessionId: null,
+          groupingStatus: "grouped", parentAgentId: "promoted-agent", parentRef: managedParentRef,
+        } };
+      }
+    };
+    warnings.length = 0;
+    const managedArgs = args.map(value => value === "worker" ? "managed-caller" : value);
+    assert.equal(await runLaneStartCommand([...managedArgs, "--managed", "--ticket", "CAI-4200"], inPane), 0, warnings.join("\n"));
+    const managedSent = requests.slice(managedBefore);
+    assert.equal(managedSent.length, 3);
+    assert.ok(managedSent.every(request => request.parentName === "promoted-lead" && request.ticket === "CAI-4200"));
+
     // Outside a pane with neither --parent nor --standalone refuses with parent-unconfirmed and sends nothing.
     const sentBeforeRefusal = requests.length;
     warnings.length = 0;
@@ -564,7 +592,7 @@ void test("a ticketed start without --parent or --machine takes the calling agen
     assert.ok(requests.length > before);
   } finally {
     agents.splice(agentCount);
-    hooks.onRelay = onRelay;
+    Object.assign(hooks, { onRelay, fenceSettled });
   }
 })));
 
