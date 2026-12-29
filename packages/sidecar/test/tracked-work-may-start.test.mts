@@ -454,13 +454,21 @@ void test("may-start cannot verify a plan lift when its fresh plan read runs out
   const run = setup(context, world);
   assert.deepEqual(await run.ask("CAI-2"), { kind: "waits-for-event", event: "a key", heldBy: "plan" });
   world.lifts = [liftOf("CAI-2", planWait)];
+  const blockersRead = Promise.withResolvers<void>();
+  const readTickets = run.driver.readTickets.bind(run.driver);
+  context.mock.method(run.driver, "readTickets", async (...args: Parameters<typeof readTickets>) => {
+    const answer = await readTickets(...args);
+    blockersRead.resolve();
+    return answer;
+  });
   const reading = Promise.withResolvers<void>();
   run.github.waitForAbort = () => {
     delete run.github.waitForAbort;
     reading.resolve();
   };
   const asked = run.ask("CAI-2");
-  await reading.promise;
+  await Promise.all([reading.promise, blockersRead.promise]);
+  await new Promise((resolve) => setImmediate(resolve));
   run.fireShortest();
   assert.deepEqual(await asked, notRead("What was lifted could not be checked"));
 });
