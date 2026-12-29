@@ -514,7 +514,12 @@ export class MessageRouter {
 
   private geminiUsage(limits: boolean): GeminiUsage | undefined {
     try {
-      return this.options.readGeminiUsage?.({ limits });
+      const gemini = this.options.readGeminiUsage?.({ limits });
+      if (gemini === undefined) return undefined;
+      const parsed = geminiUsageSchema.safeParse(gemini);
+      if (parsed.success) return parsed.data;
+      this.diagnostics(`usage: the Gemini read failed (${parsed.error.name})`);
+      return undefined;
     } catch (error) {
       this.diagnostics(`usage: the Gemini read failed (${error instanceof Error ? error.name : "unknown"})`);
       return undefined;
@@ -542,11 +547,7 @@ export class MessageRouter {
       const base = read === undefined ? undefined : encodeUsageSnapshot(read);
       if (read !== undefined && base !== undefined) {
         const gemini = this.geminiUsage(request.data.limits === true);
-        const parsedGemini = gemini === undefined ? undefined : geminiUsageSchema.safeParse(gemini);
-        if (parsedGemini !== undefined && !parsedGemini.success) {
-          this.diagnostics(`usage: the Gemini read failed (${parsedGemini.error.name})`);
-        }
-        const snapshot = parsedGemini?.success === true ? encodeUsageSnapshot({ ...read, gemini: parsedGemini.data }) : base;
+        const snapshot = gemini === undefined ? base : encodeUsageSnapshot({ ...read, gemini });
         if (snapshot === undefined || Buffer.byteLength(snapshot) > (this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES)) {
           return { type: "error", requestId: request.data.requestId, code: "reply-over-cap", message: "Usage reply too large" };
         }
