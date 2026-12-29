@@ -1817,6 +1817,76 @@ export type TrackedWorkPullRequestResultMessage = {
       kind: "not-read";
       reason: string;
     });
+    mayMerge: {
+      answer: "may-merge" | "waits";
+      ruleVersion: number;
+      factsAt: string;
+      watchingOnly: true;
+      note: string;
+      reasons: Array<{
+        kind: "conflict" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check";
+        missing: string;
+        owner: "pull-request-agent" | "orchestrator" | "github-ci";
+        check?: {
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        } | undefined;
+        reviewed?: string | undefined;
+        findings?: Array<{
+          commit: string;
+          round: string;
+          id: string;
+          summary: string;
+          critical?: boolean | undefined;
+          touches?: Array<"security" | "keys" | "money" | "concurrency" | "data-migration"> | undefined;
+          ticket?: string | undefined;
+          ground?: string | undefined;
+        }> | undefined;
+        openHolds?: Array<{
+          machine: string;
+          runId: string;
+          commit: string;
+          reviewer: string;
+        }> | undefined;
+        unrecordedRuns?: Array<{
+          machine: string;
+          runId: string;
+          commit: string;
+        }> | undefined;
+        repair?: {
+          result: "pass" | "fail" | "not-checked" | "not-read" | "not-needed";
+          cause?: string | undefined;
+          pr: number;
+          head: string;
+          targetBranch: string;
+          reviewDigest?: string | undefined;
+        } | undefined;
+      }>;
+      declaredWrong: Array<{
+        commit: string;
+        round: string;
+        id: string;
+        summary: string;
+        critical?: boolean | undefined;
+        touches?: Array<"security" | "keys" | "money" | "concurrency" | "data-migration"> | undefined;
+        ticket?: string | undefined;
+        ground?: string | undefined;
+        by: string | null;
+        reason: string;
+      }>;
+      declinedHolds: Array<{
+        machine: string;
+        runId: string;
+        commit: string;
+        reviewer: string;
+        reason: string;
+        recordedBy?: string | undefined;
+      }>;
+    };
   } | {
     kind: "changed";
     firstCommit: string;

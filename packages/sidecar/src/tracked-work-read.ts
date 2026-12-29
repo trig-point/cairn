@@ -423,6 +423,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
     checks: wirePullChecks(reading.checks),
     review: wirePullReview(reading.review),
     ticket: wirePullTicket(reading.ticket),
+    mayMerge: reading.mayMerge,
   });
 }
 

@@ -41,7 +41,8 @@ function trackedStore(context: TestContext, linkCount: number) {
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
-  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[] } = {}) {
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
+  omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
   const accessEntered = Promise.withResolvers<void>();
@@ -67,14 +68,16 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   let simulatedMs = 0;
   let clock = LIVE_TIME;
   const now = () => new Date(clock++);
+  const address = { repository: REPO, number: 1, head: HEAD, targetBranch: "main" };
   const review: HostReviewRead = async (operation) => {
-    assert.deepEqual(operation.arguments, { pullRequests: [{ repository: REPO, number: 1, head: HEAD, targetBranch: "main" }], tickets: [] });
+    assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [address] } });
     if (options.hangReview) return new Promise(() => undefined);
     if (options.reviewBusy) return { outcome: "busy" };
     if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
     const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? HEAD, at: STORED_AT, worst: "none", touches: [] };
-    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: [],
-      pullRequests: [{ repository: REPO, number: 1, round }] }) }] } };
+    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...address, round,
+      headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
+      basis: { reviewed: HEAD }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
   };
   const answerHead = async () => {
     heads++;
@@ -93,7 +96,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
     });
     if (options.rulesDown) return Response.json({}, { status: 503 });
-    const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
+    const requiredStatusChecks = (options.nothingRequired ? [] : [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])])
       .map((check) => ({ context: check, integrationId: null }));
     const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: "main",
       baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
@@ -133,13 +136,14 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         const state = list[Math.min(mergeableReads++, list.length - 1)]!;
         const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
           nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
-        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: state, isMergeQueueEnabled: false, isInMergeQueue: false,
+        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
           potentialMergeCommit: null }, object: { oid: HEAD, statusCheckRollup: { contexts } } };
       }
       return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
         resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
+    ...(options.omitLinear === true && { omitLinear: true }),
     schedule: (delay, callback) => {
       if (delay === 1_000 || delay === 3_000) {
         if (++mergeableWaits === 1) mergeableWaitEntered.resolve();
@@ -149,6 +153,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       return () => { deadlines.delete(callback); };
     },
     linkScopesToRead: (project) => {
+      assert.notEqual(options.omitLinear, true, "host-only reads never look up ticket links");
       const membership = store.readObservation(project, { role: "membership" });
       const scopes: { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[] =
         membersToRead(membership, new Set()).map((issueRef) => ({ issueRef, scope: { role: "open-links" } }));
@@ -198,9 +203,24 @@ void test("Reads and dates the head, checks, review and live ticket beside a hel
     assert.equal(answer.ticket.value.state.kind, "read");
     assert.equal(answer.ticket.value.state.value.status.category, "completed");
     assert.ok(answer.ticket.value.state.readAt > STORED_AT);
+    assert.equal(answer.mayMerge.answer, "may-merge");
+    assert.equal(answer.mayMerge.factsAt, answer.headReadAt);
   } finally {
     world.releaseBoard.resolve(Response.json({ data: {} }));
     await board;
+  }
+});
+
+void test("A host-only pull request read skips Linear and reports nothing required, the queue or a conflict", async (context) => {
+  for (const [options, reasons] of [
+    [{ nothingRequired: true }, []],
+    [{ nothingRequired: true, inQueue: true }, ["in-merge-queue"]],
+    [{ rulesDown: true, mergeable: ["CONFLICTING"] }, ["conflict"]],
+  ] as const) {
+    const answer = await fixture(context, { ...options, omitLinear: true }).read();
+    assert.equal(answer.kind, "reading");
+    assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Linear lookup omitted" });
+    assert.deepEqual(answer.mayMerge.reasons.map(({ kind }) => kind), reasons);
   }
 });
 

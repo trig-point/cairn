@@ -526,6 +526,8 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 		checks: {kind: "read" as const, value: {answer: "passed" as const, checks: [{name: "ci-result", app: null, answer: "passed" as const}]}, readAt: stamp},
 		review: {kind: "read" as const, value: {kind: "round" as const, round: {number: 1, result: "SHIP" as const, commit: head, at: stamp, worst: "none" as const, touches: [], targetBranch: null}}, readAt: stamp},
 		ticket: {kind: "not-read" as const, reason: "Membership of board was not read"},
+		mayMerge: {answer: "may-merge" as const, ruleVersion: 1, factsAt: stamp, watchingOnly: true as const,
+			note: "Watching only. Review need and size were not checked.", reasons: [], declaredWrong: [], declinedHolds: []},
 	};
 	const changed = {kind: "changed" as const, firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "main"};
 	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
@@ -545,6 +547,9 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 		const {call} = await machine(context, sidecar.port, {});
 		const result = await call(PULL_READ);
 		assert.deepEqual(result, {text: JSON.stringify(expected), isError: false});
+		if ("kind" in expected && expected.kind === "reading") {
+			assert.deepEqual((JSON.parse(result.text) as {mayMerge?: unknown}).mayMerge, reading.mayMerge);
+		}
 		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
 		assert.deepEqual(frames.map(({version, repository, number}) => [version, repository, number]), Array.from({length: asked}, () => ["1", "acme/app", 42]));
 	}

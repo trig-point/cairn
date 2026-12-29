@@ -5,7 +5,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { mergeReviewsReply } from "@cairn/contract/review-history-tools";
+import type { ReviewHistoryOperation, ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
 import { test } from "node:test";
 import { JudgeBudgetExhaustedError, JudgeSeatFailure, ReviewCapacityUnavailable } from "@cairn/critic-harness/judge-execution";
@@ -2893,11 +2894,11 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+  const call = (name: ReviewHistoryServeOperation["name"], sent: object) => {
     const reader = openReviewHistory(options);
     try {
       const operationId = `op-${operation += 1}`;
-      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryServeOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
       return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & {
@@ -2925,6 +2926,11 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
     repository: "owner/repo", pr, head, targetBranch: "main", authors: ["claude-opus-5-6"], moved: [] as object[],
     startable: ["gpt-6.2-sol"], ...more,
   });
+
+  const address = (number: number, head: string, targetBranch = "main") => ({ repository: "owner/repo", number, head, targetBranch });
+  const mergeReads = (...pullRequests: ReturnType<typeof address>[]) =>
+    mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests }));
+  const mergeRead = (asked: ReturnType<typeof address>) => mergeReads(asked)[0]!;
 
   // 1. Earlier HOLD with a serious finding, then a passed review of a later commit (own-review head): check is needed, new-fault refused, pass answers it.
   const [commit1, commit2] = ["1".repeat(40), "2".repeat(40)];
@@ -2961,12 +2967,36 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   assert.equal(passC2.status, "recorded", JSON.stringify(passC2));
   assert.deepEqual(passC2.receipt!.findings[0], { name: "F1", commit: commit1, round: round1Key, id: "F-1" });
   assert.equal(readC2().result, "pass");
+  const sameHead = address(10, commit2);
+  const [own, sharedHead, release, pushed] = mergeReads(sameHead, address(11, commit2), address(10, commit2, "release"), address(10, "f".repeat(40)));
+  assert.equal(own?.repair.result, "pass");
+  assert.deepEqual(own?.findings.map(({ id, commit }) => [id, commit]), [["F-1", commit1], ["F-minor", commit1], ["F-1", commit2]]);
+  assert.equal(sharedHead?.headCount.result, "not-recorded");
+  assert.deepEqual(sharedHead?.findings, []);
+  assert.equal(release?.repair.result, "not-checked");
+  assert.deepEqual(release?.findings, []);
+  assert.equal(pushed?.repair.result, "not-checked");
+  const typedHead = "f".repeat(40);
+  storeRound("typed-after-basis", 10, typedHead, [], [], { roundVerdict: "SHIP" });
+  const typedAfterBasis = mergeRead(address(10, typedHead));
+  assert.equal(typedAfterBasis.round?.result, "SHIP");
+  assert.equal(typedAfterBasis.basis?.reviewed, commit2);
+  assert.equal(typedAfterBasis.repair.result, "not-checked");
+  const later = "2026-12-28T02:30:00.000Z";
+  for (const [runId, number, targetBranch] of [["newer-main", 10, "main"], ["newer-release", 10, "release"], ["newer-other-pr", 11, "main"]] as const) {
+    call("review_run_record", panelRun({ runId, commit: "e".repeat(40), targetBranch, seats: passing(later),
+      pullRequest: { repository: "owner/repo", number } }));
+  }
+  assert.deepEqual(mergeRead(sameHead).newerRuns.map(({ runId }) => runId), ["newer-main"]);
+
 
   // Declaring the earlier finding wrong in a superseding correction changes the digest -> old receipt no longer answers, and commit2 becomes not-needed!
   storeRound("round-1-fix", 10, commit1, ["r1"], [
     finding("F-1", "Token not checked", { assessment: "false_positive", critical: false, touches: ["security"] }),
   ], { supersedesRoundKey: round1Key });
   assert.equal(readC2().result, "not-needed");
+  assert.deepEqual(mergeRead(sameHead).findings.find(({ commit }) => commit === commit1)?.declaredWrong,
+    { by: "claude-code", reason: "No reason recorded" });
   assert.equal(call("review_repair_start", baseAsk(10, commit2)).result, "not-needed");
 
   // 2. Unsorted finding on the head's own passed review stays open (never optional, never not-needed).
@@ -3019,6 +3049,17 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   const commitNoRun = "9".repeat(40);
   storeRound("round-no-run", 14, commitNoRun, [], [], { roundVerdict: "SHIP" });
   assert.match(call("review_repair_start", baseAsk(14, "b".repeat(40))).cause!, /not-recorded: no stored run/u);
+
+  const typed = mergeRead(address(14, commitNoRun));
+  assert.equal(typed.round?.result, "SHIP");
+  assert.equal(typed.basis, null);
+  assert.equal(typed.headCount.result, "not-recorded");
+  const declined = "d".repeat(40);
+  storeRun("r-declined", declined, [panelSeat(sol, "VERDICT: HOLD"), panelSeat("sonnet", "VERDICT: SHIP")]);
+  storeRound("round-declined", 16, declined, ["r-declined"], [], { declinedHolds: [{ machine: "one", runId: "r-declined", reviewer: sol, reason: "old" }] });
+  const declinedRead = mergeRead(address(16, declined));
+  assert.deepEqual(declinedRead.headCount.openHolds, []);
+  assert.deepEqual(declinedRead.declinedHolds.map(({ recordedBy, reason }) => [recordedBy, reason]), [["one", "old"]]);
 
   // 6. Non-serious finding moved with a ground still closes as non-serious and refuses not-fixed.
   const nonSeriousMoved = [{ finding: "F2", ticket: "CAI-5", ground: "low" }];

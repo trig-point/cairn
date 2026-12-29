@@ -399,6 +399,14 @@ function pullRequestReadLines(repository: string, number: number, raw: PullReque
     ...pullCheckLines(answer),
     pullReviewLine(answer.review),
     ...pullTicketLines(answer.ticket),
+    `Merge readiness: ${answer.mayMerge.answer === "may-merge" ? "may merge" : "waits"} (read ${formatEastern(answer.mayMerge.factsAt)})`,
+    ...answer.mayMerge.reasons.flatMap(({ missing, owner, findings }) => [
+      `  ${printable(missing)} (${owner.replaceAll("-", " ")})`,
+      ...findings?.map(({ summary, ticket }) => `    ${printable(ticket === undefined ? summary : `${summary} (${ticket})`)}`) ?? [],
+    ]),
+    ...answer.mayMerge.declaredWrong.map(({ id, by, reason }) => `  ${printable(id)} declared wrong by ${printable(by ?? "unknown")}. ${printable(reason)}`),
+    ...answer.mayMerge.declinedHolds.map(({ reviewer, recordedBy, reason }) => `  ${printable(reviewer)} HOLD declined by ${printable(recordedBy ?? "unknown")}. ${printable(reason)}`),
+    answer.mayMerge.note,
     PULL_REQUEST_READ_NOTICE,
   ];
 }

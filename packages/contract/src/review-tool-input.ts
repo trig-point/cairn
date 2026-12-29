@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
-import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
+import { APPROACH_WORDS, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
@@ -329,7 +329,7 @@ export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
 /** A stored round's findings in the form the repair check reads. */
 export const storedRepairFindings = z.array(roundInput.shape.findings.element
-  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true })
+  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true, foundBy: true })
   .extend({ reason: z.string().optional() }).strip());
 
 /** Holds a merge until somebody answers it: critical, touching something sensitive, or sorted by nobody. */
@@ -403,6 +403,42 @@ export const reviewsInput = z.strictObject({
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),
 });
 export type ReviewsInput = z.infer<typeof reviewsInput>;
+
+const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: trimmedText });
+export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
+export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
+
+const findingRef = z.object({ commit: commitId, round: text, id: text });
+const mergeFinding = findingRef.extend({
+  ...storedRepairFindings.element.omit({ id: true, locations: true, reason: true }).shape,
+  places: z.array(z.string()), ticket: text.optional(), ground: z.enum(repairMoveGrounds).optional(),
+  declaredWrong: z.object({ by: text.nullable(), reason: text }).optional(),
+});
+const runRef = z.object(storedRun);
+const declinedHold = runRef.extend({ reviewer: text, reason: text, recordedBy: text.optional() });
+const mergeReceipt = repairRecordInput.extend({
+  result: z.enum(["pass", "fail"]), findings: z.array(findingRef.extend({ name: text })), machine: text, receivedAt: dateTime,
+});
+const mergeRepair = z.discriminatedUnion("result", [
+  z.object({ result: z.enum(["pass", "fail"]), receipt: mergeReceipt }),
+  z.object({ result: z.literal("not-needed") }),
+  z.object({ result: z.literal("not-read"), cause: text }),
+  z.object({ result: z.literal("not-checked"), cause: text, receipt: mergeReceipt.optional() }),
+]);
+export const mergeReviewsReply = z.array(mergePull.extend({
+  round: sourceSnapshotSchemas.reviews.shape.pullRequests.element.shape.round,
+  headCount: z.object({
+    result: z.enum(REVIEW_COUNT_RESULTS), missing: z.array(z.string()),
+    openHolds: z.array(runRef.extend({ reviewer: text })), unrecordedRuns: z.array(runRef),
+    reviewers: z.array(z.object({ reviewer: text, effective: z.enum(["SHIP", "HOLD", "declined"]), reasons: z.array(z.string()) })),
+  }),
+  repair: mergeRepair,
+  basis: z.object({ reviewed: commitId, reviewDigest: text.optional() }).nullable(),
+  newerRuns: z.array(runRef.extend({ commit: commitId, at: dateTime })),
+  findings: z.array(mergeFinding),
+  declinedHolds: z.array(declinedHold),
+}));
+export type MergeReview = z.infer<typeof mergeReviewsReply>[number];
 
 /** A rename the host has checked with GitHub, or a former name to take out again. */
 export const repositoryLinkInput = z.discriminatedUnion("action", [

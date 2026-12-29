@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
@@ -201,11 +201,13 @@ function runDecisions(database: DatabaseSync, run: StoredRun) {
 
 function roundsOf(database: DatabaseSync, repository: string, commit: string, instead?: Instead): CountRound[] {
   const stored = activeRounds(database, repository, commit).filter((row) => row.round_key !== instead?.of);
-  return [...stored.map(({ payload_json }) => {
-    const { runs = [], declinedHolds = [], findings } = JSON.parse(payload_json) as
-      { runs?: CountRound["runs"]; declinedHolds?: DeclinedHold[]; findings?: unknown };
-    return { runs, declinedHolds, findings: findings === undefined ? null : storedFindingMarks.parse(findings) };
-  }), ...(instead ? [instead.round] : [])];
+  return [...stored.map(({ payload_json }) => countedRoundPayload(JSON.parse(payload_json) as Record<string, unknown>)), ...(instead ? [instead.round] : [])];
+}
+
+export function countedRoundPayload(payload: Record<string, unknown>): CountRound {
+  const { runs = [], declinedHolds = [], findings } = payload as
+    { runs?: CountRound["runs"]; declinedHolds?: readonly StampedHold[]; findings?: unknown };
+  return { runs, declinedHolds, findings: findings === undefined ? null : storedFindingMarks.parse(findings) };
 }
 
 /** Asked for now, unlike a count, so a company set up since a run shows beside that run too. */
@@ -262,12 +264,31 @@ const commitRows = (database: DatabaseSync, { repository, commit }: Counted): Ro
  * `at` is the newest run's time, and `unjudged` says that a review of the commit is in no recorded round.
  */
 function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counted, required: readonly ReviewCompany[], instead?: Instead) {
-  const runs = rows.map((row) => {
-    const body = JSON.parse(row.body_json) as Body;
-    return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
-  });
-  const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt));
-  const rounds = roundsOf(database, asked.repository, asked.commit, instead);
+  return countStoredRuns(rows.map(timedRun), roundsOf(database, asked.repository, asked.commit, instead), asked, required,
+    (at) => setUpReports(database, at));
+}
+
+function timedRun(row: Row) {
+  const body = JSON.parse(row.body_json) as Body;
+  return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
+}
+
+export function readRepositoryRuns(database: DatabaseSync, repository: string) {
+  const spellings = runRepositories(database, repository);
+  const rows = tableExists(database) ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
+      WHERE repository IN (SELECT value FROM json_each(?))`).all(JSON.stringify(spellings)) as Row[] : [];
+  const times = new Map<string, CountSetUp[]>();
+  return { spellings, runs: rows.map(timedRun), setUp: (at: string) => {
+    const found = times.get(at) ?? setUpReports(database, at);
+    times.set(at, found);
+    return found;
+  } };
+}
+
+export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], rounds: CountRound[], asked: Group,
+  required: readonly ReviewCompany[], setUp: (at: string) => CountSetUp[]) {
+  const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)
+    || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId));
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
   if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false, rounds };
@@ -283,7 +304,7 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counte
   const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));
   return { at, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
     count: countReview({ runs: branchRuns.filter(group), others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
-      setUp: setUpReports(database, setUpAt), required, at: setUpAt }) };
+      setUp: setUp(setUpAt), required, at: setUpAt }) };
 }
 
 /** The count of one head commit, for the board's read. */
@@ -299,7 +320,14 @@ type UnrecordedPullRequestRun = Readonly<{ machine: string; runId: string; commi
 /** Runs of one pull request that gave a review and have no active recorded round. Runs without a stored pull request are never guessed. */
 export function unrecordedPullRequestRuns(
   database: DatabaseSync, asked: Readonly<{ repository: string; number: number }>,
+  loaded?: Readonly<{ runs: readonly ReturnType<typeof timedRun>[]; rounds: (commit: string) => CountRound[];
+    targetBranch: string; after: string; spellings: ReadonlySet<string> }>,
 ): UnrecordedPullRequestRun[] {
+  if (loaded !== undefined) {
+    const { runs, rounds, targetBranch, after, spellings } = loaded;
+    return unrecordedFor(runs.filter((run) => run.pullRequest?.number === asked.number
+      && spellings.has(run.pullRequest.repository) && run.targetBranch === targetBranch && run.at > after), (run) => rounds(run.commit));
+  }
   if (!tableExists(database)) return [];
   const rows = database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
       WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') = ?
@@ -327,8 +355,11 @@ export function unrecordedPullRequestRuns(
     }
     return rounds;
   };
-  return matching
-    .filter((run) => unrecordedRunsOf([run], commitRounds(run.repository, run.commit)).length > 0)
+  return unrecordedFor(matching, (run) => commitRounds(run.repository, run.commit));
+}
+
+function unrecordedFor(runs: readonly ReturnType<typeof timedRun>[], rounds: (run: ReturnType<typeof timedRun>) => CountRound[]) {
+  return runs.filter((run) => unrecordedRunsOf([run], rounds(run)).length > 0)
     .sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)
       || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId))
     .map(({ machine, runId, commit, at }) => ({ machine, runId, commit, at }));

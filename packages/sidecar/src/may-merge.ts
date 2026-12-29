@@ -1,0 +1,138 @@
+import { READINESS_CHECK_NAMES, pullRequestReasonText, type JudgedCheck, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import { isOpenAndSerious, type MergeReview } from "@cairn/contract/review-history-tools";
+
+type Fact<Value> = { kind: "read"; value: Value; readAt: string } | { kind: "not-read"; reason: string };
+type Reason = MayMergeAnswer["reasons"][number];
+type Finding = MergeReview["findings"][number];
+type Required = readonly Pick<JudgedCheck, "name" | "app">[];
+type Input = Readonly<{
+  headReadAt: string;
+  required: Fact<Required>;
+  checks: Fact<ReadinessChecks>;
+  review: Fact<MergeReview>;
+  ownCheckAppId?: number | null;
+}>;
+
+const ruleVersion = 1;
+const note = "Watching only. Review need and size were not checked.";
+const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
+  ownApp != null && (app === null || app === ownApp) && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
+const includesResult = (result: JudgedCheck, required: Required[number]) =>
+  result.name === required.name && (required.app === null || result.app === required.app);
+
+const checkMessage: Readonly<Record<JudgedCheck["answer"], string>> = {
+  failed: "failed", "not-read": "could not be read", running: "is still running", missing: "has no result on this commit",
+  "from-queue": "comes from the merge queue", skipped: "was skipped", neutral: "reported neutral", passed: "passed",
+};
+
+function checkReason(check: JudgedCheck): Reason {
+  const { name, answer, reason } = check;
+  const detail = reason === "mergeable-unknown" ? "GitHub is still determining whether the pull request can merge"
+    : `${name} ${checkMessage[answer]}${reason === undefined ? "" : ` (${pullRequestReasonText(reason)})`}`;
+  const owner = answer === "failed" || answer === "missing" || answer === "skipped" || answer === "neutral"
+    ? "pull-request-agent" : "github-ci";
+  return { kind: "required-check", missing: detail, owner, check: { ...check } };
+}
+
+function checkReasons({ required, checks, ownCheckAppId }: Input): Reason[] {
+  if (checks.kind === "read" && checks.value.answer === "conflict") {
+    return [{ kind: "conflict", missing: "Resolve the merge conflict", owner: "pull-request-agent" }];
+  }
+  if (required.kind === "not-read") {
+    return [{ kind: "required-checks-not-read", missing: `Could not read branch rules (${pullRequestReasonText(required.reason)})`, owner: "github-ci" }];
+  }
+  const unread = (cause: string): Reason[] => [{ kind: "checks-not-read", missing: `Could not read required checks (${pullRequestReasonText(cause)})`, owner: "github-ci" }];
+  if (checks.kind === "not-read") return unread(checks.reason);
+  if (checks.value.answer === "list-not-read") return unread(checks.value.reason);
+  const reasons: Reason[] = [];
+  const value = checks.value;
+  if ("inQueue" in value && value.inQueue) {
+    reasons.push({ kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" });
+  }
+  if ("checks" in value) {
+    reasons.push(...value.checks.filter((check) => check.answer !== "passed" && !ownCheck(check, ownCheckAppId)).map(checkReason));
+  }
+  const judged = "checks" in value ? value.checks : [];
+  for (const check of required.value.filter((check) => !ownCheck(check, ownCheckAppId) && !judged.some((result) => includesResult(result, check)))) {
+    reasons.push({ kind: "checks-not-read", missing: `${check.name} has no reading`, owner: "github-ci", check: { ...check, answer: "not-read" } });
+  }
+  return reasons;
+}
+
+const sameFinding = (left: Pick<Finding, "commit" | "round" | "id">, right: Pick<Finding, "commit" | "round" | "id">) =>
+  left.commit === right.commit && left.round === right.round && left.id === right.id;
+const findingDetails = ({ commit, round, id, summary, critical, touches, ticket, ground }: Finding) =>
+  ({ commit, round, id, summary, critical, touches, ticket, ground });
+const runKey = ({ machine, runId, commit }: NonNullable<Reason["unrecordedRuns"]>[number]) => JSON.stringify([commit, machine, runId]);
+
+function reviewDetails({ head, headCount, newerRuns, basis, repair, number, targetBranch }: MergeReview) {
+  const ownRuns = headCount.unrecordedRuns.map((run) => ({ ...run, commit: head }));
+  const unrecordedRuns = [...new Map([...ownRuns, ...newerRuns.map(({ machine, runId, commit }) => ({ machine, runId, commit }))]
+    .map((run) => [runKey(run), run])).values()];
+  const receipt = "receipt" in repair ? repair.receipt : undefined;
+  return {
+    reviewed: basis?.reviewed ?? (headCount.result === "not-recorded" ? undefined : head),
+    openHolds: headCount.openHolds.map((hold) => ({ ...hold, commit: head })),
+    unrecordedRuns,
+    repair: { result: repair.result, pr: number, head, targetBranch,
+      reviewDigest: receipt?.reviewDigest ?? basis?.reviewDigest, cause: "cause" in repair ? repair.cause : undefined },
+  };
+}
+
+function reviewProblem(review: MergeReview, unrecorded: number): string | undefined {
+  const { result, missing } = review.headCount;
+  if (result === "held") return "The head review is held";
+  if (unrecorded > 0 || result === "findings-not-recorded") return "Record the review findings";
+  if (result === "not-recorded" && review.basis === null) return "There is no stored passing review";
+  if (result === "not-read") return "Could not read the head review";
+  if (result === "no-result") return `The head review has no result${missing.length === 0 ? "" : ` (${missing.join(", ")})`}`;
+  return undefined;
+}
+
+function reviewReason(fact: Input["review"]): Reason | undefined {
+  if (fact.kind === "not-read") return { kind: "review", missing: `Could not read the review store (${fact.reason})`, owner: "orchestrator" };
+  const review = fact.value;
+  const { repair } = review;
+  const details = reviewDetails(review);
+  const problem = reviewProblem(review, details.unrecordedRuns.length);
+  const serious = review.findings.filter((finding) => finding.declaredWrong === undefined && isOpenAndSerious(finding));
+  if (problem !== undefined) {
+    return { kind: "review", missing: problem, owner: "pull-request-agent", ...details, findings: serious.map(findingDetails) };
+  }
+  const receipt = passingReceipt(review);
+  const unanswered = serious.filter((finding) => !receipt?.findings.some((covered) => sameFinding(covered, finding)));
+  if (unanswered.length > 0) {
+    return { kind: "serious-findings", missing: "Answer the open serious findings", owner: "pull-request-agent",
+      ...details, findings: unanswered.map(findingDetails) };
+  }
+  if (receipt !== undefined || (repair.result === "not-needed" && review.headCount.result === "passed")) return undefined;
+  const missing = repair.result === "fail" ? "The repair check failed"
+    : repair.result === "not-read" ? `Could not read the repair check (${repair.cause})` : "A passing repair check is needed for this head";
+  const covered = "receipt" in repair ? repair.receipt?.findings : undefined;
+  const findings = review.findings.filter((finding) => finding.declaredWrong === undefined &&
+    (covered === undefined || covered.some((item) => sameFinding(item, finding))));
+  return { kind: "repair-check", missing, owner: repair.result === "not-read" ? "orchestrator" : "pull-request-agent",
+    ...details, findings: findings.map(findingDetails) };
+}
+
+function passingReceipt({ number, head, targetBranch, basis, repair }: MergeReview) {
+  if (repair.result !== "pass") return undefined;
+  const { receipt } = repair;
+  return receipt.pr === number && receipt.head === head && receipt.targetBranch === targetBranch
+    && receipt.reviewed === basis?.reviewed && receipt.reviewDigest === basis.reviewDigest ? receipt : undefined;
+}
+
+export function mayMerge(input: Input): MayMergeAnswer {
+  const reasons = checkReasons(input);
+  const review = reviewReason(input.review);
+  if (review !== undefined) reasons.push(review);
+  const conflict = reasons.some(({ kind }) => kind === "conflict");
+  const reads = [input.headReadAt, ...[input.review, input.checks, ...conflict ? [] : [input.required]]
+    .flatMap((fact) => fact.kind === "read" ? [fact.readAt] : [])];
+  const factsAt = reads.reduce((oldest, at) => Date.parse(at) < Date.parse(oldest) ? at : oldest);
+  const stored = input.review.kind === "read" ? input.review.value : undefined;
+  const declaredWrong = stored?.findings.flatMap((finding) =>
+    finding.declaredWrong === undefined ? [] : [{ ...findingDetails(finding), ...finding.declaredWrong }]) ?? [];
+  const declinedHolds = stored?.declinedHolds.map((hold) => ({ ...hold, commit: stored.head })) ?? [];
+  return { answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true, note, declaredWrong, declinedHolds };
+}

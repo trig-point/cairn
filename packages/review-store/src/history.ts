@@ -12,8 +12,8 @@ import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRound
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
 import { queryPanelRuns } from "./panel-runs.ts";
-import { readRepair, startRepair } from "./repair-checks.ts";
-import type { PanelRunRead, RepairAnswer, RepairReady, RepairStart } from "@cairn/contract/review-history-tools";
+import { readMergeReviews, readRepair, startRepair } from "./repair-checks.ts";
+import type { MergeReview, MergeReviewsInput, PanelRunRead, RepairAnswer, RepairReady, RepairStart } from "@cairn/contract/review-history-tools";
 import { earliestRoundTime, readRiskAnswers, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { readRepoLinks } from "./repository-links.ts";
@@ -140,6 +140,7 @@ export interface ReviewToolReads {
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
   queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns> & { repair?: RepairAnswer };
   startRepair(asked: RepairStart): RepairAnswer | RepairReady;
+  queryMergeReviews(asked: MergeReviewsInput): MergeReview[];
   queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
 
@@ -278,6 +279,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryPanelRuns: (asked) => readWithin(opened, () => ({ ...queryPanelRuns(opened, asked, options.requiredCompanies),
         ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
       startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
+      queryMergeReviews: (asked) => readWithin(opened, () => readMergeReviews(opened, asked, options.requiredCompanies)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
         pullRequests: queryLastRounds(opened, pullRequests, options.requiredCompanies), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
