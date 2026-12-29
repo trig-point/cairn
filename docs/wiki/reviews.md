@@ -110,32 +110,38 @@ A skipped panel prints `panelStatus: "not-needed"` and records no review verdict
 
 ## Check a repair
 
-If a review passed with findings and you then changed the branch, another model can read what changed
-and answer pass or fail. The pull request's last review must be recorded on the host and must
-have passed.
+If a review passed with findings and you then changed the branch, or if the head commit has a passed
+review of its own while serious findings from earlier reviews remain open, another model can check
+the repair and answer pass or fail. The review the check rests on must be recorded on the host and
+must have passed for the target branch.
 
 1. Push your changes to the pull request.
 2. From the top folder of the project, run:
 
    ```text
-   cairn review-repair --pr 12 --pr-repo owner/name --head <full commit> --author claude-opus-5-6 --request-id my-repair-1
+   cairn review-repair --pr 12 --pr-repo owner/name --head <full commit> [--target-branch main] --author claude-opus-5-6 --request-id my-repair-1
    ```
+
+`--target-branch` names the pull request's base branch (default: `main`).
 
 `--author` names every model that wrote part of the changes, by its full name. Repeat it for each one,
 and use `person` for a person. None of them reads the repair.
 
-If you moved a finding to a ticket, add `--moved <finding ID>=<ticket>`. The repair may then leave
-that finding open.
+If you moved a finding to a ticket, add `--moved <finding>=<ticket>[:<ground>]`. Non-serious findings
+take no ground and are treated as closed. Serious findings require one of three grounds (`old`,
+`not-live`, or `low`) and stay open so the model can fail `not-fixed` when the ground does not hold.
+Critical findings cannot be moved to a ticket.
 
 The command prints one line of JSON. `result` is one of:
 
 - `pass`: the repair is good.
-- `fail`: a finding is still open, the changes bring a new fault, or they hold something unrelated.
+- `fail`: a finding is still open, the changes introduce a new fault, or they include unrelated changes.
   `text` has the reasons, or `receipt` has them for an answer the host
   already had. Push a new commit and check that one.
-- `result: "not-needed"` means this commit already has a passed review of its own.
+- `not-needed`: this commit has a passed review of its own and no open serious findings remain.
 - `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID, unless it says
   to repeat the same request.
 - `not-read`: the stored reviews could not be read. `cause` says why.
 
-A commit is checked once. If a finding is added or changed later, the answer stops counting.
+A commit is checked once per finding list, marks, moves, and target branch. If a finding is added or
+changed later, the old receipt stops counting and a new check may start and replace it.

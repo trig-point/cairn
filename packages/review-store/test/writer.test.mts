@@ -2450,11 +2450,11 @@ void test("a pull request's unrecorded runs return only its own runs with a revi
 });
 
 void test("a correction refuses dropping or downgrading a serious finding unless declared wrong with a reason", (context) => {
-  const { store, decide, active, rounds } = decisionStore(context);
+  const { writer, store, decide, active, rounds } = decisionStore(context);
   store();
-  const criticalFinding = { assessment: "accepted" as const, summary: "Auth bypass on token check", severity: "high" as const, locations: ["auth.ts:10"], foundBy: "sonnet", critical: true, touches: [] as string[] };
-  const touchedFinding = { assessment: "accepted" as const, summary: "Key leak in log", severity: "medium" as const, locations: ["keys.ts:20"], foundBy: sol, critical: false, touches: ["keys", "security"] };
-  const mildFinding = { assessment: "accepted" as const, summary: "Typo in message", severity: "low" as const, locations: ["ui.ts:5"], foundBy: "sonnet", critical: false, touches: [] as string[] };
+  const criticalFinding = { assessment: "accepted" as const, summary: "Auth bypass on token check", severity: "high" as const, locations: ["auth.ts:10"], foundBy: "sonnet", critical: true, touches: ["security" as const] };
+  const touchedFinding = { assessment: "accepted" as const, summary: "Key leak in log", severity: "medium" as const, locations: ["keys.ts:20"], foundBy: sol, critical: false, touches: ["keys" as const, "security" as const] };
+  const mildFinding = { assessment: "accepted" as const, summary: "Typo in message", severity: "low" as const, locations: ["ui.ts:5"], foundBy: "sonnet", critical: false, touches: [] as ("security" | "keys")[] };
   const initial = { findings: [criticalFinding, touchedFinding, mildFinding], declinedHolds: [{ reviewer: sol, reason: "checked" }] };
   assert.equal(decide(initial).status, "recorded");
   const [{ payload }] = active() as [ReturnType<typeof active>[number]];
@@ -2483,9 +2483,24 @@ void test("a correction refuses dropping or downgrading a serious finding unless
   assert.ok(downgradedTouches.message!.includes(touchedId) && downgradedTouches.message!.includes(touchedFinding.summary), downgradedTouches.message);
   assert.equal(rounds(), beforeRepeat);
 
-  // Declaring wrong without a reason is refused by input validation.
+  // Declaring wrong without a reason is refused both by input validation and by the store guard when critical/touches stay unchanged.
   const noReason = decide({ ...initial, findings: [{ ...criticalFinding, assessment: "false_positive" }, touchedFinding, mildFinding] });
   assert.equal(noReason.code, "BAD_INPUT");
+  const noReasonDirect = writer.writeWithReceipt(
+    { callerNodeId: "one", operationId: "direct-no-reason" },
+    {
+      operation: "run-findings",
+      input: {
+        runId: "panel-run-1",
+        findings: [{ ...criticalFinding, corroboratedBy: [], assessment: "false_positive", reason: "" },
+          { ...touchedFinding, corroboratedBy: [] }, { ...mildFinding, corroboratedBy: [] }],
+        declinedHolds: initial.declinedHolds,
+      },
+      timestamp: "2026-12-28T05:00:00.000Z",
+    },
+  );
+  assert.equal(noReasonDirect.ok, false);
+  assert.equal(noReasonDirect.code, "INVALID_ROUND");
   assert.equal(rounds(), beforeRepeat);
 
   // Declaring serious findings wrong with a reason (without repeating critical/touches), dropping a non-serious finding, and changing non-serious text all go through.
@@ -3003,4 +3018,118 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   const commitNoRun = "9".repeat(40);
   storeRound("round-no-run", 14, commitNoRun, [], [], { roundVerdict: "SHIP" });
   assert.match(call("review_repair_start", baseAsk(14, "b".repeat(40))).cause!, /not-recorded: no stored run/u);
+
+  // 6. Non-serious finding moved with a ground still closes as non-serious and refuses not-fixed.
+  const nonSeriousMoved = [{ finding: "F2", ticket: "CAI-5", ground: "low" }];
+  const readyNonSerious = call("review_repair_start", baseAsk(10, commit2, { moved: nonSeriousMoved }));
+  assert.equal(readyNonSerious.result, "not-needed", "PR 10 earlier serious finding was already declared wrong");
+  const commitNonSerious = "a".repeat(40);
+  storeRun("r-ns", commitNonSerious, passing("2026-12-28T08:00:00.000Z"));
+  storeRound("round-ns", 15, commitNonSerious, ["r-ns"], [
+    finding("NS-1", "Minor spacing", { severity: "medium", critical: false, touches: [] }),
+  ]);
+  const head15 = "b".repeat(40);
+  const readyNs = call("review_repair_start", baseAsk(15, head15, { moved: [{ finding: "F1", ticket: "CAI-15", ground: "low" }] }));
+  assert.equal(readyNs.result, "ready");
+  assert.equal(call("review_repair_record", {
+    repository: "owner/repo", pr: 15, head: head15, targetBranch: "main", authors: ["claude-opus-5-6"],
+    moved: [{ finding: "F1", ticket: "CAI-15", ground: "low" }],
+    reviewed: commitNonSerious, reviewDigest: readyNs.reviewDigest, askedModel: "gpt-6.2-sol", text: "REPAIR: FAIL not-fixed F1",
+  }).code, "REPAIR_REFUSED");
+});
+
+void test("repair checks resolve pull requests from stored runs without pr in findings and isolate branches on unbranched reads", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & {
+        result: string; status?: string; reviewDigest?: string; round?: { pr?: number };
+        findings?: { name: string; commit: string; id: string; state: string; serious: boolean }[];
+        repair?: { result: string; cause?: string };
+      };
+    } finally { reader.close(); }
+  };
+  const passing = (startedAt: string) => [panelSeat(sol, "VERDICT: SHIP", { startedAt }), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt })];
+  const holding = (startedAt: string) => [panelSeat(sol, "VERDICT: HOLD", { startedAt }), panelSeat("sonnet", "VERDICT: HOLD", { askedModel: "sonnet", startedAt })];
+  const baseAsk = (pr: number, head: string, targetBranch = "main") => ({
+    repository: "owner/repo", pr, head, targetBranch, authors: ["claude-opus-5-6"], moved: [] as object[], startable: ["gpt-6.2-sol"],
+  });
+
+  // 1. Newly recorded round via review_findings_record inherits pr from run.pullRequest, and already-stored round without pr referencing a run with pullRequest is also picked up.
+  const [commitNew, commitLegacy, commitOtherRepo, commitHead] = ["1".repeat(40), "2".repeat(40), "3".repeat(40), "4".repeat(40)];
+  call("review_run_record", panelRun({ runId: "pr20-new", commit: commitNew, pullRequest: { repository: "owner/repo", number: 20 }, seats: holding("2026-12-28T01:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
+  const recordedNew = call("review_findings_record", {
+    runId: "pr20-new",
+    findings: [{ assessment: "accepted", summary: "Auth missing on new round", severity: "high", locations: ["a.ts:1"], foundBy: "sonnet", critical: false, touches: ["security"] }],
+  });
+  assert.equal(recordedNew.status, "recorded", JSON.stringify(recordedNew));
+  assert.equal(recordedNew.round!.pr, 20, "new round inherits pr from stored run");
+
+  // Already-stored round with no pr field referencing a run whose pullRequest is owner/repo#20.
+  call("review_run_record", panelRun({ runId: "pr20-legacy", commit: commitLegacy, pullRequest: { repository: "owner/repo", number: 20 }, seats: holding("2026-12-28T02:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
+  call("review_record", {
+    correlationId: "legacy-no-pr", repo: "owner/repo", targetRef: commitLegacy, changedFiles: ["a.ts"],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    runs: [{ machine: "one", runId: "pr20-legacy" }],
+    findings: [{ id: "LEG-1", summary: "Legacy serious bug", severity: "high", locations: ["a.ts:2"], foundBy: "sonnet", corroboratedBy: [], assessment: "accepted", critical: false, touches: ["keys"] }],
+  });
+
+  // A run whose pullRequest.repository is a DIFFERENT repo (#20 in owner/other) must not be pulled into owner/repo#20.
+  call("review_run_record", panelRun({ runId: "other-repo-run", commit: commitOtherRepo, pullRequest: { repository: "owner/other", number: 20 }, seats: holding("2026-12-28T02:30:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
+  const recordedOtherRepo = call("review_findings_record", {
+    runId: "other-repo-run",
+    findings: [{ assessment: "accepted", summary: "Other repo bug", severity: "high", locations: ["a.ts:3"], foundBy: "sonnet", critical: false, touches: ["money"] }],
+  });
+  assert.equal(recordedOtherRepo.round!.pr, undefined, "different pullRequest.repository is not inherited");
+
+  // Head commit has its own passed review (including a round counted by countHead naming another pr).
+  call("review_run_record", panelRun({ runId: "pr20-head", commit: commitHead, pullRequest: { repository: "owner/repo", number: 20 }, seats: passing("2026-12-28T03:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
+  call("review_record", {
+    correlationId: "head-other-pr", repo: "owner/repo", pr: 99, targetRef: commitHead, changedFiles: ["a.ts"],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    runs: [{ machine: "one", runId: "pr20-head" }],
+    findings: [{ id: "HEAD-1", summary: "Head counted serious bug", severity: "high", locations: ["a.ts:4"], foundBy: "sonnet", corroboratedBy: [], assessment: "accepted", critical: false, touches: ["concurrency"] }],
+  });
+
+  const start20 = call("review_repair_start", baseAsk(20, commitHead));
+  assert.equal(start20.result, "ready", JSON.stringify(start20));
+  assert.deepEqual(start20.findings!.map(({ commit, serious }) => [commit, serious]), [
+    [commitNew, true],
+    [commitLegacy, true],
+    [commitHead, true],
+  ], "includes new run-pr round, already-stored run-pr round, and head round, while excluding owner/other#20");
+  assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitHead, targetBranch: "main" }).repair!.result, "not-checked");
+
+  // 2. review_run_read without targetBranch ignores a receipt from another branch when the commit's newest run is on release.
+  const [commitBase, commitDual] = ["5".repeat(40), "6".repeat(40)];
+  call("review_run_record", panelRun({ runId: "main-base", commit: commitBase, targetBranch: "main", seats: passing("2026-12-28T04:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
+  call("review_record", {
+    correlationId: "main-base-round", repo: "owner/repo", pr: 21, targetRef: commitBase, changedFiles: ["a.ts"],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    runs: [{ machine: "one", runId: "main-base" }],
+    findings: [{ id: "M-1", summary: "Main bug", severity: "medium", locations: ["a.ts:5"], foundBy: "sonnet", corroboratedBy: [], assessment: "accepted", critical: false, touches: [] }],
+  });
+  const readyMain = call("review_repair_start", baseAsk(21, commitDual, "main"));
+  assert.equal(readyMain.result, "ready");
+  assert.equal(call("review_repair_record", {
+    repository: "owner/repo", pr: 21, head: commitDual, targetBranch: "main", authors: ["claude-opus-5-6"], moved: [],
+    reviewed: commitBase, reviewDigest: readyMain.reviewDigest, askedModel: "gpt-6.2-sol", text: "Fixed.\nREPAIR: PASS",
+  }).status, "recorded");
+  call("review_run_record", panelRun({ runId: "release-dual", commit: commitDual, targetBranch: "release", seats: passing("2026-12-28T05:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
+  call("review_record", {
+    correlationId: "release-dual-round", repo: "owner/repo", pr: 21, targetRef: commitDual, changedFiles: ["a.ts"],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    runs: [{ machine: "one", runId: "release-dual" }],
+    findings: [],
+  });
+  assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitDual }).repair!.result, "not-needed", "unbranched read uses release and ignores main pass receipt");
+  assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitDual, targetBranch: "main" }).repair!.result, "pass");
 });

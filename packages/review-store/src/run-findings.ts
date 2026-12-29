@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isOpenAndSerious, type FindingsRecord } from "@cairn/contract/review-history-tools";
 import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOutcome } from "@cairn/contract/review-panel";
-import { countOrNotRead, readRunRound, readStoredRun, unrecordedPullRequestRuns, type StoredRun } from "./panel-runs.ts";
+import { countOrNotRead, readRunRound, readStoredRun, runRepositories, unrecordedPullRequestRuns, type StoredRun } from "./panel-runs.ts";
 import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { callerSeat, ownName, sentName, serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
@@ -79,6 +79,12 @@ function declaredWrongWithReason(finding: RoundFinding): boolean {
     && typeof finding.reason === "string" && finding.reason.trim().length > 0;
 }
 
+function keptOrAnsweredSeriousFinding(prior: RoundFinding, next: RoundFinding | undefined): boolean {
+  if (next === undefined) return false;
+  if (next.assessment === "false_positive" || next.assessment === "hallucination") return declaredWrongWithReason(next);
+  return !downgradedSeriousFinding(prior, next);
+}
+
 /** Serious findings of the replaced round that this correction leaves out or downgrades without declaring them wrong. */
 function droppedSeriousFindingProblems(priorFindings: readonly RoundFinding[], nextFindings: readonly RoundFinding[]): string[] {
   const byId = new Map(nextFindings.map((finding) => [finding.id, finding]));
@@ -86,7 +92,7 @@ function droppedSeriousFindingProblems(priorFindings: readonly RoundFinding[], n
   for (const prior of priorFindings) {
     if (!isOpenAndSerious({ assessment: prior.assessment, critical: prior.critical, touches: prior.touches === undefined ? undefined : [...prior.touches] })) continue;
     const next = byId.get(prior.id) ?? byId.get(findingId(prior.foundBy, prior.summary, prior.locations));
-    if (next !== undefined && (declaredWrongWithReason(next) || !downgradedSeriousFinding(prior, next))) continue;
+    if (keptOrAnsweredSeriousFinding(prior, next)) continue;
     problems.push(`finding ${prior.id} ("${prior.summary}") is open and serious: keep it, or list it as declared wrong with a reason`);
   }
   return problems;
@@ -142,7 +148,9 @@ export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsR
   const { problems, findings, declinedHolds } = decided(run, input, own);
   if (problems.length > 0) return { ok: false, code: "INVALID_ROUND", problems };
   const current = run.seats.every(isTimed);
-  const pr = input.pr ?? active?.payload.pr;
+  const runPr = run.pullRequest !== undefined && runRepositories(database, run.repository).includes(run.pullRequest.repository)
+    ? run.pullRequest.number : undefined;
+  const pr = input.pr ?? active?.payload.pr ?? runPr;
   const census = censusOf(run, current);
   if (findings.some(({ foundBy, corroboratedBy }) => [foundBy, ...corroboratedBy].includes(own))) census.push(ownEntry(own, run, current));
   const seatIds = census.map((entry) => entry.seatId);

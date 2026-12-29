@@ -298,6 +298,17 @@ void test("cairn review-repair handles own-review heads, moved grounds, and over
   ]);
   assert.throws(() => parseRepairOptions(["--pr", "7", "--pr-repo", "owner/repo", "--head", head, "--author", "person",
     "--moved", "F1=CAI-1:bogus", "--request-id", "opt-check-2"]), /--moved ground must be old, not-live or low/u);
+  const parsedUrls = parseRepairOptions(["--pr", "7", "--pr-repo", "owner/repo", "--head", head, "--author", "person",
+    "--moved", "F1=https://localhost/issue/1", "--moved", "F2=http://localhost:8080/issues?id=7",
+    "--moved", "F3=https://localhost/issue/1:old", "--request-id", "opt-check-3"]);
+  assert.ok(parsedUrls !== "help");
+  assert.deepEqual(parsedUrls.moved, [
+    { finding: "F1", ticket: "https://localhost/issue/1" },
+    { finding: "F2", ticket: "http://localhost:8080/issues?id=7" },
+    { finding: "F3", ticket: "https://localhost/issue/1", ground: "old" },
+  ]);
+  assert.throws(() => parseRepairOptions(["--pr", "7", "--pr-repo", "owner/repo", "--head", head, "--author", "person",
+    "--moved", "F1=https://localhost/issue/1:bogus", "--request-id", "opt-check-4"]), /--moved ground must be old, not-live or low/u);
 
   const runWithReady = async (id: string, ready: object, extraArgs: string[] = []) => {
     const printed: string[] = [];
@@ -337,6 +348,21 @@ void test("cairn review-repair handles own-review heads, moved grounds, and over
   assert.equal(smallExit, 0, smallPrinted.join(""));
   assert.ok(smallPrompt.includes(`<<<OLDER DIFFERENCE ${smallEarlier}`), smallPrompt);
   push(base, head);
+
+  // 1c. An unread older commit puts its git error text inside <<<OLDER ERROR ...>>>, and a non-serious finding moved with :low stays closed and refuses not-fixed.
+  reply = "REPAIR: FAIL not-fixed F2";
+  const missingOlder = "f".repeat(40);
+  const leftOutErr = await runWithReady("older-error-and-ns-ground", {
+    result: "ready", reviewed, mergeBase: base, targetBranch: "main", reviewDigest: "d-err", models: ["gemini-4-neon"],
+    findings: [
+      { name: "F1", commit: missingOlder, round: "r1", id: "M-1", severity: "high", places: ["app.ts:1"], summary: "Missing commit bug", state: "open", serious: true },
+      { name: "F2", commit: reviewed, round: "r2", id: "N-1", severity: "medium", places: ["app.ts:2"], summary: "Non-serious bug", state: "open", serious: false },
+    ],
+  }, ["--moved", "F2=CAI-22:low"]);
+  assert.deepEqual([leftOutErr.exit, leftOutErr.answer.result], [2, "not-checked"], JSON.stringify(leftOutErr.answer));
+  assert.match(leftOutErr.answer.cause!, /without exactly one valid closing line/u, "non-serious finding moved with :low refuses not-fixed");
+  assert.ok(leftOutErr.prompt.includes("F2 [medium; closed, moved to CAI-22]"), leftOutErr.prompt);
+  assert.match(leftOutErr.prompt, /<<<OLDER ERROR [\w-]+\\n[\s\S]*\\nOLDER ERROR [\w-]+>>>/u, leftOutErr.prompt);
 
   // 2. Head with its own passed review gets no difference to judge and refuses new-fault.
   reply = "REPAIR: FAIL new-fault app.ts:1";

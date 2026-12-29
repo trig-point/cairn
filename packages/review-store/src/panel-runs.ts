@@ -142,6 +142,31 @@ export function commitRunPullRequests(database: DatabaseSync, repository: string
   return [...numbers];
 }
 
+/** Stored run keys ("[machine,runId]") whose stored pullRequest matches (repository, pr) across renames. */
+export function pullRequestRunKeys(database: DatabaseSync, repository: string, pr: number): ReadonlySet<string> {
+  if (!tableExists(database)) return new Set();
+  const spellings = new Set(runRepositories(database, repository));
+  if (spellings.size === 0) return new Set();
+  const rows = database.prepare(`SELECT node_id, run_id, json_extract(body_json, '$.pullRequest.repository') AS pr_repo
+    FROM main.${table} WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') = ?`)
+    .all(pr) as { node_id: string; run_id: string; pr_repo: string | null }[];
+  return new Set(rows.filter((row) => typeof row.pr_repo === "string" && spellings.has(row.pr_repo))
+    .map((row) => JSON.stringify([row.node_id, row.run_id])));
+}
+
+/** Pull request numbers stored on runs of this commit for the repository, keyed by "[machine,runId]". */
+export function commitRunPullRequestsByKey(database: DatabaseSync, repository: string, commit: string): ReadonlyMap<string, number> {
+  const spellings = new Set(runRepositories(database, repository));
+  const byRun = new Map<string, number>();
+  for (const row of commitRows(database, { repository, commit })) {
+    const body = JSON.parse(row.body_json) as Body;
+    if (body.pullRequest !== undefined && spellings.has(body.pullRequest.repository)) {
+      byRun.set(JSON.stringify([row.node_id, row.run_id]), body.pullRequest.number);
+    }
+  }
+  return byRun;
+}
+
 type RecordedRound = Readonly<{ key: string; at: string; payloadJson: string;
   payload: ReviewRoundInput & { readonly declinedHolds?: readonly StampedHold[] } }>;
 /** The one active round of a run, or why its decisions can't be told apart from another round's or run's. */
@@ -275,7 +300,7 @@ export function unrecordedPullRequestRuns(
   if (rows.length === 0) return [];
   const candidates = rows.flatMap((row) => {
     const body = JSON.parse(row.body_json) as Body;
-    return body.pullRequest?.number === asked.number
+    return body.pullRequest !== undefined
       ? [{ ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats), prRepository: body.pullRequest.repository }]
       : [];
   });

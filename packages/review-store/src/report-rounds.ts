@@ -9,7 +9,7 @@ import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
-import { countHead } from "./panel-runs.ts";
+import { commitRunPullRequestsByKey, countHead, pullRequestRunKeys } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -299,15 +299,27 @@ function loadRoundPayloads(database: DatabaseSync, rounds: readonly ReportRound[
   }));
 }
 
-/** Active panel rounds of one pull request (plus unnamed rounds on `extraCommit`, if given), oldest first, in one query. */
+function payloadRunKeys(payload: Record<string, unknown>): string[] {
+  const rawRuns = payload.runs;
+  if (!Array.isArray(rawRuns)) return [];
+  return (rawRuns as readonly { machine: string; runId: string }[]).map(({ machine, runId }) => JSON.stringify([machine, runId]));
+}
+
+/** Active panel rounds of one pull request (including unnamed rounds whose stored runs name it, and every active round on `extraCommit`), oldest first. */
 export function readPullRequestRounds(database: DatabaseSync, repository: string, pr: number, extraCommit?: string): PullRequestRound[] {
   const { rounds, asked } = readAskedRounds(database, [{ repository, number: pr }]);
   const own = asked[0]?.own ?? [];
   const seen = new Set(own.map(({ key }) => key));
-  const extra = extraCommit === undefined ? []
-    : rounds.filter((round) => round.pr === null && commitOf(round.commit) === extraCommit && !seen.has(round.key));
-  const combined = extra.length === 0 ? own : [...own, ...extra].sort(inOrder);
-  return loadRoundPayloads(database, combined);
+  const runKeys = pullRequestRunKeys(database, repository, pr);
+  const headRounds = extraCommit === undefined ? []
+    : rounds.filter((round) => commitOf(round.commit) === extraCommit && !seen.has(round.key));
+  for (const round of headRounds) seen.add(round.key);
+  const unnamed = runKeys.size === 0 ? [] : rounds.filter((round) => round.pr === null && !seen.has(round.key));
+  const loaded = loadRoundPayloads(database, [...own, ...headRounds, ...unnamed]);
+  const unnamedKeys = new Set(unnamed.map(({ key }) => key));
+  const kept = loaded.filter((round) => !unnamedKeys.has(round.key) || payloadRunKeys(round.payload).some((key) => runKeys.has(key)));
+  const order = new Map(rounds.map(({ key }, index) => [key, index]));
+  return kept.sort((left, right) => (order.get(left.key) ?? 0) - (order.get(right.key) ?? 0));
 }
 
 /** Active panel rounds on one commit, oldest first, with their resolved pull request numbers. */
@@ -320,7 +332,12 @@ export function readCommitRounds(database: DatabaseSync, repository: string, com
     .map(completeCorrection(database, times, display))
     .filter((round) => commitOf(round.commit) === commit)
     .sort(inOrder);
-  return loadRoundPayloads(database, matching);
+  const byRun = commitRunPullRequestsByKey(database, repository, commit);
+  return loadRoundPayloads(database, matching).map((round) => {
+    if (round.pr !== null) return round;
+    const fromRun = payloadRunKeys(round.payload).map((key) => byRun.get(key)).find((number) => number !== undefined);
+    return fromRun === undefined ? round : { ...round, pr: fromRun };
+  });
 }
 
 /** Every round that no later record replaced, spelled, numbered and dated as the other readers have it, in the order they started. */

@@ -170,9 +170,10 @@ function resolveMoved(moved: RepairStart["moved"], findings: readonly BasisFindi
     const problem = moveProblem(target, entry.ground, seen);
     if (problem !== undefined) return { cause: problem };
     seen.add(target.name);
-    if (!target.serious && entry.ground === undefined) closedByMove.add(target.name);
+    const ground = target.serious ? entry.ground : undefined;
+    if (!target.serious) closedByMove.add(target.name);
     normalized.push({ name: target.name, commit: target.commit, round: target.round, id: target.id,
-      ticket: entry.ticket, ...(entry.ground !== undefined && { ground: entry.ground }) });
+      ticket: entry.ticket, ...(ground !== undefined && { ground }) });
   }
   const order = new Map(findings.map(({ name }, index) => [name, index]));
   normalized.sort((left, right) => (order.get(left.name) ?? 0) - (order.get(right.name) ?? 0));
@@ -208,7 +209,13 @@ function selectBasis(database: DatabaseSync, asked: BasisQuestion, headCount: Re
   if (basisCount.result !== "passed" || basisCount.mergeBase === undefined || basisCount.targetBranch !== targetBranch) {
     return { kind: "not-checked", cause: `the review of ${latest.commit} is ${wordOf(basisCount)}` };
   }
-  return { kind: "selected", reviewed: latest.commit, mergeBase: basisCount.mergeBase, findings: collectFindings(branchRounds, latest.commit) };
+  const seen = new Set(branchRounds.map(({ key }) => key));
+  const extraBasis = readCommitRounds(database, repository, latest.commit).filter((round) => !seen.has(round.key));
+  const basisBranches = extraBasis.length === 0 ? undefined : runTargetBranches(database, repository, [latest.commit]);
+  const combined = basisBranches === undefined ? branchRounds
+    : [...branchRounds, ...extraBasis.filter((round) => roundForTargetBranch(round, targetBranch, basisBranches))]
+      .sort((left, right) => left.at - right.at || left.recordedAt.localeCompare(right.recordedAt) || left.key.localeCompare(right.key));
+  return { kind: "selected", reviewed: latest.commit, mergeBase: basisCount.mergeBase, findings: collectFindings(combined, latest.commit) };
 }
 
 function readBasis(database: DatabaseSync, asked: BasisQuestion, required: readonly ReviewCompany[]): Basis {
@@ -274,8 +281,9 @@ function answerFor(database: DatabaseSync, asked: { repository: string; commit: 
   const { count, stored } = countHead(database, { repository: asked.repository, head: asked.commit, targetBranch: asked.targetBranch }, required);
   const hasOwnRun = asked.targetBranch === undefined ? stored : count.targetBranch === asked.targetBranch;
   if (hasOwnRun && count.result !== "passed") return { result: "not-checked", cause: `this commit's own review is ${wordOf(count)}` };
+  const branch = asked.targetBranch ?? count.targetBranch;
   const receipts = receiptsOf(database, asked.repository, asked.commit)
-    .filter((receipt) => asked.targetBranch === undefined || receipt.targetBranch === asked.targetBranch);
+    .filter((receipt) => branch === undefined || receipt.targetBranch === branch);
   const checked = receipts.map((receipt) => checkReceipt(database, asked.repository, asked.commit, receipt, required));
   // Two pull requests can share a head; a valid fail stands over a pass.
   const valid = checked.filter((item): item is { readonly valid: true; readonly receipt: RepairReceipt } => item.valid);

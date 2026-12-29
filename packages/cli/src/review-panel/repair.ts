@@ -36,12 +36,19 @@ type Execution = Pick<ReviewExecution, "openAdmission"> & { ask?: RepairAsk };
 type Options = Pick<RepairRecord, "pr" | "head" | "targetBranch" | "authors" | "moved" | "repository"> & { repo: string; requestId: string };
 type Outcome = RepairAnswer | { result: "pass" | "fail"; line: string; model: string; text: string; record: RepairRecord };
 
+function groundSplitIndex(target: string): number {
+  const scheme = /^https?:\/\//iu.exec(target);
+  if (scheme === null) return target.indexOf(":");
+  const pathStart = target.indexOf("/", scheme[0].length);
+  return pathStart < 0 ? -1 : target.indexOf(":", pathStart);
+}
+
 function parseMovedEntry(entry: string): Options["moved"][number] {
-  const at = entry.lastIndexOf("=");
+  const at = entry.indexOf("=");
   const finding = entry.slice(0, at).trim();
   const target = entry.slice(at + 1).trim();
   if (at < 0 || !finding || !target) throw new Error("--moved must be <finding>=<ticket>[:old|not-live|low]");
-  const colon = target.indexOf(":");
+  const colon = groundSplitIndex(target);
   if (colon < 0) return { finding, ticket: target };
   const ticket = target.slice(0, colon).trim();
   const rawGround = target.slice(colon + 1).trim();
@@ -81,14 +88,14 @@ const moveFor = (moved: Options["moved"], findings: readonly RepairFinding[], ta
 
 const closedByMove = (moved: Options["moved"], findings: readonly RepairFinding[], target: RepairFinding) => {
   const move = moveFor(moved, findings, target);
-  return move !== undefined && !target.serious && move.ground === undefined;
+  return move !== undefined && !target.serious;
 };
 
 function findingStatus(finding: RepairFinding, findings: readonly RepairFinding[], moved: Options["moved"]): string {
   if (finding.state === "closed") return `closed, declared wrong: ${finding.reason ?? "no reason recorded"}`;
   const move = moveFor(moved, findings, finding);
   if (move === undefined) return finding.state;
-  if (!finding.serious && move.ground === undefined) return `closed, moved to ${move.ticket}`;
+  if (!finding.serious) return `closed, moved to ${move.ticket}`;
   const ground = move.ground === undefined ? "" : ` (${move.ground}: ${GROUND_WORDS[move.ground]})`;
   return `open, ticket ${move.ticket}${ground}`;
 }
@@ -110,7 +117,9 @@ function fitOlderSections(header: readonly string[], footer: readonly string[],
 function formatOlderSection(older: OlderCommitDifference, names: string, between: (name: string, body: string) => string):
   { readonly omitted: string; readonly full?: string } {
   if ("leftOut" in older) {
-    return { omitted: `The difference since earlier commit ${older.commit} (for ${names}) was left out (${older.leftOut}); read the head's files to check those findings.` };
+    return {
+      omitted: `The difference since earlier commit ${older.commit} (for ${names}) was left out; read the head's files to check those findings.\n${between("OLDER ERROR", older.leftOut)}`,
+    };
   }
   const omitted = `The difference since earlier commit ${older.commit} (for ${names}) was left out because it does not fit whole; read the head's files to check those findings.`;
   const body = older.text || older.unseen.length > 0 ? between(`OLDER DIFFERENCE ${older.commit}`, older.text || "Only the files named below changed.")
