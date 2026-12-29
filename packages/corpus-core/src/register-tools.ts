@@ -132,7 +132,7 @@ function readError(error: unknown): TextToolResult & {isError: true} {
  */
 async function serveRead(
 	resolveReadRoot: ReadRootResolver,
-	read: (corpus: CorpusOptions) => Promise<TextToolResult>,
+	read: (corpus: CorpusOptions & {readonly aidbRoot: string}) => Promise<TextToolResult>,
 ): Promise<TextToolResult> {
 	try {
 		const selection = await resolveReadRoot();
@@ -972,7 +972,12 @@ registerTool(
 
 function formatBridgeScanReply(result: SuggestBridgesResult, freshnessLine?: string): TextToolResult {
 	if (!result.available) {
-		return similarityUnavailable("Bridge detection", result);
+		const unavailable = similarityUnavailable("Bridge detection", result);
+		if (freshnessLine === undefined) return unavailable;
+		return {
+			...unavailable,
+			content: unavailable.content.map((part, idx) => (idx === 0 ? {...part, text: `${part.text}\n${freshnessLine}`} : part)),
+		};
 	}
 	const bridges = result.bridges ?? [];
 	if (bridges.length === 0) {
@@ -998,12 +1003,15 @@ function formatBridgeFreshness(madeAt: number, corpusUnchanged: boolean): string
 
 async function serveKeptBridgeScan(
 	keptStore: KeptSearchStore<SuggestBridgesResult>,
-	corpus: CorpusOptions,
+	corpus: CorpusOptions & {readonly aidbRoot: string},
 	limit: number | undefined,
 	signal: AbortSignal | undefined,
 ): Promise<TextToolResult> {
+	if (corpus.aidbRoot.length === 0) {
+		throw new ReadError("IO_ERROR", "aidbRoot is required for kept bridge search");
+	}
 	const outcome = await keptStore.call({
-		corpusRoot: corpus.aidbRoot ?? "",
+		corpusRoot: corpus.aidbRoot,
 		tool: "aidb_suggest_bridges",
 		args: limit === undefined ? {} : {limit},
 		signal,
@@ -1020,7 +1028,9 @@ async function serveKeptBridgeScan(
 	if (outcome.status === "queue-full") {
 		return {content: [{type: "text" as const, text: searchQueueFullText()}]};
 	}
-	const freshness = outcome.value.available ? formatBridgeFreshness(outcome.madeAt, outcome.corpusUnchanged) : undefined;
+	const freshness = outcome.value.available || outcome.delayed === true
+		? formatBridgeFreshness(outcome.madeAt, outcome.corpusUnchanged)
+		: undefined;
 	return formatBridgeScanReply(outcome.value, freshness);
 }
 
@@ -1038,13 +1048,13 @@ registerTool(
 			"(an LLM judge that confirms shared-idea-vs-shared-format and writes the rationale is a later phase). " +
 			`No argument → full-corpus scan (capped, total reported). In the host reading process, a full-corpus ` +
 			`scan that is not done after ${KEPT_SEARCH_WAIT_MS / 1000} s replies "${STILL_SEARCHING_TEXT}" while the ` +
-			`search keeps running; ask again with the same arguments to read the finished result, which stays in ` +
-			`memory for ${KEPT_SEARCH_RETENTION_MS / 60_000} minutes with its timestamp and whether the corpus has ` +
-			"changed since. One full-corpus search runs at a time and a small fixed number with other arguments " +
-			"wait in turn. Pass `relative_path` → bridges for that one doc directly. Each carries a similarity, a " +
-			"tier (`strong` ≥0.85 / `likely` ≥0.80), the two domains, and the two matching excerpts (the evidence). " +
-			"SUGGESTION-ONLY: it never writes an edge. Refuses with the reason when the embedder is unavailable on " +
-			"a cache miss (cosine is the whole signal). Read-only.",
+			`search keeps running; ask again with the same arguments to read the finished result. Only searches ` +
+			`taking ${KEPT_SEARCH_WAIT_MS / 1000} s or longer stay in memory for ${KEPT_SEARCH_RETENTION_MS / 60_000} minutes ` +
+			"with their timestamp and whether the corpus may have changed since. One full-corpus search runs at a " +
+			"time and a small fixed number with other arguments wait in turn. Pass `relative_path` → bridges for " +
+			"that one doc directly. Each carries a similarity, a tier (`strong` ≥0.85 / `likely` ≥0.80), the two " +
+			"domains, and the two matching excerpts (the evidence). SUGGESTION-ONLY: it never writes an edge. " +
+			"Refuses with the reason when the embedder is unavailable on a cache miss (cosine is the whole signal). Read-only.",
 		inputSchema: {
 			relative_path: z
 				.string()
@@ -1060,7 +1070,8 @@ registerTool(
 	},
 	({relative_path, limit}, {signal}) => {
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
-			const keptStore = relative_path === undefined ? deps.keptBridgeSearch?.() : undefined;
+			const isWholeCorpus = relative_path === undefined || relative_path === "";
+			const keptStore = isWholeCorpus ? deps.keptBridgeSearch?.() : undefined;
 			if (keptStore !== undefined) {
 				return serveKeptBridgeScan(keptStore, corpus, limit, signal);
 			}

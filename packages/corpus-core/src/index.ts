@@ -16,5 +16,5 @@ export { KEYWORD_FRONTMATTER_POLICY_VERSION, keywordDocumentFields, type Frontma
 
 export {bindPublishPolicy, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, RIGHTS_CHECK_MILLISECONDS, readBoundPublishPolicy, readDirectPublishAdmission, publishFileIdentity, readPrivatePublishFile, type PublishPolicyBinding, type PublishPrivacy, type StoredPublishPolicy} from "./publish-policy.ts";
 export {redactSecrets} from "./redact.ts";
-export {corpusBodyIdentity, createKeptSearchStore, keptSearchKey, KEPT_SEARCH_MAX_WAITING, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchCall, type KeptSearchOptions, type KeptSearchOutcome, type KeptSearchRunResult, type KeptSearchStore, type KeptSearchTimer} from "./kept-bridge-search.ts";
+export {corpusBodyIdentity, createKeptSearchStore, keptSearchKey, KEPT_SEARCH_MAX_WAITING, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchBackgroundErrorSource, type KeptSearchCall, type KeptSearchOptions, type KeptSearchOutcome, type KeptSearchRunResult, type KeptSearchStore, type KeptSearchTimer} from "./kept-bridge-search.ts";
 export type {SuggestBridgesResult} from "./read.ts";

@@ -9,6 +9,8 @@ export function searchQueueFullText(): string {
 	return "Search queue is full. Ask again in a few minutes.";
 }
 
+export type KeptSearchBackgroundErrorSource = "search" | "freshness-check";
+
 export interface KeptSearchTimer {
 	setTimeout(callback: () => void, delayMs: number): unknown;
 	clearTimeout(handle: unknown): void;
@@ -20,7 +22,7 @@ export interface KeptSearchOptions {
 	readonly waitMs?: number;
 	readonly retentionMs?: number;
 	readonly maxWaiting?: number;
-	readonly onBackgroundError?: (error: unknown) => void;
+	readonly onBackgroundError?: (error: unknown, source: KeptSearchBackgroundErrorSource) => void;
 }
 
 export interface KeptSearchRunResult<Value> {
@@ -39,7 +41,7 @@ export interface KeptSearchCall<Value> {
 }
 
 export type KeptSearchOutcome<Value> =
-	| Readonly<{status: "result"; value: Value; madeAt: number; corpusUnchanged: boolean}>
+	| Readonly<{status: "result"; value: Value; madeAt: number; corpusUnchanged: boolean; delayed?: boolean}>
 	| Readonly<{status: "searching"}>
 	| Readonly<{status: "queue-full"}>;
 
@@ -78,24 +80,25 @@ export function keptSearchKey(corpusRoot: string, tool: string, args: Readonly<R
 
 function toError(reason: unknown): Error {
 	if (reason instanceof Error) return reason;
-	return new Error(typeof reason === "string" ? reason : String(reason));
+	return new Error(typeof reason === "string" ? reason : String(reason), {cause: reason});
 }
 
 function abortReason(signal: AbortSignal): Error {
 	if (signal.reason instanceof Error) return signal.reason;
-	const error = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted");
+	const error = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted", {cause: signal.reason});
 	error.name = "AbortError";
 	return error;
 }
 
 type JobOutcome<Value> =
-	| Readonly<{ok: true; value: Value; corpusId: number | undefined; cacheable: boolean; madeAt: number}>
+	| Readonly<{ok: true; value: Value; corpusId: number | undefined; cacheable: boolean; madeAt: number; durationMs: number}>
 	| Readonly<{ok: false; error: Error; madeAt: number}>;
 
 interface ActiveJob<Value> {
 	readonly key: string;
 	readonly run: () => Promise<KeptSearchRunResult<Value>>;
 	readonly waiters: Set<(outcome: JobOutcome<Value>) => void>;
+	startedAt?: number;
 }
 
 type FinishedEntry<Value> =
@@ -114,7 +117,7 @@ export class KeptSearchStore<Value> {
 	readonly #waitMs: number;
 	readonly #retentionMs: number;
 	readonly #maxWaiting: number;
-	readonly #onBackgroundError: (error: unknown) => void;
+	readonly #onBackgroundError: (error: unknown, source: KeptSearchBackgroundErrorSource) => void;
 	readonly #finished = new Map<string, FinishedEntry<Value>>();
 	readonly #queue: ActiveJob<Value>[] = [];
 	#running: ActiveJob<Value> | undefined;
@@ -154,7 +157,7 @@ export class KeptSearchStore<Value> {
 		}
 		if (entry.kind === "one-shot-result") {
 			this.#deleteFinished(key, entry);
-			return {status: "result", value: entry.value, madeAt: entry.madeAt, corpusUnchanged: false};
+			return {status: "result", value: entry.value, madeAt: entry.madeAt, corpusUnchanged: false, delayed: true};
 		}
 		const corpusUnchanged = await this.#isCorpusUnchanged(entry.corpusId, request.checkCorpusId, deadline, request.signal);
 		return {status: "result", value: entry.value, madeAt: entry.madeAt, corpusUnchanged};
@@ -181,14 +184,20 @@ export class KeptSearchStore<Value> {
 	}
 
 	#startJob(job: ActiveJob<Value>): void {
+		const startedAt = this.#now();
+		job.startedAt = startedAt;
 		void Promise.resolve().then(() => job.run()).then(
-			(result) => this.#finishJob(job, {ok: true, ...result, madeAt: this.#now()}),
+			(result) => {
+				const madeAt = this.#now();
+				this.#finishJob(job, {ok: true, ...result, madeAt, durationMs: madeAt - startedAt});
+			},
 			(error: unknown) => this.#finishJob(job, {ok: false, error: toError(error), madeAt: this.#now()}),
 		);
 	}
 
 	#recordOutcome(job: ActiveJob<Value>, outcome: JobOutcome<Value>): void {
-		if (outcome.ok && outcome.cacheable) {
+		// Only runs that reach the wait limit stay cached for 60 minutes; fast scans re-run on the next ask.
+		if (outcome.ok && outcome.cacheable && outcome.durationMs >= this.#waitMs) {
 			this.#storeFinished(job.key, {kind: "result", value: outcome.value, corpusId: outcome.corpusId, madeAt: outcome.madeAt});
 			return;
 		}
@@ -197,7 +206,7 @@ export class KeptSearchStore<Value> {
 			this.#storeFinished(job.key, {kind: "one-shot-result", value: outcome.value, madeAt: outcome.madeAt});
 			return;
 		}
-		this.#onBackgroundError(outcome.error);
+		this.#onBackgroundError(outcome.error, "search");
 		this.#storeFinished(job.key, {kind: "one-shot-error", error: outcome.error, madeAt: outcome.madeAt});
 	}
 
@@ -264,7 +273,7 @@ export class KeptSearchStore<Value> {
 			void Promise.resolve().then(() => checkCorpusId()).then(
 				(currentCorpusId) => finish(currentCorpusId !== undefined && currentCorpusId === savedCorpusId),
 				(error: unknown) => {
-					this.#onBackgroundError(error);
+					this.#onBackgroundError(error, "freshness-check");
 					finish(false);
 				},
 			);
