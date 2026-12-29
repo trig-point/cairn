@@ -14,6 +14,11 @@ const WAITING_BOOTOUT_SITES = [
   "packages/journeys/support/install-sidecar-swap.mts bootOutSidecar",
 ] as const;
 
+// A job removing itself cannot wait for its own exit: its definition is deleted before bootout, so launchd cannot start it again.
+const SELF_REMOVAL_BOOTOUT_SITES = [
+  "packages/host-service/src/launchd.ts removeSelf",
+] as const;
+
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 
 function functionName(node: ts.Node): string {
@@ -49,6 +54,9 @@ function shippedSources(): Map<string, string> {
   return new Map(paths.map((path) => [path, readFileSync(`${repositoryRoot}${path}`, "utf8")]));
 }
 
-void test("every launchctl bootout in shipped source sits in a function that waits for launchd to report the job gone", () => {
-  assert.deepEqual(bootoutSites(shippedSources()), [...WAITING_BOOTOUT_SITES]);
+void test("every launchctl bootout in shipped source sits in exactly one waiting or self-removal function", () => {
+  const waiting = new Set<string>(WAITING_BOOTOUT_SITES);
+  const selfRemoval = new Set<string>(SELF_REMOVAL_BOOTOUT_SITES);
+  assert.deepEqual([...selfRemoval].filter((site) => waiting.has(site)), [], "a bootout site cannot sit in both lists");
+  assert.deepEqual(bootoutSites(shippedSources()), [...WAITING_BOOTOUT_SITES, ...SELF_REMOVAL_BOOTOUT_SITES].sort());
 });
