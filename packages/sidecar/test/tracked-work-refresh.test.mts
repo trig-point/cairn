@@ -787,15 +787,15 @@ void test("the review read uses the latest GitHub head and base and the board dr
   const head = "a".repeat(40);
   let current = head;
   const identities: unknown[] = [];
-  const readReviewHistory: HostReviewRead = async (operation) => {
+  const readReviewHistory: HostReviewRead = (operation) => {
     if (operation.name !== "host_reviews") return assert.fail(operation.name);
     const { pullRequests } = operation.arguments;
     identities.push(pullRequests[0]?.noPanel);
-    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({
+    return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({
       tickets: [], pullRequests: pullRequests.map(({ repository, number }) => ({
         repository, number, round: null, noPanel: { head, targetBranch: "main" },
       })),
-    }) }] } };
+    }) }] } });
   };
   const run = mergeSetup({ caps: { pointsSharePercent: 100 }, readReviewHistory, status: async () => {
     const reply = await statusReply("PENDING", false, current).json() as { data: { pr0: { pullRequest: object } } };
