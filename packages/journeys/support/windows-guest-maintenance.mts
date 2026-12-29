@@ -13,11 +13,18 @@ $settings = @(
   @{ key = 'maintenance'; label = 'Automatic maintenance disabled'; path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'; name = 'MaintenanceDisabled'; paused = 1 }
 )
 $services = 'UsoSvc', 'wuauserv'
-$scanTask = @{ TaskPath = '\Microsoft\Windows\Windows Defender\'; TaskName = 'Windows Defender Scheduled Scan' }
+$defenderTasksPath = '\Microsoft\Windows\Windows Defender\'
 $rows = [Collections.Generic.List[string]]::new()
 function Check($name, $expected, $actual) {
   if ($null -eq $actual -or $actual -cne $expected) { $rows.Add("FAIL: $name expected [$expected], read [$actual]"); return }
   $rows.Add("OK: $name expected [$expected], read [$actual]")
+}
+function DefenderTasks {
+  try { @(Get-ScheduledTask -TaskPath $defenderTasksPath | Sort-Object -Property TaskName) }
+  catch {
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*' -or $_.Exception.Message -like '*No MSFT_ScheduledTask objects found*') { return @() }
+    throw
+  }
 }
 function SettingValue($setting) {
   if (!(Test-Path -LiteralPath $setting.path)) { return $null }
@@ -30,7 +37,8 @@ function ServiceMode($name) {
 }
 function SavedSettings {
   $prefs = Get-MpPreference
-  $state = @{ scheduled = (Get-ScheduledTask @scanTask).Settings.Enabled;
+  $enabledTasks = @(DefenderTasks | Where-Object { $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
+  $state = @{ defenderTasks = $enabledTasks;
     quick = $prefs.DisableCatchupQuickScan; full = $prefs.DisableCatchupFullScan }
   foreach ($setting in $settings) { $state[$setting.key] = SettingValue $setting }
   foreach ($name in $services) {
@@ -90,12 +98,27 @@ foreach ($setting in $settings) {
   } catch { $rows.Add("FAIL: $($setting.label): $($_.Exception.Message)") }
 }
 try {
-  $enabled = !$pause -and $prior.scheduled
-  if ((Get-ScheduledTask @scanTask).Settings.Enabled -ne $enabled) {
-    if ($enabled) { Enable-ScheduledTask @scanTask | Out-Null } else { Disable-ScheduledTask @scanTask | Out-Null }
+  $taskErrors = [Collections.Generic.List[string]]::new()
+  $savedTasks = if ($prior.PSObject.Properties['defenderTasks'] -and $null -ne $prior.defenderTasks) { @($prior.defenderTasks) } else { @() }
+  foreach ($task in (DefenderTasks)) {
+    $want = !$pause -and ($savedTasks -contains $task.TaskName)
+    if ($task.Settings.Enabled -ne $want) {
+      try {
+        if ($want) { Enable-ScheduledTask -TaskPath $defenderTasksPath -TaskName $task.TaskName | Out-Null }
+        else { Disable-ScheduledTask -TaskPath $defenderTasksPath -TaskName $task.TaskName | Out-Null }
+      } catch { $taskErrors.Add("$($task.TaskName): $($_.Exception.Message)") }
+    }
   }
-  Check 'Defender scheduled scan enabled' $enabled (Get-ScheduledTask @scanTask).Settings.Enabled
-} catch { $rows.Add("FAIL: Defender scheduled scan: $($_.Exception.Message)") }
+  $after = @(DefenderTasks)
+  $present = @($after | ForEach-Object { $_.TaskName })
+  $expected = if ($pause) { @() } else { @($savedTasks | Where-Object { $present -contains $_ } | Sort-Object) }
+  $actual = @($after | Where-Object { $_.Settings.Enabled } | ForEach-Object { $_.TaskName } | Sort-Object)
+  $expectedText = $expected -join ', '
+  $actualText = $actual -join ', '
+  $suffix = if ($taskErrors.Count -gt 0) { " ($($taskErrors -join '; '))" } else { '' }
+  $status = if ($actualText -cne $expectedText) { 'FAIL' } else { 'OK' }
+  $rows.Add("$($status): Defender scheduled tasks enabled expected [$expectedText], read [$actualText]$suffix")
+} catch { $rows.Add("FAIL: Defender scheduled tasks: $($_.Exception.Message)") }
 try {
   $quick = $pause -or $prior.quick
   $full = $pause -or $prior.full

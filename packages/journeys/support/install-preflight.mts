@@ -213,7 +213,7 @@ type MaintenanceTool = {
   };
 };
 
-async function maintenance(tool: MaintenanceTool, role: string | undefined, mode: string | undefined): Promise<number> {
+export async function maintenance(tool: MaintenanceTool, role: string | undefined, mode: string | undefined): Promise<number> {
   if ((role !== "host" && role !== "member") || (mode !== "pause" && mode !== "restore")) throw new Error("Invalid Windows maintenance request");
   const config = tool.parseGuestConfig(await json(required(role === "host" ? "CAIRN_WINDOWS_GUEST_CONFIG" : "CAIRN_WINDOWS_MEMBER_GUEST_CONFIG")));
   const checkpoint = required(role === "host" ? "CAIRN_WINDOWS_GUEST_CHECKPOINT" : "CAIRN_WINDOWS_MEMBER_CHECKPOINT");
