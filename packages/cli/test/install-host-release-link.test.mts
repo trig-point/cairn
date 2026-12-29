@@ -24,6 +24,8 @@ import { applyServicePlan, digest, writeInstallRecord, type ServicePlan } from "
 import { preflightCorpusBootstrapInputs } from "../src/corpus-preflight.ts";
 import { runHostInstall, type HostInstallRequest, type InstallContext } from "./support/isolated-install-commands.mts";
 import { requireIsolatedInstallHome } from "./support/installation-home-guard.mts";
+import { HOST_STATE_CHANGED_EXIT_CODE } from "@cairn/contract/config-values";
+import { HOST_CHECK_PLAN_PREFIX, HOST_STATE_CHANGED_CODE } from "../src/host-state-snapshot.ts";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import { runInstallCommand } from "../src/install.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
@@ -940,6 +942,128 @@ void test("bootstrap retries an unsettled Windows install before finalizing the 
   const record = await fixture.record();
   assert.equal(record.releaseLink?.intended, null);
   assert.equal(record.releaseLink?.launcherPin, fixture.release("b"));
+}));
+
+void test("unchanged connector stopped before install plans replace, while kept tunnel and relay stay untouched and retain relay startedRelease", windowsOnly, () => linked(async (fixture) => {
+  const tunnelCred = join(fixture.root, "tunnel-cred.json");
+  await writeFile(tunnelCred, JSON.stringify({ TunnelSecret: "secret-tunnel-token" }));
+  const initialRequest: HostInstallRequest = {
+    ...request,
+    tunnelId: randomUUID(),
+    tunnelCredentialsFile: tunnelCred,
+    modelGatewayMachine: "gateway-node",
+    relayHostname: `relay.${DOMAIN}`,
+  };
+  const sharedConnectorDigest = () => "same-connector-digest";
+  const sharedRelayDigest = () => "same-relay-digest";
+  let sidecarDigest = "sidecar-digest-a";
+  const digests = {
+    releaseDigest: () => sidecarDigest,
+    connectorDigest: sharedConnectorDigest,
+    modelRelayDigest: sharedRelayDigest,
+  };
+  await installed(initialRequest, await fixture.from("a", digests));
+  const savedBefore = await fixture.record();
+  const sidecarName = serviceNamed(savedBefore, ".sidecar");
+  const connectorName = serviceNamed(savedBefore, ".connector");
+  const tunnelName = serviceNamed(savedBefore, ".tunnel");
+  const relayName = serviceNamed(savedBefore, ".relay");
+  assert.equal(savedBefore.services[relayName]?.startedRelease, fixture.release("a"));
+
+  // Release b changes only the sidecar: connector, tunnel and relay have identical digests.
+  sidecarDigest = "sidecar-digest-b";
+  const snapshotPath = join(fixture.root, "host-state.json");
+  const candidate = await fixture.from("b", { ...digests, ...nothingRuns });
+  const parsedCheck = parseInstallArguments(["install", "--role", "host", "--check", "--overwrite", "--write-host-state", snapshotPath], request.nodeId);
+  requireIsolatedInstallHome(candidate.environment);
+  const checkOutcome = await runInstallCommand(parsedCheck, candidate);
+  assert.equal(checkOutcome.status, "checked");
+  assert.deepEqual(checkOutcome.keepRunning, [relayName, tunnelName]);
+  const piped = installCommandResult(checkOutcome, { stdoutIsTerminal: false });
+  assert.equal(piped.exitCode, 0);
+  const planLines = piped.stdout.split(/\r?\n/u).filter((line) => line.startsWith(HOST_CHECK_PLAN_PREFIX));
+  assert.deepEqual(planLines, [`${HOST_CHECK_PLAN_PREFIX}${JSON.stringify({ keepRunning: [relayName, tunnelName] })}`]);
+  const interactive = installCommandResult(checkOutcome, { stdoutIsTerminal: true });
+  assert.equal(interactive.stdout, "Host install check passed\n");
+
+  // Runner stops sidecar and connector, leaving tunnel and relay running.
+  const scheduler = fixture.scheduler!;
+  scheduler.stopped.add(sidecarName);
+  scheduler.stopped.add(connectorName);
+  const opsBefore = scheduler.operations.length;
+  const parsedApply = parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", snapshotPath], request.nodeId);
+  const applied = await runInstallCommand(parsedApply, candidate);
+  assert.equal(applied.status, "written", applied.status === "refused" ? applied.reason : "");
+  const newOps = scheduler.operations.slice(opsBefore);
+  assert.ok(newOps.includes(`replace ${connectorName}`), `unchanged stopped connector must be replaced, got ${newOps.join(", ")}`);
+  assert.equal(scheduler.stopped.has(connectorName), false, "connector is running again after install");
+  assert.equal(newOps.some((op) => op.endsWith(` ${tunnelName}`) || op.endsWith(` ${relayName}`)), false, `tunnel and relay stay untouched, got ${newOps.join(", ")}`);
+  const savedAfter = await fixture.record();
+  assert.equal(savedAfter.services[relayName]?.startedRelease, fixture.release("a"), "relay keeps the release it started from");
+  assert.equal(savedAfter.services[connectorName]?.startedRelease, fixture.release("b"), "connector records the new release it started from");
+
+  // Pruning keeps release a because relay still runs from it, while dropping an unreferenced release 9.
+  await mkdir(fixture.release("9"));
+  await publishLauncher(fixture, "b");
+  await hostInstall("finalize-launcher", candidate);
+  await assert.rejects(lstat(fixture.release("9")), { code: "ENOENT" });
+  assert.ok((await lstat(fixture.release("a"))).isDirectory(), "relay's started release is not pruned");
+}));
+
+void test("keep running is not trust: a tunnel that stopped on its own after --check is planned as replace and started", windowsOnly, () => linked(async (fixture) => {
+  const tunnelCred = join(fixture.root, "tunnel-cred.json");
+  await writeFile(tunnelCred, JSON.stringify({ TunnelSecret: "secret-tunnel-token" }));
+  const initialRequest: HostInstallRequest = { ...request, tunnelId: randomUUID(), tunnelCredentialsFile: tunnelCred };
+  let sidecarDigest = "sidecar-digest-a";
+  const digests = { releaseDigest: () => sidecarDigest, connectorDigest: () => "same-connector" };
+  await installed(initialRequest, await fixture.from("a", digests));
+  const saved = await fixture.record();
+  const sidecarName = serviceNamed(saved, ".sidecar");
+  const connectorName = serviceNamed(saved, ".connector");
+  const tunnelName = serviceNamed(saved, ".tunnel");
+
+  sidecarDigest = "sidecar-digest-b";
+  const snapshotPath = join(fixture.root, "host-state.json");
+  const candidate = await fixture.from("b", digests);
+  const checkOutcome = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--check", "--overwrite", "--write-host-state", snapshotPath], request.nodeId), candidate);
+  assert.equal(checkOutcome.status, "checked");
+  assert.deepEqual(checkOutcome.keepRunning, [tunnelName]);
+
+  // Tunnel dies on its own after --check alongside the runner stopping sidecar and connector.
+  const scheduler = fixture.scheduler!;
+  scheduler.stopped.add(sidecarName);
+  scheduler.stopped.add(connectorName);
+  scheduler.stopped.add(tunnelName);
+  const opsBefore = scheduler.operations.length;
+  const applied = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", snapshotPath], request.nodeId), candidate);
+  assert.equal(applied.status, "written", applied.status === "refused" ? applied.reason : "");
+  const newOps = scheduler.operations.slice(opsBefore);
+  assert.ok(newOps.includes(`replace ${tunnelName}`), `stopped tunnel must be replaced and started, got ${newOps.join(", ")}`);
+  assert.equal(scheduler.stopped.has(tunnelName), false);
+}));
+
+void test("host input drift between --check and install exits 6 with zero writes and names only the changed input", windowsOnly, () => linked(async (fixture) => {
+  await installed(request, await fixture.from("a"));
+  const snapshotPath = join(fixture.root, "host-state.json");
+  const candidate = await fixture.from("b");
+  const checked = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--check", "--overwrite", "--write-host-state", snapshotPath], request.nodeId), candidate);
+  assert.equal(checked.status, "checked");
+
+  // Mutate a valid field in config.json after --check.
+  const priorConfig = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { sidecar: { helloTimeoutMilliseconds?: number } };
+  const editedConfig = JSON.stringify({ ...priorConfig, sidecar: { ...priorConfig.sidecar, helloTimeoutMilliseconds: 9_999 } }, null, 2);
+  await writeFile(fixture.paths.configPath, editedConfig);
+  const recordBefore = await readFile(fixture.paths.recordPath, "utf8");
+  const opsBefore = [...fixture.scheduler!.operations];
+
+  const outcome = await runInstallCommand(parseInstallArguments(["install", "--role", "host", "--overwrite", "--expect-host-state", snapshotPath], request.nodeId), candidate);
+  const result = installCommandResult(outcome, { stdoutIsTerminal: false });
+  assert.equal(result.exitCode, HOST_STATE_CHANGED_EXIT_CODE);
+  assert.match(result.stderr, new RegExp(`^${HOST_STATE_CHANGED_CODE} \\(config\\): cairn: `, "u"));
+  assert.equal(/[0-9a-f]{64}/u.test(result.stderr), false, "stderr never leaks snapshot hashes");
+  assert.equal(target(fixture), fixture.release("a"), "release link untouched");
+  assert.equal(await readFile(fixture.paths.recordPath, "utf8"), recordBefore, "install record untouched");
+  assert.deepEqual(fixture.scheduler!.operations, opsBefore, "no service operations ran");
 }));
 
 void test("after the installs, every home and state variable still points into a temporary folder", () => {

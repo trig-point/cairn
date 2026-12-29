@@ -4,6 +4,7 @@ import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import { appendFileSync, realpathSync } from "node:fs";
 import { hostname } from "node:os";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
@@ -157,7 +158,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
       args: [...rest],
       strict: true,
       allowPositionals: false,
-      options: { ...INSTALL_OPTIONS, check: { type: "boolean" } },
+      options: { ...INSTALL_OPTIONS, check: { type: "boolean" }, "write-host-state": { type: "string" }, "expect-host-state": { type: "string" } },
     }));
   } catch {
     throw new UsageError("invalid install options");
@@ -173,6 +174,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     if (values["scheduled-review-repository"] !== undefined) throw new UsageError("--scheduled-review-repository requires --role member");
     if (values["review-data-host"] !== undefined) throw new UsageError("--review-data-host requires --role member");
     requireNoTakeOver(values);
+    validateHostStateOptions(values);
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
@@ -188,6 +190,19 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
 
 function requireNoTakeOver(values: Readonly<Record<string, string | boolean | undefined>>): void {
   if (values["take-over-herdr"] === true) throw new UsageError("--take-over-herdr requires --role member");
+}
+
+function validateHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  const writePath = values["write-host-state"];
+  if (typeof writePath === "string") {
+    if (values.check !== true) throw new UsageError("--write-host-state requires --check");
+    if (!isAbsolute(writePath)) throw new UsageError("--write-host-state must be absolute");
+  }
+  const expectPath = values["expect-host-state"];
+  if (typeof expectPath === "string") {
+    if (values.check === true) throw new UsageError("--expect-host-state cannot be used with --check");
+    if (!isAbsolute(expectPath)) throw new UsageError("--expect-host-state must be absolute");
+  }
 }
 
 function requireTakeOverForCheck(values: Readonly<Record<string, string | boolean | undefined>>): void {
@@ -271,6 +286,8 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
   }
   return { role: "host", nodeId, overwrite, ...options, ...ports,
     ...(values.check === true ? { check: true } : {}),
+    ...(typeof values["write-host-state"] === "string" ? { writeHostStateFile: values["write-host-state"] } : {}),
+    ...(typeof values["expect-host-state"] === "string" ? { expectHostStateFile: values["expect-host-state"] } : {}),
     ...(values["node-id"] === undefined ? { nodeIdDefaulted: true } : {}),
     ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values),
     ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}),
@@ -572,7 +589,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       repointAgentCorpus: (nodeId) => repointStaleMcpRegistrations({ answers: { nodeId }, platform: process.platform, environment: process.env,
         repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)) }, new AbortController().signal),
     });
-    const result = installCommandResult(outcome);
+    const result = installCommandResult(outcome, { stdoutIsTerminal: process.stdout.isTTY === true });
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     exitCode = result.exitCode;
