@@ -18,6 +18,7 @@ import {
   KILL_DEADLINE_MS,
   ManualClock,
   NODE_ID,
+  OTHER_NODE_ID,
   rawAgent,
   ScriptedFeedSource,
   type CloseBehaviour,
@@ -50,9 +51,10 @@ function makeContext(ownerId: string, messages: ServerMessage[]): RouterHandlerC
 }
 
 function createRouterFixture(behaviours: readonly CloseBehaviour[] = [], agents = [rawAgent("a")],
-  orchestratorStop?: OrchestratorStop, diagnostics: (value: unknown) => void = () => undefined): RouterFixture {
+  orchestratorStop?: OrchestratorStop, diagnostics: (value: unknown) => void = () => undefined,
+  other?: ScriptedFeedSource): RouterFixture {
   const source = new ScriptedFeedSource(NODE_ID);
-  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
+  const consumer = new FeedConsumer([source, ...(other === undefined ? [] : [other])], { heartbeatSilenceMs: 60_000 });
   const leases = new LeaseRegistry({ ttlMs: 60_000 });
   const clock = new ManualClock();
   const port = new FakeKillPort(behaviours, acceptClose);
@@ -178,7 +180,7 @@ void test("the same wait still reports when its own connection is the current on
 });
 
 void test("a bare agent kill cannot close an orchestrator even with its lease", async context => {
-  const fixture = createRouterFixture([], [rawAgent("a", { name: "own-orch" })]);
+  const fixture = createRouterFixture([], [rawAgent("a", { role: "orchestrator" })]);
   context.after(fixture.close);
   const messages: ServerMessage[] = [];
   const lane = { ...makeContext(OWNER, messages), inputOrigin: "automation" as const, laneNodeId: NODE_ID,
@@ -192,7 +194,7 @@ void test("a bare agent kill cannot close an orchestrator even with its lease", 
 const directorRef = { kind: "session", node: NODE_ID, value: JSON.stringify(["claude", "session-director"]) } as const;
 const namedDirector = { ref: directorRef, label: "cairn-director", updatedAt: "2026-12-29T00:00:00.000Z" };
 const directorRow = rawAgent("director", { name: namedDirector.label });
-const crewRow = rawAgent("crew", { name: "own-orch" });
+const crewRow = rawAgent("crew", { name: "own-orch", role: "orchestrator" });
 const targetRow = rawAgent("a", { name: "crew-leader", role: "orchestrator" });
 const childRow = rawAgent("child", { name: "live-lane", parent_agent_id: targetRow.terminal_id });
 
@@ -204,43 +206,72 @@ void test("the host limits orchestrator stops to the named director and its crew
   identities.recordDirectorStart(NODE_ID, fromDirector.cairn_agent_id, { ref: directorRef, name: namedDirector.label });
 
   const cases = [
-    { target: rawAgent("a", { name: crewRow.name }), ownCrew: true },
+    { target: { ...targetRow, name: crewRow.name }, ownCrew: true },
     { target: { ...targetRow, parent_agent_id: crewRow.terminal_id } },
     { target: fromDirector },
     { target: targetRow, reason: "you do not direct this orchestrator" },
     { target: { ...targetRow, role: "director" as const }, reason: "cannot stop a director" },
-    { target: { ...targetRow, role: "lane" as const }, targetWasNamed: true, lane: true, reason: "cannot stop a director" },
     { target: targetRow, pane: targetRow.pane_id, reason: "cannot stop yourself" },
     { target: targetRow, pane: crewRow.pane_id, reason: "only the director named on the Operator asks page can do this" },
     { target: targetRow, badDirector: true, reason: "the director record could not be read" },
     { target: fromDirector, badCrews: true, reason: "the directed crew list could not be read" },
     { target: fromDirector, child: true, reason: `running lanes: live-lane on ${NODE_ID}` },
     { target: fromDirector, child: true, withLanesLeft: true },
+    { target: fromDirector, unreadableParent: true, reason: `parent links unavailable: live-lane on ${NODE_ID}` },
+    { target: fromDirector, unreadableParent: true, withLanesLeft: true },
+    { target: fromDirector, offline: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { target: fromDirector, offline: true, withLanesLeft: true },
+    { target: fromDirector, pending: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { target: fromDirector, unknown: true },
+    { target: fromDirector, callerBecomesTerminal: true, reason: "Operator sign-in required" },
     { target: fromDirector, losesCrews: true, reason: "the directed crew list could not be read" },
     { target: targetRow, operator: true },
-    { target: rawAgent("a"), lane: true },
+    { target: rawAgent("a"), lane: true, badDirector: true, offline: true },
+    { target: rawAgent("a", { name: "old-orch" }), lane: true, reason: "run cairn director role set old-orch first" },
+    { target: rawAgent("a"), lane: true, child: true, reason: "run cairn director role set agent-a first" },
+    { target: rawAgent("a"), lane: true, badRole: true, reason: "the role record could not be read" },
   ] as const;
   for (const entry of cases) {
     const options = { ownCrew: false, operator: false, pane: directorRow.pane_id, lane: false, badDirector: false,
-      badCrews: false, losesCrews: false, child: false, withLanesLeft: false, targetWasNamed: false, reason: undefined, ...entry };
+      badCrews: false, losesCrews: false, child: false, withLanesLeft: false, unreadableParent: false, offline: false,
+      pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined, ...entry };
     let unavailable = options.badCrews;
+    let protectedCaller = false;
     const diagnostics: unknown[] = [];
+    const other = options.offline || options.pending ? new ScriptedFeedSource(OTHER_NODE_ID) : undefined;
     const fixture = createRouterFixture([close => {
       if (options.losesCrews) unavailable = true;
+      if (options.callerBecomesTerminal) protectedCaller = true;
+      if (options.unknown) return close.attemptWrite() ?? { kind: "unknown", message: "reply lost" };
       return acceptClose(close);
-    }], [options.target, directorRow, ...(options.ownCrew ? [] : [crewRow]), ...(options.child ? [childRow] : [])], {
-      identities,
+    }], [options.target, directorRow, ...(options.ownCrew ? [] : [crewRow]),
+      ...(options.child || options.unreadableParent ? [{ ...childRow, parent_links_unavailable: options.unreadableParent }] : [])], {
+      identities: {
+        resolvePaneIdentity: identities.resolvePaneIdentity.bind(identities),
+        startedByDirector: identities.startedByDirector.bind(identities),
+        storedRoleForStop: refs => {
+          if (options.badRole) throw new Error("role record unreadable");
+          return identities.storedRoleForStop(refs);
+        },
+      },
       asks: {
         readDirectorDesignation: () => {
           if (options.badDirector) throw new Error("director record unreadable");
-          return options.targetWasNamed ? { ...namedDirector, ref: { ...directorRef, value: JSON.stringify(["claude", "session-a"]) } } : namedDirector;
+          return namedDirector;
         },
         readDirectedCrews: () => {
           if (unavailable) throw new Error("crew list unreadable");
           return ["own-orch"];
         },
       },
-    }, value => diagnostics.push(value));
+    }, value => diagnostics.push(value), other);
+    fixture.controller.useTerminalProtection({
+      feedView: (_connection, deliver) => ({ deliver: (_node, message) => deliver(message), close: () => undefined }),
+      hidesLease: () => false,
+      requestRefusal: message => protectedCaller && message.type === "agent.kill" && message.callerPaneId === directorRow.pane_id
+        ? { code: "unauthorized", message: "Operator sign-in required" } : undefined,
+    });
+    if (options.pending) other?.open(1);
     try {
       const messages: ServerMessage[] = [];
       const operator = { ...makeContext(OWNER, messages), browserSocket: options.operator };
@@ -253,7 +284,8 @@ void test("the host limits orchestrator stops to the named director and its crew
       if (options.reason === undefined) {
         assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(entry));
         assert.equal(fixture.port.writeCount, 1);
-        if (!options.operator && !options.lane) assert.ok(diagnostics.some(value => String(value).includes(`"actor":"${namedDirector.label}"`)));
+        if (!options.operator && !options.lane) assert.ok(diagnostics.some(value => String(value).includes(`"actor":"${namedDirector.label}"`)
+          && String(value).includes(`"daemonResult":"${options.unknown ? "unknown" : "accepted"}"`)));
         if (options.child) assert.ok(fixture.consumer.lookupKillTarget(NODE_ID, childRow.terminal_id));
       } else {
         assert.deepEqual(answer, { type: "error", code: "unauthorized", requestId: "orchestrator-stop", message: options.reason });

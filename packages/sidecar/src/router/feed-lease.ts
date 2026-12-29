@@ -139,6 +139,8 @@ export type PaneAttachRuntimeOptions = Readonly<{
   rebaselineTimeoutMs: number;
 }>;
 
+type RouterTerminalProtection = Pick<TerminalProtection, "feedView" | "hidesLease" | "requestRefusal">;
+
 export type FeedLeaseRouterControllerOptions = Readonly<{
   leaseResumeWindowMs?: number;
   ownerIdentityScheduler?: OwnerIdentityScheduler;
@@ -1234,9 +1236,9 @@ export class FeedLeaseRouterController {
     return isAutomationConnection(context) ? undefined : (key) => this.claimForTakeover(requestId, key, context);
   }
 
-  #terminals: TerminalProtection | undefined;
+  #terminals: RouterTerminalProtection | undefined;
 
-  public useTerminalProtection(terminals: TerminalProtection): void {
+  public useTerminalProtection(terminals: RouterTerminalProtection): void {
     this.#terminals = terminals;
   }
 
@@ -2019,6 +2021,8 @@ export class FeedLeaseRouterController {
     const killHandler = this.killHandler;
     let actor: string | undefined;
     const refusal = isLiveOperator(context) || context.setupHostCurrent !== undefined ? undefined : () => {
+      const protectedPane = this.#terminals?.requestRefusal(message, context);
+      if (protectedPane !== undefined) return protectedPane.message;
       const result = agentStopPermission(message, context, this.feedConsumer, this.orchestratorStop, this.diagnostics);
       if ("refused" in result) return result.refused;
       actor = result.actor;
@@ -2045,9 +2049,9 @@ export class FeedLeaseRouterController {
       current,
       refusal,
     );
-    if (actor !== undefined && response.type === "agent.kill.ack" && response.daemonResult === "accepted") {
-      this.diagnostics(JSON.stringify({ action: "orchestrator-stop-accepted", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
-        nodeId: message.nodeId, occurrenceId: message.occurrenceId }));
+    if (actor !== undefined && response.type === "agent.kill.ack") {
+      this.diagnostics(JSON.stringify({ action: "orchestrator-stop", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
+        nodeId: message.nodeId, occurrenceId: message.occurrenceId, daemonResult: response.daemonResult }));
     }
     if (!this.isLiveConnection(context)) {
       killHandler.ackNotSent(context, context.ownerId, response);

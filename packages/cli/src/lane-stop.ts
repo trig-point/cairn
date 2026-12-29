@@ -4,7 +4,7 @@ import { isValidAgentName, type AgentKillMessage, type AgentKillReportMessage } 
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { callerIsLane, isUnpanedLane, LANE_EXIT, LaneRefusal, messageOf, OFFLINE_CODES, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
-import { callerPane, createPaneCheck, type PaneCheck, type PlaneConnection } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 export const LANE_STOP_USAGE = "  cairn lane stop <agent> [--machine <node>] [--with-lanes-left]\n"
   + "  Closes a lane's pane on any machine. Only its parent orchestrator, the director or the operator may.\n"
@@ -45,15 +45,20 @@ export async function runLaneStopCommand(args: readonly string[], runtime: LaneS
 }
 
 async function stop({ plane, lane, caller, role }: LaneTarget, withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
+  if (callerIsLane(caller, runtime.environment)) throw new LaneRefusal(role === "lane" ? LANES_REFUSED
+    : "stop refused: only the named director can stop an orchestrator");
   let directorStop: Pick<AgentKillMessage, "callerPaneId" | "withLanesLeft"> = {};
   if (role === "orchestrator") {
     const pane = callerPane(runtime.environment);
-    if ("refusal" in pane) throw new LaneRefusal("stop refused: run from the named director's pane");
+    if ("refusal" in pane) throw new LaneRefusal(`stop refused: ${CALLER_PANE_REFUSALS[pane.refusal]}`);
+    const check = runtime.checkPane ?? createPaneCheck(runtime.environment,
+      { limit: () => AbortSignal.any([signal, AbortSignal.timeout(PANE_CHECK_MILLISECONDS)]) });
     const failure = await installWait({ ...runtime, elapsed: true }, "checking the pane", installProgressClock,
-      () => (runtime.checkPane ?? createPaneCheck(runtime.environment))(pane.paneId));
-    if (failure !== undefined) throw new LaneRefusal("stop refused: could not verify your pane");
+      () => check(pane.paneId));
+    if (failure !== undefined) throw new LaneRefusal(`stop refused: ${CALLER_PANE_REFUSALS[failure.refusal]}${"cause" in failure ? ` (${failure.cause})` : ""}`);
     directorStop = { callerPaneId: pane.paneId, ...(withLanesLeft ? { withLanesLeft } : {}) };
-  } else if (callerIsLane(caller, runtime.environment)) throw new LaneRefusal(LANES_REFUSED);
+  } else if (withLanesLeft) throw new LaneRefusal("stop refused: --with-lanes-left requires an orchestrator");
+  signal.throwIfAborted();
   const kill: AgentKillMessage = { type: "agent.kill", requestId: `lane-stop-${randomUUID()}`, nodeId: lane.nodeId,
     sessionId: lane.sessionId ?? occurrenceLeaseKey(lane.nodeId, lane.occurrenceId).sessionId, agentId: lane.agentId,
     // The schema needs epoch >= 1; with takeover the plane uses the epoch it claims instead.

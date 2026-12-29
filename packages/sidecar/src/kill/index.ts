@@ -668,6 +668,7 @@ export class SessionKillHandler {
         } : {}),
         caller: callerFor(admission),
         admission: { admit: () => {
+          denied = undefined;
           const verdict = this.#revalidate(target);
           if (verdict.kind !== "ok") return verdict;
           denied = target.refusal?.();

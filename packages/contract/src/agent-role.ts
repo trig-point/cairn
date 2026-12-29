@@ -11,11 +11,6 @@ export function roleForAgentName(agentName: string): AgentRole {
   return /(?:^|[-_])orch(?:$|[-_])/u.test(agentName.toLowerCase()) ? "orchestrator" : "lane";
 }
 
-/** Director names can predate the saved role or carry an old designation as a lane. */
-export function liveAgentRole(name: string, role: AgentRole | undefined): AgentRole {
-  return /(?:^|[-_])director$/u.test(name.toLowerCase()) ? "director" : role ?? roleForAgentName(name);
-}
-
 /** Legacy grouping counts any parented row as a lane, even when its role is orchestrator. */
 export function directorForLegacyPeer<Agent extends {
   role?: AgentRole | undefined;

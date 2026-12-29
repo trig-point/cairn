@@ -338,6 +338,17 @@ export class SenderIdentityStore {
     return undefined;
   }
 
+  public storedRoleForStop(refs: readonly AgentRoleRef[]): AgentRole | undefined {
+    const lookup = this.#store().prepare("SELECT role FROM agent_roles WHERE ref_key = ?");
+    for (const ref of refs) {
+      const row = lookup.get(refKeyOf(ref));
+      if (row === undefined) continue;
+      if (!isAgentRole(row.role)) throw new Error("The stored agent role is invalid");
+      return row.role;
+    }
+    return undefined;
+  }
+
   /** The operator's write. A director's role under the agent's other ref goes with it. */
   public setRole(ref: AgentRoleRef, role: AgentRole, otherRef?: AgentRoleRef): AgentRoleEntry {
     return this.setRoleWithPrevious(ref, role, otherRef).entry;

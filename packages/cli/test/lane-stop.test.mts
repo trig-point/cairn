@@ -68,9 +68,9 @@ void test("a lane Herdr lists without its name is still stopped by the name Cair
 });
 
 void test("an orchestrator or director found by its restored name is refused and nothing is closed", async () => {
-  for (const [name, reason] of [["crew-orch", "run from the named director's pane"], ["cairn-director", "cannot stop a director"]] as const) {
+  for (const [name, reason] of [["crew-orch", "This session has no Herdr pane ID; start or resume it through Cairn."], ["cairn-director", "cannot stop a director"]] as const) {
     const roster = [...ROSTER.filter(row => row.name !== name),
-      agent(name, HERE, undefined, { name: `unnamed agent (${name}-pane)`, restoredName: name })];
+      agent(name, HERE, name === "crew-orch" ? "orchestrator" : "director", { name: `unnamed agent (${name}-pane)`, restoredName: name })];
     const result = await run([name], { roster });
     assert.deepEqual([result.code, result.warned, kills(result.fake)], [1, [`cairn: stop refused: ${reason}`], []]);
   }
@@ -120,7 +120,7 @@ void test("only the lane's parent, the director or the operator may stop it", as
     [["build-1"], inPane("other-orch"), "cairn: stop refused: other-orch is not build-1's parent (crew-orch), the director, or the operator"],
     [["build-1"], inPane("fresh-lane"), "cairn: stop refused: fresh-lane is not build-1's parent (crew-orch), the director, or the operator"],
     [["drifting-lane"], inPane("crew-orch"), "cairn: drifting-lane's parent links are unavailable; retry"],
-    [["other-orch"], {}, "cairn: stop refused: run from the named director's pane"],
+    [["other-orch"], {}, "cairn: stop refused: This session has no Herdr pane ID; start or resume it through Cairn."],
     [["cairn-director"], {}, "cairn: stop refused: cannot stop a director"],
   ] as const) {
     const refused = await run(args, {}, environment);
@@ -214,7 +214,14 @@ void test("an orchestrator stop checks the caller pane and sends the lane overri
   ]);
   const refused = await run(["crew-leader"], { roster }, inPane("cairn-director"),
     () => Promise.resolve({ refusal: "not-in-pane" }));
-  assert.deepEqual([refused.code, refused.warned, kills(refused.fake)], [1, ["cairn: stop refused: could not verify your pane"], []]);
+  assert.deepEqual([refused.code, refused.warned, kills(refused.fake)], [1, ["cairn: stop refused: Herdr does not show this session in the pane it names; resume it through Cairn."], []]);
+  const plain = await run(["build-1", "--with-lanes-left"]);
+  assert.deepEqual([plain.code, plain.warned, kills(plain.fake)], [1, ["cairn: stop refused: --with-lanes-left requires an orchestrator"], []]);
+  const legacy = await run(["legacy-orch"], { roster: [...roster, agent("legacy-orch", HERE, undefined)] });
+  assert.deepEqual([legacy.code, legacy.warned, kills(legacy.fake)], [1, ["cairn: stop refused: run cairn director role set legacy-orch first"], []]);
+  const lane = await run(["crew-leader", "--machine", THERE], { roster }, inPane("build-1"),
+    () => { assert.fail("a lane never reaches pane verification"); });
+  assert.deepEqual([lane.code, lane.warned, kills(lane.fake)], [1, ["cairn: stop refused: only the named director can stop an orchestrator"], []]);
   const ownRoster = roster.map(row => row.name === "cairn-director" ? { ...row, nodeId: HERE } : row);
   const self = await run(["cairn-director"], { roster: ownRoster }, inPane("cairn-director"));
   assert.deepEqual([self.code, self.warned, kills(self.fake)], [1, ["cairn: stop refused: cannot stop yourself"], []]);
