@@ -313,7 +313,16 @@ export {
   type PromptDeliveryTakenAt,
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
-export { AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  AGENT_MESSAGE_ID_CONFLICT,
+  AGENT_MESSAGE_MAX_BYTES,
+  agentSendToolInputSchema,
+  checkAgentMessageText,
+  formatAgentMessageAnswer,
+  formatAgentSendCommand,
+  type AgentMessageAnswer,
+  type AgentMessageText,
+} from "./agent-message.ts";
 export {
   READINESS_CHECK_NAMES,
   REQUIRED_CHECK_ANSWERS,

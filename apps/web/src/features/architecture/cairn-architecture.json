@@ -2243,7 +2243,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Tracked work, director, workflow, PR, decision calls; reads",
+      "label": "Tracked work, director, PR, decision, agent messages; reads",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
