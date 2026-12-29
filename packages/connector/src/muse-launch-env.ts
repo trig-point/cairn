@@ -18,3 +18,9 @@ export function museLaunch(baseUrl: string) {
 }
 
 export type MuseLaunch = ReturnType<typeof museLaunch>;
+
+/** Listing reads this machine's files only, so it needs no gateway and no key: Muse's echo provider serves it. */
+export const MUSE_LIST_LAUNCH = {
+  serveArgs: ["serve", "--provider", "echo", "-c", "telemetry.enabled=false"],
+  env: { MUSE_NO_AUTO_UPDATE: "1" },
+} as const;

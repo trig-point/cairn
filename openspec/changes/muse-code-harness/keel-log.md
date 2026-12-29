@@ -9,3 +9,9 @@ The line above uses the numbers from before the plan was sorted by the work on D
 - 2026-12-27 | 3.2 | dependency | missed | It also needs to know which conversation a Muse pane holds (CAI-2684).
 - 2026-12-28 | 2.3 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
 - 2026-12-28 | 4.4 | removed | operator | It waits for a trigger, so it stands only in the project Known issues.
+- 2026-12-28 | 2.4 | added | split | 2.1 covers the members, this one the host
+- 2026-12-28 | 2.5 | added | review | Found in the review of 2.4; short, visible and corrects itself
+- 2026-12-28 | 2.6 | added | bug | The real run of 3.3 showed it: the screen check knew only two of Muse's modes
+- 2026-12-28 | 3.6 | added | operator | Dec 28, message fe1c9aa1f8a2f4cac66cf842b03969b9: the kind of agent doesn't limit who may be an orchestrator (paraphrased)
+- 2026-12-28 | 4.5 | added | split | Taken out of 4.2 for its size
+- 2026-12-28 | 3.1 | dependency | review | The host reads the permission mode from the conversation that 2.4 gives its rows

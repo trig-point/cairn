@@ -382,20 +382,31 @@ export class GeminiSessionSync {
     const lost = `${this.label} pane ${paneId}: the agent may not be listed as ${name} any more.`;
     try {
       // Another agent can have taken the pane, and must not get this one's name.
-      const now = await this.options.foreground(paneId);
-      if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs || now.session !== conversation) {
-        // Its own sentence, so that a later failed rename is still logged.
-        this.onDiagnosticOnce(`${this.label} pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
-        return;
-      }
-      // A name set meanwhile is left.
-      if (await this.options.listedName(paneId) !== undefined) return;
-      await this.options.rename(paneId, name);
-      if (await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+      const done = await renameUnnamed({
+        stillThat: async () => {
+          const now = await this.options.foreground(paneId);
+          return now?.terminalId === pane.terminalId && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs && now.session === conversation;
+        },
+        listedName: async () => await this.options.listedName(paneId),
+        rename: async () => await this.options.rename(paneId, name),
+      });
+      // Its own sentence, so that a later failed rename is still logged.
+      if (done === "other") this.onDiagnosticOnce(`${this.label} pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
+      if (done === "renamed" && await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
     } catch (error: unknown) {
       this.onDiagnosticOnce(lost, error);
     }
   }
+}
+
+/** Names a pane only while it still shows that agent; a name set meanwhile is left. */
+export async function renameUnnamed(pane: Readonly<{
+  stillThat(): Promise<boolean>; listedName(): Promise<string | undefined>; rename(): Promise<void>;
+}>): Promise<"other" | "named" | "renamed"> {
+  if (!await pane.stillThat()) return "other";
+  if (await pane.listedName() !== undefined) return "named";
+  await pane.rename();
+  return "renamed";
 }
 
 /**

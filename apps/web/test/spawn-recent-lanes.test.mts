@@ -31,7 +31,7 @@ void test("draftFromRecentLane fills machine, kind, folder, and resume session a
     workingDirectory: null, sessionId: SESSION, model: null, effort: "ultra",
   };
   const museDraft = draftFromRecentLane(museLane);
-  assert.equal(museDraft.resumeSessionId, undefined);
+  assert.deepEqual([museDraft.resumeSessionId, museDraft.effort], [SESSION, "ultra"]);
   assert.equal(museDraft.bypass, undefined);
   assert.equal(museDraft.workingDirectory, "");
 });
@@ -64,18 +64,17 @@ void test("recentLanesRefreshKey tracks late session binding and RecentlyClosedL
   assert.equal(loadingWithStaleRows.includes("<button"), false);
 });
 
-void test("RecentlyClosedLanes shows a closed Muse row with no reopen button or extra copy", () => {
+void test("RecentlyClosedLanes offers a closed Muse row for reopening like any other", () => {
   const markup = renderToStaticMarkup(createElement(panelModule.RecentlyClosedLanes, {
     lanes: [
       { name: "worker-1", machine: "box-a", kind: "claude", endedAt: "2026-12-09T12:00:00.000Z", workingDirectory: "/work", sessionId: SESSION, model: null, effort: null },
-      { name: "muse-lane", machine: "box-a", kind: "muse", endedAt: "2026-12-09T12:00:00.000Z", workingDirectory: "/work", sessionId: null, model: null, effort: null },
+      { name: "muse-lane", machine: "box-a", kind: "muse", endedAt: "2026-12-09T12:00:00.000Z", workingDirectory: "/work", sessionId: SESSION, model: null, effort: null },
     ],
     isLoading: false, isError: false, onSelect: () => undefined,
   }));
   assert.match(markup, /muse-lane/u);
   assert.match(markup, /muse/u);
-  assert.equal((markup.match(/<button/gu) ?? []).length, 1);
-  assert.equal(/<button[^>]*>[^]*muse-lane[^]*<\/button>/u.test(markup), false);
+  assert.equal((markup.match(/<button/gu) ?? []).length, 2);
 });
 
 void test("choosing a Claude or Codex conversation empties model and effort, and a Gemini one keeps them", () => {

@@ -77,8 +77,8 @@ void test("a list in flight when the connection drops, or never sent, says so in
   assert.deepEqual(store.get("mac", "claude", "/q"), { kind: "unknown", message: "Not connected" });
 });
 
-void test("Gemini gets the dropdown as Claude and Codex do", () => {
-  assert.deepEqual(["claude", "codex", "gemini", "muse"].map(isSessionListKind), [true, true, true, false]);
+void test("Gemini and Muse get the dropdown as Claude and Codex do", () => {
+  assert.deepEqual(["claude", "codex", "gemini", "muse"].map(isSessionListKind), [true, true, true, true]);
 });
 
 void test("a resumed Gemini conversation goes to the chosen machine as a plain spawn, which names no route", () => {
