@@ -136,6 +136,7 @@ export function Shell({
     <div
       className={`relative grid h-[var(--cairn-page-height,100dvh)] w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
+      data-shell-fullscreen={showsFullScreen ? "" : undefined}
     >
       {showsFullScreen ? null : (
         <ShellHeader

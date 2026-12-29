@@ -196,7 +196,7 @@ export function MoveScreen(): React.JSX.Element {
   const plan = view === undefined || view.kind === "none" ? undefined : view.plan;
   const lines = new Set([statusLine(view, error), view?.kind === "given" ? undefined : result, replaced && view?.kind === "ready" && error === null ? refusals.changed : undefined]);
   return (
-    <main className="mx-auto grid w-full max-w-[26rem] content-start gap-4 px-4 py-6 text-step-1">
+    <main className="mx-auto grid w-full max-w-[26rem] content-start gap-4 px-4 py-6 text-step-1" data-titlebar-screen="">
       <h1>{screenTitle(view)}</h1>
       {plan === undefined ? null : (
         <p className="m-0 flex flex-wrap items-center gap-x-3 text-step-2 font-semibold break-words">
