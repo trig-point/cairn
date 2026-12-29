@@ -1833,7 +1833,7 @@
   },
   "packages/sidecar/src/bin.ts": {
     "count": 2,
-    "reason": "main: catch without a binding; main: caught error not rethrown, returned or recorded."
+    "reason": "readRuntimeDigest: catch without a binding; main: caught error not rethrown, returned or recorded."
   },
   "packages/sidecar/src/browser-socket-keepalive.ts": {
     "count": 1,
