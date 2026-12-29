@@ -736,8 +736,11 @@ async function replayAutomatic(admission: ReviewAdmission, options: StartOptions
   return recorded;
 }
 
+type PanelRequestDecision = { result: ReviewRequestResult } | { refusal: string };
+type PreparedPanelRequest = PanelRequestDecision | { start: PreparedStart; fingerprint: string; auto?: AutomaticRun };
+
 async function preparePanelRequest(options: StartOptions, prompt: string, admission: ReviewAdmission, execution: ReviewExecution,
-  signal: AbortSignal, autoFingerprint: string | undefined, initialBilling: Billing["requested"] | undefined) {
+  signal: AbortSignal, autoFingerprint: string | undefined, initialBilling: Billing["requested"] | undefined): Promise<PreparedPanelRequest> {
   const recorded = await replayAutomatic(admission, options, autoFingerprint, signal);
   if (recorded) return { result: recorded };
   const billing = autoFingerprint === undefined ? initialBilling : requestedBilling();
@@ -754,10 +757,11 @@ async function preparePanelRequest(options: StartOptions, prompt: string, admiss
   const fingerprint = await start.fingerprint();
   const refusal = await startRefusal(admission, options.requestId, fingerprint, start, signal, plan?.auto !== undefined);
   if (refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, refusal);
-  return { start, fingerprint, auto: plan?.auto };
+  return { start, fingerprint, ...(plan?.auto && { auto: plan.auto }) };
 }
 
-async function replayOrRefuse(admission: ReviewAdmission, options: StartOptions, autoFingerprint: string | undefined, signal: AbortSignal, refusal: string) {
+async function replayOrRefuse(admission: ReviewAdmission, options: StartOptions, autoFingerprint: string | undefined, signal: AbortSignal,
+  refusal: string): Promise<PanelRequestDecision> {
   const winner = await replayAutomatic(admission, options, autoFingerprint, signal);
   return winner ? { result: winner } : { refusal };
 }
@@ -781,8 +785,8 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
     const prepared = await preparePanelRequest(options, prompt, admission, execution, abort.signal, autoFingerprint, initialBilling);
-    if (prepared.result) return emit(prepared.result, output);
-    if (prepared.refusal !== undefined) return refuseStart(prepared.refusal, execution);
+    if ("result" in prepared) return emit(prepared.result, output);
+    if ("refusal" in prepared) return refuseStart(prepared.refusal, execution);
     const { start, fingerprint, auto } = prepared;
     const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
