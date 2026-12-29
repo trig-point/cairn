@@ -47,7 +47,7 @@ import type {
   SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE, settlementProvesAgentGone } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
@@ -94,6 +94,7 @@ export type StartedAgent = Readonly<{
   groupingReason?: string;
   /** Absent means the target machine reported nothing, which the browser reads as not-reported. */
   trustSeeded?: TrustSeedOutcome;
+  modelUnchecked?: true;
   route?: AgentSpawnedMessage["route"];
   /** What a resume really launched with, when its connector says. */
   model?: string;
@@ -235,12 +236,12 @@ export class SpawnCapabilityAbsent extends Error {
 
 const GATEWAY_UNREACHABLE_LINE = "Model gateway unreachable";
 
-function replayFacts({ nodeId, reply, refusal, dispatch, reason }: {
-  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; reason?: string;
+function replayFacts({ nodeId, reply, refusal, dispatch, reason, ended }: {
+  nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; reason?: string; ended?: true;
 }) {
   if (reply === undefined) return { nodeId, ...(reason === undefined ? {} : { reason }), ...(refusal === undefined ? {} : {
     message: dispatch === undefined ? refusal : relaySpawnFailureText(refusal, dispatch),
-  }) };
+  }), ...(ended === true ? { ended: true as const } : {}) };
   const { type, requestId, ...result } = reply;
   void type; void requestId;
   return { nodeId, result };
@@ -2440,6 +2441,7 @@ export class SpawnHandler {
       parentAgentId: ungrouped ? null : fields.parentAgentId,
       ...(ungrouped || parentRef === undefined ? {} : { parentRef }),
       ...(identity.trustSeeded === undefined ? {} : { trustSeeded: identity.trustSeeded }),
+      ...(identity.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
       ...routeFact(identity.route),
       ...launchedWith(identity),
       ...cairnAgentIdentity(identity),
@@ -2510,8 +2512,7 @@ export class SpawnHandler {
     const proof = await this.#readStartAttempt?.(nodeId, reservationId, true);
     const outcome = proof?.outcome;
     const settlement = outcome?.kind === "bound" ? outcome.settlement : undefined;
-    const settledEmpty = (settlement?.kind === "no-write" || (settlement?.kind === "model-mismatch" && settlement.agentEnded))
-      && settlement.attemptId === reservationId;
+    const settledEmpty = settlement?.kind !== "ready" && settlementProvesAgentGone(settlement, reservationId);
     const revokedEmpty = outcome?.kind === "bound" && outcome.start === "revoked" && proof?.startRevokedAndPaneEmpty === true;
     if (proof?.isCurrent?.() !== true || outcome?.kind !== "bound" || outcome.pane.paneId !== pane.paneId
       || outcome.pane.terminalId !== pane.terminalId || outcome.pane.workspaceId !== pane.workspaceId
@@ -2545,7 +2546,8 @@ export class SpawnHandler {
     const sentence = failure.replace(` (${dispatch})`, "");
     this.#onDiagnostic(`Gemini model mismatch on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
     if (!agentEnded) {
-      return { ...this.errorMessage(message, "spawn-failed", sentence, dispatch), daemonCode: GEMINI_MODEL_MISMATCH_FAILURE };
+      // A pane left open never carries the "nothing left behind" refusal code.
+      return this.errorMessage(message, "spawn-failed", sentence, dispatch);
     }
     const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
     if (closeOutcome.kind === "closed") requester.onStartRefused?.(GEMINI_MODEL_MISMATCH_FAILURE);

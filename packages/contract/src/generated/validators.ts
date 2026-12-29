@@ -2329,6 +2329,7 @@ export const agentSpawnPlacementSchema = zod.object({
       "others": zod.array(zod.string().min(1)),
     }).strip().optional(),
     "ownCopyLine": zod.string().min(1).optional(),
+    "modelUnchecked": zod.boolean().optional(),
     "occurrenceId": zod.string().min(1),
     "cairnAgentId": zod.string().min(1).optional(),
     "cairnAgentIdStatus": zod.enum(["recorded", "unrecorded", "store-unreadable"]).optional(),
@@ -2366,6 +2367,7 @@ export const agentSpawnPlacementSchema = zod.object({
   "nodeId": zod.string().min(1).optional(),
   "message": zod.string().min(1).optional(),
   "reason": zod.string().min(1).optional(),
+  "ended": zod.boolean().optional(),
 }).strip();
 export const directoryListSchema = zod.object({
   "type": zod.literal("directory.list"),
@@ -4019,6 +4021,7 @@ export const agentSpawnedSchema = zod.object({
     "others": zod.array(zod.string().min(1)),
   }).strip().optional(),
   "ownCopyLine": zod.string().min(1).optional(),
+  "modelUnchecked": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
   "cairnAgentId": zod.string().min(1).optional(),
   "cairnAgentIdStatus": zod.enum(["recorded", "unrecorded", "store-unreadable"]).optional(),

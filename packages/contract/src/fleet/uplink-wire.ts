@@ -1648,6 +1648,8 @@ export type AgentStartActionResult = Readonly<{
   effort?: AgentEffortLevel;
   /** The lane's repository as lowercase `owner/repo`; absent from a connector that does not report it. */
   repository?: string;
+  /** Set when a Gemini start's screen could not be read to verify its model. */
+  modelUnchecked?: true;
   /** Present exactly when the payload carried a Cairn agent ID. */
   identity?: AgentIdentityRecordOutcome;
   /** Present exactly when identity is unrecorded. */
@@ -4687,6 +4689,9 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
   if ((identity === "unrecorded") !== (identityReason !== undefined)) {
     throw new UplinkWireError("Uplink agent.start result carries identityReason exactly when identity is unrecorded");
   }
+  if (result.modelUnchecked !== undefined && result.modelUnchecked !== true) {
+    throw new UplinkWireError("Uplink agent.start result field modelUnchecked must be true");
+  }
   const keptId = keptCairnAgentIdOf(result, identity);
   return {
     ...startRouteField(result),
@@ -4699,6 +4704,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
     ...parseStartRepository(result),
     ...parseStartLaunch(result),
+    ...(result.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),

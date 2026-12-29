@@ -13,6 +13,7 @@ import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
+import { settlementProvesAgentGone } from "./start-refusal-codes.ts";
 
 export type ClosedLaneCandidate = Readonly<{
   name: string; machine: string; kind: string; phase: string; order: number;
@@ -1463,12 +1464,14 @@ export class LaneReservations {
   }
 
   private terminalSettlementProof(
+    row: Row,
     outcome: Extract<StartAttemptActionResult, { kind: "bound" }>,
     settlement: ManagedStartSettlement | undefined,
   ): ReplayProof | undefined {
     if (settlement?.kind === "model-mismatch") {
+      if (!settlementProvesAgentGone(settlement, row.id)) return undefined;
       return outcome.start !== "consumed" ? { kind: "conflict" }
-        : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, settlement.agentEnded) },
+        : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, true) },
           ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
     }
     if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
@@ -1489,7 +1492,7 @@ export class LaneReservations {
     }
     if (outcome.kind !== "bound" || row.binding !== undefined && !sameBinding(row.binding, outcome.pane)) return undefined;
     const settlement = ownSettlement(row, outcome);
-    const terminal = this.terminalSettlementProof(outcome, settlement);
+    const terminal = this.terminalSettlementProof(row, outcome, settlement);
     if (terminal !== undefined) return terminal;
     if (settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true) {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
@@ -1635,12 +1638,13 @@ function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage
   const failure = browser && reply === undefined ? knownFailure(row) ?? verified : undefined;
   // The CLI reads a refusal as settled and offers a new lane name, so an unconfirmed start carries only its reason.
   const refusal = reason !== undefined ? undefined
-    : paneGoneText(row) ?? row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
+    : paneGoneText(row) ?? row.refusal ?? row.failure?.reason ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
+  const ended = paneGoneText(row) !== undefined || row.failure?.kind === "exited";
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
     ...(failure === undefined ? {} : { failure }), ...(reason === undefined ? {} : { reason }),
-    ...(paneGoneText(row) === undefined ? {} : { ended: true as const }) };
+    ...(ended ? { ended: true as const } : {}) };
 }
 
 function positiveStartProof(row: Row, outcome: Extract<StartAttemptActionResult, { kind: "bound" }>): ReplayProof | undefined {

@@ -163,10 +163,8 @@ export function readGeminiFooterModel(screen: string): Readonly<{ label: string;
   return pair === undefined ? undefined : { label, pair };
 }
 
-function collectWarningBlock(rows: readonly string[], startIndex: number, fromBranch: boolean): Readonly<{ text: string; nextIndex: number }> {
+function collectWarningBlock(rows: readonly string[], startIndex: number): Readonly<{ text: string; nextIndex: number }> {
   const parts: string[] = [];
-  const firstBranch = /^\s*⎿\s+(.+)$/u.exec(rows[startIndex] ?? "");
-  if (firstBranch !== null) parts.push((firstBranch[1] ?? "").trim());
   let cursor = startIndex + 1;
   while (cursor < rows.length) {
     const next = rows[cursor] ?? "";
@@ -174,7 +172,6 @@ function collectWarningBlock(rows: readonly string[], startIndex: number, fromBr
     if (trimmed.length === 0 || HORIZONTAL_RULE_PATTERN.test(trimmed) || /^⚠\s*Warning\b/iu.test(trimmed) || trimmed.startsWith(">")) break;
     const branch = /^\s*⎿\s+(.+)$/u.exec(next);
     if (branch !== null) {
-      if (fromBranch) break;
       parts.push((branch[1] ?? "").trim());
     } else if (/^\s+\S/u.test(next)) {
       parts.push(trimmed);
@@ -191,11 +188,9 @@ export function readGeminiSubstitutedModel(screen: string): string | undefined {
   const rows = currentLaunchRows(stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n"));
   let substituted: string | undefined;
   for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index] ?? "";
-    const trimmed = row.trim();
-    const fromBranch = /^\s*⎿\s+(.+)$/u.test(row);
-    if (!/^⚠\s*Warning\b/iu.test(trimmed) && !fromBranch) continue;
-    const block = collectWarningBlock(rows, index, fromBranch);
+    const trimmed = (rows[index] ?? "").trim();
+    if (!/^⚠\s*Warning\b/iu.test(trimmed)) continue;
+    const block = collectWarningBlock(rows, index);
     index = block.nextIndex;
     const actual = SUBSTITUTED_MODEL_PATTERN.exec(block.text)?.[1]?.trim();
     if (actual !== undefined && actual.length > 0) substituted = actual;

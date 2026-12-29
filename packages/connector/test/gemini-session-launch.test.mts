@@ -192,4 +192,12 @@ void test("gemini model mismatch flags the captured wrapped warning, ignores har
   const oldWarningThenCleanStart = `${capturedMismatch}\n${cleanNeonMedium}`;
   assert.equal(readGeminiSubstitutedModel(oldWarningThenCleanStart), undefined);
   assert.equal(geminiModelMismatch(oldWarningThenCleanStart, { model: "gemini-4-neon", effort: "medium" }), undefined);
+
+  // A corner glyph line without agy's Warning header is not a startup warning.
+  const cornerWithoutHeader = [
+    '  ⎿  model gemini-3.1-flash-lite-preview is not recognized. Using "Gemini 4 Neon (High)" instead.',
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+  ].join("\n");
+  assert.equal(readGeminiSubstitutedModel(cornerWithoutHeader), undefined);
 });

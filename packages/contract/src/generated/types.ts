@@ -2214,6 +2214,7 @@ export type AgentSpawnPlacementMessage = {
       others: Array<string>;
     } | undefined;
     ownCopyLine?: string | undefined;
+    modelUnchecked?: boolean | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -2235,6 +2236,7 @@ export type AgentSpawnPlacementMessage = {
   nodeId?: string | undefined;
   message?: string | undefined;
   reason?: string | undefined;
+  ended?: boolean | undefined;
 };
 
 export type DirectoryListMessage = {
@@ -3582,6 +3584,7 @@ export type AgentSpawnedMessage = {
     others: Array<string>;
   } | undefined;
   ownCopyLine?: string | undefined;
+  modelUnchecked?: boolean | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;

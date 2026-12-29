@@ -73,6 +73,7 @@ function spawnFacts(spawned: AgentSpawnedMessage) {
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
     ...(spawned.ownCopy === undefined ? {} : { ownCopy: spawned.ownCopy }),
     ...(spawned.ownCopyLine === undefined ? {} : { ownCopyLine: spawned.ownCopyLine }),
+    ...(spawned.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };

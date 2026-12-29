@@ -17,6 +17,7 @@ type LaunchEvidence = LaunchMarker & Readonly<{
   folder?: string;
   requestedModel?: string;
   requestedEffort?: AgentEffortLevel;
+  deadlineAtMs?: number;
   runtime?: Readonly<{ workspaceId: string; shell: ProcessIdentity; kind: MarkedAgentKind }>;
   ready?: Readonly<{ name: string; baseline: number | null }>;
 }>;
@@ -374,9 +375,24 @@ export class StartAttempts {
           AND json_extract(result, '$.launch.argvDigest') = ?
       `).get(attemptId, marker.link, marker.script, marker.argvDigest);
       if (row === undefined || row.outcome !== null) return false;
-      database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(String(row.request));
+      const requestId = String(row.request);
+      database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(requestId);
       database.prepare("UPDATE launch_settlements SET outcome = 'fenced', model_mismatch = ? WHERE attempt = ?")
         .run(JSON.stringify(mismatch), attemptId);
+      database.prepare(MARK_LAUNCH_RAN).run(requestId);
+      return true;
+    });
+  }
+
+  /** Marks an already-saved model-mismatch refusal as ended once the proven process is gone. */
+  public markModelMismatchEnded(attemptId: string): boolean {
+    return this.writeReceipt(database => {
+      const row = database.prepare("SELECT model_mismatch FROM launch_settlements WHERE attempt = ? AND model_mismatch IS NOT NULL").get(attemptId);
+      if (typeof row?.model_mismatch !== "string") return false;
+      const saved = JSON.parse(row.model_mismatch) as Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>;
+      if (saved.agentEnded) return true;
+      database.prepare("UPDATE launch_settlements SET model_mismatch = ? WHERE attempt = ?")
+        .run(JSON.stringify({ ...saved, agentEnded: true }), attemptId);
       return true;
     });
   }
@@ -823,20 +839,24 @@ export class StartAttempts {
     return { marker, process: sample.process, ...(sample.sampledAtMs === undefined ? {} : { sampledAtMs: sample.sampledAtMs }) };
   }
 
-  /** Saved Gemini launch request for an attempt across connector restarts, with its sampled process if recorded. */
-  public geminiRequestedLaunch(id: string): Readonly<{
+  /** Open Gemini launch request across connector restarts; undefined once settled or past its deadline. */
+  public geminiRequestedLaunch(id: string, nowMs: number): Readonly<{
     marker: LaunchEvidence;
     requestedModel: string;
     requestedEffort?: AgentEffortLevel;
     process?: ProcessIdentity;
   }> | undefined {
     const row = this.open().prepare(`
-      SELECT result, sample FROM start_receipts JOIN start_attempts USING (id)
+      SELECT result, sample FROM start_receipts
+      JOIN start_attempts USING (id)
+      LEFT JOIN launch_settlements ON attempt = id
       WHERE id = ? AND started = 1 AND refusal IS NULL AND result IS NOT NULL
+        AND outcome IS NULL AND proof IS NULL
     `).get(id);
     if (typeof row?.result !== "string") return undefined;
     const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
     if (marker?.runtime?.kind !== "gemini" || typeof marker.requestedModel !== "string") return undefined;
+    if (typeof marker.deadlineAtMs !== "number" || nowMs > marker.deadlineAtMs) return undefined;
     const sample = typeof row.sample === "string"
       ? JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity }
       : undefined;
@@ -848,6 +868,24 @@ export class StartAttempts {
       ...(marker.requestedEffort === undefined ? {} : { requestedEffort: marker.requestedEffort }),
       ...(process === undefined ? {} : { process }),
     };
+  }
+
+  /** Recorded launch process of an unended model-mismatch refusal, for rechecking whether it has exited. */
+  public geminiMismatchProcess(id: string): Readonly<{ process: ProcessIdentity; argvDigest: string }> | undefined {
+    const row = this.open().prepare(`
+      SELECT result, sample, model_mismatch FROM start_receipts
+      JOIN start_attempts USING (id)
+      JOIN launch_settlements ON attempt = id
+      WHERE id = ? AND started = 1 AND refusal IS NULL AND result IS NOT NULL AND model_mismatch IS NOT NULL
+    `).get(id);
+    if (typeof row?.result !== "string" || typeof row.sample !== "string" || typeof row.model_mismatch !== "string") return undefined;
+    const mismatch = JSON.parse(row.model_mismatch) as Readonly<{ agentEnded?: boolean }>;
+    if (mismatch.agentEnded === true) return undefined;
+    const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
+    const sample = JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity };
+    if (marker === undefined || sample.launchIdentity !== "verified" || sample.process === undefined
+      || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
+    return { process: sample.process, argvDigest: marker.argvDigest };
   }
 
   public refuse(id: string, generation: number, create: boolean, code: UplinkRefusalCode, noWriteRequest?: string): void {

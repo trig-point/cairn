@@ -1373,6 +1373,7 @@ function acknowledgedFields(
     ...(result.groupingStatus === undefined ? {} : { groupingStatus: result.groupingStatus }),
     ...(result.groupingReason === undefined ? {} : { groupingReason: result.groupingReason }),
     ...(result.trustSeeded === undefined ? {} : { trustSeeded: result.trustSeeded }),
+    ...(result.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
     ...(result.route === undefined ? {} : { route: result.route }),
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),

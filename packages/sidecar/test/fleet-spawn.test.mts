@@ -2297,13 +2297,75 @@ void test("a Gemini model mismatch refuses the start with both models, closes on
       geminiRequester,
     );
     assert.equal(response.type, "error", JSON.stringify(response));
-    assert.equal(response.daemonCode, GEMINI_MODEL_MISMATCH_FAILURE, JSON.stringify(response));
+    assert.equal(response.daemonCode, agentEnded ? GEMINI_MODEL_MISMATCH_FAILURE : undefined, JSON.stringify(response));
     assert.match(response.message, /Gemini 4 Neon \(High\)/u);
     assert.match(response.message, /gemini-3\.1-flash-lite-preview/u);
     assert.equal(harness.dispatcher.actions.includes("pane.close"), agentEnded);
     if (!agentEnded) {
       assert.equal(response.message, "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; end it there.");
     }
+  }
+
+  // Host reservation: model-mismatch with agentEnded false holds the slot even with no live list; agentEnded true releases and replays the mismatch reason.
+  const heldPool = LaneReservations.open(":memory:", { ceilings: { [SPAWN_NODE_ID]: 1 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  try {
+    const route = { label: "Gemini gateway", revision: "fixture" };
+    const heldHarness = makeHarness();
+    let settledEnded = false;
+    heldHarness.dispatcher.queue("agent.start", {
+      outcome: "refused",
+      reason: { code: "gemini-model-mismatch", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
+    });
+    const heldHandler = new SpawnHandler({
+      accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: heldHarness.port, reservations: heldPool,
+      readStartAttempt: (_node, id) => Promise.resolve({
+        outcome: {
+          kind: "bound", start: "consumed",
+          pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+          receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+          settlement: { kind: "model-mismatch", attemptId: id, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: settledEnded },
+        },
+        isCurrent: () => true,
+      }),
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+      placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: heldHarness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    });
+    const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+    const baseManaged = {
+      type: "agent.spawn.managed" as const, requestId: "req-hold-1", name: "worker-cai-7857", kind: "gemini" as const,
+      workingDirectory: WORKING_DIRECTORY, parentAgentId: null, model: "gemini-3.1-flash-lite-preview",
+      placement: { version: "1" as const, mode: "explicit" as const, nodeId: SPAWN_NODE_ID, startId },
+    };
+    const managedRequester = { ...geminiRequester, admissionOwner: "browser:operator" };
+    const preview = await heldHandler.handleManagedMessage(baseManaged, managedRequester);
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer, JSON.stringify(preview));
+    const confirmed = { ...baseManaged, placement: { ...baseManaged.placement, confirmation: preview.offer } };
+    const unproved = await heldHandler.handleManagedMessage(confirmed, managedRequester);
+    assert.partialDeepStrictEqual(unproved, { type: "agent.spawn.placement", status: "consumed" });
+    // Trigger recovery while agentEnded is false: slot must stay held even with no live list.
+    await heldHandler.handleManagedMessage({ ...baseManaged, requestId: "req-hold-1b" }, managedRequester);
+    const secondPreview = await heldHandler.handleManagedMessage({
+      ...baseManaged, requestId: "req-hold-2", name: "worker-two-cai-7857",
+      placement: { version: "1", mode: "explicit", nodeId: SPAWN_NODE_ID, startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" },
+    }, managedRequester);
+    assert.partialDeepStrictEqual(secondPreview, { type: "agent.spawn.placement", status: "reusable", message: "Machine at lane capacity" });
+    // Once the agent is proved gone (agentEnded true), replay returns the mismatch reason with ended: true and frees the slot.
+    settledEnded = true;
+    const replayed = await heldHandler.handleManagedMessage({ ...baseManaged, requestId: "req-hold-3" }, managedRequester);
+    assert.partialDeepStrictEqual(replayed, {
+      type: "agent.spawn.placement", status: "replay",
+      message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview.",
+      ended: true,
+    });
+    const freedPreview = await heldHandler.handleManagedMessage({
+      ...baseManaged, requestId: "req-hold-4", name: "worker-two-cai-7857",
+      placement: { version: "1", mode: "explicit", nodeId: SPAWN_NODE_ID, startId: "34a3b319-dded-49aa-b61e-47eca196ffcc" },
+    }, managedRequester);
+    assert.ok(freedPreview.type === "agent.spawn.placement" && freedPreview.status === "confirm", JSON.stringify(freedPreview));
+  } finally {
+    heldPool.close();
   }
 
   // Connector restart between agent.start and its reply recovers the recorded mismatch refusal, never "started".
