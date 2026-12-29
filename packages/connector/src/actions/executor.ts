@@ -4883,10 +4883,7 @@ export class ActionExecutor {
       ? this.captureLaunchSnapshot(entry, receipt.pane, attemptId) : undefined;
     const settlement = attempts.launchSettlement(attemptId);
     if (settlement !== undefined && receipt.kind === "bound") {
-      const current = settlement.kind === "model-mismatch" && !settlement.agentEnded
-        ? await this.recheckMismatchProcessGone(attempts, attemptId, settlement)
-        : settlement;
-      return { ...receipt, settlement: current };
+      return { ...receipt, settlement: await this.recheckMismatchIfUnended(attempts, attemptId, settlement) };
     }
     if (receipt.kind === "bound" && receipt.start === "consumed") {
       const snapshot = capture();
@@ -4896,13 +4893,8 @@ export class ActionExecutor {
         abortedOrSettled(entry.abort.signal, limit).then(() => undefined),
       ]);
       if (settlement !== undefined) return { ...receipt, settlement, ...snapshot?.read() };
-      if (attempts.readyProof(attemptId) === undefined) {
-        const mismatch = await Promise.race([
-          this.checkSavedGeminiMismatch(entry, attempts, attemptId, receipt.pane),
-          abortedOrSettled(entry.abort.signal, limit).then(() => undefined),
-        ]);
-        if (mismatch !== undefined) return { ...receipt, settlement: mismatch };
-      }
+      const mismatch = await this.resolveSavedGeminiSettlement(entry, attempts, attemptId, receipt.pane, limit);
+      if (mismatch !== undefined) return { ...receipt, settlement: mismatch };
     }
     if (receipt.kind === "bound" && receipt.start === "consumed") {
       const leg = this.managedLaunchLegs.get(entry.link);
@@ -4963,6 +4955,29 @@ export class ActionExecutor {
       && this.wallClock().getTime() - sample.process.startedAtMs >= READY_SETTLE_MS;
     if (agent === undefined || !settled) return undefined;
     return { agent, proof: { ...sample.process, sequence: agent.state_change_seq!, argvDigest } };
+  }
+
+  private async recheckMismatchIfUnended(
+    attempts: StartAttempts,
+    attemptId: string,
+    settlement: ManagedStartSettlement,
+  ): Promise<ManagedStartSettlement> {
+    if (settlement.kind !== "model-mismatch" || settlement.agentEnded) return settlement;
+    return await this.recheckMismatchProcessGone(attempts, attemptId, settlement);
+  }
+
+  private async resolveSavedGeminiSettlement(
+    entry: PendingAction,
+    attempts: StartAttempts,
+    attemptId: string,
+    pane: WorkspaceCreateActionResult,
+    limit: AbortSignal,
+  ): Promise<ManagedStartSettlement | undefined> {
+    if (attempts.readyProof(attemptId) !== undefined) return undefined;
+    return await Promise.race([
+      this.checkSavedGeminiMismatch(entry, attempts, attemptId, pane),
+      abortedOrSettled(entry.abort.signal, limit).then(() => undefined),
+    ]);
   }
 
   /** Rechecks only whether an unended mismatch's proven process has exited; never reads screen or ends anything. */
@@ -7539,7 +7554,7 @@ export class ActionExecutor {
       ...identity.result,
       ...repositoryField(repo),
       ...startedRouteField(request.payload.kind, route),
-      ...(result.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
+      ...modelUncheckedField(result),
     };
     if (request.payload.attempt !== undefined) {
       this.startAttempts!.settleStart(request.payload.attempt.id, startResult);
@@ -10522,6 +10537,10 @@ function startedRouteField(kind: string, route: Extract<LaunchRouteOutcome, { ac
   if (kind === "muse") return { route: "gateway" };
   if (kind !== "gemini") return {};
   return { route: route.childEnv === undefined ? "own-login" : "gateway" };
+}
+
+function modelUncheckedField(result: Readonly<Record<string, unknown>>): Pick<AgentStartActionResult, "modelUnchecked"> {
+  return result.modelUnchecked === true ? { modelUnchecked: true } : {};
 }
 
 /**

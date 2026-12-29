@@ -4654,6 +4654,14 @@ function parseStartLaunch(result: Readonly<Record<string, unknown>>): Pick<Agent
     ...(result.effort === undefined ? {} : { effort: requiredAgentEffort(result, "effort") }) };
 }
 
+function parseModelUnchecked(result: Record<string, unknown>): Pick<AgentStartActionResult, "modelUnchecked"> {
+  if (result.modelUnchecked === undefined) return {};
+  if (result.modelUnchecked !== true) {
+    throw new UplinkWireError("Uplink agent.start result field modelUnchecked must be true");
+  }
+  return { modelUnchecked: true };
+}
+
 function parseAgentStartResult(value: unknown): AgentStartActionResult {
   const result = asRecord(value, "Uplink agent.start result");
   const sessionId = result.sessionId;
@@ -4689,9 +4697,6 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
   if ((identity === "unrecorded") !== (identityReason !== undefined)) {
     throw new UplinkWireError("Uplink agent.start result carries identityReason exactly when identity is unrecorded");
   }
-  if (result.modelUnchecked !== undefined && result.modelUnchecked !== true) {
-    throw new UplinkWireError("Uplink agent.start result field modelUnchecked must be true");
-  }
   const keptId = keptCairnAgentIdOf(result, identity);
   return {
     ...startRouteField(result),
@@ -4704,7 +4709,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
     ...parseStartRepository(result),
     ...parseStartLaunch(result),
-    ...(result.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
+    ...parseModelUnchecked(result),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),
