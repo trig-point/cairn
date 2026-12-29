@@ -3,30 +3,36 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 ## 1. Each name has one owner
 
 - [x] 1.1 CAI-7489: One owner for folder names: contract and connector
-- [ ] 1.2 CAI-7490: One owner for folder names: sidecar, reviews and the other packages
+- [x] 1.2 CAI-7490: One owner for folder names: sidecar, reviews and the other packages
 - [ ] 1.3 CAI-7491: One owner for folder names: installer, uninstall and the Windows service code
 - [ ] 1.4 CAI-7492: One owner for the names of services, commands and launchers
 - [ ] 1.5 CAI-7494: One owner for release folder names, and the host's update program checked against it
 - [ ] 1.6 CAI-7495: CI refuses a folder, service, command or release name written by hand
-- [ ] 1.7 CAI-7474: A command prints the folders, services and commands this computer uses
+- [x] 1.7 CAI-7474: A command prints the folders, services and commands this computer uses
 - [ ] 1.8 CAI-7475: The agent setup takes paths and commands from Cairn when it is installed
   The pull request is in agent-config.
+- [x] 1.9 CAI-7765: The name that people see has one owner
 
 ## 2. A renamed repository stays one repository
 
 - [x] 2.1 CAI-7476: The repository's address has one owner
-- [ ] 2.2 CAI-7517: After a repository is renamed, its reviews stay together
-- [ ] 2.3 CAI-7612: The host and the architecture pages read a renamed repository under both of its names
+- [x] 2.2 CAI-7517: After a repository is renamed, its reviews stay together
+- [x] 2.3 CAI-7612: The host and the architecture pages read a renamed repository under both of its names
 - [ ] 2.4 CAI-7484: The new repository address is accepted and live on the host
-- [ ] 2.5 CAI-7485: OPS (no PR): the repository gets its new address
+- [ ] 2.5 CAI-7485: OPS (no PR): the organization and the repository get their new addresses
   It gets its own approach check first.
+- [x] 2.6 CAI-7613: The architecture pages keep a renamed repository's map
+- [x] 2.7 CAI-7744: The answer which agent works on a pull request follows a renamed repository
+- [ ] 2.8 CAI-7745: agent-config accepts the new GitHub addresses
 
-## 3. The product says Tidewaiter
+## 3. The product says Harborwall
 
-- [x] 3.1 CAI-7480: The web app says Tidewaiter: title, header, sign-in page, phone app
-- [ ] 3.2 CAI-7478: The commands tidewaiter and tidew work on every computer, beside cairn
-- [ ] 3.3 CAI-7499: Messages and notifications in the web app and from the host say Tidewaiter
-- [ ] 3.4 CAI-7500: Output and help of the commands say Tidewaiter
+- [x] 3.1 CAI-7480: The web app shows a new name: title, header, sign-in page, phone app
+- [ ] 3.2 CAI-7478: The commands harborwall and harw work on every computer, beside cairn
+- [ ] 3.3 CAI-7499: Messages and notifications in the web app and from the host say Harborwall
+- [ ] 3.4 CAI-7500: Output and help of the commands say Harborwall
+- [x] 3.5 CAI-7766: OPS (no PR): the final name, Harborwall, may be used in public
+- [x] 3.6 CAI-7803: The web app, the website and new GitHub apps say Harborwall
 
 ## 4. Builds and new installs carry the new name
 
@@ -57,15 +63,21 @@ Each task is one pull request and one Linear ticket, named at the start of the t
     { "task": "1.6", "ticket": "CAI-7495", "noPr": null, "dependsOn": ["1.3", "1.4", "1.5"], "complexity": "standard", "gate": "mutation" },
     { "task": "1.7", "ticket": "CAI-7474", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "mutation" },
     { "task": "1.8", "ticket": "CAI-7475", "noPr": null, "dependsOn": ["1.7", "3.2"], "complexity": "standard", "gate": "none" },
+    { "task": "1.9", "ticket": "CAI-7765", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "2.1", "ticket": "CAI-7476", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.2", "ticket": "CAI-7517", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.3", "ticket": "CAI-7612", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "mutation" },
     { "task": "2.4", "ticket": "CAI-7484", "noPr": null, "dependsOn": ["2.2", "2.3"], "complexity": "standard", "gate": "mutation" },
-    { "task": "2.5", "ticket": "CAI-7485", "noPr": "OPS", "dependsOn": ["2.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.5", "ticket": "CAI-7485", "noPr": "OPS", "dependsOn": ["2.4", "2.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.6", "ticket": "CAI-7613", "noPr": null, "dependsOn": ["2.3"], "complexity": "standard", "gate": "mutation" },
+    { "task": "2.7", "ticket": "CAI-7744", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": "mutation" },
+    { "task": "2.8", "ticket": "CAI-7745", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7480", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "3.2", "ticket": "CAI-7478", "noPr": null, "dependsOn": ["1.4"], "complexity": "standard", "gate": "mutation" },
     { "task": "3.3", "ticket": "CAI-7499", "noPr": null, "dependsOn": ["3.1", "3.2"], "complexity": "standard", "gate": "mutation" },
     { "task": "3.4", "ticket": "CAI-7500", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "mutation" },
+    { "task": "3.5", "ticket": "CAI-7766", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-7803", "noPr": null, "dependsOn": ["1.9", "3.1", "3.5"], "complexity": "standard", "gate": "mutation" },
     { "task": "4.1", "ticket": "CAI-7479", "noPr": null, "dependsOn": ["1.5"], "complexity": "judgment", "gate": "mutation" },
     { "task": "4.2", "ticket": "CAI-7486", "noPr": null, "dependsOn": ["4.1"], "waitsFor": "Every computer of the fleet runs a release that finds a build under either file name.", "complexity": "standard", "gate": "mutation" },
     { "task": "4.3", "ticket": "CAI-7496", "noPr": null, "dependsOn": ["1.3", "1.4", "1.5"], "complexity": "judgment", "gate": "mutation" },

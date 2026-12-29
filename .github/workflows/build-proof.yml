@@ -19,9 +19,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The clean-up's own group: a build cannot be deleted while its proof is written.
+    # Not the clean-up's group, where a proof would wait behind it. build-proof.mts refuses a build old enough to be deleted while it runs.
     concurrency:
-      group: clean-builds
+      group: build-proof
       cancel-in-progress: false
       queue: max
     # The token that reads the private runs lives only here, and the environment's branch rule allows only main.

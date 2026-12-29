@@ -12,13 +12,15 @@ import { withUninstallCommandContext } from "../src/uninstall-command.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { domain, type Fixture, sandbox, uninstallContext, uninstall, put, windowsServices, fakeDocker } from "./support/uninstall-fixture.mts";
 
-const MCP_REMOVE = { claude: "claude mcp remove --scope user cairn-corpus", codex: "codex mcp remove cairn-corpus" } as const;
+const MCP_REMOVE = { claude: "claude mcp remove --scope user cairn-corpus", codex: "codex mcp remove cairn-corpus", gemini: "agy mcp remove cairn-corpus" } as const;
 
 type AgentCli = keyof typeof MCP_REMOVE;
 
 const claudeFile = (fixture: Fixture) => join(fixture.paths.home, ".claude.json");
 
 const codexFile = (fixture: Fixture) => join(fixture.paths.home, ".codex", "config.toml");
+
+const geminiFile = (fixture: Fixture) => join(fixture.paths.home, ".gemini", "config", "mcp_config.json");
 
 const mcpLines = (fixture: Fixture) => fixture.output.filter((line) => line.includes("cairn-corpus MCP server"));
 
@@ -45,12 +47,18 @@ async function registerCodex(fixture: Fixture, entry: ReturnType<typeof directEn
   await put(codexFile(fixture), `${lines.join("\n")}\n`);
 }
 
+const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
+
+async function registerGemini(fixture: Fixture, entry: object | undefined) {
+  await put(geminiFile(fixture), JSON.stringify({ mcpServers: { other: OTHER_SERVER, ...(entry === undefined ? {} : { "cairn-corpus": entry }) } }));
+}
+
 /** The agent CLIs' `mcp remove`, in memory; a test must never run the machine's own claude or codex. */
 function fakeAgentCli(fixture: Fixture, effect: "removes" | "keeps" = "removes") {
   const calls: string[] = [];
   const agentMcp = async (cli: AgentCli, args: readonly string[]) => {
-    calls.push(`${cli} ${args.join(" ")}`);
-    if (effect === "removes") await (cli === "claude" ? registerClaude(fixture, undefined) : registerCodex(fixture, undefined));
+    calls.push(`${cli === "gemini" ? "agy" : cli} ${args.join(" ")}`);
+    if (effect === "removes") await { claude: registerClaude, codex: registerCodex, gemini: registerGemini }[cli](fixture, undefined);
     return 0;
   };
   return { calls, agentMcp };
@@ -92,6 +100,25 @@ void test("CAI-3188: the macOS Claude mux entry is removed with its registration
   assert.deepEqual(mcpLines(fixture), ["Removed the cairn-corpus MCP server from claude."]);
   for (const gone of [join(fixture.paths.cairnState, "mcp-registration.json"), join(fixture.paths.home, ".cm")]) await assert.rejects(lstat(gone), { code: "ENOENT" }, gone);
   assert.equal((JSON.parse(await readFile(claudeFile(fixture), "utf8")) as { numStartups: number }).numStartups, 3);
+}));
+
+for (const [name, entry, exit, calls, line] of [
+  ["setup's own", (fixture: Fixture) => ({ ...directEntry(fixture), disabled: false }), 0, [MCP_REMOVE.gemini], "Removed the cairn-corpus MCP server from gemini."],
+  ["another one", () => ({ command: "/elsewhere/server", args: [], disabled: false }), 0, [], `Left the cairn-corpus MCP server in gemini: it is not the one setup registers. Remove it with: ${MCP_REMOVE.gemini}`],
+  ["none", () => undefined, 0, [], undefined],
+  ["an unreadable file", undefined, 1, [], "Could not check gemini for the cairn-corpus MCP server: <file> could not be read."],
+] as const) void test(`uninstall takes only setup's own entry out of Gemini's file: ${name}`, async () => sandbox(async (fixture) => {
+  if (entry === undefined) await put(geminiFile(fixture), '{ "mcpServers": { "other": "made-up-value');
+  else await registerGemini(fixture, entry(fixture));
+  const before = await readFile(geminiFile(fixture), "utf8"), cli = fakeAgentCli(fixture);
+  assert.equal(await uninstall(fixture, { agentMcp: cli.agentMcp }), exit, fixture.output.join("\n"));
+  assert.deepEqual(cli.calls, calls);
+  const said = fixture.output.filter((text) => /gemini/u.test(text) && !text.startsWith("Cairn uninstall incomplete"));
+  assert.deepEqual(said, line === undefined ? [] : [line.replace("<file>", geminiFile(fixture))]);
+  assert.doesNotMatch(fixture.output.join("\n"), /made-up-value/u);
+  const after = await readFile(geminiFile(fixture), "utf8");
+  if (calls.length === 0) assert.equal(after, before);
+  else assert.deepEqual(JSON.parse(after), { mcpServers: { other: OTHER_SERVER } });
 }));
 
 void test("CAI-3188: a rerun after config and the install record are gone still finds and removes the server", async () => sandbox(async (fixture) => {
@@ -151,7 +178,7 @@ void test("CAI-3724 win32: a cache file a running MCP server holds open stops th
   assert.equal(await runUninstallCommand(["--yes"], context), 1, fixture.output.join("\n"));
   assert.deepEqual(beforeStop, [1, 1, 1], fixture.output.join("\n"));
   assert.equal(fixture.output.filter(line => line === cloudflare).length, 1);
-  assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Cairn was not removed. Close Claude, Codex and the ChatGPT app, then rerun.", "Cairn is stopped."]);
+  assert.deepEqual(fixture.output.filter(line => !line.startsWith("Command log: ")).slice(-3), [`In use by another program: ${database}`, "Cairn was not removed. Close Claude, Codex, Gemini and the ChatGPT app, then rerun.", "Cairn is stopped."]);
   for (const path of [database, fixture.paths.configPath, fixture.paths.recordPath]) assert.ok(await lstat(path), path);
   assert.equal(windows.tasks.size, 3);
   await assert.rejects(readFile(herdrConfig), { code: "ENOENT" });
