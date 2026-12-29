@@ -78,13 +78,17 @@ function PressResult({ press }: Readonly<{ press: WorkflowPress }>): React.JSX.E
   </section>;
 }
 
+export function SendingUnavailable(): React.JSX.Element {
+  return <p className="m-0 text-ink-2" role="status">Sending to GitHub doesn&apos;t work on this page yet.</p>;
+}
+
 /** Also on the list page, so a discarded change can't take the buttons with it. */
 export function UnprovenAccess({ unproven, busy, onHandBack, onRemoved }: Readonly<{
-  unproven: WorkflowUnproven; busy: boolean; onHandBack: (pressId: string) => void; onRemoved: (pressId: string) => void;
+  unproven: WorkflowUnproven; busy: boolean; onHandBack: ((pressId: string) => void) | undefined; onRemoved: (pressId: string) => void;
 }>): React.JSX.Element {
   return <div className="flex flex-wrap items-center gap-3">
     <a className="inline-flex min-h-11 items-center underline" href={unproven.settingsUrl} target="_blank" rel="noreferrer">Open GitHub settings</a>
-    <Button variant="outline" disabled={busy} onClick={() => onHandBack(unproven.pressId)}>Hand access back</Button>
+    {onHandBack !== undefined && <Button variant="outline" disabled={busy} onClick={() => onHandBack(unproven.pressId)}>Hand access back</Button>}
     <Button variant="outline" disabled={busy} onClick={() => onRemoved(unproven.pressId)}>I removed it</Button>
     {unproven.problem !== undefined && <p className="m-0" role="status"><ExactText text={unproven.problem} /></p>}
   </div>;
@@ -96,9 +100,10 @@ export type ChangeDetailsProps = Readonly<{
   lastPress: WorkflowPress | null;
   stale: boolean;
   busy: boolean;
-  onSend: (digest: string) => void;
+  /** Undefined where the page can't send; it says so instead of showing the button. */
+  onSend: ((digest: string) => void) | undefined;
   onRemoved: (pressId: string) => void;
-  onHandBack: (pressId: string) => void;
+  onHandBack: ((pressId: string) => void) | undefined;
   /** Buttons beside Send. */
   children?: ReactNode;
 }>;
@@ -132,9 +137,10 @@ export function ChangeDetails({ view, sending, lastPress, stale, busy, onSend, o
     <ul className="m-0 list-none p-0 text-ink-2">{LIMITS.map((limit) => <li key={limit}>{limit}</li>)}</ul>
     {sending.state === "unproven" && <UnprovenAccess unproven={sending} busy={busy} onHandBack={onHandBack} onRemoved={onRemoved} />}
     {!sent && <div className="flex flex-wrap items-center gap-3">
-      <Button disabled={busy || blocked !== undefined} onClick={() => { if (view.digest !== null) onSend(view.digest); }}>Send to GitHub</Button>
+      {onSend !== undefined && <Button disabled={busy || blocked !== undefined} onClick={() => { if (view.digest !== null) onSend(view.digest); }}>Send to GitHub</Button>}
       {children}
     </div>}
-    {!sent && blocked !== undefined && <p className="m-0 text-ink-2" role="status">{blocked}</p>}
+    {onSend === undefined && (!sent || sending.state === "unproven") && <SendingUnavailable />}
+    {onSend !== undefined && !sent && blocked !== undefined && <p className="m-0 text-ink-2" role="status">{blocked}</p>}
   </div>;
 }

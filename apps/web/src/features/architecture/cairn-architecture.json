@@ -134,7 +134,7 @@
       "name": "Web app",
       "technology": "React, static files",
       "description": "The page the operator uses: fleet rail, agent screens, terminal, Tracked Work, maps, settings, workflow changes.",
-      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
+      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. The browser keeps the local sign-in in local storage and keeps pending sign-outs separately until the host confirms. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract"
@@ -142,7 +142,7 @@
       "pointers": [
         {
           "path": "apps/web/src/main.tsx",
-          "symbol": "createRoot(rootElement).render("
+          "symbol": "createRoot(rootElement)"
         }
       ]
     },
@@ -1097,6 +1097,35 @@
         {
           "path": "apps/web/src/features/settings/github-access/GitHubAccessSection.tsx",
           "symbol": "queryFn: async ("
+        }
+      ]
+    },
+    {
+      "id": "web-local-sign-in",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Checks, starts, reports use and ends local sign-ins",
+      "pointers": [
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export async function readHostSignIn("
+        },
+        {
+          "path": "apps/web/src/app/startSignIn.ts",
+          "symbol": "export function signedInAs("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export async function redeemSignInCode("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export function reportSignInUse("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "async function confirmSignOut("
         }
       ]
     },
