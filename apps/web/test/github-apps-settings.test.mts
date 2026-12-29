@@ -216,6 +216,39 @@ void test("a localhost person sees refused Settings lists", { timeout: WEB_TEST_
   }
 });
 
+void test("a failed credential reload shows the save notice first", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [app], local: "person" });
+  const cases = [
+    { title: "GitHub access", path: GITHUB_ACCESS_PATH, error: "GitHub access save unconfirmed", notice: "Save unconfirmed" },
+    { title: "GitHub apps", path: GITHUB_APPS_PATH, error: "GitHub app not removed", notice: "GitHub app not removed" },
+    { title: "Linear access", path: LINEAR_CONNECTIONS_PATH, error: "Linear connection save unconfirmed", notice: "Save unconfirmed" },
+  ];
+  for (const { path, error } of cases) {
+    let sent = false;
+    await tab.route(LOCAL + path, async route => {
+      if (route.request().method() === "POST") {
+        sent = true;
+        return route.fulfill({ status: 503, json: { error } });
+      }
+      if (sent) return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
+      if (path !== GITHUB_ACCESS_PATH) return route.fallback();
+      return route.fulfill({ headers: { [GITHUB_ACCESS_REVISION_HEADER]: "revision" },
+        json: { rows: [{ owner: "example", expiresAt: null, status: "readable" }] } });
+    });
+  }
+  await tab.goto(`${LOCAL}/settings`);
+  for (const { title, notice } of cases) {
+    const section = tab.getByRole("region", { name: title, exact: true });
+    await section.getByRole("button", { name: "Remove", exact: true }).click();
+    await section.getByRole("button", { name: "Confirm removal" }).click();
+    await section.getByText(notice, { exact: true }).waitFor();
+    await section.getByRole("button", { name: "Reload" }).click();
+    await section.getByText("Operator sign-in required", { exact: true }).waitFor();
+    const notices = section.getByRole("status").filter({ hasText: /^(Save unconfirmed|GitHub app not removed|Operator sign-in required)$/u });
+    assert.deepEqual(await notices.allTextContents(), [notice, "Operator sign-in required"], title);
+  }
+});
+
 void test("a fresh install without a token offers a new GitHub app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, create, posts, forms } = await open(context, { apps: [] });
   await tab.goto(`${ORIGIN}/settings`);

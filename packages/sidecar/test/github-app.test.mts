@@ -164,6 +164,58 @@ void test("local Settings starts the checks app and refuses to start the workflo
   });
 });
 
+function expiringLocalOperator() {
+  const origin = "http://localhost:4319";
+  const operatorAccess = { ...TEST_OPERATOR_ACCESS };
+  const verifier = {
+    localSignIn: true, ownOrigin: () => origin, ownAddress: () => origin,
+    verify: () => Promise.resolve({ kind: "identity" as const, email: operatorAccess.email, operatorAccess }),
+  };
+  return { options: { verifier, ownOrigin: origin }, end: () => { operatorAccess.expiresAt = 0; } };
+}
+
+void test("GitHub app removal stops when the sign-in ends during the vault reads", async () => {
+  const signIn = expiringLocalOperator();
+  const vault = memoryVault();
+  await using({ ...signIn.options, vault }, async ({ begin, finish, send }) => {
+    const saved = await finish(await begin());
+    assert.equal(saved.status, 200);
+    const writes = vault.state.writes.length;
+    const read = vault.vault.read;
+    Object.assign(vault.vault, { read: async () => {
+      const rows = await read();
+      signIn.end();
+      return rows;
+    } });
+    assert.deepEqual(await send({ operation: "remove", appId: (saved.body.app as { appId: number }).appId }),
+      { status: 403, body: { error: "Operator sign-in required" } });
+    assert.equal(vault.state.writes.length, writes);
+  });
+});
+
+void test("a fresh sign-in finishes a GitHub app without exchanging its code again", async () => {
+  const signIn = expiringLocalOperator();
+  const fresh = expiringLocalOperator();
+  const firstVerifier = signIn.options.verifier.verify;
+  let verify = firstVerifier;
+  const verifier = { ...signIn.options.verifier, verify: () => verify() };
+  await using({ ...signIn.options, verifier }, async ({ begin, finish, github, saved, exchanges }) => {
+    const mark = await begin();
+    const conversion = github.answers.conversion;
+    github.answers.conversion = async (signal) => {
+      const answer = await conversion(signal);
+      signIn.end();
+      return answer;
+    };
+    assert.deepEqual(await finish(mark), { status: 403, body: { error: "Operator sign-in required" } });
+    assert.equal(saved.state.writes.length, 0);
+    verify = fresh.options.verifier.verify;
+    assert.equal((await finish(mark)).status, 200);
+    assert.equal(saved.state.writes.length, 1);
+    assert.equal(exchanges(), 1);
+  });
+});
+
 void test("GitHub app begin without a kind is refused", () => using({}, async ({ send, github }) => {
   assert.equal((await send({ operation: "begin", owner: "trig-point" })).status, 400);
   assert.deepEqual(github.calls, []);

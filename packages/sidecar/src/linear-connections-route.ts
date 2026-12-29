@@ -117,7 +117,13 @@ export class LinearConnectionRoutes {
         const webhooks = this.#control?.webhooks;
         reply(answer, 200, listing(this.#configured(), rows, this.#vault !== undefined, webhooks), [...rows.map((row) => row.key), ...secretsOf(webhooks)]);
       },
-      change: (change, context) => this.#change(change, context),
+      change: (change, context) => {
+        if (verifier?.localSignIn === true && change.operation === "webhook" && context.live()) {
+          reply(context.response, 403, { error: "Needs a web address" }, []);
+          return Promise.resolve();
+        }
+        return this.#change(change, context);
+      },
     });
     return true;
   }

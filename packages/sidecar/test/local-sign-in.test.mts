@@ -724,23 +724,24 @@ void test("only the host's own signed-in page or a configured HTTPS page may sav
   const own = "http://localhost:4319";
   const configuredHttp = ALLOWED_ORIGIN.replace("https:", "http:");
   const live = { email: "", expiresAt: Date.now() + LOCAL_SIGN_IN_IDLE_MS };
-  const cases: ReadonlyArray<{ name: string; origin?: string; local?: boolean; held?: boolean; ended?: boolean; allowed?: boolean }> = [
+  const cases: ReadonlyArray<{ name: string; origin?: string; local?: boolean; held?: boolean; ended?: boolean; absent?: boolean; allowed?: boolean }> = [
     { name: "another port", origin: "http://localhost:4320", local: true },
     { name: "foreign origin", origin: UNTRUSTED_ORIGIN },
     { name: "missing origin" },
     { name: "own address held by another program", origin: own, local: true, held: false },
     { name: "configured HTTPS on a local host", origin: ALLOWED_ORIGIN, local: true },
     { name: "configured HTTP on a public host", origin: configuredHttp },
+    { name: "own address without a sign-in", origin: own, local: true, absent: true },
     { name: "ended sign-in", origin: own, local: true, ended: true },
     { name: "own address with a live sign-in", origin: own, local: true, allowed: true },
     { name: "configured HTTPS on a public host", origin: ALLOWED_ORIGIN, allowed: true },
   ];
   const actual = new Map<string, boolean>();
   const expected = new Map<string, boolean>();
-  for (const { name, origin, local = false, held = true, ended = false, allowed = false } of cases) {
+  for (const { name, origin, local = false, held = true, ended = false, absent = false, allowed = false } of cases) {
     const verifier = {
       ...(local ? { localSignIn: true, ownAddress: () => own, ownOrigin: () => held ? own : undefined } : {}),
-      verify: () => Promise.resolve({ kind: "identity" as const, email: live.email, operatorAccess: ended ? { ...live, expiresAt: 0 } : live }),
+      verify: () => Promise.resolve(absent ? { kind: "absent" as const } : { kind: "identity" as const, email: live.email, operatorAccess: ended ? { ...live, expiresAt: 0 } : live }),
     };
     actual.set(name, await savesCredentialsFromPage({ headers: { origin } } as never, [own, ALLOWED_ORIGIN, configuredHttp], verifier));
     expected.set(name, allowed);

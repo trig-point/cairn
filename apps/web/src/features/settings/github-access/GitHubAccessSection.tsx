@@ -50,9 +50,9 @@ function GitHubAccessEditor(): React.JSX.Element {
   const { editor, setEditor, removing, setRemoving, pending, locked, notice: saveNotice, save: saveChange, reloadListing } = useCredentialChanges<
     GitHubAccessView, { owner?: string; revision: string }, { owner: string; revision: string }
   >({ queryKey, known: settingsErrors, fallback: "Could not save GitHub access", reload: "Reload GitHub access", outcomes: saveOutcomes });
-  const notice = access.isError
+  const listNotice = access.isError
     ? settingsErrors.has(access.error.message) ? access.error.message : "Could not load GitHub access"
-    : saveNotice;
+    : undefined;
 
   function save(change: GitHubAccessChange, revision: string): Promise<void> {
     return saveChange(change.operation === "remove", async () => readRows(await fetch(GITHUB_ACCESS_PATH, {
@@ -121,7 +121,7 @@ function GitHubAccessEditor(): React.JSX.Element {
           <EditorButtons pending={pending} onCancel={() => setEditor(undefined)} />
         </form>
       )}
-      <ChangeNotice notice={notice} pending={pending} onReload={() => { void reloadListing(() => access.refetch()); }} />
+      <ChangeNotice notice={saveNotice} listNotice={listNotice} pending={pending} onReload={() => { void reloadListing(() => access.refetch()); }} />
     </CredentialSection>
   );
 }

@@ -22,7 +22,7 @@ const settingsErrors = new Set([
   "Linear workspace already connected", "Linear connection limit reached", "A connection name cannot contain a key",
   "This name tracks projects in another workspace", "Linear refused this key", "This key is for another Linear workspace",
   "Linear did not confirm this key", "Enter a Linear connection name, workspace and key",
-  "Set sidecar.webhooks.port first", "Set tunnel.webhookHostname first", "Linear webhooks are still loading", "Linear webhook credential store unreadable",
+  "Needs a web address", "Set sidecar.webhooks.port first", "Set tunnel.webhookHostname first", "Linear webhooks are still loading", "Linear webhook credential store unreadable",
   "Linear webhook credential store unavailable", "Linear webhook Keychain store unavailable", "Linear key file unreadable", "Linear request limit reached",
   "Linear did not answer", "Use a Linear admin's key", "This webhook is set in the host config", "Webhook address is not reachable",
   "Linear did not delete the old webhook", "Linear webhook limit reached", "Linear webhook save unconfirmed", "Linear did not confirm the webhook", "Linear did not create the webhook",
@@ -81,10 +81,10 @@ function LinearAccessEditor(): React.JSX.Element {
   const { editor, setEditor, removing, setRemoving, pending, locked, notice: saveNotice, setNotice, save: saveChange, reloadListing } = useCredentialChanges<
     LinearConnectionsResponse, { name?: string }, string
   >({ queryKey, known: shownErrors, fallback: "Could not save Linear connection", reload: "Reload Linear connections", outcomes: saveOutcomes });
-  // A failed reload hides the rows it no longer vouches for, and its error outranks an earlier save notice.
-  const notice = access.isError
+  // A failed reload hides the rows it no longer vouches for.
+  const listNotice = access.isError
     ? loadErrors.has(access.error.message) ? access.error.message : "Could not load Linear connections"
-    : saveNotice;
+    : undefined;
   const rows = access.isError ? undefined : view?.rows;
   const configNames = new Set(rows?.filter(row => row.source === "config").map(row => row.name));
   const writable = !access.isError && view?.writable === true;
@@ -92,8 +92,7 @@ function LinearAccessEditor(): React.JSX.Element {
     if (!access.isError) return;
     setEditor(undefined);
     setRemoving(undefined);
-    setNotice(undefined);
-  }, [access.isError, setEditor, setRemoving, setNotice]);
+  }, [access.isError, setEditor, setRemoving]);
 
   async function save(change: LinearConnectionChange, onFailure?: (error: unknown) => void): Promise<void> {
     let outcome: LinearConnectionsResponse["notice"];
@@ -182,7 +181,7 @@ function LinearAccessEditor(): React.JSX.Element {
           <EditorButtons pending={pending} onCancel={() => setEditor(undefined)} />
         </form>
       )}
-      <ChangeNotice notice={notice} pending={pending} onReload={() => { void reloadListing(() => access.refetch()); }} />
+      <ChangeNotice notice={saveNotice} listNotice={listNotice} pending={pending} onReload={() => { void reloadListing(() => access.refetch()); }} />
     </CredentialSection>
   );
 }

@@ -152,7 +152,7 @@ function GitHubAppsEditor(): React.JSX.Element {
     queryKey, known: knownErrors, fallback: "Could not change GitHub apps", reload: "Reload GitHub apps",
   });
   const [starting, setStarting] = useState(false);
-  const notice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : saveNotice;
+  const listNotice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : undefined;
 
   const canCreate = (kind: GitHubApp["kind"]) => apps !== undefined && !unreadable.includes(kind)
     && !starting && !locked && !finishing.isFetching;
@@ -238,7 +238,7 @@ function GitHubAppsEditor(): React.JSX.Element {
         <CreateForm key={kind} kind={kind} disabled={!canCreate(kind)} onSubmit={(event) => { void create(kind, event); }} />
       ))}
       <p className="m-0 text-step--1 text-ink-2">Sign in to GitHub with an account that may add apps there</p>
-      <ChangeNotice notice={notice} pending={pending} onReload={() => { void reloadListing(() => list.refetch()); }} />
+      <ChangeNotice notice={saveNotice} listNotice={listNotice} pending={pending} onReload={() => { void reloadListing(() => list.refetch()); }} />
     </CredentialSection>
   );
 }
