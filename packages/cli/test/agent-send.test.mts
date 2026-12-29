@@ -51,7 +51,7 @@ void test("agent send takes its exit code from the host's outcome and names the 
       (file: string) => `pending for lane on m1; not searched: um870. The host has it and delivers it; don't send it again. To see where it stands: ${again(file)}`],
     [{ outcome: "not-confirmed", reason: "it may or may not have been typed", target }, 4,
       (file: string) => `not confirmed for lane on m1: it may or may not have been typed. Repeat only with this ID: ${again(file)}`],
-  ] as const) {
+  ] satisfies [Reply, number, (file: string) => string][]) {
     const result = await send(context, BY_NAME, reply, { platform: "linux" });
     assert.deepEqual([result.code, result.printed], [code, ["message ID id-1", expected(result.file)]]);
     assert.deepEqual(result.sent, [{ type: "agent.message.request", requestId: "id-1", question: false, agent: "lane", text: "hello",
