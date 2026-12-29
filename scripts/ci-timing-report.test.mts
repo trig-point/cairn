@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { MATRIX_SHARDS } from "./ci-runner.mts";
 import {
   buildTimingReport,
   classifyMode,
@@ -76,8 +77,16 @@ void test("counts both build-test-rest matrix legs", () => {
 });
 
 void test("counts each web-tests matrix leg as a web test job, and only legs within the matrix width", () => {
-  for (const name of ["web-tests", "web-tests (1)", "web-tests (2)", "web-tests (3)"]) assert.equal(isCiTestJob(name), true, name);
-  for (const name of ["web-tests (4)", "web-tests (0)", "storybook (1)", "web-tests(1)"]) assert.equal(isCiTestJob(name), false, name);
+  const width = MATRIX_SHARDS["web-tests"];
+  assert.ok(width !== undefined && width > 0);
+  assert.equal(isCiTestJob("web-tests"), true);
+  for (let shard = 1; shard <= width; shard += 1) {
+    const name = `web-tests (${shard})`;
+    assert.equal(isCiTestJob(name), true, name);
+  }
+  for (const name of [`web-tests (${width + 1})`, "web-tests (0)", "storybook (1)", "web-tests(1)"]) {
+    assert.equal(isCiTestJob(name), false, name);
+  }
 });
 
 void test("Actions requests retry HTTP 502 and 503 up to three attempts", async () => {
