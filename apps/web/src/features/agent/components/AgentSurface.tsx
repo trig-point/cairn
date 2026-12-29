@@ -1081,6 +1081,8 @@ function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: 
   };
 }
 
+const carriedPromptRoute = (route: string): true | undefined => (route === "prompt" ? true : undefined);
+
 function PromptInput({
   pageRef,
   customCommands,
@@ -1279,6 +1281,7 @@ function PromptInput({
     "aria-multiline": true,
     "aria-label": "Message to the agent",
     "data-walk": "agent-composer",
+    "data-carried-draft": carriedPromptRoute(sendRoute),
     id: "agent-send-prompt",
     value: prompt,
     onChange: (changeEvent: React.ChangeEvent<HTMLTextAreaElement>) => {

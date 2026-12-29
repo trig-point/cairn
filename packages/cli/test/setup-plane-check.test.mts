@@ -18,7 +18,7 @@ import type { AgentFeedStatusMessage, TranscriptPageMessage } from "@cairn/contr
 import type { GeminiUsage } from "@cairn/contract/fleet";
 import { isValidAgentName } from "@cairn/contract";
 import { SteppedClock } from "./support/setup-clock.mts";
-import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, SETUP_TOOL_REPORT_WAIT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
+import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, SETUP_TOOL_REPORT_WAIT_MS, TOOL_REPORT_POLL_MILLISECONDS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
 import { checkSetupPlane, runSetupPlaneCli } from "../src/setup-plane-check.ts";
 import { checkPlaneAgent } from "../src/setup-plane-agent.ts";
 import { CANARY_FAILURES } from "../src/setup-check-fault.ts";
@@ -536,8 +536,9 @@ for (const [name, node, corpusTools, asked, proof, notice] of [
   ["the host with the tool", "host", { claude: "registered" }, true, "answered-locally", "Cairn's tools answer on the host: claude."],
   ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools not tried: claude (not registered)."],
   ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools not tried: claude (not reported)."],
-  ["Gemini with the tool", "member", { gemini: "registered" }, undefined, "calls-not-recognized", "Cairn's tools not tried: gemini."],
-  ["Gemini whose registration is reported during the check", "member", { gemini: "missing" }, undefined, "calls-not-recognized", "Cairn's tools not tried: gemini."],
+  ["Gemini with the tool", "member", { gemini: "registered" }, true, "answered", "Cairn's tools answer: gemini."],
+  ["Gemini with the tool switched off", "member", { gemini: "disabled" }, undefined, "disabled", "Cairn's tools not tried: gemini (switched off)."],
+  ["Gemini whose registration is reported during its own check", "member", { gemini: "missing" }, undefined, "none-reported-yet", "Cairn's tools not tried: gemini (no registration reported yet)."],
 ] as const) {
   void test(`the check says what it proved for ${name}`, SOCKET, async () => {
     const clock = new SteppedClock();
@@ -553,6 +554,83 @@ for (const [name, node, corpusTools, asked, proof, notice] of [
     } finally { await plane.close(); }
   });
 }
+
+for (const [name, afterwards, ok, code] of [
+  ["passes", "registered", true, undefined],
+  ["fails when the registration is gone at its end", "missing", false, "build-changed"],
+] as const) {
+  void test(`a check that first hears of Gemini's registration while it checks Claude tries its tools without a wait and ${name}`, SOCKET, async () => {
+    const told = (gemini: "registered" | "missing") => status("member", { agentCliPresence: { claude: "present", gemini: "present" }, ...GEMINI_GATEWAY, corpusTools: { claude: "registered", gemini } });
+    const statuses = [told("missing")];
+    const plane = await startFakePlane({ statuses });
+    const tried: unknown[] = [];
+    try {
+      const result = await checkSetupPlane(["host"], {}, signal(), { only: "member", readGeminiUsage, toolsWait: () => assert.fail("must not wait"), loadEndpoint: () => Promise.resolve(plane.endpoint),
+        checkAgent: (input, environment, ports) => { tried.push([input.kind, input.tool]); statuses[0] = told(input.kind === "claude" ? "registered" : afterwards); return success(input, environment, ports); } });
+      assert.deepEqual([result.ok, result.failure?.code, tried], [ok, code, [["claude", true], ["gemini", true]]], result.failure?.reason);
+    } finally { await plane.close(); }
+  });
+}
+
+for (const outcome of ["refused", "late", "canceled"] as const) {
+  void test(`a ${outcome} Gemini report refresh does not name an unstarted agent`, SOCKET, async () => {
+    const reported = (gemini: "missing" | "registered") => status("member", {
+      agentCliPresence: { gemini: "present" }, ...GEMINI_GATEWAY, corpusTools: { gemini },
+    });
+    const statuses = [reported("missing")];
+    const plane = await startFakePlane({ statuses });
+    const controller = new AbortController();
+    const clock = new SteppedClock();
+    const tried: (boolean | undefined)[] = [];
+    const progress: string[] = [];
+    let opened = 0;
+    try {
+      const result = await checkSetupPlane(["host"], {}, controller.signal, {
+        only: "member", readGeminiUsage, clock, loadEndpoint: () => Promise.resolve(plane.endpoint),
+        openPlane: (endpoint, until) => {
+          opened += 1;
+          if (opened !== 2) return openPlaneConnection(endpoint, until);
+          if (outcome === "canceled") {
+            controller.abort();
+            return Promise.reject(controller.signal.reason as Error);
+          }
+          if (outcome === "refused") return Promise.reject(new Error("refresh failed"));
+          clock.advance(TOOL_REPORT_POLL_MILLISECONDS);
+          statuses[0] = reported("registered");
+          return openPlaneConnection(endpoint, signal());
+        },
+        progress: reported => { progress.push(reported.name); },
+        checkAgent: (input, environment, ports) => { tried.push(input.tool); return success(input, environment, ports); },
+      });
+      assert.equal(result.ok, outcome !== "canceled", result.failure?.reason);
+      assert.deepEqual(tried, outcome === "canceled" ? [] : [undefined]);
+      assert.equal(progress.length, outcome === "canceled" ? 0 : 1);
+      assert.equal(result.failure?.name, undefined);
+      assert.equal(result.failure?.code, outcome === "canceled" ? "interrupted" : undefined);
+      if (outcome === "refused") assert.ok(result.notices?.includes("member: Could not refresh Gemini tool registration."));
+      if (outcome === "late") assert.ok(result.notices?.includes("member: Gemini tool registration refresh timed out."));
+      assert.equal(clock.callbacks.size, 0);
+    } finally { await plane.close(); }
+  });
+}
+
+void test("a registration change for untried Gemini does not fail the check", SOCKET, async () => {
+  const reported = { agentCliPresence: { claude: "present", gemini: "present" }, ...GEMINI_GATEWAY } as const;
+  const statuses = [status("member", { ...reported, corpusTools: { claude: "registered", gemini: "registered" } })];
+  const plane = await startFakePlane({ statuses });
+  try {
+    const result = await checkSetupPlane(["host"], {}, signal(), {
+      only: "member", readGeminiUsage: () => Promise.resolve(geminiReading(0)), loadEndpoint: () => Promise.resolve(plane.endpoint),
+      checkAgent: (input, environment, ports) => {
+        assert.equal(input.kind, "claude");
+        statuses[0] = status("member", { ...reported, corpusTools: { claude: "registered", gemini: "missing" } });
+        return success(input, environment, ports);
+      },
+    });
+    assert.equal(result.ok, true, result.failure?.reason);
+    assert.deepEqual(result.machines, [{ nodeId: "member", kinds: ["claude"] }]);
+  } finally { await plane.close(); }
+});
 
 for (const [name, reportedAfter, before, other, pauses, asked, notices] of [
   ["registered just before the check is tried once the machine reports it", 2, "missing", "registered", 2, true, ["Cairn's tools answer: claude."]],

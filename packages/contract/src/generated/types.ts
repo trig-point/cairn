@@ -2014,6 +2014,12 @@ export type FleetJoinResultMessage = {
   refusal?: "Unsafe protected path" | "Protected ancestor unreadable" | "Unsafe protected ancestor" | "Protected directory unreadable" | "Unsafe protected directory" | "Protected file unreadable" | "Unsafe protected file" | "Protected file changed" | "Protected read failed" | "Invalid protected JSON" | "Invalid host config" | "Host config missing" | "Install record changed" | "Host service unavailable" | "Host registry unavailable" | "Host registry rejected admission" | "Host install or admission busy" | "Host repair required" | "Member credential conflict" | "Member credential missing" | "Node already in use" | undefined;
 };
 
+export type UpdateNoticeMessage = {
+  type: "update.notice";
+  state: "begins" | "ended";
+  usualSeconds?: number | undefined;
+};
+
 export type FleetJoinRequestsMessage = {
   type: "fleet.join.requests";
   requests: Array<{
@@ -3143,7 +3149,7 @@ export type AgentFeedStatusMessage = {
   corpusTools?: {
     claude?: "registered" | "missing" | undefined;
     codex?: "registered" | "missing" | undefined;
-    gemini?: "registered" | "missing" | undefined;
+    gemini?: "registered" | "missing" | "disabled" | undefined;
   } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
@@ -3611,6 +3617,7 @@ export type TranscriptPageMessage = {
     };
     abandoned: boolean;
     noFullOutput?: boolean | undefined;
+    failed?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;
@@ -4375,6 +4382,7 @@ export type ServerMessage =
   | TrackedWorkBoardSettingResultMessage
   | GlossaryDefinitionMessage
   | FleetJoinResultMessage
+  | UpdateNoticeMessage
   | FleetJoinRequestsMessage
   | AgentSpawnPlacementMessage
   | ProfileResultMessage

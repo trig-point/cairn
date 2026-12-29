@@ -38,11 +38,12 @@ import {
   HerdrSocketFeedSource,
 } from "@cairn/herdr-client";
 import {
+  LEASE_RENEW_CAPABILITY,
+  LOCAL_SIGN_IN_HEADER,
   LINEAR_TEAM_KEYS_PATH,
   linearTeamKeysResponseSchema,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
-  SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_WEBSOCKET_PATH,
   type ServerMessage,
 } from "@cairn/contract";
@@ -93,7 +94,7 @@ import {
   type FakeObservation,
   type ResourceRegistrar,
 } from "./connector-uplink-harness.mts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeWebSocket, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
@@ -154,7 +155,7 @@ function localFleetConfig(
       port: 0,
       helloTimeoutMilliseconds: 5_000,
       allowedOrigins: [ALLOWED_ORIGIN],
-      authToken: null,
+      authToken: VALID_TOKEN,
       uplink: {
         initialTransitAllowanceMs: 0,
         maximumTransitAllowanceMs: 1,
@@ -316,12 +317,16 @@ type BrowserSocket = Readonly<{
   close: () => Promise<void>;
 }>;
 
-async function openBrowser(port: number, helloRequestId: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], register?: ResourceRegistrar): Promise<BrowserSocket> {
+async function openBrowser(port: number, helloRequestId: string, token = new SecretValue(VALID_TOKEN), register?: ResourceRegistrar): Promise<BrowserSocket> {
+  return finishBrowserHello(await openLocalPage(port, token.reveal()), helloRequestId, register);
+}
+
+async function openProgram(port: number, helloRequestId: string, protocols: string[], register: ResourceRegistrar): Promise<BrowserSocket> {
   const url = new URL(SIDECAR_WEBSOCKET_PATH, `ws://127.0.0.1:${port}`);
   const socket = new WebSocket(url.toString(), protocols, {
     origin: ALLOWED_ORIGIN,
   });
-  register?.(() => socket.terminate());
+  register(() => socket.terminate());
   await withTestDeadline(
     new Promise<void>((resolveOpen, reject) => {
       socket.once("open", () => resolveOpen());
@@ -329,6 +334,11 @@ async function openBrowser(port: number, helloRequestId: string, protocols = [SI
     }),
     "browser socket open",
   );
+  return finishBrowserHello(socket, helloRequestId);
+}
+
+async function finishBrowserHello(socket: WebSocket, helloRequestId: string, register?: ResourceRegistrar): Promise<BrowserSocket> {
+  register?.(() => socket.terminate());
   const messages: ServerMessage[] = [];
   socket.on("message", (data: RawData) => {
     messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage);
@@ -336,17 +346,13 @@ async function openBrowser(port: number, helloRequestId: string, protocols = [SI
   await inPhase("runClientHello", async () => (runClientHello(socket, {
     requestId: helloRequestId,
     protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-    capabilities: [],
+    capabilities: [LEASE_RENEW_CAPABILITY],
     timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS,
   })));
   return {
     socket,
     messages,
-    close: async () => {
-      const closed = once(socket, "close");
-      socket.close();
-      await closed;
-    },
+    close: () => closeWebSocket(socket),
   };
 }
 
@@ -1006,8 +1012,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
       });
     let connector = connect();
-    const protocols = options.managed === undefined ? [SIDECAR_AUTH_SUBPROTOCOL] : [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-grouping-hello", protocols)));
+    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-grouping-hello", options.managed === undefined ? undefined : token)));
     let remote: RawControlLeg | undefined;
     let remoteParent: RawControlLeg | undefined;
     try {
@@ -1211,9 +1216,8 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
     const start = Promise.withResolvers<{ deliver: () => void; heartbeat: (text: string) => void }>();
     const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined,
       (deliver, heartbeat) => start.resolve({ deliver, heartbeat }));
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    const first = await openBrowser(sidecar.address.port, "first-lane", protocols);
-    const second = await openBrowser(sidecar.address.port, "second-lane", protocols);
+    const first = await openBrowser(sidecar.address.port, "first-lane", token);
+    const second = await openBrowser(sidecar.address.port, "second-lane", token);
     const send = (browser: BrowserSocket, requestId: string) => browser.socket.send(JSON.stringify({
       type: "agent.spawn", requestId, nodeId: LOCAL_NODE_ID, name: requestId, kind: "codex",
       workingDirectory: ".", parentAgentId: null,
@@ -1343,7 +1347,6 @@ void test("management starts reserve one slot and keep it after an uncertain del
     await writeFile(world.statePath, JSON.stringify({ version: 2, generation: 0, admitted: [], revokedHashes: [] }));
     const base = world.configWith([]);
     const token = new SecretValue(LOCAL_SECRET);
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
     const config = { ...base, paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token,
       fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
         machines: [{ ...world.remoteRow, role, ...(role === "member" ? {} : { crew: "ops" }) }] } } };
@@ -1369,8 +1372,8 @@ void test("management starts reserve one slot and keep it after an uncertain del
         else send();
       }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
       connector.start();
-      browser = await openBrowser(sidecar.address.port, "management", protocols);
-      competingBrowser = await openBrowser(sidecar.address.port, "competing-management", protocols);
+      browser = await openBrowser(sidecar.address.port, "management", token);
+      competingBrowser = await openBrowser(sidecar.address.port, "competing-management", token);
       await waitForCondition(() => sidecar?.connectorUplink?.actionCapabilitiesFor(REMOTE_NODE_ID).includes("agent.start") === true,
         "management connector is ready");
     };
@@ -1444,7 +1447,7 @@ void test("management starts reserve one slot and keep it after an uncertain del
         assert.partialDeepStrictEqual(old,
           { phase: "ended", held: 1 });
         if (role === "orchestrator") {
-          browser = await openBrowser(sidecar!.address.port, "after-rotation", protocols);
+          browser = await openBrowser(sidecar!.address.port, "after-rotation", token);
           const release = async (confirmed: boolean, confirmationToken?: string) => {
             browser!.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: String(confirmed),
               nodeId: REMOTE_NODE_ID, startAttemptId: old?.id, confirmed, confirmationToken }));
@@ -1496,7 +1499,7 @@ void test("load-timer recovery clears the slot after an operator releases a laun
       connector.start();
       await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
       const operator = await openBrowser(composed.address.port, "operator-release",
-        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+        token);
       browser = operator;
       database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
       const launches = new Launches(database);
@@ -1730,8 +1733,8 @@ void test("bulk move holds both launch boundaries across replay and restart", as
     old.socket.terminate();
     await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "old control leg detached");
     let connector = connect();
-    const browser = await openBrowser(sidecar.address.port, "move-browser", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
-    const later = await openBrowser(sidecar.address.port, "move-later", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+    const browser = await openBrowser(sidecar.address.port, "move-browser", token);
+    const later = await openBrowser(sidecar.address.port, "move-later", token);
     const spawn = (client: BrowserSocket, name: string) => client.socket.send(JSON.stringify({
       type: "agent.spawn", requestId: name, nodeId: LOCAL_NODE_ID, name, kind: "codex",
       workingDirectory: ".", parentAgentId: null,
@@ -1807,7 +1810,7 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
     const sidecar = await composeSidecar(world, { ...base, paths: { ...base.paths, spawnRoot: world.root },
       sidecar: { ...base.sidecar, authToken: token, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } },
     }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
-    const browser = await openBrowser(sidecar.address.port, "gateway-kinds", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+    const browser = await openBrowser(sidecar.address.port, "gateway-kinds", token);
     await mkdir(join(world.root, "workspace"));
     const revision = "a".repeat(64);
     const version = { status: "read" as const, value: { version: "3.0.0" } };
@@ -1885,8 +1888,7 @@ void test("managed placement through the composed sidecar", async context => {
     const sidecar = await composeSidecar(world, { ...base, paths: { ...base.paths, spawnRoot: world.root },
       sidecar: { ...base.sidecar, authToken: token, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } },
     }, { laneLoadAllowsStart: () => loadAllowsStart, onDiagnostic: message => world.diagnostics.push(message) });
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    const browser = await openBrowser(sidecar.address.port, "placement", protocols);
+    const browser = await openBrowser(sidecar.address.port, "placement", token);
     const actions: string[] = [];
     const immediate = (deliver: () => void) => deliver();
     const route = { label: "Own login", revision: "a".repeat(64) };
@@ -2013,7 +2015,7 @@ void test("managed placement through the composed sidecar", async context => {
         const confirming = { ...automatic, startId: heldOffer.startId, confirmation: heldOffer };
         const starting = send("web-spawn-5", confirming);
         const deliver = await withTestDeadline(nextDirectory.promise, "managed directory probe");
-        const duplicate = await openBrowser(sidecar.address.port, "duplicate-before-reserve", protocols);
+        const duplicate = await openBrowser(sidecar.address.port, "duplicate-before-reserve", token);
         try {
           assert.partialDeepStrictEqual(await send("web-spawn-5", confirming, "lane-placed", duplicate), { status: "consumed" });
         } finally { await duplicate.close(); }
@@ -2075,9 +2077,10 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
 
 /** Asks the sidecar until its team list is complete. A list that holds teams can still be loading: the credential store answers on its own. */
 async function linearTeamsComplete(port: number): Promise<string[]> {
+  const { origin, signIn } = await localPageCredentials(port, LOCAL_SECRET);
   for (;;) {
-    const list = linearTeamKeysResponseSchema.parse(await (await fetch(`http://127.0.0.1:${port}${LINEAR_TEAM_KEYS_PATH}`,
-      { headers: { authorization: `Bearer ${LOCAL_SECRET}` } })).json());
+    const list = linearTeamKeysResponseSchema.parse(await (await fetch(origin + LINEAR_TEAM_KEYS_PATH,
+      { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).json());
     if (list.incomplete === null) return list.teams.map(({ key }) => key);
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -2105,7 +2108,8 @@ void test("the composed sidecar refuses a managed start for a team its Linear wo
   const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
   const teamReads = heldTeamReads();
   globalThis.fetch = async (url, init) => {
-    if (typeof url === "string" && url.startsWith("http://127.0.0.1:")) return original(url, init);
+    const address = new URL(url instanceof Request ? url.url : url);
+    if (address.hostname === "127.0.0.1" || address.hostname === "localhost") return original(url, init);
     const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
     if (asksTeams) await teamReads.arrived();
     return new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
@@ -2188,7 +2192,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }) });
       register(async () => { await connector.stop(); await agentIdentities.hintWriter.idle(); });
       const browser = await openBrowser(sidecar.address.port, "relay-proof",
-        [SIDECAR_AUTH_SUBPROTOCOL, ...(mode === "no-team" ? [credentialSubprotocol(token)] : [])], register);
+        mode === "no-team" ? token : undefined, register);
       return { connector, sidecar, browser, daemon };
     }, async ({ connector, sidecar, browser, daemon }) => {
       connector.start();
@@ -2334,8 +2338,7 @@ void test("managed resume recovery waits for a matching provider session across 
     let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
     const restartConfig = { ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar.fleet,
       uplink: { ...config.sidecar.fleet.uplink!, port: world.lastUplinkPort } } } };
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    let browser = await openBrowser(sidecar.address.port, "resume-original", protocols);
+    let browser = await openBrowser(sidecar.address.port, "resume-original", token);
     const route = { label: "Own login", revision: "a".repeat(64) };
     const frames: string[] = [];
     const sourceTimer = new ManualSourceTimer();
@@ -2407,7 +2410,7 @@ void test("managed resume recovery waits for a matching provider session across 
       assert.deepEqual(reading()?.launchCredits, []);
       if (loss === "uplink-reply") {
         const original = browser;
-        browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", protocols);
+        browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", token);
         try {
           assert.partialDeepStrictEqual(await reply("active"), { status: "replay" });
           assert.equal(daemon.requestsFor("agent.start").length, 1);
@@ -2423,7 +2426,7 @@ void test("managed resume recovery waits for a matching provider session across 
       sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn, onDiagnostic: message => world.diagnostics.push(message) });
       if (loss === "daemon-reply") releaseReply();
       if (loss === "connector-reset") connector.start();
-      browser = await openBrowser(sidecar.address.port, "resume-retry", protocols);
+      browser = await openBrowser(sidecar.address.port, "resume-retry", token);
       await enroll();
       const pending = await reply("web-spawn-2");
       if (loss === "refusal") {
@@ -2455,7 +2458,7 @@ void test("managed resume recovery waits for a matching provider session across 
           await browser.close();
           await sidecar.close();
           sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
-          browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", protocols);
+          browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", token);
           await enroll(1);
           assert.equal(reading()?.launchCredits.length, 1);
           assert.deepEqual(await reply("recorded"), { ...recovered, requestId: "recorded" });
@@ -2521,7 +2524,7 @@ void nodeTest("direct Codex starts after publication on a non-macOS connector wh
         });
       register(() => connector.stop());
       const browser = await openBrowser(composed.address.port, "profile-direct-hello",
-        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(authToken)], register);
+        authToken, register);
       return { daemon, composed, frames, connector, browser };
     }, async ({ daemon, composed, frames, connector, browser }) => {
       connector.start();
@@ -2596,9 +2599,9 @@ void nodeTest("published managed web spawn sends the approved identity and prese
       });
       register(() => connector.stop());
       const passphrase = credentialSubprotocol(authToken);
-      const browser = await openBrowser(composed.address.port, "profile-hello", [SIDECAR_AUTH_SUBPROTOCOL, passphrase], register);
-      const host = await openBrowser(composed.address.port, "setup-hello", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
-      const secondHost = await openBrowser(composed.address.port, "setup-second", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
+      const browser = await openBrowser(composed.address.port, "profile-hello", authToken, register);
+      const host = await openProgram(composed.address.port, "setup-hello", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
+      const secondHost = await openProgram(composed.address.port, "setup-second", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
       return { daemon, composed, frames, connector, browser, host, secondHost };
     }, async ({ daemon, composed, frames, connector, browser, host, secondHost }) => {
       connector.start();
@@ -2655,6 +2658,7 @@ void nodeTest("published managed web spawn sends the approved identity and prese
         { type: "lease.rejected" });
       assert.partialDeepStrictEqual(await sendSetup({ type: "lease.release", requestId: "setup-release", ...key, epoch: claim.epoch }),
         { type: "lease.released", epoch: claim.epoch });
+      await Promise.all([host.close(), secondHost.close()]);
       const creates = frames.map(parseSidecarFrame).flatMap(frame =>
         frame.type === "connector.action.request" && frame.action === "workspace.create" ? [frame.payload.profile] : []);
       assert.deepEqual(creates, [{ harness: "codex", identity }, null, null]);

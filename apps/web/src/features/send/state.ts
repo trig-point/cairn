@@ -121,6 +121,11 @@ export class SendStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while any prompt send is unsettled (in flight or dropped without a reply). */
+  public hasPending(): boolean {
+    return [...this.records.values()].some((record) => record.kind === "prompt" && (record.status === "sent" || record.status === "unknown"));
+  }
+
   public attachmentsFor(requestId: string): readonly EncodedPromptAttachment[] | undefined {
     return this.attachmentBatches.get(requestId);
   }

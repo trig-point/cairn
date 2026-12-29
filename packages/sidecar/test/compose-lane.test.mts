@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -28,7 +28,7 @@ import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, openWebSocket, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
 import { ManualSourceTimer } from "./support/manual-source-timer.mts";
@@ -63,7 +63,7 @@ function laneConfig(socketPath: string, statePath: string, laneCredential: strin
   return configSchema.parse({
     ...(usage ? { modelRelay: { bindHost: "127.0.0.1", port: 8795, gatewayNodeId: OTHER_NODE_ID, balancers: ["claude"] } } : {}),
     sidecar: {
-      bindHost: "127.0.0.1", port: 0, helloTimeoutMilliseconds: 2_000, allowedOrigins: ["https://127.0.0.1"], authToken: null,
+      bindHost: "127.0.0.1", port: 0, helloTimeoutMilliseconds: 2_000, allowedOrigins: ["https://127.0.0.1"], authToken: PROFILE_TOKEN,
       uplink: { initialTransitAllowanceMs: 0, maximumTransitAllowanceMs: 1, minimumActionBudgetMs: 1, lateReplyGraceMs: 1, maxPendingActions: 16 },
       fleet: {
         machines: [{ nodeId: LANE_NODE_ID, credentialPath: laneCredential }, { nodeId: OTHER_NODE_ID, credentialPath: otherCredential }],
@@ -159,7 +159,7 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; allowedOrigins?: string[] },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -223,7 +223,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
   if (report?.release !== undefined) {
-    // The host is the machine with the live connector, and its operator signs in with the passphrase, which needs no PowerShell.
+    // The host is the machine with the live connector.
     config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
     config.sidecar = { ...config.sidecar, authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
   }
@@ -239,7 +239,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     config.corpus = { ...config.corpus, canonicalNodeId: config.daemon.nodeId, authoringRoot: corpus };
     config.sidecar = { ...config.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG,
       ...(profile?.omitOperatorEmail ? {} : { operatorEmail: OPERATOR_EMAIL }) },
-      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: profile?.allowedOrigins ?? [ALLOWED_ORIGIN] };
     config.tunnel.browserHostname = new URL(ALLOWED_ORIGIN).hostname;
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
@@ -376,8 +376,9 @@ async function openLane(world: World, resumeToken?: string, secret = LANE_SECRET
   return { socket: dial.socket, messages, hello };
 }
 
-async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], extraCapabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
-  const socket = accessAssertion === undefined ? await openWebSocket(world.sidecar, protocols)
+async function openBrowser(world: World, accessAssertion?: string, programProtocols?: string[], extraCapabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
+  const socket = accessAssertion === undefined ? (programProtocols === undefined
+    ? await openLocalPage(world.sidecar.address.port, PROFILE_TOKEN) : await openWebSocket(world.sidecar, programProtocols))
     : new WebSocket(`ws://127.0.0.1:${world.sidecar.address.port}/ws`, [SIDECAR_AUTH_SUBPROTOCOL], {
       origin: ALLOWED_ORIGIN, headers: { "cf-access-jwt-assertion": accessAssertion },
     });
@@ -1039,7 +1040,7 @@ void test("the composed host refuses an ordinary lane's model settings write and
   await waitFor(() => state() !== undefined, "the lane's feed row");
   const agent = state();
   assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
-  const document: unknown = JSON.parse(await readFile(new URL("./fixtures/lane-model-settings.json", import.meta.url), "utf8"));
+  const document = DEFAULT_LANE_MODEL_SETTINGS;
   const write = async (requestId: string) => {
     const reply = await exchange(lane, { type: "lane-model-settings.request", requestId, operation: {
       op: "write", paneId: PANE_ID, change: JSON.stringify({ revision: "unset", document }),
@@ -1918,7 +1919,7 @@ void test("an unsupported close is final for the lane", async (context) => {
 
 void test("held reports keep the browser epoch and deliver in FIFO order after release", async (context) => {
   const world = await startWorld(context);
-  const browser = await openBrowser(world);
+  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
   const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
   browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "browser-feed" }));
   await waitFor(() => browser.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the browser sees the agent");
@@ -2085,7 +2086,7 @@ void test("report queue caps count and UTF-8 bytes and reclaims expired or disco
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
     } } });
-  const browser = await openBrowser(world);
+  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
   browser.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
   await waitFor(() => replyTo(browser.messages, "hold", "lease.granted") !== undefined, "browser hold");
   const lane = await openLane(world, undefined, OTHER_SECRET);
@@ -2249,7 +2250,7 @@ void test("a managed lane submits a private draft and lacks operator authority",
     const refusal = await call(action, proposal.digest);
     assert.equal((await profileReply(refusal)).error, "Profile storage isolation is unverified.");
   }
-  assert.equal((await fetch(base + "/proposal?digest=" + proposal.digest)).status, 403);
+  assert.equal((await fetch(base + "/review/proposal?digest=" + proposal.digest)).status, 403);
 }));
 
 async function profileReview(world: World) {
@@ -2261,21 +2262,20 @@ async function profileReview(world: World) {
     assert.equal(response.status, 200);
     const { id, notice } = await profileReply(response);
     assert.equal(notice, ACCEPTED_GAP_NOTICE, action);
-    const url = base + "/" + String(id);
+    const url = base + "/review/" + String(id);
     const review = await fetch(url, { headers });
     assert.equal(review.status, 200);
-    assert.equal(review.headers.get("referrer-policy"), "same-origin");
-    assert.match(review.headers.get("content-security-policy") ?? "", /script-src 'none'/u);
-    const html = await review.text();
-    const confirmation = html.match(/name="confirmation" value="([^"]+)"/u)?.[1];
+    assert.equal(review.headers.get("content-type"), "application/json");
+    assert.equal(review.headers.get("x-content-type-options"), "nosniff");
+    const { preview, confirmation } = await review.json() as { preview: unknown; confirmation: string };
     assert.ok(confirmation);
     assert.equal((await fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
-      authorization: `Bearer ${LANE_SECRET}` }, body: new URLSearchParams({ confirmation }) })).status, 403);
-    return { url, confirmation, html };
+      authorization: `Bearer ${LANE_SECRET}`, "content-type": "application/json" }, body: JSON.stringify({ confirmation }) })).status, 403);
+    return { url, confirmation, preview };
   };
   const confirm = ({ url, confirmation }: { url: string; confirmation: string }, claims = assertion, extra = {}) =>
-    fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN, "cf-access-jwt-assertion": claims },
-      body: new URLSearchParams({ confirmation, ...extra }) });
+    fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN, "cf-access-jwt-assertion": claims, "content-type": "application/json" },
+      body: JSON.stringify({ confirmation, ...extra }) });
   const propose = async (content: string): Promise<string> => {
     const { head } = await profileReply(await call("history"));
     const response = await call("propose", "", draftProfile(head, content));
@@ -2304,7 +2304,7 @@ void test("operator confirmation binds action, head and backup bytes", (context)
   assert.notEqual((await call("review", "unknown")).status, 200);
   assert.notEqual((await call("rollback", "unknown")).status, 200);
   const denied = await stage("publish", firstDraft);
-  assert.match(denied.html, /&lt;script&gt;draft&lt;\/script&gt;/u);
+  assert.match(JSON.stringify(denied.preview), /<script>draft<\/script>/u);
   separated = false;
   assert.equal((await profileReply(await confirm(denied))).error, "Profile storage isolation is unverified.");
   separated = true;
@@ -2313,16 +2313,31 @@ void test("operator confirmation binds action, head and backup bytes", (context)
   assert.notEqual(abandoned.url, publish.url);
   assert.equal((await call("cancel", new URL(abandoned.url).pathname.split("/").at(-1))).status, 200);
   const otherHeaders = { "cf-access-jwt-assertion": other };
-  const proposalUrl = base + "/proposal?digest=" + firstDraft;
+  const proposalUrl = base + "/review/proposal?digest=" + firstDraft;
   assert.equal((await fetch(proposalUrl, { headers })).status, 200);
   assert.equal((await fetch(proposalUrl, { headers: otherHeaders })).status, 403);
   assert.equal((await fetch(publish.url, { headers: otherHeaders })).status, 403);
   assert.equal((await confirm(publish, other)).status, 403);
   assert.equal((await confirm(publish, service)).status, 403);
   assert.equal((await fetch(publish.url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
-    authorization: `Bearer ${PROFILE_TOKEN}` }, body: new URLSearchParams({ confirmation: publish.confirmation }) })).status, 403);
+    authorization: `Bearer ${PROFILE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ confirmation: publish.confirmation }) })).status, 403);
   assert.equal((await confirm(publish, assertion, { action: "restore" })).status, 409);
-  const first = await profileReply(await confirm(publish));
+  await context.test("profile confirmation checks the signed-in page origin", async () => {
+    for (const origin of ["null", UNTRUSTED_ORIGIN]) {
+      const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin, "content-type": "application/json" },
+        body: JSON.stringify({ confirmation: publish.confirmation }) });
+      assert.equal(refused.status, 403, origin);
+    }
+  });
+  await context.test("profile confirmation takes JSON from the signed-in page", async () => {
+    const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin: ALLOWED_ORIGIN, "content-type": "text/plain" },
+      body: JSON.stringify({ confirmation: publish.confirmation }) });
+    assert.equal(refused.status, 409);
+    assert.equal((await profileReply(refused)).error, "Profile confirmation refused.");
+  });
+  const accepted = await confirm(publish);
+  assert.equal(accepted.status, 200);
+  const first = await profileReply(accepted);
   assert.equal(typeof first.head.revision, "string");
   const desired = profileReplyFrame(world.control, "published-profile");
   world.control.send(serializeFrame({ type: "connector.agent-profile.request", requestId: "published-profile", request: { operation: "desired" } }));
@@ -2396,6 +2411,17 @@ void test("profile review links require a configured Access operator", (context)
     assert.equal(refused.status, 409, action);
     assert.equal((await profileReply(refused)).error, "Profile operator email is missing.");
   }
+
+  await context.test("profile confirmation names an ambiguous Access page address", async (ambiguous) => {
+    const other = await startWorld(ambiguous, { allowedOrigins: [ALLOWED_ORIGIN, `${ALLOWED_ORIGIN}:8443`], separation: () => Promise.resolve("accepted-gap") });
+    const { call, propose } = await profileReview(other);
+    const draft = await propose("Review configuration.");
+    for (const action of ["review", "publish"]) {
+      const refused = await call(action, draft);
+      assert.equal(refused.status, 409, action);
+      assert.equal((await profileReply(refused)).error, "Profile page address is missing or ambiguous.");
+    }
+  });
 }));
 
 void test("profile replace refuses expired operator approval and a changed head after staging bytes", (context) => withSharedPowerShell(async () => {
@@ -2501,7 +2527,7 @@ void test("the operator's status of an out-of-date machine carries its update co
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
   const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
-  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const operator = await openBrowser(world);
   const lane = await openLane(world);
   const statusFor = ({ messages }: { messages: ServerMessage[] }, node = OTHER_NODE_ID) => messages
     .filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === node).at(-1);
@@ -2543,7 +2569,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
   const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
-  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const operator = await openBrowser(world);
   const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];

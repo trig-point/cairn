@@ -47,7 +47,7 @@ function entryIn(cli: McpAgent, text: string): unknown {
 
 /**
  * Reads, at each call, which kinds this machine's starts give Cairn's tool server. Codex gets it from the connector's own host
- * setting; the other files can hold keys, so only yes or no leaves here, and an unreadable file says nothing.
+ * setting; the other files can hold keys, so only the registration status leaves here, and an unreadable file says nothing.
  */
 export function corpusToolsReader(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string }>, home: string, codexHostConfigured: boolean,
   onDiagnostic?: (message: string) => void): () => CorpusToolsReport {
@@ -60,11 +60,11 @@ export function corpusToolsReader(environment: Readonly<{ CLAUDE_CONFIG_DIR?: st
 function fileReader(cli: "claude" | "gemini", file: string, onDiagnostic?: (message: string) => void): () => CorpusToolsReport {
   let said: string | undefined;
   return () => {
-    let state: "registered" | "missing" | undefined;
+    let state: CorpusToolsReport["gemini"];
     let unread: string | undefined;
     try {
       const entry = entryIn(cli, readFileSync(file, "utf8"));
-      state = entry === undefined || switchedOff(cli, entry) ? "missing" : "registered";
+      state = entry === undefined ? "missing" : switchedOff(cli, entry) ? "disabled" : "registered";
     } catch (error) {
       // A parse error quotes the file, which holds keys, so only a code is named.
       const code = error instanceof Error && "code" in error ? String(error.code) : "not JSON";

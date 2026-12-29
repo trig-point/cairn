@@ -1101,6 +1101,7 @@ const transcriptItemField = {
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
       noFullOutput: { kind: "boolean", optional: true },
+      failed: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,
@@ -2521,6 +2522,14 @@ export const wireMessageTable = {
       },
     },
   },
+  "update.notice": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "update.notice" },
+      state: { kind: "enum", values: ["begins", "ended"] },
+      usualSeconds: { kind: "integer", min: 1, optional: true },
+    },
+  },
   "fleet.join.requests": {
     direction: "server-to-client",
     fields: {
@@ -3515,7 +3524,7 @@ export const wireMessageTable = {
         fields: {
           claude: { kind: "enum", values: ["registered", "missing"], optional: true },
           codex: { kind: "enum", values: ["registered", "missing"], optional: true },
-          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing", "disabled"], optional: true },
         },
       },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.

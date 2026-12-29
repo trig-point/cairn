@@ -23,6 +23,7 @@ import {
 import {
   SendProvider,
   SendStateStore,
+  hasDraftImages,
   type SendTransportContextValue,
 } from "../features/send/index.ts";
 import { KeyboardStateStore } from "../features/keyboard/index.ts";
@@ -82,7 +83,7 @@ import { GlossaryProvider } from "@cairn/chat-view/GlossaryPopover";
 import { SentImagesProvider } from "@cairn/chat-view/sentImages";
 import { TicketFactsProvider } from "@cairn/chat-view/TicketLink";
 import { FleetSourceProvider } from "../shared/fleet/source.js";
-import { ComposerDraftReleaser } from "../features/agent/index.ts";
+import { ComposerDraftReleaser, composerDraftsHoldUncarried } from "../features/agent/index.ts";
 import type { FleetSource } from "../shared/fleet/source.js";
 import { BuildRevisionProvider } from "./BuildRevisionProvider.tsx";
 import { ChatTranscriptPrefetch } from "./components/ChatTranscriptPrefetch.tsx";
@@ -373,7 +374,11 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     discard: discardInbox,
   }), [discardInbox, inboxStore, promoteInbox, requestInbox, status]);
   return (
-    <BuildRevisionProvider connectionStatus={status}>
+    <BuildRevisionProvider
+      connectionStatus={status}
+      isOpen={() => sendStore.hasPending() || answerStore.hasPending() || spawnStore.hasPending()
+        || hasDraftImages() || composerDraftsHoldUncarried(sendStore)}
+    >
       <JoinDialog source={source} answerJoin={answerJoin} />
       <ChatTranscriptProvider value={chatTranscript}>
       <GlossaryProvider source={glossary}>

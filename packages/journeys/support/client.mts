@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import WebSocket from "ws";
-import { LEASE_RENEW_CAPABILITY, PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, SIDECAR_WEBSOCKET_PATH, parseServerMessage, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { LEASE_RENEW_CAPABILITY, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, SIDECAR_WEBSOCKET_PATH, parseServerMessage, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { decodeSocketText, LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 
 function tokenSubprotocol(token: string): string {
@@ -22,13 +22,16 @@ export class PlaneClient {
   readonly signal: AbortSignal;
   private readonly laneSecret: string | undefined;
   private readonly capabilities: string[];
-  constructor(address: string, signal: AbortSignal, assertion?: string, options: { laneSecret?: string; origin?: string; token?: string; capabilities?: string[]; browser?: boolean } = {}) {
+  constructor(address: string, signal: AbortSignal, assertion?: string, options: { laneSecret?: string; origin?: string; token?: string; signIn?: string; capabilities?: string[]; browser?: boolean } = {}) {
     this.signal = signal;
     const { laneSecret } = options;
     this.laneSecret = laneSecret;
     this.capabilities = options.capabilities ?? (laneSecret === undefined ? [LEASE_RENEW_CAPABILITY] : []);
-    const endpoint = new URL(laneSecret === undefined ? SIDECAR_WEBSOCKET_PATH : LANE_UPLINK_PATH, address);
-    const protocols = laneSecret === undefined ? [SIDECAR_AUTH_SUBPROTOCOL, ...(options.token === undefined ? [] : [tokenSubprotocol(options.token)])] : [...machineSubprotocols(laneSecret)];
+    const endpoint = new URL(laneSecret === undefined ? SIDECAR_WEBSOCKET_PATH : LANE_UPLINK_PATH,
+      options.signIn === undefined ? address : options.origin);
+    const credential = options.signIn !== undefined ? LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX + options.signIn
+      : options.token === undefined ? undefined : tokenSubprotocol(options.token);
+    const protocols = laneSecret === undefined ? [SIDECAR_AUTH_SUBPROTOCOL, ...(credential === undefined ? [] : [credential])] : [...machineSubprotocols(laneSecret)];
     this.socket = new WebSocket(endpoint, protocols, { origin: options.origin ?? "http://127.0.0.1", headers: { ...(assertion === undefined ? {} : { "Cf-Access-Jwt-Assertion": assertion }), ...(options.browser === true ? { "Sec-Fetch-Mode": "websocket" } : {}) } });
     this.socket.on("open", () => this.wake());
     this.socket.on("message", (data) => {

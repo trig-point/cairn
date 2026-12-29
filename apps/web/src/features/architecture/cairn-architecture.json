@@ -575,7 +575,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every socket message arrives here after hello. It parses JSON, checks the schema and dispatches by message type, returning an error for unknown or unsupported types. One connection's frames run in order. Lane sockets are restricted to their allowed set. Browser sockets cannot send usage.get with limits; machine reads get Gemini limits on a separate host clock and oversized snapshots fail with reply-over-cap instead of dropping Gemini. It sends replies and updates back, and stores transport-drop reports once by outage ID for OTLP export.",
+      "details": "Every socket message arrives here after hello. It parses JSON against the schema and dispatches each message type, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only their allowed set. Browser sockets cannot send usage.get with limits; machine reads get Gemini limits on a separate host clock and oversized snapshots fail with reply-over-cap instead of dropping Gemini. It sends replies, updates and host update notices from the notice file, and stores transport-drop reports once by outage ID for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1121,6 +1121,23 @@
       ]
     },
     {
+      "id": "web-profile-review",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Reads and confirms an agent profile review",
+      "pointers": [
+        {
+          "path": "apps/web/src/app/pages/ProfileReviewPage.tsx",
+          "symbol": "async function sendReviewRequest("
+        },
+        {
+          "path": "packages/sidecar/src/agent-profile.ts",
+          "symbol": "async #handleOperator("
+        }
+      ]
+    },
+    {
       "id": "web-local-sign-in",
       "from": "web",
       "to": "sidecar-web-server",
@@ -1280,6 +1297,19 @@
         {
           "path": "packages/sidecar/src/compose.ts",
           "symbol": "const corpusReaderPort = createConfiguredCorpusReader("
+        }
+      ]
+    },
+    {
+      "id": "router-reads-update-notice",
+      "from": "sidecar-router",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Watches host update notice file for open pages",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/host-update-notice.ts",
+          "symbol": "export class HostUpdateNotice {"
         }
       ]
     },
