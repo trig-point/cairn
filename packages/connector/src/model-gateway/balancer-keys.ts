@@ -487,8 +487,9 @@ export class BalancerKeyAdmin {
     try { return await this.#recordGeminiKeys(records, found, storage, budget); }
     catch (error) {
       sweep.geminiUnread = true;
-      this.#options.onDiagnostic?.(error instanceof ConfigPublicationError
-        ? "CLIProxyAPI key ownership could not be saved." : "CLIProxyAPI client keys could not be read.");
+      const failure = recordWriteRefusal(error);
+      this.#options.onDiagnostic?.(failure.publication === undefined
+        ? "CLIProxyAPI client keys could not be read." : "CLIProxyAPI key ownership could not be saved.");
       return records;
     }
   }

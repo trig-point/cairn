@@ -1134,7 +1134,7 @@ void test("remote Docker stores cannot use loopback refusal as proof", options, 
   const name = earlierKey(fixture, "laptop");
   let probes = 0;
   const probe = () => { probes++; return Promise.resolve("rejected" as const); };
-  const result = await takeOver(fixture, { dockerHost: "ssh://fixture.example", rejectionProbes: { claude: probe, codex: probe } });
+  const result = await takeOver(fixture, { dockerHost: "fixture-docker-host", rejectionProbes: { claude: probe, codex: probe } });
   assert.equal(result.complete, false);
   for (const balancer of ["claude", "codex"] as const) {
     const gateway = result.gateways[balancer];
