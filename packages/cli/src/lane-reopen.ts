@@ -5,7 +5,7 @@ import { ConfigResolutionError, configuredPublicBrowserOrigin, loadConfig, type 
 import type { AttemptRow, OpenAttempt } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
-import { readLiveHerdrAgents, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
+import { readLiveHerdrAgents, reopenAgentName, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--one-shot]\n"
@@ -106,6 +106,7 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
   const attempts = await loadSavedLaneAttempts(config, options);
   if ("error" in attempts) { options.warn(`cairn: ${attempts.error}`); return 1; }
   if (attempts.issue !== undefined) { options.warn(`cairn: ${attempts.issue.label}`); return 1; }
+  if (attempts.seenIssue !== undefined) options.warn(`cairn: ${attempts.seenIssue.label}`);
   const reopenParent = (row: AttemptRow) => command.parent === undefined || command.parent === row.parentName
     ? { parentName: row.parentName, parentNode: row.parentNode } : { parentName: command.parent, parentNode: undefined };
   const refuse = (refused: Refusal): number => {
@@ -126,7 +127,7 @@ export async function resolveLaneReopen(args: readonly string[], options: LaneRe
   const { parentName, parentNode } = reopenParent(lane);
   options.print(`One-shot: ${command.oneShot ? "yes" : "no"}`);
   return [
-    "start", lane.name, "--machine", lane.machine, "--kind", lane.kind, "--cwd", lane.workingDirectory, "--resume", lane.sessionId, "--brief", command.briefPath,
+    "start", reopenAgentName(lane), "--machine", lane.machine, "--kind", lane.kind, "--cwd", lane.workingDirectory, "--resume", lane.sessionId, "--brief", command.briefPath,
     ...reopenSettings(lane).flags,
     ...(parentName === undefined ? [] : ["--parent", parentName]),
     ...(parentNode === undefined ? [] : ["--parent-machine", parentNode]),

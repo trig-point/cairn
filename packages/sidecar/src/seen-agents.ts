@@ -13,8 +13,7 @@ export type ClosedLaneCandidate = Readonly<{
 
 export const SEEN_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 export const SEEN_KEPT_PER_MACHINE = 200;
-// A Herdr restart ends every row for a moment; the limit must not delete older ends on the strength of those.
-export const SEEN_SETTLED_MS = 60 * 60 * 1000;
+export const SEEN_ABSENCE_MS = 30_000;
 
 type Listed = Readonly<{
   kind: string; sessionId: string; name: string; workingDirectory: string | null;
@@ -32,11 +31,18 @@ function listed(agent: AgentStateMessage): Listed | undefined {
     model: agent.model ?? null, effort: agent.effort ?? null, cairnAgentId: boundId(agent) };
 }
 
+function stillListedWithoutIdentity(terminal: string | undefined, unread: ReadonlySet<string>, listed: ReadonlyMap<string, string | null>): boolean {
+  // After a host restart an unread entry may be the stored agent, until a readable roster identifies it.
+  return terminal === undefined ? unread.size > 0 : unread.has(terminal) || listed.get(terminal) === null;
+}
+
 /** The agents each machine's completed rosters listed, and when one left them. */
 export class SeenAgents {
   readonly #database: DatabaseSync;
   readonly #onError: (error: Error) => void;
   readonly #now: () => number;
+  readonly #absences = new Map<string, Map<string, number>>();
+  readonly #terminals = new Map<string, Map<string, string>>();
   #ready = false;
 
   public constructor(database: DatabaseSync, onError: (error: Error) => void, now: () => number = Date.now) {
@@ -52,42 +58,67 @@ export class SeenAgents {
   }
 
   /** `agents` is one machine's complete roster. A failed write is reported and never reaches the feed. */
-  public observe(nodeId: string, agents: readonly AgentStateMessage[]): void {
-    if (!this.#ready) return;
+  public observe(nodeId: string, agents: readonly AgentStateMessage[] | undefined, unreadTerminals: ReadonlySet<string> = new Set()): void {
+    if (!this.#ready || agents === undefined) return;
     try {
-      this.#record(nodeId, agents);
+      this.#record(nodeId, agents, unreadTerminals);
     } catch (error: unknown) {
+      this.#absences.delete(nodeId);
       this.#onError(new Error(`The agents listed on ${nodeId} were not recorded`, { cause: error }));
     }
   }
 
-  #record(nodeId: string, agents: readonly AgentStateMessage[]): void {
+  #record(nodeId: string, agents: readonly AgentStateMessage[], unreadTerminals: ReadonlySet<string>): void {
+    const pending = this.#absences.get(nodeId) ?? new Map<string, number>();
+    const terminals = this.#terminals.get(nodeId) ?? new Map<string, string>();
+    const now = this.#now();
     const present = new Map<string, Listed>();
     for (const agent of agents) {
       const entry = listed(agent);
-      if (entry !== undefined) present.set(keyOf(entry.kind, entry.sessionId), entry);
+      if (entry === undefined) continue;
+      const key = keyOf(entry.kind, entry.sessionId);
+      present.set(key, entry);
+      terminals.set(key, agent.agentId);
     }
     const stored = new Map(this.#database.prepare("SELECT * FROM seen_agents WHERE node_id = ?").all(nodeId)
       .map(row => [keyOf(String(row.kind), String(row.session_id)), row]));
     for (const [key, entry] of present) this.#keep(nodeId, entry, stored.get(key));
     const running = new Set(agents.map(boundId));
+    const listedTerminals = new Map(agents.map(agent => [agent.agentId, boundId(agent)]));
     const movedOn = new Set([...present.values()].map(entry => entry.cairnAgentId));
     let ended = false;
     for (const [key, row] of stored) {
-      if (present.has(key) || row.ended_at !== null) continue;
+      if (present.has(key) || row.ended_at !== null) {
+        pending.delete(key);
+        continue;
+      }
       const id = typeof row.cairn_agent_id === "string" ? row.cairn_agent_id : undefined;
-      // The same agent in a new conversation, as after /clear, replaces its row. An agent still listed has not ended.
-      if (id !== undefined && movedOn.has(id)) this.#database.prepare("DELETE FROM seen_agents WHERE id = ?").run(row.id!);
-      else if (id === undefined || !running.has(id)) {
-        this.#database.prepare("UPDATE seen_agents SET ended_at = ? WHERE id = ?").run(this.#now(), row.id!);
+      const terminal = terminals.get(key);
+      if (id !== undefined && movedOn.has(id)) {
+        this.#database.prepare("DELETE FROM seen_agents WHERE id = ?").run(row.id!);
+      } else if ((id !== undefined && running.has(id)) || stillListedWithoutIdentity(terminal, unreadTerminals, listedTerminals)) {
+        pending.delete(key);
+        continue;
+      } else {
+        const first = pending.get(key);
+        if (first === undefined) {
+          pending.set(key, now);
+          continue;
+        }
+        if (now - first < SEEN_ABSENCE_MS) continue;
+        this.#database.prepare("UPDATE seen_agents SET ended_at = ? WHERE id = ?").run(first, row.id!);
         ended = true;
       }
+      pending.delete(key);
+      terminals.delete(key);
     }
-    if (ended) this.#prune(nodeId);
+    this.#absences.set(nodeId, pending);
+    this.#terminals.set(nodeId, terminals);
+    if (ended) this.#prune(nodeId, now);
   }
 
   #keep(nodeId: string, entry: Listed, row: Record<string, unknown> | undefined): void {
-    const values = [entry.name, entry.workingDirectory, entry.model, entry.effort, entry.cairnAgentId];
+    const values = [entry.name, entry.workingDirectory, entry.model, entry.effort, entry.cairnAgentId ?? (typeof row?.cairn_agent_id === "string" ? row.cairn_agent_id : null)];
     if (row !== undefined && row.ended_at === null
       && [row.name, row.working_directory, row.model, row.effort, row.cairn_agent_id].every((value, index) => value === values[index])) return;
     this.#database.prepare("INSERT INTO seen_agents (node_id, kind, session_id, name, working_directory, model, effort, cairn_agent_id) "
@@ -96,13 +127,11 @@ export class SeenAgents {
       + "cairn_agent_id = excluded.cairn_agent_id, ended_at = NULL").run(nodeId, entry.kind, entry.sessionId, ...values);
   }
 
-  #prune(nodeId: string): void {
-    this.#database.prepare("DELETE FROM seen_agents WHERE ended_at < ?").run(this.#now() - SEEN_KEPT_MS);
-    // Rows younger than this are neither deleted by the limit nor counted against it.
-    const settled = this.#now() - SEEN_SETTLED_MS;
-    this.#database.prepare("DELETE FROM seen_agents WHERE node_id = ? AND ended_at < ? AND id NOT IN "
-      + "(SELECT id FROM seen_agents WHERE node_id = ? AND ended_at < ? ORDER BY ended_at DESC, id DESC LIMIT ?)")
-      .run(nodeId, settled, nodeId, settled, SEEN_KEPT_PER_MACHINE);
+  #prune(nodeId: string, now: number): void {
+    this.#database.prepare("DELETE FROM seen_agents WHERE ended_at < ?").run(now - SEEN_KEPT_MS);
+    this.#database.prepare("DELETE FROM seen_agents WHERE node_id = ? AND ended_at IS NOT NULL AND id NOT IN "
+      + "(SELECT id FROM seen_agents WHERE node_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT ?)")
+      .run(nodeId, nodeId, SEEN_KEPT_PER_MACHINE);
   }
 
   public candidates(): readonly ClosedLaneCandidate[] {

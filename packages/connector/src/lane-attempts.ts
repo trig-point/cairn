@@ -4,7 +4,7 @@ import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
 import { isManagedLaneRow, LANE_ATTEMPTS_PAGE_ROWS, MAX_LANE_ATTEMPTS_REPLY_BYTES, type AttemptRow, type LaneAttemptsResult, type OpenAttempt } from "@cairn/contract/fleet";
 
 type SourceIssue = Readonly<{ label: string; failed: boolean }>;
-export type LaneAttempts = { ended: AttemptRow[]; open: OpenAttempt[]; liveSessions: Set<string>; issue?: SourceIssue };
+export type LaneAttempts = { ended: AttemptRow[]; open: OpenAttempt[]; liveSessions: Set<string>; issue?: SourceIssue; seenIssue?: SourceIssue };
 
 // Beside lane_attempts in the same file: agents the host saw listed, so one that had no attempt row is still found once it ends.
 export const SEEN_AGENTS_SCHEMA = "CREATE TABLE IF NOT EXISTS seen_agents (id INTEGER PRIMARY KEY, node_id TEXT NOT NULL, "
@@ -15,13 +15,11 @@ export const SEEN_CURSOR_BASE = 2 ** 40;
 
 const conversationOf = (machine: string, sessionId: string): string => JSON.stringify([machine, sessionId]);
 
-/** Ended seen rows as attempt rows, and which conversations the attempt rows already cover. */
 function readSeenEnds(database: DatabaseSync) {
   const rows = new Map<string, AttemptRow>();
-  const covered = new Set<string>();
-  if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seen_agents'").get() === undefined) return { rows, covered };
+  if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'seen_agents'").get() === undefined) return rows;
   const seen = database.prepare("SELECT id, node_id, kind, session_id, name, working_directory, model, effort, ended_at FROM seen_agents WHERE ended_at IS NOT NULL ORDER BY id").all();
-  if (seen.length === 0) return { rows, covered };
+  if (seen.length === 0) return rows;
   for (const record of seen) {
     const machine = String(record.node_id), sessionId = String(record.session_id);
     rows.set(conversationOf(machine, sessionId), {
@@ -30,12 +28,50 @@ function readSeenEnds(database: DatabaseSync) {
       model: recordedText(record.model), effort: recordedText(record.effort), managed: false,
     });
   }
-  for (const record of database.prepare("SELECT rowid, state FROM lane_attempts").all()) {
-    const parsed = typeof record.rowid === "number" ? parseAttemptRow(record.rowid, record.state) : undefined;
-    const attempt = parsed?.row ?? parsed?.open;
-    if (attempt?.sessionId !== undefined) covered.add(conversationOf(attempt.machine, attempt.sessionId));
+  return rows;
+}
+
+function trySeenRead<Result>(read: () => Result, fallback: Result, onError: (error: Error) => void): Result {
+  try { return read(); }
+  catch (error) {
+    onError(new Error("seen_agents unreadable", { cause: error }));
+    return fallback;
   }
-  return { rows, covered };
+}
+
+/** Only scan for matches when the reader reaches the roster rows. SQLite extracts the relevant attempt fields. */
+function unmatchedSeenEnds(database: DatabaseSync, seen: ReadonlyMap<string, AttemptRow>): AttemptRow[] {
+  if (seen.size === 0) return [];
+  const matches = database.prepare(`
+    WITH attempts AS (
+      SELECT CASE WHEN json_valid(state) THEN state ELSE '{}' END AS body FROM lane_attempts
+    ), identities AS (
+      SELECT trim(body ->> '$.request.nodeId') AS machine, trim(body ->> '$.request.name') AS name,
+        trim(body ->> '$.request.kind') AS kind, trim(body ->> '$.phase') AS phase,
+        lower(coalesce(nullif(trim(body ->> '$.reply.sessionId'), ''),
+          nullif(trim(body ->> '$.live.sessionId'), ''),
+          nullif(trim(body ->> '$.start.receipt.result.sessionId'), ''),
+          CASE WHEN body ->> '$.phase' <> 'done' THEN nullif(trim(body ->> '$.start.resumeSessionId'), '') END)) AS session,
+        coalesce(body ->> '$.live.cairnAgentId', body ->> '$.reply.cairnAgentId', body ->> '$.start.cairnAgentId') AS agent,
+        json_type(body, '$.placement') AS placement, json_type(body, '$.ticket') AS ticket
+      FROM attempts
+    )
+    SELECT roster.node_id, roster.session_id, max(attempt.session = roster.session_id) AS covered,
+      max(coalesce(attempt.placement IN ('object', 'array') AND attempt.ticket IS NOT 'null', 0)) AS managed
+    FROM seen_agents roster
+    JOIN identities attempt ON attempt.machine = roster.node_id AND attempt.phase <> ''
+      AND attempt.name <> '' AND attempt.kind <> ''
+      AND (attempt.session = roster.session_id OR (attempt.session IS NULL AND
+        (attempt.agent = roster.cairn_agent_id OR (attempt.agent IS NULL AND attempt.name = roster.name AND attempt.kind = roster.kind))))
+    WHERE roster.ended_at IS NOT NULL
+    GROUP BY roster.node_id, roster.session_id
+  `).all();
+  const byConversation = new Map(matches.map(row => [conversationOf(String(row.node_id), String(row.session_id)), row]));
+  return [...seen].flatMap(([conversation, row]) => {
+    const match = byConversation.get(conversation);
+    if (match?.covered === 1) return [];
+    return [match?.managed === 1 ? { ...row, managed: true } : row];
+  });
 }
 
 /** One conversation shows once: its attempt row, ended at whichever of the two ends is newer. */
@@ -145,13 +181,14 @@ function takeAttempts(database: DatabaseSync, after: number, page: AttemptPage, 
   return undefined;
 }
 
-export function readLaneAttemptPage(database: DatabaseSync, after: number): LaneAttemptsResult {
-  const seen = readSeenEnds(database);
+export function readLaneAttemptPage(database: DatabaseSync, after: number, onSeenError: (error: Error) => void = console.warn): LaneAttemptsResult {
+  const seen = trySeenRead(() => readSeenEnds(database), new Map(), onSeenError);
   const page = new AttemptPage(after);
-  const stopped = takeAttempts(database, after, page, seen.rows);
+  const stopped = takeAttempts(database, after, page, seen);
   if (stopped !== undefined) return stopped;
-  for (const [conversation, row] of seen.rows) {
-    if (row.rowid <= after || seen.covered.has(conversation)) continue;
+  const extra = trySeenRead(() => unmatchedSeenEnds(database, seen), [], onSeenError);
+  for (const row of extra) {
+    if (row.rowid <= after) continue;
     const full = page.take(row.rowid, row);
     if (full !== undefined) return full;
   }
@@ -165,23 +202,25 @@ export function readLaneAttempts(attemptsPath: string): LaneAttempts {
   if (sqlite === undefined) return { ...result, issue: { label: "lane-attempts.sqlite unreadable", failed: true } };
   let database: DatabaseSync | undefined;
   try {
-    database = new sqlite.DatabaseSync(attemptsPath, { readOnly: true });
-    if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lane_attempts'").get() === undefined) {
+    const opened = new sqlite.DatabaseSync(attemptsPath, { readOnly: true });
+    database = opened;
+    if (opened.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lane_attempts'").get() === undefined) {
       return { ...result, issue: { label: "lane-attempts.sqlite missing lane_attempts table", failed: true } };
     }
-    const seen = readSeenEnds(database);
+    const onSeenError = (error: Error) => { result.seenIssue = { label: error.message, failed: true }; };
+    const seen = trySeenRead(() => readSeenEnds(opened), new Map(), onSeenError);
     let badRow = false;
-    for (const row of database.prepare("SELECT rowid, state FROM lane_attempts ORDER BY rowid ASC").all()) {
+    for (const row of opened.prepare("SELECT rowid, state FROM lane_attempts ORDER BY rowid ASC").all()) {
       const parsed = isRecord(row) && typeof row.rowid === "number" ? parseAttemptRow(row.rowid, row.state) : undefined;
       if (parsed === undefined) { badRow = true; continue; }
       if (parsed.open !== undefined) {
         result.open.push(parsed.open);
         if (parsed.open.sessionId !== undefined) result.liveSessions.add(parsed.open.sessionId);
       } else if (parsed.row !== undefined) {
-        result.ended.push(endedLater(parsed.row, seen.rows));
+        result.ended.push(endedLater(parsed.row, seen));
       }
     }
-    for (const [conversation, row] of seen.rows) if (!seen.covered.has(conversation)) result.ended.push(row);
+    for (const row of trySeenRead(() => unmatchedSeenEnds(opened, seen), [], onSeenError)) result.ended.push(row);
     return badRow ? { ...result, issue: { label: "lane-attempts.sqlite row unreadable", failed: true } } : result;
   } catch { return { ...result, issue: { label: "lane-attempts.sqlite unreadable", failed: true } }; }
   finally { database?.close(); }

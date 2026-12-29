@@ -412,7 +412,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, design decisions, the director inbox, agent messages and sender identity, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). They are JSON files, SQLite databases and folders. The lists in host-state-list.ts name their files and folders.",
+      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work, lane attempts and agents seen in rosters, asks and their output, design decisions, the director inbox, agent messages and sender identity, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). They are JSON files, SQLite databases and folders. The lists in host-state-list.ts name their files and folders.",
       "parent": "cairn",
       "pointers": [
         {

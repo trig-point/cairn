@@ -143,3 +143,12 @@ void test("recent folders rank starts per machine before the fleet-wide lane cap
   assert.equal(result.folders?.["box-b"]?.length, 5);
   assert.equal(result.lanes.every((lane) => lane.machine === "box-b"), true);
 });
+
+void test("the page's list shows one conversation once, as its attempt row with the newer end", () => {
+  const conversation = { machine: "box-a", kind: "claude", phase: "done", sessionId: sid(1) };
+  const rows = selectRecentClosedLanes([
+    { ...conversation, name: "as-started", order: 1, endedAt: "2026-12-09T10:00:00Z", model: "opus" },
+    { ...conversation, name: "as-seen", order: 0, endedAt: "2026-12-09T11:00:00Z", seen: true },
+  ], new Set(), new Set(["box-a"]));
+  assert.deepEqual(rows.map(row => [row.name, row.model, row.endedAt]), [["as-started", "opus", "2026-12-09T11:00:00.000Z"]]);
+});

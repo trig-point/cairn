@@ -339,12 +339,12 @@ export class LaneReservations {
   }
 
   /** The roster's record shares this store's file, so one file answers what has ended. */
-  public openSeenAgents(onError: (error: Error) => void): SeenAgents {
-    return new SeenAgents(this.database, onError);
+  public openSeenAgents(onError: (error: Error) => void, now?: () => number): SeenAgents {
+    return new SeenAgents(this.database, onError, now);
   }
 
-  public readSavedAttempts(after: number) {
-    return readLaneAttemptPage(this.database, after);
+  public readSavedAttempts(after: number, onSeenError?: (error: Error) => void) {
+    return readLaneAttemptPage(this.database, after, onSeenError);
   }
 
   public invalidatePolicy(): void {

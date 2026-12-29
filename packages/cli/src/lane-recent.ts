@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -47,18 +48,25 @@ export function reopenSettings(lane: Pick<EndedLane, "kind" | "model" | "effort"
     flags: [...(model === undefined ? [] : ["--model", model]), ...(effort === undefined ? [] : ["--effort", effort])] };
 }
 
+export function reopenAgentName({ name, machine, sessionId }: Pick<AttemptRow, "name" | "machine" | "sessionId">): string {
+  if (isValidAgentName(name)) return name;
+  const suffix = createHash("sha256").update(JSON.stringify([machine, sessionId])).digest("hex").slice(0, 24);
+  return `reopen-${suffix}`;
+}
+
 export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" | "sessionId" | "workingDirectory" | "model" | "effort"> & SavedParent,
   invocation: ReopenInvocation = {}): string {
   const kind = supportedAgentKindFor(lane.kind);
   if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return "-";
-  if (!isValidAgentName(lane.name) || !isResumeSessionId(lane.sessionId)) return "-";
+  if (!isResumeSessionId(lane.sessionId)) return "-";
+  const name = reopenAgentName(lane);
   const { model, effort, flags } = reopenSettings(lane);
   if ([lane.machine, model, lane.parentName, lane.parentNode, lane.workingDirectory, invocation.briefPath].some(value => value !== undefined && /[\r\n]/u.test(value))) return "-";
   if (effort !== undefined && !agentKindAcceptsEffort(kind, effort)) return "-";
   const folder = lane.workingDirectory ?? "<folder>";
   try {
     parseSpawnRelayRequest(JSON.stringify({
-      relay: 1, name: lane.name, nodeId: lane.machine, kind, workingDirectory: folder,
+      relay: 1, name, nodeId: lane.machine, kind, workingDirectory: folder,
       firstPrompt: "validate", resumeSessionId: lane.sessionId,
       ...(kind === "gemini" ? { profile: null } : {}),
       ...(model === undefined ? {} : { model }),
@@ -69,7 +77,7 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
       oneShot: invocation.oneShot === true,
     }));
   } catch { return "-"; }
-  const parts = ["cairn", "lane", "start", lane.name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
+  const parts = ["cairn", "lane", "start", name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
   parts.push(...flags);
   if (lane.parentName !== undefined) parts.push("--parent", lane.parentName);
   if (lane.parentNode !== undefined) parts.push("--parent-machine", lane.parentNode);
@@ -240,7 +248,7 @@ async function readRecordSources(config: CairnConfig, environment: NodeJS.Proces
     records = identities.records;
   }
   const [roster, ended] = await Promise.all([readRosterNames(dispatchRosterPath), readHerdrEndedTimes(resolveEndedMarkerDirectory(environment))]);
-  for (const issue of [attempts.issue, roster.issue, ended.issue]) if (issue !== undefined) issues.push(issue);
+  for (const issue of [attempts.issue, attempts.seenIssue, roster.issue, ended.issue]) if (issue !== undefined) issues.push(issue);
   return { records, attempts, rosterNames: roster.names, herdrEnded: ended.endedBySession, issues } as const;
 }
 

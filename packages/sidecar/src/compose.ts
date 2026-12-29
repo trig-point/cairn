@@ -292,6 +292,7 @@ export type ComposeSidecarOptions = Readonly<{
   fenceReadinessTimer?: FenceReadinessTimer | undefined;
   fenceReadinessClock?: MonotonicClock | undefined;
   joinClock?: JoinClock;
+  seenAgentsClock?: () => number;
   /** A local Access key set, so a smoke can sign an operator session; production fetches Cloudflare's. */
   accessKeySet?: StartSidecarOptions["accessKeySet"];
   profileSeparation?: () => Promise<"isolated" | "accepted-gap">;
@@ -1514,6 +1515,14 @@ async function composeStartedSidecar(
       paneReadLines: config.question.paneReadLines,
     },
   });
+  const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
+  if (seenAgents !== undefined) consumer.onRosterComplete(nodeId => {
+    const listed = consumer.listedAgents(nodeId);
+    if (listed === undefined) return;
+    const messages = listed.flatMap(({ message }) => message === undefined ? [] : [message]);
+    const unread = new Set(listed.flatMap(({ message, snapshot }) => message === undefined ? [snapshot.terminal_id] : []));
+    seenAgents.observe(nodeId, messages, unread);
+  });
   uplink?.useFeedConsumer(consumer);
   composedConsumer.current = consumer;
   consumer.useLaneReservations(reservations);
@@ -1902,10 +1911,7 @@ async function composeStartedSidecar(
   });
   uplink?.useSpawnRelay(spawnRelay);
   const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
-  uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after) ?? { kind: "store-unavailable" });
-  const seenAgents = reservations?.openSeenAgents(diagnostics);
-  consumer.onRosterComplete(nodeId => seenAgents?.observe(nodeId,
-    consumer.getRoster({ completedOnly: true }).filter(entry => entry.nodeId === nodeId).map(entry => entry.message)));
+  uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after, diagnostics) ?? { kind: "store-unavailable" });
   const directoryListingPort = createDirectoryListingPort({
     uplink,
     machineAuthority,
