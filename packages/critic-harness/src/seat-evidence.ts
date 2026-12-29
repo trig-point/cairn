@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
-import { namedLines, readPathKey, ReviewContextOverflow, type SnapshotFile } from "./seat-snapshot.ts";
+import { evidenceBoundary } from "./core/evidence-boundary.ts";
+import { namedLines, namedPath, readPathKey, ReviewContextOverflow, type SnapshotFile } from "./seat-snapshot.ts";
 
 // The byte cap leaves room for the CLI's own instructions and the review in a 200k-token window.
 export const PROMPT_LIMIT = 128 * 1024;
@@ -16,6 +16,8 @@ export interface EvidenceRequest {
   /** The paragraphs ahead of the sentence that says what the evidence holds. */
   readonly lead: readonly string[];
   readonly patch: string;
+  /** The change's commit messages, inside the evidence marks and ahead of the patch. */
+  readonly messages?: readonly string[];
   readonly files: readonly SnapshotFile[];
   readonly patchOver?: number | undefined;
   /** The caller kept files out of the patch, so the prompt must not call it complete. */
@@ -29,12 +31,6 @@ export interface EvidenceRequest {
 interface Candidate extends LeftOutFile {
   readonly convention: boolean;
   readonly block: string;
-}
-
-// Escaped rather than stripped, so the seat can still ask for the file by the name shown.
-function namedPath(path: string): string {
-  return JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character =>
-    Array.from({ length: character.length }, (_, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`).join(""));
 }
 
 function leftOutNotice(leftOut: readonly LeftOutFile[]): string[] {
@@ -65,12 +61,10 @@ export function assembleEvidence(request: EvidenceRequest): { prompt: string; bo
     const block = `Committed post-image ${JSON.stringify(path)}:\n${text}`;
     return { path, convention, readable, block, size: Buffer.byteLength(block) };
   });
-  let boundary: string;
-  do { boundary = `REVIEW-EVIDENCE-${randomUUID()}`; }
-  while ([request.callerPrompt, request.patch, ...candidates.map(({ block }) => block)].some(text => text.includes(boundary)));
+  const boundary = evidenceBoundary([request.callerPrompt, request.patch, ...request.messages ?? [], ...candidates.map(({ block }) => block)]);
   const render = (included: readonly Candidate[], leftOut: readonly LeftOutFile[], patch = request.patch) => [
     ...request.lead, ...leftOutNotice(leftOut), statement(leftOut, request.excluded === true),
-    `BEGIN ${boundary}`, patch, ...included.map(({ block }) => block), `END ${boundary}`,
+    `BEGIN ${boundary}`, ...request.messages ?? [], patch, ...included.map(({ block }) => block), `END ${boundary}`,
   ].join("\n\n");
   const full = render(candidates, []);
   if (request.patchOver === undefined && Buffer.byteLength(full) <= PROMPT_LIMIT) return { prompt: full, boundary, leftOut: [] };

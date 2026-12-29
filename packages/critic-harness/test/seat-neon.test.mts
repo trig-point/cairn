@@ -68,11 +68,11 @@ function neonFixture(context: TestContext, origin: string | undefined) {
       settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object;
         customModelsConfig?: { customModels: Record<string, unknown> } } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
-  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; model?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
+  const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; withCommitMessages?: true; head?: string; gitCommand?: string; model?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
     writeFileSync(join(state, "mode"), mode);
     return launchNeonReviewSeat({ repo, head, baseRef: base, prompt: "Review fixture", ...(noRoute ? {} : { geminiRoute }), ...extra });
   };
-  return { repo, bin, state, launch, seen, started: () => existsSync(join(state, "seen.json")) };
+  return { repo, base, bin, state, launch, seen, started: () => existsSync(join(state, "seen.json")) };
 }
 
 const neonGithub = `https://${["github", "com"].join(".")}`;
@@ -114,6 +114,25 @@ void test("the Neon seat reviews at medium with only read access, no paid key, a
   assert.deepEqual(files.sort(), [".agents", "fixture.ts", "review-files.txt", "review-patch.diff", "review-uses.txt", "use.ts"]);
   assert.match(uses, /^use\.ts:1: beacon\(\);$/mu);
   assert.equal(existsSync(cwd), false);
+});
+
+void test("the Neon seat gets the commit messages as a file only when asked", neonSkip, async context => {
+  const fixture = neonFixture(context, undefined);
+  for (const asked of [{}, { withCommitMessages: true as const }]) {
+    await fixture.launch("answer", asked);
+    const { cwd, files, input } = fixture.seen();
+    const given = "withCommitMessages" in asked;
+    assert.deepEqual([files.includes("review-commits.txt"), sentPrompt(input).includes(join(cwd, "review-commits.txt"))], [given, given]);
+  }
+});
+
+void test("a patch past the Neon seat's read limit names its largest file and what to do", neonSkip, async context => {
+  const fixture = neonFixture(context, undefined);
+  const head = checkout(fixture.repo, [["generated.txt", "generated row\n".repeat(620_000), "100644"], ["small.txt", "row\n", "100644"]], fixture.base);
+  const { outcome } = await fixture.launch("answer", { head });
+  assert.equal(outcome.status, "truncated");
+  assert.match((outcome as { reason: string }).reason, /exceeds the review limit\nIts largest files, before and after together: "generated\.txt" \(\d{7} bytes\), .*\n.*--leave-out/u);
+  assert.equal(fixture.started(), false);
 });
 
 void test("a Neon prompt longer than an argument can hold goes in over stdin as one message", neonSkip, async context => {

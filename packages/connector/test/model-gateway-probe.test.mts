@@ -503,8 +503,8 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
     assert.equal(catalog.status, 200);
     assert.equal(await catalog.text(), body);
     await until(() => harness.relay.counts().idlePool === 2);
-    // Test contract corrected because: a start gets the gateway only when it asks, so neither report offers the gateway.
-    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Own login");
+    // Test contract corrected because: CAI-7316 places a managed Gemini start on the gateway its machine serves.
+    assert.equal(launchRoutesWith(table, member, true).gemini?.label, "Gemini gateway");
     for (const attempt of [
       { keylessStatus: 200, status: 200, body: '{"models":[{"name":"models/gemini-4-neon"}]}', detail: /HTTP 200|balancer-unreachable/u },
       { keylessStatus: 401, status: 401, body: canary, detail: /Gemini client key rejected/u },
