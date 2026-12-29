@@ -255,7 +255,7 @@ void test("on a host without Access only a signed-in connection starts as the op
     await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
   }
   assert.deepEqual(marks, [true, true, true]);
-  assert.deepEqual(admissionOwners, ["local:first-sign-in", "local:second-sign-in", "local:first-sign-in"]);
+  assert.deepEqual(admissionOwners, Array(3).fill("browser:local operator"));
   assert.equal(replies[0]?.type === "error" && replies[0].code, "unauthorized");
 });
 

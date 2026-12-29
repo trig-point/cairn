@@ -41,7 +41,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { LOCAL_OPERATOR_NAME, isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
+import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -1502,11 +1502,11 @@ export class FeedLeaseRouterController {
     if (setup) this.setupTargets.set(context, null);
     const profileException = spawnProfileException(start, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
-    const admission = setup ? { admissionOwner: `setup:${context.ownerId}` } : this.spawnAdmission(context);
+    const principal = setup ? `setup:${context.ownerId}` : this.spawnPrincipal(context);
     const requester: SpawnRequester = {
       ownerId: context.ownerId,
       source: startSource(context, setup, ticket),
-      ...admission,
+      ...(principal === undefined ? {} : { admissionOwner: principal }),
       ...(message.oneShot === true ? { oneShot: true } : {}),
       ...orchestratorRequest(chosenRole),
       ...this.spawnTicket(message),
@@ -1521,7 +1521,7 @@ export class FeedLeaseRouterController {
     const progress: Parameters<SpawnHandler["handleClientMessage"]>[2] = (delivered) =>
       this.sendSpawnReply(context, message.requestId, delivered);
     const response = start.type === "agent.spawn.managed"
-      ? await this.spawnHandler!.handleManagedMessage(start, requester, progress, undefined, admission.admissionOwner !== undefined, onRefusal)
+      ? await this.spawnHandler!.handleManagedMessage(start, requester, progress, undefined, principal !== undefined, onRefusal)
       : await this.spawnHandler!.handleClientMessage(legacySpawnReservation(start, context), requester, progress);
     if (setup && response.type === "agent.spawned") this.setupTargets.set(context, response);
     return chosenRole?.answered(response) ?? response;
@@ -1547,15 +1547,12 @@ export class FeedLeaseRouterController {
     return { ticket, ticketRefusal: () => ticketTeamRefusal(ticket, resumeSessionId, lacksTeam) };
   }
 
-  private spawnAdmission(context: RouterHandlerContext): Pick<SpawnRequester, "admissionOwner" | "releaseAuditName"> {
+  private spawnPrincipal(context: RouterHandlerContext): string | undefined {
     if (isLiveAutomation(context)) {
-      if (context.laneNodeId === undefined) return { admissionOwner: "automation:access-service" };
-      return context.laneAskOwner === undefined ? {} : { admissionOwner: `automation:machine:${context.laneAskOwner}` };
+      if (context.laneNodeId === undefined) return "automation:access-service";
+      return context.laneAskOwner === undefined ? undefined : `automation:machine:${context.laneAskOwner}`;
     }
-    if (!isLiveOperator(context)) return {};
-    const access = context.operatorAccess!;
-    if (access.assertion !== undefined) return { admissionOwner: `browser:${access.email}` };
-    return { admissionOwner: `local:${access.localOwnerId ?? context.ownerId}`, releaseAuditName: LOCAL_OPERATOR_NAME };
+    return isLiveOperator(context) ? `browser:${context.operatorAccess?.email ?? "operator"}` : undefined;
   }
 
   // Like attach, a read of recent rows needs no lease.

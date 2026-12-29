@@ -161,7 +161,6 @@ export type SpawnRequester = Readonly<{
   /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
   codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
   admissionOwner?: string;
-  releaseAuditName?: string;
   admissionPayload?: unknown;
   kickoffBytes?: (parent: ReadyParent) => number;
   admissionClaim?: ReturnType<SpawnHandler["claimReservation"]>;
@@ -1004,8 +1003,7 @@ export class SpawnHandler {
     const checkAdmission = () => this.managedClaim(pool, request, requester, admissionPayload);
     const replay = async (claim: NonNullable<ReturnType<LaneReservations["readManaged"]>>): Promise<ServerMessage> => {
       const facts = await claim.replay(this.#readStartAttempt, browserOutcome && requester.admissionOwner !== undefined
-        ? { owner: requester.admissionOwner, ...(requester.releaseAuditName === undefined ? {} : { auditName: requester.releaseAuditName }),
-          ...(requester.isCurrent === undefined ? {} : { isCurrent: requester.isCurrent }) }
+        ? { owner: requester.admissionOwner, ...(requester.isCurrent === undefined ? {} : { isCurrent: requester.isCurrent }) }
         : undefined);
       if (browserOutcome) {
         if (facts.failure !== undefined) return spawnError(requestId, "spawn-failed", facts.failure.reason, facts.failure.dispatch ?? DISPATCH_UNCONFIRMED);
