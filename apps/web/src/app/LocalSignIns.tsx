@@ -1,18 +1,36 @@
 import { LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, type LocalSignInList, type LocalSignInRow } from "@cairn/contract";
-import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useOptionalFleetSource } from "../shared/fleet/source.js";
 import { useOptionalAuth } from "./auth.js";
 
-const SEEN_KEY = "cairn.local-sign-ins-seen";
+const KNOWN_KEY = "cairn.known-local-sign-ins";
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function storedMark(): number {
+function storedKnown(): string[] | undefined {
   try {
-    return Number(localStorage.getItem(SEEN_KEY)) || 0;
+    const raw = localStorage.getItem(KNOWN_KEY);
+    if (raw === null) return undefined;
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : undefined;
   } catch (error) {
-    console.warn("Could not read sign-in notices", error);
-    return 0;
+    console.warn("Could not read known local sign-ins", error);
+    return undefined;
   }
+}
+
+function saveKnown(ids: string[]): void {
+  try {
+    const value = JSON.stringify(ids);
+    if (localStorage.getItem(KNOWN_KEY) !== value) localStorage.setItem(KNOWN_KEY, value);
+  } catch (error) {
+    console.warn("Could not save known local sign-ins", error);
+  }
+}
+
+function knownAfterRead(list: LocalSignInList, fallback: string[] | undefined): string[] {
+  const ids = new Set(list.signIns.map(row => row.ownerId));
+  const known = storedKnown() ?? fallback ?? [...ids];
+  return [...new Set([...known.filter(id => ids.has(id)), list.currentOwnerId])];
 }
 
 type SignIns = {
@@ -53,7 +71,12 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
   const [loaded, setLoaded] = useState<{ signIn: string; list: LocalSignInList }>();
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState<string>();
-  const [mark, setMark] = useState(storedMark);
+  const [known, setKnown] = useState(storedKnown);
+  const knownHere = useRef(known);
+  const updateKnown = useCallback((next: string[] | undefined): void => {
+    knownHere.current = next;
+    setKnown(next);
+  }, []);
   const list = loaded !== undefined && loaded.signIn === signIn ? loaded.list : undefined;
   useEffect(() => {
     if (signIn === undefined) return undefined;
@@ -68,6 +91,9 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
         const list = await response.json() as LocalSignInList;
         if (!Array.isArray(list.signIns) || typeof list.currentOwnerId !== "string") throw new Error("Invalid sign-in list");
         if (!controller.signal.aborted) {
+          const next = knownAfterRead(list, knownHere.current);
+          saveKnown(next);
+          updateKnown(next);
           setLoaded({ signIn: credential, list });
           setFailed(false);
         }
@@ -80,12 +106,12 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
     }
     void load();
     return () => controller.abort();
-  }, [refresh, revision, signIn]);
+  }, [refresh, revision, signIn, updateKnown]);
   useEffect(() => {
-    const follow = (event: StorageEvent): void => { if (event.key === SEEN_KEY) setMark(storedMark()); };
+    const follow = (event: StorageEvent): void => { if (event.key === KNOWN_KEY || event.key === null) updateKnown(storedKnown()); };
     window.addEventListener("storage", follow);
     return () => window.removeEventListener("storage", follow);
-  }, []);
+  }, [updateKnown]);
 
   const end = async (ownerId: string): Promise<boolean> => {
     if (signIn === undefined) return false;
@@ -105,17 +131,12 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
     }
   };
   const dismiss = (row: LocalSignInRow): void => {
-    const next = Math.max(mark, storedMark(), row.createdAt);
-    setMark(next);
-    try {
-      localStorage.setItem(SEEN_KEY, String(next));
-    } catch (error) {
-      console.warn("Could not save the sign-in notice", error);
-    }
+    const next = [...new Set([...(storedKnown() ?? known ?? []), row.ownerId])];
+    updateKnown(next);
+    saveKnown(next);
   };
-  const ownStart = list?.signIns.find(row => row.ownerId === list.currentOwnerId)?.createdAt;
-  const notices = list?.signIns.filter(row => row.ownerId !== list.currentOwnerId && row.endedAt === undefined
-    && ownStart !== undefined && row.createdAt > Math.max(ownStart, mark)) ?? [];
+  const notices = known === undefined ? [] : list?.signIns.filter(row => row.ownerId !== list.currentOwnerId
+    && row.endedAt === undefined && !known.includes(row.ownerId)) ?? [];
   return (
     <signInsContext.Provider value={signIn === undefined ? null : { list, failed, pending, end }}>
       {notices.length === 0 ? null : (

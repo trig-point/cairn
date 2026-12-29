@@ -323,10 +323,10 @@ void test("the architecture map shows how the page signs in and where it keeps s
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"]]);
 
-function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | undefined): Promise<void> | undefined {
+function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | undefined, currentOwnerId: string): Promise<void> | undefined {
   if (at === `POST ${LOCAL_SIGN_IN_LIST_PATH}`) {
     return list === undefined ? route.fulfill({ status: 404, json: {} })
-      : route.fulfill({ json: { currentOwnerId: "own", signIns: list } });
+      : route.fulfill({ json: { currentOwnerId, signIns: list } });
   }
   if (at !== `POST ${LOCAL_SIGN_IN_END_OTHER_PATH}` || list === undefined) return undefined;
   const { ownerId } = route.request().postDataJSON() as { ownerId: string };
@@ -395,7 +395,7 @@ async function browserAtHost(context: TestContext, options: { list?: LocalSignIn
     }
     if (signIn !== undefined && !live) return route.fulfill({ status: 401, json: { error: "Signed out" } });
     if (at === `GET ${LOCAL_SIGN_IN_PATH}`) return readPlayedSignIn(route, signIn);
-    const managed = managePlayedSignIns(route, at, options.list);
+    const managed = managePlayedSignIns(route, at, options.list, signIn === options.replacement ? "replacement" : "own");
     if (managed !== undefined) return managed;
     if (at === `POST ${LOCAL_SIGN_IN_END_PATH}` && options.replacement === undefined) live = false;
     if (path === SIDECAR_HEALTHZ_PATH) return versionHeld ? undefined : route.fulfill({ json: { version: "1.2.3" } });
@@ -461,6 +461,48 @@ void test("an open page shows a newer local sign-in and keeps an ended row in Se
   await tab.reload();
   await section.getByText("Firefox on Linux").waitFor();
   assert.equal(await notice.count(), 0);
+});
+
+void test("dismissing the newer sign-in leaves the older notice visible", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const list: LocalSignInRow[] = [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }];
+  const played = await browserAtHost(context, { list });
+  const tab = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).click();
+  await tab.getByRole("menuitem", { name: "Settings" }).click();
+  await tab.getByText("This browser").waitFor();
+  list.push(
+    { ownerId: "older", browser: "Firefox on Linux", createdAt: 2_000, usedAt: 2_000 },
+    { ownerId: "newer", browser: "Chrome on Windows", createdAt: 3_000, usedAt: 3_000 },
+  );
+  played.listChanged();
+  const notice = tab.getByRole("complementary", { name: "New local sign-ins" });
+  await notice.getByText("New sign-in · Firefox on Linux").waitFor();
+  const newer = notice.getByText("New sign-in · Chrome on Windows");
+  await newer.locator("..").getByRole("button", { name: "Dismiss" }).click();
+  await newer.waitFor({ state: "hidden" });
+  assert.equal(await notice.getByText("New sign-in · Firefox on Linux").isVisible(), true);
+});
+
+void test("a sign-in created while the page was closed survives a newer cairn open", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const list: LocalSignInRow[] = [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }];
+  const played = await browserAtHost(context, { list, replacement: "replacement-sign-in" });
+  const first = await played.tab();
+  await first.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(first).click();
+  await first.getByRole("menuitem", { name: "Settings" }).click();
+  await first.getByText("This browser").waitFor();
+  await first.close();
+  list.push(
+    { ownerId: "unseen", browser: "Firefox on Linux", createdAt: 2_000, usedAt: 2_000 },
+    { ownerId: "replacement", browser: "Safari on macOS", createdAt: 3_000, usedAt: 3_000 },
+  );
+  const reopened = await played.tab();
+  await reopened.goto(`${ORIGIN}/signin#code=second`);
+  await menu(reopened).click();
+  await reopened.getByRole("menuitem", { name: "Settings" }).click();
+  await reopened.getByText("This browser").waitFor();
+  assert.equal(await reopened.getByRole("complementary", { name: "New local sign-ins" }).getByText("New sign-in · Firefox on Linux").isVisible(), true);
 });
 
 void test("a second cairn open replaces the sign-in across tabs without signing them out", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
