@@ -541,7 +541,8 @@ template keeps it. An agent whose name ends in `-orch` starts as an orchestrator
   templates, and `cairn lane start --template <id>` uses one.
 - Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
-  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
+  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal. Claude, Codex and Gemini conversations that ran while the host was running can appear after they end.
+  The host keeps up to 200 ended agents per machine for 30 days.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
 - A Muse resume needs the gateway. On Linux and Windows, Cairn cannot tell that a Muse conversation
