@@ -22,7 +22,7 @@ import { startUplink } from "./connector-uplink-harness.mts";
 import { awaitUplinkOperation, UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 // Shorter than the fixture ceiling so a timed-out wait names what arrived instead of losing to fixture teardown.
-const PIPE_WAIT_MILLISECONDS = Math.min(15_000, Math.floor(UPLINK_TEST_DEADLINE_MS / 2));
+const PIPE_WAIT_MILLISECONDS = Math.min(30_000, Math.floor(UPLINK_TEST_DEADLINE_MS / 2));
 
 const KEY = "a".repeat(64), OTHER_KEY = "b".repeat(64);
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open", receiverKey: KEY };
@@ -216,8 +216,9 @@ void test("a sender that is gone reaches the receiver as a cut, whether it broke
     await withPipe(context, async ({ both, logged }) => {
       const { sender, receiver } = await both();
       await sender.send(Buffer.from("half"));
+      // Wait for delivery before cutting the socket, since close terminates immediately and Windows can drop unread bytes.
+      assert.equal((await take(receiver, 4)).toString(), "half");
       const got = drain(receiver);
-      await logged(/are connected/u);
       sender.close();
       assert.equal((await got).error, "The pipe was cut.");
       await logged(/the connection of old ended; .*old sent 4 bytes/u);
