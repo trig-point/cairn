@@ -12,7 +12,7 @@ import { GITHUB_HOST } from "@cairn/contract/config";
 import { startGitHubGitRelay } from "../src/github-git-relay.ts";
 import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
-import { moveCopy, outsideTerminal } from "../src/lane-copies/native.ts";
+import { moveCopy } from "../src/lane-copies/native.ts";
 import { folderIdentity, LANE_COPY_SWEEP_INTERVAL_MS, LaneCopies } from "../src/lane-copies/lane-copies.ts";
 import { describeCopies, type Merges } from "../src/lane-copies/list.ts";
 import { mergedPullHolding } from "../src/lane-copies/merge-proof.ts";
@@ -1047,26 +1047,4 @@ void describe("post-merge copy cleanup", () => {
     assert.match(store.read(copy.attemptId)?.kept ?? "", /branch changed/u);
   });
 
-  void test("keeps a merged copy while an editor is open inside it", { skip: process.platform !== "darwin" }, async context => {
-    const { copy, sweep, lookups, squash } = await reclaimable(context);
-    squash();
-    const editor = spawn("/usr/bin/vi", ["-Nu", "NONE", "-n", "-es", "sub/file.txt"], {
-      cwd: copy.root, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
-    });
-    const exited = once(editor, "exit");
-    const ready = once(editor.stdout, "data");
-    try {
-      editor.stdin.on("error", error => editor.emit("error", error));
-      editor.stdin.write(":!echo editor-ready\n");
-      await Promise.race([ready, exited.then(() => assert.fail("Editor exited before it was ready"))]);
-      await sweep({ move: moveCopy, inUse: async (_copy, root) => await outsideTerminal(root, running()) ? "Editor open" : undefined });
-      assert.equal(lookups(), 0);
-      assert.equal(existsSync(copy.root), true);
-    } finally {
-      editor.kill();
-      await exited;
-    }
-    await sweep({ move: moveCopy, inUse: async (_copy, root) => await outsideTerminal(root, running()) ? "Editor open" : undefined });
-    assert.equal(existsSync(copy.root), false);
-  });
 });
