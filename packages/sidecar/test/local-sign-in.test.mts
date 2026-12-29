@@ -13,6 +13,7 @@ import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS,
+  UPDATE_NOTICE_CAPABILITY,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
@@ -146,7 +147,7 @@ async function openPage(handle: SidecarHandle, token: string) {
   await withTestDeadline(new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); }), "the page connects");
   const closed = new Promise<number>(resolve => socket.once("close", code => resolve(code)));
   const hello = await withTestDeadline(runClientHello(socket, {
-    requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY], timeoutMilliseconds: 1_000,
+    requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY, UPDATE_NOTICE_CAPABILITY], timeoutMilliseconds: 1_000,
   }), "hello");
   return { socket, hello, closed };
 }
@@ -320,9 +321,10 @@ void test("a local socket signs in the person by code only", async context => {
       socket.once("error", reject);
     }), "program connects");
     const hello = await runClientHello(socket, {
-      requestId: "program-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [], timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS,
+      requestId: "program-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [UPDATE_NOTICE_CAPABILITY], timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS,
     });
     assert.ok(hello.ownerId);
+    assert.equal(hello.peerCapabilities.includes(UPDATE_NOTICE_CAPABILITY), false);
     await waitForTestCondition(() => world.connections.length === 1, "program hello");
     assert.equal(isLiveOperator(world.connections[0]!), false);
     assert.equal(world.connections[0]!.inputOrigin, "automation");
@@ -332,6 +334,7 @@ void test("a local socket signs in the person by code only", async context => {
   context.after(() => page.socket.terminate());
   await waitForTestCondition(() => signedIn.connections.length === 1, "person hello");
   assert.equal(isLiveOperator(signedIn.connections[0]!), true);
+  assert.ok(page.hello.peerCapabilities.includes(UPDATE_NOTICE_CAPABILITY));
 });
 
 void test("local routes and sockets require a direct request at a loopback name", async context => {
