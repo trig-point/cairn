@@ -7,6 +7,7 @@ import type { RouterHandlerContext } from "../router/router.ts";
 import type { SenderIdentityStore } from "../sender-identity.ts";
 
 type Roster = Pick<FeedConsumer, "getRoster">;
+type RosterRows = ReturnType<Roster["getRoster"]>;
 type DirectorPorts = Parameters<typeof checkNamedDirector>[2];
 export type OrchestratorStop = Readonly<{
   asks: DirectorPorts["asks"] & Readonly<{ readDirectedCrews(): readonly string[] }>;
@@ -39,8 +40,15 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
   if (role === "lane" && message.callerPaneId === undefined) return {};
   if (role === "lane") return { refused: "the target is no longer an orchestrator" };
   if (ports === undefined || message.callerPaneId === undefined) return { refused: "only the named director can stop an orchestrator" };
-  const director = checkNamedDirector(context, message.callerPaneId, {
-    ...ports, feed: { getRoster: () => roster }, asks: { readDirectorDesignation: () => designation ?? null },
+  return directorStopPermission(roster, target, context, message.callerPaneId, message.withLanesLeft === true, {
+    ...ports, asks: { ...ports.asks, readDirectorDesignation: () => designation ?? null },
+  }, diagnostics);
+}
+
+function directorStopPermission(roster: RosterRows, target: number, context: RouterHandlerContext, callerPaneId: string,
+  withLanesLeft: boolean, ports: OrchestratorStop, diagnostics: (error: unknown) => void): StopPermission {
+  const director = checkNamedDirector(context, callerPaneId, {
+    ...ports, feed: { getRoster: () => roster },
   });
   if ("refused" in director) return { refused: DIRECTOR_REFUSALS[director.refused] };
   const agents = listedAgents(roster);
@@ -51,8 +59,9 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
     diagnostics(error);
     return { refused: "the directed crew list could not be read" };
   }
-  const caller = roster.findIndex(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === message.callerPaneId);
+  const caller = roster.findIndex(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === callerPaneId);
   const chain = parentChain(agents, target);
+  const row = roster[target]!;
   try {
     const { cairnAgentId, cairnAgentIdStatus } = row.message;
     const startedByDirector = cairnAgentId != null && cairnAgentIdStatus === "bound"
@@ -64,11 +73,13 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
     diagnostics(error);
     return { refused: "the start record could not be read" };
   }
-  if (message.withLanesLeft !== true) {
-    const lanes = agents.flatMap((agent, index) => liveAgentRole(agent.herdrName ?? agent.name, agent.role) === "lane" && parentChain(agents, index).includes(target)
-      ? [`${agent.herdrName ?? agent.name} on ${agent.nodeId}`] : []);
-    if (lanes.length > 0) return { refused: `running lanes: ${lanes.sort().join(", ")}` };
-  }
+  const lanes = withLanesLeft ? [] : runningLaneNames(agents, target);
+  if (lanes.length > 0) return { refused: `running lanes: ${lanes.join(", ")}` };
   const directorRow = roster[caller];
   return { actor: directorRow === undefined ? director.name ?? "named director" : herdrName(directorRow) ?? directorRow.message.name };
+}
+
+function runningLaneNames(agents: ReturnType<typeof listedAgents>, target: number): string[] {
+  return agents.flatMap((agent, index) => liveAgentRole(agent.herdrName ?? agent.name, agent.role) === "lane" && parentChain(agents, index).includes(target)
+    ? [`${agent.herdrName ?? agent.name} on ${agent.nodeId}`] : []).sort();
 }
