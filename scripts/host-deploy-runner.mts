@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  isRunJournal, JOURNAL_ENDS, JOURNAL_REPLACE_DELAYS_MS, programRunProgress, readRunJournal, RUN_JOURNAL_FILENAME, saveRunJournal, showJournalAlive,
+  isRunJournal, JOURNAL_REPLACE_DELAYS_MS, programRunProgress, readRunJournal, RUN_JOURNAL_FILENAME, saveRunJournal, showJournalAlive,
   type JournalEnd, type RunJournal,
 } from "./run-journal.mts";
 
@@ -42,10 +42,12 @@ export const RUN_DEADLINE_MS = 14 * 60_000;
 const JUDGE_LEASE_MS = 3_600_000;
 /** For all waits before the stop together: a little longer than one judge may take. */
 export const JUDGE_WAIT_MS = JUDGE_LEASE_MS + 2 * 60_000;
-const ROLLBACK_JUDGE_WAIT_MS = 30_000;
-/** Room for the run and its longest wait. */
-export const RUN_TASK_MINUTES = 80;
-const RESUME_TASK_MINUTES = 15;
+export const ROLLBACK_JUDGE_WAIT_MS = 30_000;
+export const JOURNAL_HEARTBEAT_MS = 30_000;
+export const JOURNAL_DEAD_AFTER_MS = 2 * 60_000;
+/** Room for the run and its longest wait, derived from the run deadline and judge wait. */
+export const RUN_TASK_MINUTES = Math.ceil((RUN_DEADLINE_MS + JUDGE_WAIT_MS + JOURNAL_DEAD_AFTER_MS * 2) / 60_000);
+export const RESUME_TASK_MINUTES = Math.ceil((RUN_DEADLINE_MS + ROLLBACK_JUDGE_WAIT_MS) / 60_000);
 // Match bootstrap-checkout's FIRST_ANSWER_CEILING_MS without importing it.
 export const FIRST_ANSWER_CEILING_MS = 300_000;
 export const CANARY_CEILING_MS = 60_000;
@@ -77,8 +79,6 @@ const START_TASKS_MS = 120_000;
 const REVIEW_HISTORY_MS = 30_000;
 const HERDR_RESUME_CHECK_MS = 30_000;
 const PAGE_OFF_MS = 60_000;
-export const JOURNAL_HEARTBEAT_MS = 30_000;
-export const JOURNAL_DEAD_AFTER_MS = 2 * 60_000;
 export const CLAIMS_DIR = "claims";
 export const RUNS_DIR = "runs";
 export const JOURNAL_FILE = "journal.json";
@@ -1478,15 +1478,15 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
     run.updateFacts?.({ tasks: run.go.expectedTasks });
     try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
+    step("stop-tasks");
+    try { await run.flushJournal?.(); } catch (error) { throw new Refused(`the run journal cannot be written: ${message(error)}`, { cause: error }); }
+    run.markPastStop?.();
   } catch (error) {
     clearUpdateNotice(receipt);
     throw error;
   }
   let stopped = false;
   try {
-    step("stop-tasks");
-    await run.flushJournal?.();
-    run.markPastStop?.();
     const { stoppingAt } = await stopTasks(io, cairnTasks(run.go), left(STOP_TASKS_MS));
     stopped = true;
     receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt, gapMs: Date.parse(stoppingAt) - lookedAt };
@@ -1934,7 +1934,7 @@ async function closeRunJournalUnlocked(
   digest: string,
   end: JournalEnd,
   reason: string,
-  options: { ignoreMissing?: boolean; replaceEnded?: boolean } = {},
+  options: { ignoreMissing?: boolean; replaceEnded?: boolean; allowReplaceFailed?: boolean; requireSilentNow?: number } = {},
 ): Promise<string> {
   const path = runJournalPath(paths, digest);
   const reading = await readRunJournal(path);
@@ -1954,8 +1954,16 @@ async function closeRunJournalUnlocked(
     await saveRunJournal(path, replaced);
     return `Closed journal ${digest} as ${end} (damaged copy kept at ${kept})`;
   }
-  if (reading.run.end !== null && !options.replaceEnded) {
+  const canReplaceFailed = options.allowReplaceFailed === true && reading.run.end === "failed" && (end === "went-back" || end === "stayed");
+  if (reading.run.end !== null && !options.replaceEnded && !canReplaceFailed) {
     throw new Error(`Journal for ${digest} is already ended (${reading.run.end})`);
+  }
+  if (reading.run.end === null && options.requireSilentNow !== undefined) {
+    const ageMs = options.requireSilentNow - statSync(path).mtimeMs;
+    if (ageMs < JOURNAL_DEAD_AFTER_MS) {
+      const waitSeconds = Math.max(1, Math.ceil((JOURNAL_DEAD_AFTER_MS - ageMs) / 1000));
+      throw new Error(`Cannot close journal ${digest}: it was active ${String(Math.max(0, Math.round(ageMs / 1000)))} s ago; wait ${String(waitSeconds)} s`);
+    }
   }
   const now = new Date().toISOString();
   const steps = reading.run.steps.map((entry) => {
@@ -1967,9 +1975,15 @@ async function closeRunJournalUnlocked(
   return `Closed journal ${digest} as ${end}`;
 }
 
-/** Ends an open or damaged journal under the run lock, failing if none is open or another run holds the lock. */
-export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: string, end: JournalEnd, reason: string): Promise<string> {
-  const closed = await withRunLock(paths, () => closeRunJournalUnlocked(paths, digest, end, reason));
+export const MANUAL_JOURNAL_ENDS = ["went-back", "stayed"] as const;
+export type ManualJournalEnd = (typeof MANUAL_JOURNAL_ENDS)[number];
+
+/** Ends an open, failed, or damaged journal under the run lock, refusing a live run (< 2 min since last sign). */
+export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: string, end: ManualJournalEnd, reason: string, now = Date.now()): Promise<string> {
+  if (!MANUAL_JOURNAL_ENDS.includes(end)) {
+    throw new Error(`close-journal accepts only ${MANUAL_JOURNAL_ENDS.join(" or ")}; other ends belong to the runner`);
+  }
+  const closed = await withRunLock(paths, () => closeRunJournalUnlocked(paths, digest, end, reason, { allowReplaceFailed: true, requireSilentNow: now }));
   if (closed === undefined) throw new Error(`Cannot close journal ${digest}: another host update holds the lock`);
   return closed;
 }
@@ -2557,10 +2571,10 @@ if (isEntryPoint()) {
   else if (process.argv[2] === "resume") process.exitCode = await resumeRestore(paths);
   else if (process.argv[2] === "close-journal") {
     const [, , , digest, end, ...rest] = process.argv;
-    if (digest === undefined || !DIGEST.test(digest) || end === undefined || !JOURNAL_ENDS.includes(end as JournalEnd)) {
-      throw new Error(`usage: host-deploy-runner.mts close-journal <64-hex-digest> <${JOURNAL_ENDS.join("|")}> [reason]`);
+    if (digest === undefined || !DIGEST.test(digest) || end === undefined || !MANUAL_JOURNAL_ENDS.includes(end as ManualJournalEnd)) {
+      throw new Error(`usage: host-deploy-runner.mts close-journal <64-hex-digest> <${MANUAL_JOURNAL_ENDS.join("|")}> [reason]`);
     }
-    console.log(await closeRunJournal(paths, digest, end as JournalEnd, rest.join(" ") || "Ended by hand after following go-back.md"));
+    console.log(await closeRunJournal(paths, digest, end as ManualJournalEnd, rest.join(" ") || "Ended by hand after following go-back.md"));
   }
   else if (process.argv.length === 2) process.exitCode = await runGo(paths);
   else throw new Error("usage: host-deploy-runner.mts [register | resume | close-journal <digest> <end> [reason]]");

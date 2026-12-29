@@ -33,8 +33,8 @@ again. If Cairn works now, and a refusal named an open or damaged update journal
 `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here.
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
-  `ROLLED-BACK`. Going back would only lose data. If a later update refused because an earlier
-  update's journal is still open or damaged, run the block in
+  `ROLLED-BACK`. Going back would only lose data. If the alert says `FAILED`, or a later update
+  refused because an earlier update's journal is still open or damaged, run the block in
   [Find the update and its backup](#find-the-update-and-its-backup) and close it with
   `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`.
 - **The alert says the update died before it stopped anything: do not go back.** Nothing was stopped
@@ -77,13 +77,21 @@ Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Forma
 `No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
 
 An update that died has no receipt. If a refusal named a 64-character digest, put it in `$digest`
-first; otherwise start from the newest claim:
+first; otherwise find the newest run whose journal is still open or unreadable:
 
 ```powershell
 $runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
 $plan    = Get-ChildItem "$runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue | Select-Object -First 1
 $digest  = ''  # paste the 64-character digest from the refusal, if one was named
-if (-not $digest) { $digest = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name }
+if (-not $digest) {
+  $digest = (Get-ChildItem "$runner\private\runs" -Directory -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Where-Object {
+      $jp = Join-Path $_.FullName 'journal.json'
+      if (-not (Test-Path $jp)) { return $false }
+      try { $null -eq (Get-Content $jp -Encoding UTF8 -Raw | ConvertFrom-Json).end } catch { $true }
+    } | Select-Object -First 1).Name
+}
 if ($plan) { $digest = $plan.Directory.Name -replace '\.stores$' }
 $goFile  = "$runner\go-$digest.json"
 if (-not (Test-Path $goFile)) { $goFile = "$runner\go.json" }

@@ -27,6 +27,7 @@ import {
 } from "./host-deploy-runner.mts";
 
 import { programRunProgress, type RunJournal } from "./run-journal.mts";
+import { readTestTimeout } from "./run-package-tests.mts";
 import { UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const rollback = "a226ca4ad0000000000000000000000000000000";
@@ -2423,7 +2424,7 @@ void test("a kill after the first stop or a damaged journal refuses the next upd
   }));
   assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
   assert.match(receiptOf(paths).reason ?? "", /stopped at install; follow docs\/wiki\/install\/go-back\.md/u);
-  await runner.closeRunJournal(paths, postStop, "went-back", "Restored by hand");
+  await runner.closeRunJournal(paths, postStop, "went-back", "Restored by hand", Date.now() + runner.JOURNAL_DEAD_AFTER_MS);
 
   // Damaged journal also refuses, and closeRunJournal keeps the damaged copy beside it.
   const damaged = "3".repeat(64);
@@ -2603,7 +2604,7 @@ void test("an open journal whose receipt ended DONE lets the next update close i
     writeFileSync(join(paths.receipts.run, `${blocked}.json`), JSON.stringify({ digest: blocked, outcome }));
     writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(Date.now() - (outcome === "FAILED" ? 2_000 : 3_000)).toISOString(), notAfter: new Date(Date.now() + 300_000).toISOString() }));
     assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED, outcome);
-    await runner.closeRunJournal(paths, blocked, "failed", "cleanup");
+    await runner.closeRunJournal(paths, blocked, "went-back", "cleanup", Date.now() + runner.JOURNAL_DEAD_AFTER_MS);
   }
 });
 
@@ -2631,13 +2632,14 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   assert.equal(await runGo(paths, steps), 3, "runGo returns 3 while another process holds run.lock");
   await worker.terminate();
 
+  const hangCeilingMs = readTestTimeout(undefined, "hangCeilingMs");
   const waitForHeartbeat = (jPath: string, beforeMs: number): Promise<number> => new Promise((resolve, reject) => {
-    const signal = AbortSignal.timeout(2_000);
+    const signal = AbortSignal.timeout(hangCeilingMs);
     const watcher = watch(jPath, { signal }, () => {
       const nowMs = lstatSync(jPath).mtimeMs;
       if (nowMs > beforeMs) { watcher.close(); resolve(nowMs); }
     });
-    signal.addEventListener("abort", () => { watcher.close(); reject(new Error(`heartbeat did not update ${jPath} within 2 s`)); }, { once: true });
+    signal.addEventListener("abort", () => { watcher.close(); reject(new Error(`heartbeat did not update ${jPath} within ${String(hangCeilingMs)} ms`)); }, { once: true });
   });
 
   const digest = sha256(readFileSync(paths.go));
@@ -2695,4 +2697,70 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   steps.unpack = origUnpack;
   assert.equal(await runGo(paths, steps), 0);
   assert.ok(readdirSync(runner.runDir(paths, damaged)).some((name) => name.startsWith("journal.damaged.")), "damaged journal copy survives next DONE");
+
+  // Item 7: closeRunJournal refuses an open journal active < 2 min, accepts only went-back/stayed, and allows closing ended `failed`.
+  const freshOpen = "d".repeat(64);
+  mkdirSync(runner.runDir(paths, freshOpen), { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, freshOpen), JSON.stringify({
+    version: 1, run: "host-update", id: freshOpen, startedAt: new Date().toISOString(), direction: "forward", reason: null, end: null,
+    steps: runner.UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: "waiting", at: null, reason: null })),
+  }));
+  await assert.rejects(runner.closeRunJournal(paths, freshOpen, "went-back", "too soon", Date.now()), /was active \d+ s ago; wait \d+ s/u);
+  await assert.rejects(runner.closeRunJournal(paths, freshOpen, "failed" as "went-back", "bad end", Date.now() + runner.JOURNAL_DEAD_AFTER_MS), /accepts only went-back or stayed/u);
+  assert.match(await runner.closeRunJournal(paths, freshOpen, "went-back", "after 2 min", Date.now() + runner.JOURNAL_DEAD_AFTER_MS), /Closed journal .* as went-back/u);
+  const failedEnd = "c".repeat(64);
+  mkdirSync(runner.runDir(paths, failedEnd), { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, failedEnd), JSON.stringify({
+    version: 1, run: "host-update", id: failedEnd, startedAt: new Date().toISOString(), direction: "forward", reason: "boom", end: "failed",
+    steps: runner.UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: "waiting", at: null, reason: null })),
+  }));
+  assert.match(await runner.closeRunJournal(paths, failedEnd, "stayed", "host healthy"), /Closed journal .* as stayed/u);
+
+  // Item 9: a pre-stop journal failure inside saveStores throws Refused, clears the update notice, and never calls stopTasks/restart-tasks.
+  const { paths: prePaths } = harness(context, trackGo("cairn"));
+  mkdirSync(prePaths.owned, { recursive: true });
+  const noticeDir = join(prePaths.root, "config");
+  mkdirSync(noticeDir, { recursive: true });
+  const preIo = fakeIo({ tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running" } });
+  const preReceipt: Record<string, unknown> = {};
+  const preRun = {
+    go: trackGo("cairn"), paths: prePaths, digest: "a".repeat(64), receipt: preReceipt,
+    left: () => runner.RUN_DEADLINE_MS, step: () => {},
+    flushJournal: () => Promise.reject(new Error("journal write failed")),
+    markPastStop: () => { throw new Error("markPastStop must not run when flushJournal fails"); },
+  };
+  const preChecked = {
+    managedHerdr: "C:\\herdr.exe", configPath: join(noticeDir, "config.json"),
+    archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
+  };
+  await assert.rejects(
+    saveStores(preRun, preChecked, "bin.js", prePaths.root, preIo.io),
+    (error: unknown) => error instanceof Refused && /run journal cannot be written/u.test(error.message),
+  );
+  assert.equal(existsSync(join(noticeDir, UPDATE_NOTICE_FILE_NAME)), false, "update notice is cleared on pre-stop journal failure");
+  assert.equal(preIo.events.some((event) => event.startsWith("stop ") || event.startsWith("start ")), false, "pre-stop journal failure must not stop or restart tasks");
+
+  // Item 12: task time limits are derived from RUN_DEADLINE_MS and judge waits.
+  assert.equal(runner.RUN_TASK_MINUTES, Math.ceil((runner.RUN_DEADLINE_MS + runner.JUDGE_WAIT_MS + runner.JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
+  assert.equal(runner.RESUME_TASK_MINUTES, Math.ceil((runner.RUN_DEADLINE_MS + runner.ROLLBACK_JUDGE_WAIT_MS) / 60_000));
+
+  // Item 15: resumeRestore writes its own heartbeat sign of life during restore and stops/ends cleanly.
+  const { paths: hbPaths } = await cutOff(context, "files", false);
+  const hbDigest = goDigestOf(hbPaths);
+  const hbJournalPath = runner.runJournalPath(hbPaths, hbDigest);
+  const baseIo = fakeIo({ child: (args: string[]) => { if (args[2] === "restore") rmSync(planOf(hbPaths)); return undefined; } });
+  let resumeBeatBefore = 0, resumeBeatAfter = 0;
+  const hbIo: DeployIo = {
+    ...baseIo.io,
+    runChild: async (file, args, timeout) => {
+      if (args.includes("restore")) {
+        resumeBeatBefore = lstatSync(hbJournalPath).mtimeMs;
+        resumeBeatAfter = await waitForHeartbeat(hbJournalPath, resumeBeatBefore);
+      }
+      return baseIo.io.runChild(file, args, timeout);
+    },
+  };
+  assert.equal(await runner.resumeRestore(hbPaths, hbIo, { heartbeatMs: 15 }), 0);
+  assert.ok(resumeBeatAfter > resumeBeatBefore, "resumeRestore heartbeat advances journal mtime during restore");
+  assert.equal((JSON.parse(readFileSync(hbJournalPath, "utf8")) as { end: string }).end, "went-back");
 });

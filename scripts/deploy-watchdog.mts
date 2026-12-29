@@ -13,7 +13,7 @@ import type { FleetHealthSnapshotMessage } from "../packages/contract/src/genera
 import { DISK_NAMES, diskSpaceText } from "../packages/contract/src/machine-disk.ts";
 import { REPOSITORY } from "./archive-names.mts";
 import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
-import { classifyJournal, heldPath, hostJson, isStopped, judgeWaitMs, POLL_DEADLINE_MS, pollScript, receiptOutcome, receiptPlan, SERVED_BUILD, type JournalReadingInput } from "./host-deploy-go.mts";
+import { classifyJournal, decide, heldPath, hostJson, isStopped, judgeWaitMs, POLL_DEADLINE_MS, pollScript, receiptOutcome, SERVED_BUILD, type JournalReadingInput } from "./host-deploy-go.mts";
 import { JOURNAL_DEAD_AFTER_MS, type JudgeWait } from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
@@ -87,7 +87,7 @@ async function heldResult(machine: Machine, state: State): Promise<Incident | un
 
 /** A receipt the go script would not call live, or would call live with a failing exit, is not good. */
 function isGood(outcome: string): boolean {
-  const plan = receiptPlan("run", "confirmed", outcome);
+  const plan = decide("run", "receipt", "confirmed", outcome, 0);
   return plan.watchdog === "live" && plan.exitCode === 0;
 }
 
@@ -109,7 +109,10 @@ function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadabl
     if (status.end === "completed" || status.end === "went-back" || status.end === "stayed") return undefined;
     return result(String(installing.goDigest), status.end, installing.release, status.end === "refused" ? true : undefined);
   }
-  if (status.kind === "unreadable") return seenUnreadable ? lost("dead", `Cairn update journal is unreadable (${status.cause})`) : "running";
+  if (status.kind === "unreadable") {
+    if (host.taskState === "Running" || host.resumeTaskState === "Running") return "running";
+    return seenUnreadable ? lost("dead", `Cairn update journal is unreadable (${status.cause})`) : "running";
+  }
   if (status.kind === "dead") {
     return status.beforeStop
       ? lost("dead", "Cairn update died before it stopped anything; interrupted runs do not go on by themselves yet", true)
@@ -144,7 +147,7 @@ function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined
 /** Which builds may be served: the receipt or ended journal settles an installing record the go script has not rewritten. */
 function acceptedBuilds(expected: string, installing: Deploy | undefined, outcome: string | undefined, journalEnd?: string): string[] {
   if (!installing) return [expected];
-  const plan = outcome === undefined ? undefined : receiptPlan("run", "confirmed", outcome).watchdog;
+  const plan = outcome === undefined ? undefined : decide("run", "receipt", "confirmed", outcome, 0).watchdog;
   if (plan === "live" || journalEnd === "completed") return [installing.release];
   if (plan === "restore" || journalEnd === "went-back" || journalEnd === "refused") return [installing.previous];
   return [installing.release, installing.previous];

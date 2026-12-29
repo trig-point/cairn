@@ -581,9 +581,15 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   liveResume.world.host = { health: "unanswered", claimed: true, taskState: "Ready", resumeTaskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
   assert.deepEqual((await liveResume.cycle()).incidents, []);
 
-  // Rule 4: one unreadable journal reading is quiet; a second consecutive one alerts.
+  // Rule 4 & item 8: an unreadable journal while either task is Running stays quiet; when both tasks are stopped, one reading is quiet and a second consecutive one alerts.
+  for (const running of [{ taskState: "Running", resumeTaskState: "Ready" }, { taskState: "Ready", resumeTaskState: "Running" }] as const) {
+    const unreadRunning = await setup(context, installing);
+    unreadRunning.world.host = { served: previous, health: "ok", claimed: true, ...running, receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
+    assert.deepEqual((await unreadRunning.cycle()).incidents, []);
+    assert.deepEqual((await unreadRunning.cycle()).incidents, []);
+  }
   const unread = await setup(context, installing);
-  unread.world.host = { served: previous, health: "ok", claimed: true, taskState: "Running", receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
+  unread.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
   assert.deepEqual((await unread.cycle()).incidents, []);
   assert.equal((await unread.cycle()).incidents.length, 1);
 
