@@ -1948,19 +1948,40 @@ export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: strin
   await saveRunJournal(path, { ...reading.run, direction: end === "went-back" ? "back" : reading.run.direction, reason, end, steps });
 }
 
-async function reconcileOpenJournals(paths: Pick<Paths, "owned">, currentDigest: string, receipt: Record<string, unknown>): Promise<void> {
+const AUTO_CLOSE_FROM_RECEIPT: readonly ReceiptOutcome[] = ["DONE", "DRY", "REFUSED", "ROLLED-BACK", "RESUME-UNCONFIRMED", "EXTERNAL-OUTAGE"];
+
+function settledReceiptOutcome(paths: Pick<Paths, "receipts">, digest: string): ReceiptOutcome | undefined {
+  const path = join(paths.receipts.run, `${digest}.json`);
+  if (!existsSync(path)) return undefined;
+  try {
+    const parsed = readJson(path);
+    const outcome = parsed.outcome;
+    return typeof outcome === "string" && AUTO_CLOSE_FROM_RECEIPT.includes(outcome as ReceiptOutcome) ? outcome as ReceiptOutcome : undefined;
+  } catch (error) {
+    console.error(`Could not read prior receipt ${path}: ${message(error)}`);
+    return undefined;
+  }
+}
+
+async function reconcileOpenJournals(paths: Pick<Paths, "owned" | "receipts">, currentDigest: string, receipt: Record<string, unknown>): Promise<void> {
   const root = join(paths.owned, "runs");
   if (!existsSync(root)) return;
   const closed: string[] = [];
   for (const name of readdirSync(root)) {
     if (name === currentDigest || !DIGEST.test(name)) continue;
-    const path = runJournalPath(paths, name);
-    const reading = await readRunJournal(path);
-    if (reading.kind === "none") continue;
+    const reading = await readRunJournal(runJournalPath(paths, name));
+    if (reading.kind === "none" || (reading.kind === "run" && reading.run.end !== null)) continue;
+    const settled = settledReceiptOutcome(paths, name);
+    if (settled !== undefined) {
+      const note = `Earlier update ${name} ended ${settled} by its receipt`;
+      await closeRunJournal(paths, name, OUTCOME_JOURNAL_ENDS[settled], note);
+      console.error(note);
+      closed.push(note);
+      continue;
+    }
     if (reading.kind === "unreadable") {
       throw new Refused(`an earlier update's journal (${name}) is unreadable (${reading.cause}); follow docs/wiki/install/go-back.md`);
     }
-    if (reading.run.end !== null) continue;
     if (!journalHasStopped(reading.run, paths, name)) {
       const note = `Earlier update ${name} ended before it stopped anything`;
       await closeRunJournal(paths, name, "failed", note);

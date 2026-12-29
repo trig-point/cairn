@@ -2,7 +2,7 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2568,4 +2568,49 @@ void test("the SQLite run lock reports busy in one line and is released when the
   await worker.terminate();
   const afterKill = await runner.withRunLock(paths, () => Promise.resolve("acquired"));
   assert.equal(afterKill, "acquired");
+});
+
+void test("an open journal whose receipt ended DONE lets the next update close it and run, while FAILED and ROLLBACK-UNSAFE still refuse", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  const firstDigest = sha256(readFileSync(paths.go));
+  const dir = runner.runDir(paths, firstDigest);
+  const origCanary = steps.canary;
+  steps.canary = async (run, checked, bin, releaseDir) => {
+    await origCanary(run, checked, bin, releaseDir);
+    // Block the final journal end write while leaving the open post-stop journal on disk.
+    chmodSync(dir, 0o500);
+  };
+  context.after(() => { if (existsSync(dir)) chmodSync(dir, 0o700); });
+  assert.equal(await runGo(paths, steps), 0);
+  chmodSync(dir, 0o700);
+  const openJournal = JSON.parse(readFileSync(runner.runJournalPath(paths, firstDigest), "utf8")) as { end: string | null };
+  assert.equal(openJournal.end, null, "final journal write failed so journal stayed open");
+
+  // Next update sees the DONE receipt, closes the open journal as completed, succeeds, and prunes the ended prior run folder.
+  steps.canary = origCanary;
+  const now = Date.now();
+  const secondGo = JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(now - 1_000).toISOString(), notAfter: new Date(now + 300_000).toISOString() });
+  writeFileSync(paths.go, secondGo);
+  const secondDigest = sha256(Buffer.from(secondGo));
+  assert.equal(await runGo(paths, steps), 0);
+  const secondReceipt = JSON.parse(readFileSync(join(paths.receipts.run, `${secondDigest}.json`), "utf8")) as { closedPriorRuns?: string[] };
+  assert.ok(secondReceipt.closedPriorRuns?.some((line) => line.includes(`${firstDigest} ended DONE by its receipt`)));
+  assert.equal(existsSync(runner.runDir(paths, firstDigest)), false, "closed prior run folder is pruned after DONE");
+
+  // Open journals with FAILED or ROLLBACK-UNSAFE receipts still refuse the next update.
+  for (const outcome of ["FAILED", "ROLLBACK-UNSAFE"] as const) {
+    const blocked = (outcome === "FAILED" ? "4" : "5").repeat(64);
+    mkdirSync(runner.runDir(paths, blocked), { recursive: true });
+    writeFileSync(runner.runJournalPath(paths, blocked), JSON.stringify({
+      version: 1, run: "host-update", id: blocked, startedAt: "2026-12-09T03:00:00.000Z", direction: "forward", reason: null, end: null,
+      steps: runner.UPDATE_JOURNAL_STEPS.map((name, index) => {
+        const stopIndex = runner.UPDATE_JOURNAL_STEPS.indexOf("stop-tasks");
+        return { name, state: index <= stopIndex ? "finished" : "waiting", at: index <= stopIndex ? "2026-12-09T03:01:00.000Z" : null, reason: null };
+      }),
+    }));
+    writeFileSync(join(paths.receipts.run, `${blocked}.json`), JSON.stringify({ digest: blocked, outcome }));
+    writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(Date.now() - (outcome === "FAILED" ? 2_000 : 3_000)).toISOString(), notAfter: new Date(Date.now() + 300_000).toISOString() }));
+    assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED, outcome);
+    await runner.closeRunJournal(paths, blocked, "failed", "cleanup");
+  }
 });

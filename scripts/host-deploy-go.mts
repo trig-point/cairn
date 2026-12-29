@@ -948,8 +948,10 @@ export function takeOverLateReceipt(statePath: string, watchdogBytes: Buffer, re
 export function readDeployRequest(args: string[], readHost?: (alias: string, digest: string) => Record<string, unknown>) {
   const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
   const statePath = readMachine(request.machinePath).stateFile;
-  const readLate = (digest: string) => (readHost ?? ((alias, id) => hostJson(alias, "host-deploy-late-receipt", pollScript(id))))(request.alias, digest);
-  const { watchdogBytes, watchdog } = takeOverLateReceipt(statePath, readFileSync(statePath), readLate);
+  const current = readFileSync(statePath);
+  const { watchdogBytes, watchdog } = readHost === undefined
+    ? { watchdogBytes: current, watchdog: JSON.parse(current.toString("utf8")) as WatchdogState }
+    : takeOverLateReceipt(statePath, current, (digest) => readHost(request.alias, digest));
   return { request, statePath, watchdogBytes, watchdog, live: requireLiveDeploy(statePath, watchdog) };
 }
 
@@ -973,6 +975,27 @@ export function readDeployFacts(
   return { facts, skewMs, windows, spawnEvidence, readings };
 }
 
+function sendAndArm(folder: string, alias: string, goBytes: Buffer, digest: string, mode: Go["mode"],
+  statePath: string, watchdogBytes: Buffer, armRecord: (at: number) => string): { earlyStep?: "staged" | "placed"; armedAt: number } {
+  // The watchdog is armed only once the go file is on the host under its temp name, which nothing starts.
+  journal(folder, { step: "send", digest });
+  try { sendGo(alias, goBytes, digest); } catch (error) {
+    journal(folder, { step: "send-failed", error: String(error) });
+    return { earlyStep: "staged", armedAt: Date.now() };
+  }
+  const armedAt = Date.now();
+  if (mode !== "run") return { armedAt };
+  try {
+    copyFileSync(statePath, join(folder, "watchdog-before.json"));
+    journal(folder, { step: "arm", statePath, beforeSha256: sha256(watchdogBytes), goDigest: digest });
+    replaceFile(statePath, armRecord(armedAt));
+    return { armedAt };
+  } catch (error) {
+    journal(folder, { step: "arm-failed", error: String(error) });
+    return { earlyStep: "placed", armedAt };
+  }
+}
+
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === "--adopt-held") {
@@ -983,7 +1006,8 @@ async function main(): Promise<number> {
     console.log(JSON.stringify({ adopted: digest }));
     return 0;
   }
-  const { request, statePath, watchdogBytes, watchdog, live } = readDeployRequest(args);
+  const { request, statePath, watchdogBytes, watchdog, live } = readDeployRequest(args, (host, digest) =>
+    hostJson(host, "host-deploy-late-receipt", pollScript(digest)));
   if ("digest" in request) return publishOnly(request.digest, statePath, watchdog, watchdogBytes, readPublicationFacts(request.alias, watchdog, request.digest));
   const { target, mode, track, nodeId, alias, machinePath, targetStage } = request;
   const folder = join(homedir(), ".local", "state", "cairn", "host-deploy", `${new Date().toISOString().replaceAll(":", "")}-${target.slice(0, 8)}-${String(process.pid)}`);
@@ -1074,24 +1098,8 @@ async function main(): Promise<number> {
     }
     return plan.exitCode;
   };
-  // The watchdog is armed only once the go file is on the host under its temp name, which nothing starts.
-  journal(folder, { step: "send", digest });
-  try { sendGo(alias, goBytes, digest); } catch (error) {
-    journal(folder, { step: "send-failed", error: String(error) });
-    return finish("staged", "unread", undefined, undefined, undefined);
-  }
-  let armedAt = Date.now();
-  if (mode === "run") {
-    try {
-      copyFileSync(statePath, join(folder, "watchdog-before.json"));
-      journal(folder, { step: "arm", statePath, beforeSha256: sha256(watchdogBytes), goDigest: digest });
-      armedAt = Date.now();
-      replaceFile(statePath, record("installing", armedAt));
-    } catch (error) {
-      journal(folder, { step: "arm-failed", error: String(error) });
-      return finish("placed", "unread", undefined, undefined, undefined);
-    }
-  }
+  const { earlyStep, armedAt } = sendAndArm(folder, alias, goBytes, digest, mode, statePath, watchdogBytes, (at) => record("installing", at));
+  if (earlyStep !== undefined) return finish(earlyStep, "unread", undefined, undefined, undefined);
   journal(folder, { step: "publish", digest });
   let reached: Step = "armed";
   try {
