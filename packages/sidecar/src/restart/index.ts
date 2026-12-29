@@ -122,6 +122,8 @@ const MODEL_REFUSAL_OUTCOMES: ReadonlyMap<string, AgentModelRestartOutcome> = ne
   [AGENT_SWITCH_REFUSALS.open, "in-progress"],
   [AGENT_SWITCH_REFUSALS.sameModel, "same-pair"],
   [AGENT_SWITCH_REFUSALS.modelNotServed, "model-not-served"],
+  [AGENT_SWITCH_REFUSALS.modelsUnread, "models-unread"],
+  [AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
   [AGENT_SWITCH_REFUSALS.modeUnread, "mode-unread"],
   [AGENT_SWITCH_REFUSALS.bypass, "bypass-not-allowed"],
 ]);
@@ -407,7 +409,7 @@ export class AgentRestartHandler {
 
   #operatorRequired(message: RestartMessage): ErrorMessage {
     return errorMessage(message.requestId, RESTART_OPERATOR_REQUIRED,
-      "Only the operator's own session can switch an agent's permissions");
+      `Only the operator's own session can switch an agent's ${message.type === "agent.model.restart" ? "model" : "permissions"}`);
   }
 
   #unavailable(message: RestartMessage, reason = "Source admission unavailable"): ErrorMessage {

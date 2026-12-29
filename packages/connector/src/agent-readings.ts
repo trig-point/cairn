@@ -1,5 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readPosixProcessStartedAtMs } from "./process-table.ts";
+import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
@@ -39,6 +41,11 @@ export type AgentReadings = Readonly<{
 
 export function agyHome(): string {
   return join(homedir(), ".gemini", "antigravity-cli");
+}
+
+export async function processStartedAtMs(pid: number, bounds: Readonly<{ timeoutMs: number; signal?: AbortSignal | undefined }>): Promise<number | undefined> {
+  return process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
+    : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
 }
 
 /** Identities come before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
@@ -88,6 +95,7 @@ export function createPaneReaders(options: Readonly<{
       readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, { claudeHome, onDiagnostic }),
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
+      readProcessStartedAt: async (pid) => await processStartedAtMs(pid, { timeoutMs: 2_000 }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
       readCodexAsked: (sessionId) => sessionId === undefined ? undefined : codex.asked(sessionId),
       readMuseSessionLaunch: museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) }),

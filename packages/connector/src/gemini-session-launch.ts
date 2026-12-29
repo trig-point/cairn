@@ -16,7 +16,8 @@ const SOURCE_DEADLINE_MILLISECONDS = 2_000;
 const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|low|medium|high|xhigh|max)\)\s*$/iu;
 const SLUG_EFFORT_PATTERN = /^(.+)-(none|low|medium|high|xhigh|max)$/iu;
 
-export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string }>;
+/** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
+export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
 
 export type GeminiSettingsTarget = Readonly<{
   cwd: string | undefined;
@@ -109,7 +110,10 @@ export async function readGeminiSessionLaunch(
   target: GeminiSessionLaunchTarget,
   options: Readonly<{ geminiHome: string; tailBytes?: number }>,
 ): Promise<SettingsLaunch> {
-  return newestGeminiPlannerLaunch(await sessionTail(target, options));
+  const lines = await sessionTail(target, options);
+  const created = newestGeminiPlannerRecord(lines)?.created_at;
+  const older = target.sinceMs !== undefined && typeof created === "string" && Date.parse(created) < target.sinceMs;
+  return older ? {} : newestGeminiPlannerLaunch(lines);
 }
 
 /** The newest answer's model and when it was given; undefined where either is unread. */

@@ -238,8 +238,11 @@ function interrupted({ deps, request, link }: Pick<Run, "deps" | "request" | "li
   return deps.canWrite?.() === false ? stopped("held") : undefined;
 }
 
+/** A model switch writes its end without listening for lists. */
+type Writer = Pick<Run, "deps" | "request" | "target" | "link"> & Partial<Pick<Run, "events">>;
+
 /** Every write into the pane: the record is read again right before it, and nothing earlier counts after it. */
-async function write<Step extends RestartStep | SwitchPromptStep>(run: Run, fits: (status: string) => boolean,
+async function write<Step extends RestartStep | SwitchPromptStep | Readonly<{ kind: "done"; ended: SavedSwitchOutcome }>>(run: Writer, fits: (status: string) => boolean,
   send: (status: string) => Promise<Step>): Promise<Extract<Step, { kind: "done" }> | Stopped | "changed"> {
   const { deps, request, target, events } = run;
   return await deps.inAgentOrder(request.nodeId, target.sessionId, request.occurrenceId, async () => {
@@ -249,7 +252,7 @@ async function write<Step extends RestartStep | SwitchPromptStep>(run: Run, fits
     if (latest === undefined) return stopped("gone");
     if (!fits(latest.agent_status)) return "changed";
     const step = await send(latest.agent_status);
-    events.forget();
+    events?.forget();
     if (step.kind === "done") return step as Extract<Step, { kind: "done" }>;
     if (step.kind === "refused" && CHANGED_REFUSALS.has(step.code)) return "changed";
     return stopped("write-failed", step.kind === "refused" ? step.code : undefined);
@@ -334,10 +337,15 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
 
 /** A model switch types nothing: its machine asks whether the agent is quiet right before it ends it. */
 async function endAtOnce(run: Pick<Run, "deps" | "request" | "target" | "link">): Promise<SavedSwitchOutcome> {
-  const refused = await endRefusal(run);
-  if (refused !== undefined) return refused;
-  run.deps.beforeModelEnd?.();
-  return await sendEnd(run);
+  const { deps } = run;
+  // Written as input is: what was sent first lands first, for the machine to see, and later input waits.
+  const sent = await write(run, () => true, async () => ({ kind: "done" as const, ended: await endRefusal(run) ?? await sendEnd(run) }));
+  if (sent === "changed") return stopped("gone");
+  if (sent.kind === "stopped") return sent;
+  const { ended } = sent;
+  // A refused or cancelled end leaves the agent running on the model its row names.
+  if (ended.kind === "end-requested" || ended.reason === "left" || ended.reason === "end-unconfirmed") deps.beforeModelEnd?.();
+  return ended;
 }
 
 /** A resting list after the message counts only over an empty box. */

@@ -8,7 +8,7 @@ import { PaidCodexPaneSessions } from "./paid-conversations.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
-import { stampAgentReadings } from "./agent-readings.ts";
+import { processStartedAtMs, stampAgentReadings } from "./agent-readings.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
@@ -1184,6 +1184,12 @@ export class FleetConnector {
       },
       readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
         (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+      listedAgent: async (paneId: string) => {
+        const agent = (await daemonClient.request(nodeId, "agent.get", { target: paneId }, "agent_info")).agent as
+          Readonly<{ name?: unknown; agent_session?: Readonly<{ value?: unknown }> }> | undefined;
+        const name = agent?.name, sessionId = agent?.agent_session?.value;
+        return { ...(typeof name === "string" && name !== "" ? { name } : {}), ...(typeof sessionId === "string" ? { sessionId } : {}) };
+      },
       rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
@@ -1981,8 +1987,7 @@ export class FleetConnector {
   }
 
   private async agyBirth(pid: number, bounds: ProcessReadBounds): Promise<ProcessIdentity | undefined> {
-    const startedAtMs = process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
-      : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
+    const startedAtMs = await processStartedAtMs(pid, bounds);
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 

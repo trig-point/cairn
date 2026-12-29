@@ -488,6 +488,8 @@ export type LaunchReadbackOptions = Readonly<{
   readGeminiSessionLaunch?: (target: GeminiSessionLaunchTarget) => Promise<ObservedLaunchValues>;
   /** A cheap file-version token for a Gemini session file; unchanged values skip re-reads. */
   readGeminiSessionVersion?: (target: GeminiSessionLaunchTarget) => Promise<string | undefined>;
+  /** When the process started, so that an earlier one's answer does not name the running model. */
+  readProcessStartedAt?: (pid: number) => Promise<number | undefined>;
   /** The model and effort a Gemini agent's settings files name. */
   readGeminiSettingsLaunch?: (target: GeminiSettingsTarget) => Promise<SettingsLaunch>;
   /** The model and effort a Muse session log last recorded. */
@@ -707,7 +709,9 @@ export class LaunchReadback {
       return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
     if (target.agentKind === "gemini") {
-      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd);
+      const pid = agentProcessId(processInfo);
+      const sinceMs = pid === undefined ? undefined : await this.#options.readProcessStartedAt?.(pid);
+      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, sinceMs);
     }
     if (target.agentKind === "muse") {
       return this.#readMuseLaunch(target, argv ?? []);
@@ -723,13 +727,14 @@ export class LaunchReadback {
     target: ReadTarget,
     argv: readonly string[],
     cwd: string | undefined,
+    sinceMs: number | undefined,
   ): Promise<CacheEntry> {
     const readSessionLaunch = this.#options.readGeminiSessionLaunch;
     const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined;
     let recorded: ObservedLaunchValues = {};
     let recheck: SessionRecheck | undefined;
     if (transcriptReadable) {
-      const session = { sessionId: target.sessionId };
+      const session = { sessionId: target.sessionId, ...(sinceMs === undefined ? {} : { sinceMs }) };
       const version = await this.#options.readGeminiSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "gemini", session, version };
       try {

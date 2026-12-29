@@ -894,7 +894,7 @@ export async function buildConnector(
       && (await modelGateway?.probe("claude", waitMs))?.reachable === true,
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
     geminiModels: async () => await launchModelProbe.freshGeminiModels(),
-    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome: agyHome() }),
+    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome: connectorConfig.transcript.geminiHome ?? agyHome() }),
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),

@@ -114,7 +114,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const writer = new IdentityHintWriter<IdentityDecision>(
     async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
   const state = {
-    now: 0, ready: true, takes: 0, renamed: [] as string[], lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
+    now: 0, ready: true, takes: 0, renamed: [] as string[], listed: undefined as Readonly<{ name?: string; sessionId?: string }> | undefined, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
@@ -171,6 +171,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       },
       readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
       rename: (paneId, name) => { state.renamed.push(`${paneId} ${name}`); return Promise.resolve(); },
+      listedAgent: () => Promise.resolve(state.listed),
       shellPrompt: () => state.prompt(),
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
@@ -1751,6 +1752,14 @@ void test("a proved-gone switch is started once with its own mode and route, and
   assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
 });
 
+void test("a saved switch starts a Gemini agent on the pair it ran", async (context) => {
+  const keptPair = { model: "gemini-4-neon", effort: "high" } as const;
+  const made = await switchRig(context, goneSwitch({ keptPair }));
+  await made.list([shellPane()]);
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started[0]?.launch, keptPair);
+});
+
 void test("a machine that restarts nothing after Herdr still starts a saved switch, and no other agent", async (context) => {
   const made = await switchRig(context, goneSwitch(), { gate: undefined },
     [record(1, { lastBoundTerminalId: "new-1" }), record(2)]);
@@ -2034,7 +2043,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
-    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"), rename: () => Promise.resolve(),
+    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"), rename: () => Promise.resolve(), listedAgent: () => Promise.resolve(undefined),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
@@ -2073,12 +2082,20 @@ void test("a start after a Herdr restart is completed once the agent is proved b
 });
 
 void test("a switch completed after a cut-short start gives the unnamed pane its record's name", async (context) => {
-  for (const [name, expected] of [[null, ["w1:p1 lane-1"]], ["lane-1", []]] as const) {
+  const own = { sessionId: sessionOf(1) };
+  for (const [name, fresh, expected] of [
+    [null, own, ["w1:p1 lane-1"]],
+    ["lane-1", own, []],
+    // The list is older than what the pane shows now: a name set since is left, and another agent gets none.
+    [null, { ...own, name: "renamed-by-hand" }, []],
+    [null, { sessionId: sessionOf(2) }, []],
+  ] as const) {
     const made = await switchRig(context, goneSwitch({ state: "starting", home: { paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER } }),
       { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
     made.state.processes.set("w1:p1", inPane("bypass"));
+    made.state.listed = fresh;
     await made.list([shellPane()], [{ ...agent(1, "new-1"), name }]);
-    assert.deepEqual([(await made.stored()).switch, made.state.renamed], [undefined, expected], String(name));
+    assert.deepEqual([(await made.stored()).switch, made.state.renamed], [undefined, expected], JSON.stringify([name, fresh]));
   }
 });
 

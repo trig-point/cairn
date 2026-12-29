@@ -90,6 +90,57 @@ void test("a switch reads agy's list again once it is ten minutes old, and gets 
   }
 });
 
+void test("the ten-minute read stays timed when it falls due during a switch's read", async () => {
+  let now = 0;
+  const reads: (() => void)[] = [];
+  const timer = new ManualTimer();
+  const probe = new LaunchModelProbe({
+    nowMs: () => now,
+    agy: { platform: "linux", run: () => new Promise((resolve) => {
+      reads.push(() => resolve({ kind: "exited", code: 0, stdout: "gemini-4-neon-low\tNeon (Low)" }));
+    }) },
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  try {
+    const first = probe.refresh();
+    reads.shift()!();
+    await first;
+    now = agyIntervalMs + 1;
+    const switching = probe.freshGeminiModels();
+    timer.runDelay(agyIntervalMs);
+    assert.equal(timer.countDelay(agyIntervalMs), 1);
+    reads.shift()!();
+    await switching;
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("the list goes when agy is no longer installed", async () => {
+  let installed = true;
+  const timer = new ManualTimer();
+  const probe = new LaunchModelProbe({
+    agy: { platform: "linux", run: () => Promise.resolve(installed
+      ? { kind: "exited", code: 0, stdout: "gemini-4-neon-low\tNeon (Low)" }
+      : { kind: "spawn-error", code: "ENOENT", message: "spawn agy ENOENT" }) },
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, ["gemini-4-neon-low"]);
+    installed = false;
+    timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.equal(probe.reading().gemini, undefined);
+  } finally {
+    probe.stop();
+  }
+});
+
 void test("unchanged agy unavailability emits one diagnostic across refreshes", async () => {
   const timer = new ManualTimer();
   const diagnostics: string[] = [];

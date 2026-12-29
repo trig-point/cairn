@@ -8,6 +8,7 @@ import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
 import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
+import { renameUnnamed } from "./gemini-session-sync.ts";
 import { agentProcessId, claudeArgvBypass, geminiArgvBypass, geminiLaunch, harnessArgv, harnessCwd } from "./launch-readback.ts";
 import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, type LocalResume } from "./local-resume.ts";
 
@@ -16,6 +17,12 @@ function namedMode({ permissionMode, forRole, keptMode }: SavedSwitch): Pick<Loc
   if (permissionMode !== "default") return {};
   if (forRole !== true || keptMode === "default") return { sayDefaultMode: true };
   return keptMode === undefined ? {} : { keptMode };
+}
+
+/** A model switch's new pair, else the pair a Gemini agent ran; neither leaves the record's. */
+function startPair({ launch, keptPair }: SavedSwitch): Pick<LocalResume, "launch"> {
+  const pair = launch?.to ?? keptPair;
+  return pair === undefined ? {} : { launch: pair };
 }
 
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
@@ -29,6 +36,7 @@ export type SwitchStartOptions = Readonly<{
   read(switchId: string): Promise<SavedSwitch | undefined>;
   /** One pane as Herdr holds it now; undefined where it has none. */
   readPane(paneId: string): Promise<ListedPane | undefined>;
+  listedAgent(paneId: string): Promise<Readonly<{ name?: string; sessionId?: string }> | undefined>;
   rename(paneId: string, name: string): Promise<void>;
   /** Whether the shell of this pane reading stands at its prompt. */
   shellPrompt(processInfo: unknown): Promise<PromptState>;
@@ -293,7 +301,14 @@ export class SwitchStarts {
   /** A start names its agent only once it confirms it, so one cut short by a connector restart has no name. */
   private async nameAgain(saved: SavedSwitch, paneId: string, listed: string | null | undefined, name: string | undefined): Promise<void> {
     if (listed || name === undefined) return;
-    await this.sweep.switches.rename(paneId, name).catch((error: unknown) => this.sweep.log(`switch ${saved.id}: name not restored`, error));
+    const read = async () => await this.sweep.switches.listedAgent(paneId);
+    try {
+      // The lists are old by now: only a reading taken here says whose pane this is and whether it has a name.
+      await renameUnnamed({ stillThat: async () => (await read())?.sessionId === saved.sessionId,
+        listedName: async () => (await read())?.name, rename: async () => await this.sweep.switches.rename(paneId, name) });
+    } catch (error: unknown) {
+      this.sweep.log(`switch ${saved.id}: name not restored`, error);
+    }
   }
 
   /** True where nothing says the new process runs in the other mode; otherwise the switch is closed or waits here. */
@@ -331,7 +346,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
-        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
+        ...startPair(saved),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.

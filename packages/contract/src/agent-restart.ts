@@ -32,6 +32,8 @@ export const AGENT_MODEL_RESTART_OUTCOMES = [
   "in-progress",
   "same-pair",
   "model-not-served",
+  "models-unread",
+  "model-not-passed",
   "mode-unread",
   "screen-unread",
   "bypass-not-allowed",

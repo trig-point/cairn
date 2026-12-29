@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { BulkMoves, BulkMoveStore } from "../src/bulk-moves.ts";
 import test from "node:test";
 
+import { AGENT_MODEL_RESTART_OUTCOMES } from "@cairn/contract";
 import type { AgentModelRestartMessage, AgentRestartMessage, AgentRestartResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
 import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { AgentStartActionPayload, AgentSwitchActionPayload, ManagedRoute, RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -277,6 +278,7 @@ function world(options: Readonly<{
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
   forgetLaunchModel?: RestartHandlerOptions["forgetLaunchModel"];
+  inAgentOrder?: RestartHandlerOptions["inAgentOrder"];
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
@@ -305,6 +307,7 @@ function world(options: Readonly<{
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     ...(options.forgetLaunchModel === undefined ? {} : { forgetLaunchModel: options.forgetLaunchModel }),
+    ...(options.inAgentOrder === undefined ? {} : { inAgentOrder: options.inAgentOrder }),
     ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     ...WAITS,
@@ -399,7 +402,7 @@ void test("a model switch saves the pair, ends the agent at once and types nothi
 });
 
 void test("what the machine refuses a model switch for reaches the page as its own outcome, and nothing is left saved", async () => {
-  for (const [step, words, outcome] of [
+  const table = [
     ["save", AGENT_SWITCH_REFUSALS.busy, "working"],
     ["save", AGENT_SWITCH_REFUSALS.draft, "draft"],
     ["save", AGENT_SWITCH_REFUSALS.backgroundTask, "background-task"],
@@ -411,12 +414,21 @@ void test("what the machine refuses a model switch for reaches the page as its o
     ["end", AGENT_SWITCH_REFUSALS.modelNotServed, "model-not-served"],
     ["end", AGENT_SWITCH_REFUSALS.busy, "working"],
     ["end", AGENT_SWITCH_REFUSALS.input, "screen-unread"],
-  ] as const) {
-    const target = world();
+    ["end", AGENT_SWITCH_REFUSALS.modelsUnread, "models-unread"],
+    ["end", AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
+    ["save", AGENT_SWITCH_REFUSALS.bypass, "bypass-not-allowed"],
+  ] as const;
+  // Totality: every outcome is a machine's words above, or one the host decides by itself.
+  const hostOwn = ["switching", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "no-name", "unsupported"];
+  assert.deepEqual([...new Set([...table.map(([, , outcome]) => outcome), ...hostOwn])].sort(), [...AGENT_MODEL_RESTART_OUTCOMES].sort());
+  for (const [step, words, outcome] of table) {
+    const forgotten: string[] = [];
+    const target = world({ forgetLaunchModel: (_nodeId, paneId) => forgotten.push(paneId) });
     switching(target.port, { step, words });
     const reply = await target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
     assert.partialDeepStrictEqual(reply, { type: "agent.model.restart.result", outcome }, words);
     assert.deepEqual(switchSteps(target.port), step === "save" ? ["save"] : ["save", "save", "end", "cancel"], words);
+    assert.deepEqual(forgotten, [], words);
   }
 });
 
@@ -796,6 +808,25 @@ void test("a model switch starts with the role that is set now, as no restart fo
   await target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
   assert.deepEqual(savedPayloads(target.port).map(({ agentRole, forRole }) => [agentRole, forRole]),
     [["orchestrator", undefined], ["orchestrator", undefined]]);
+});
+
+void test("a model switch's end waits its turn behind input already on its way", async () => {
+  let release = (): void => undefined;
+  const earlier = new Promise<void>((resolve) => { release = resolve; });
+  let queued = (): void => undefined;
+  const waiting = new Promise<void>((resolve) => { queued = resolve; });
+  const target = world({ inAgentOrder: async (_nodeId, _sessionId, _occurrenceId, operation) => {
+    queued();
+    await earlier;
+    return await operation();
+  } });
+  switching(target.port);
+  const reply = target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
+  await waiting;
+  assert.deepEqual(switchSteps(target.port), ["save", "save"]);
+  release();
+  await reply;
+  assert.deepEqual(switchSteps(target.port), ["save", "save", "end"]);
 });
 
 void test("a restart for the role leaves the mode to the machine, and goes out where the row lists none", async () => {

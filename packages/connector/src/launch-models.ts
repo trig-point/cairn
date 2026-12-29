@@ -658,14 +658,13 @@ export class LaunchModelProbe {
 
   #refreshAgy(): Promise<void> | undefined {
     const runAgy = this.#runAgy;
-    if (this.#stopped || runAgy === undefined || this.#agyTimeout !== undefined || this.#agyInFlight !== undefined) {
-      return this.#agyInFlight;
-    }
+    if (this.#stopped || runAgy === undefined || this.#agyTimeout !== undefined) return this.#agyInFlight;
     this.#agyTimeout = this.#agyTimer.setTimeout(() => {
       this.#agyTimeout = undefined;
       void this.#refreshAgy();
     }, AGY_REFRESH_MS);
-    this.#agyInFlight = this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
+    // A switch may be reading now; the next read is timed all the same.
+    this.#agyInFlight ??= this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
     return this.#agyInFlight;
   }
 
@@ -673,7 +672,8 @@ export class LaunchModelProbe {
     const run = await runAgy();
     if (this.#stopped) return;
     const listed = run.kind === "output" ? parseAgyCatalog(run.stdout) : undefined;
-    // A failed read keeps the last list; its age says whether a switch may still go by it.
+    // Without agy there is no list. A failed read keeps the last one; its age says whether a switch may still go by it.
+    if (run.kind === "missing") this.#gemini = undefined;
     if (listed !== undefined) {
       this.#gemini = listed;
       this.#geminiReadAtMs = this.#nowMs();

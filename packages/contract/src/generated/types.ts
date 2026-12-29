@@ -3935,7 +3935,7 @@ export type AgentModelRestartResultMessage = {
   occurrenceId: string;
   model: string;
   effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
-  outcome: "switching" | "working" | "draft" | "background-task" | "queued" | "question" | "in-progress" | "same-pair" | "model-not-served" | "mode-unread" | "screen-unread" | "bypass-not-allowed" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "no-name" | "unsupported";
+  outcome: "switching" | "working" | "draft" | "background-task" | "queued" | "question" | "in-progress" | "same-pair" | "model-not-served" | "models-unread" | "model-not-passed" | "mode-unread" | "screen-unread" | "bypass-not-allowed" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "no-name" | "unsupported";
   sessionId?: string | undefined;
   switchId?: string | undefined;
 };

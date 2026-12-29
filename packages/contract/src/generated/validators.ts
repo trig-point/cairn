@@ -4396,7 +4396,7 @@ export const agentModelRestartResultSchema = zod.object({
   "occurrenceId": zod.string().min(1),
   "model": zod.string().regex(new RegExp("^[A-Za-z0-9][A-Za-z0-9._-]*$", "u")),
   "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).nullable(),
-  "outcome": zod.enum(["switching", "working", "draft", "background-task", "queued", "question", "in-progress", "same-pair", "model-not-served", "mode-unread", "screen-unread", "bypass-not-allowed", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "no-name", "unsupported"]),
+  "outcome": zod.enum(["switching", "working", "draft", "background-task", "queued", "question", "in-progress", "same-pair", "model-not-served", "models-unread", "model-not-passed", "mode-unread", "screen-unread", "bypass-not-allowed", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "no-name", "unsupported"]),
   "sessionId": zod.string().min(1).optional(),
   "switchId": zod.string().min(1).optional(),
 }).strip();

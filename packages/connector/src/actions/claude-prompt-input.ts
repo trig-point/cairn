@@ -221,7 +221,7 @@ export type ModelSwitchRefusal = "working" | "question" | "draft" | "background-
 
 /**
  * Why an agy agent is not quiet enough to be ended for another model, from its listed status and its screen
- * (with ANSI). The host and the connector both ask this; a permission switch keeps its own rule.
+ * (with ANSI). The agent's machine alone asks this; a permission switch keeps its own rule.
  */
 export function modelSwitchRefusal(status: unknown, screen: string): ModelSwitchRefusal | undefined {
   if (status === "blocked") return "question";
