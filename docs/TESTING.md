@@ -59,6 +59,10 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 
+### Merge queue
+
+Mergify merges queued pull requests as `mhaslinsky`, and GitHub still demands `ci-result` on `main`.
+
 ### Journeys
 
 `packages/journeys` holds black-box tests. A journey starts real Cairn processes (sidecar, connector, a stand-in agent program) and drives them the way a person would, usually through Chromium with Playwright. There are two sets:
