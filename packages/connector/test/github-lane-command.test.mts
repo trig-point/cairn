@@ -713,3 +713,39 @@ async function writeFakeGh(input: {
   }
   return { tool, carriedCache };
 }
+
+void test("a lane's gh reports the host link is down when the token deadline expires offline", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await makePrivateFixtureDirectory("cai-gh-link-down-", profileScratchParent());
+  const secret = "machine-fixture-secret";
+  const credentialPath = join(root, "key.json");
+  const socketPath = resolveSpawnRelaySocketPath(root);
+  const asked = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const clock: StepClock = { now: 0, deadline: new AbortController(), tick: undefined };
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credentialPath, "file", true);
+  const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
+    deadlineSignal: milliseconds => milliseconds === 10_000 ? deadline.signal : context.signal,
+    relay: () => Promise.reject(new Error("Unexpected spawn")),
+    readGitHubToken: (_owner, signal, reportLinkDown) => {
+      reportLinkDown?.(true);
+      const pending = new Promise<GitHubTokenResult>(resolve => signal.addEventListener("abort",
+        () => resolve({ kind: "unavailable" }), { once: true }));
+      asked.resolve();
+      return pending;
+    },
+  });
+  context.after(async () => { await relay.close(); await rm(root, { recursive: true, force: true }); });
+  let stderr = "";
+  const status = runGitHubCli(["pr", "view"], { executable: process.execPath, stateRoot: root, credentialPath, socketPath },
+    { CAIRN_GITHUB_REPO: "first/repo" },
+    { stdout: new PassThrough(), stderr: new PassThrough().on("data", (chunk: Buffer) => { stderr += chunk.toString(); }) },
+    { signal: () => clock.deadline.signal, now: () => clock.now, every: () => () => undefined });
+  await asked.promise;
+  clock.now += 10_000;
+  deadline.abort();
+  assert.equal(await status, 1);
+  assert.equal(stderr.trim(), "This computer's link to the host is down. Try again.");
+});

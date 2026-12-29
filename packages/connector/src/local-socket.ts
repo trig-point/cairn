@@ -143,7 +143,8 @@ class LocalSocketClosed extends Error {}
 /** The listener closed before sending its first line, which is how it turns away a client over its limit. */
 export class LocalListenerDropped extends Error {}
 
-export function readLocalLine(socket: Socket, limit: number, signal = AbortSignal.timeout(10_000)): Promise<string> {
+export function readLocalLine(socket: Socket, limit: number, signal = AbortSignal.timeout(10_000),
+  consumeInterim?: (line: string) => boolean): Promise<string> {
   return new Promise((resolveLine, rejectLine) => {
     let bytes = Buffer.alloc(0);
     const finish = (error?: Error, line?: string): void => {
@@ -156,12 +157,20 @@ export function readLocalLine(socket: Socket, limit: number, signal = AbortSigna
     const ended = (): void => finish(new LocalSocketClosed("local-socket-ended"));
     const aborted = (): void => finish(new Error("local-socket-timeout"));
     const data = (chunk: Buffer): void => {
-      if (bytes.length + chunk.length > limit) { finish(new Error("local-socket-too-large")); return; }
+      if (consumeInterim === undefined && bytes.length + chunk.length > limit) { finish(new Error("local-socket-too-large")); return; }
       bytes = Buffer.concat([bytes, chunk]);
-      const newline = bytes.indexOf(10);
-      if (newline < 0) return;
-      if (newline !== bytes.length - 1) { finish(new Error("local-socket-extra-bytes")); return; }
-      finish(undefined, bytes.subarray(0, newline).toString("utf8"));
+      let newline = bytes.indexOf(10);
+      while (newline >= 0 && newline < limit) {
+        const line = bytes.subarray(0, newline).toString("utf8");
+        if (consumeInterim?.(line) !== true) {
+          if (newline !== bytes.length - 1) finish(new Error("local-socket-extra-bytes"));
+          else finish(undefined, line);
+          return;
+        }
+        bytes = bytes.subarray(newline + 1);
+        newline = bytes.indexOf(10);
+      }
+      if (bytes.length > limit) finish(new Error("local-socket-too-large"));
     };
     socket.on("data", data); socket.once("error", failed); socket.once("end", ended); socket.once("close", ended);
     signal.addEventListener("abort", aborted, { once: true });

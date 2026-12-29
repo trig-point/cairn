@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readGatewayWritesPaused, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import test from "node:test";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
 import {
   CONNECTOR_PROTOCOL_VERSION,
   MANAGED_CODEX_VERSION,
@@ -816,4 +817,55 @@ void test("with neither HOME nor XDG_STATE_HOME a key write goes through, and a 
     assert.match(await add("moving"), /"reason":"moving"/u);
     assert.equal(added, 1);
   } finally { await connector.stop(); }
+});
+
+function githubTokenReconnectFixture() {
+  const first = fakeSocket();
+  const next = fakeSocket();
+  const sockets = [first, next];
+  let redial = (): void => assert.fail("no redial was scheduled");
+  const connector = connectorOn(first, [], undefined, undefined, undefined, undefined,
+    () => sockets.shift()!, undefined, undefined, undefined, { reconnectDelayTimer: {
+      setTimeout: callback => { redial = callback; return 0; }, clearTimeout: () => undefined,
+    } });
+  const admit = (socket: FakeSocket) => {
+    socket.open();
+    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+      nodeId: CREDENTIAL.nodeId, fence: 0 }));
+  };
+  connector.start();
+  admit(first);
+  return { connector, first, next, reconnect: () => { redial(); admit(next); } };
+}
+
+function githubTokenRequestOn(socket: FakeSocket) {
+  const requests = socket.sent.map(parseConnectorFrame).filter(frame => frame.type === "connector.github-token.request");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.owner, "fixture");
+  return requests[0]!;
+}
+
+void test("a GitHub token request made offline is sent when the host link returns", async context => {
+  const { connector, first, next, reconnect } = githubTokenReconnectFixture();
+  context.after(() => connector.stop());
+  first.remoteClose("disconnected", 1001);
+  const pending = connector.requestGitHubToken("fixture", context.signal);
+  reconnect();
+  const { requestId } = githubTokenRequestOn(next);
+  const result = { kind: "available", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5) } as const;
+  next.receive(serializeFrame({ type: "connector.github-token.reply", requestId, result }));
+  assert.deepEqual(await pending, result);
+});
+
+void test("an in-flight GitHub token request is resent when the host link returns", async context => {
+  const { connector, first, next, reconnect } = githubTokenReconnectFixture();
+  context.after(() => connector.stop());
+  const pending = connector.requestGitHubToken("fixture", context.signal);
+  githubTokenRequestOn(first);
+  first.remoteClose("disconnected", 1001);
+  reconnect();
+  const { requestId } = githubTokenRequestOn(next);
+  const result = { kind: "available", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5) } as const;
+  next.receive(serializeFrame({ type: "connector.github-token.reply", requestId, result }));
+  assert.deepEqual(await pending, result);
 });

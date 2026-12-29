@@ -81,10 +81,29 @@ async function readSpawnRelayIdentity(credentialPath: string, stateRoot: string,
   } finally { await handle.close(); }
 }
 
-export async function readGitHubTokenViaRelay(socketPath: string, key: Buffer, owner: string, signal: AbortSignal) {
+export const GITHUB_TOKEN_LINK_DOWN = "github-token-link-down";
+export const GITHUB_TOKEN_LINK_UP = "github-token-link-up";
+
+export class GitHubHostLinkDownError extends Error {
+  public constructor() { super("This computer's link to the host is down. Try again."); }
+}
+
+export async function readGitHubTokenViaRelay(socketPath: string, key: Buffer, owner: string, signal: AbortSignal, deadlineAt?: number) {
   return withSpawnRelayConnection(socketPath, key, signal, async socket => {
-    socket.write(`${JSON.stringify({ githubOwner: owner })}\n`);
-    return githubTokenResultSchema.parse(JSON.parse(await readLocalLine(socket, 1024, signal)));
+    socket.write(`${JSON.stringify({ githubOwner: owner, deadlineAt })}\n`);
+    let linkDown = false;
+    const consumeInterim = deadlineAt === undefined ? undefined : (line: string): boolean => {
+      if (line !== GITHUB_TOKEN_LINK_DOWN && line !== GITHUB_TOKEN_LINK_UP) return false;
+      linkDown = line === GITHUB_TOKEN_LINK_DOWN;
+      return true;
+    };
+    const line = await readLocalLine(socket, 1024, signal, consumeInterim).catch((error: unknown) => {
+      if (signal.aborted && linkDown) throw new GitHubHostLinkDownError();
+      throw error;
+    });
+    const result = githubTokenResultSchema.parse(JSON.parse(line));
+    if (result.kind === "unavailable" && linkDown) throw new GitHubHostLinkDownError();
+    return result;
   });
 }
 
