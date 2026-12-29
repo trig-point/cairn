@@ -41,7 +41,7 @@ async function host(context: TestContext, world: World) {
   };
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
   const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read,
-      starts: { waitingTickets: () => ({ state: "read", rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started", holding: world.holding, unread: world.judgmentUnread === true, reasons: [] }] }), liftsStarted: () => new Map() }, onDiagnostic: () => undefined });
+      starts: { waitingTickets: () => ({ state: "read", rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started", holding: world.holding, unread: world.judgmentUnread === true }] }), liftsStarted: () => new Map() }, onDiagnostic: () => undefined });
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
