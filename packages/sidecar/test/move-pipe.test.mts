@@ -19,7 +19,10 @@ import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { type MachineCredentialVerifier, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { createMovePipe, MOVE_PIPE_CHECK_MILLISECONDS, MOVE_PIPE_WAIT_MILLISECONDS } from "../src/move-pipe.ts";
 import { startUplink } from "./connector-uplink-harness.mts";
-import { awaitUplinkOperation, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
+import { awaitUplinkOperation, UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
+
+// Shorter than the fixture ceiling so a timed-out wait names what arrived instead of losing to fixture teardown.
+const PIPE_WAIT_MILLISECONDS = Math.min(15_000, Math.floor(UPLINK_TEST_DEADLINE_MS / 2));
 
 const KEY = "a".repeat(64), OTHER_KEY = "b".repeat(64);
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open", receiverKey: KEY };
@@ -97,7 +100,14 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
     async (server) => {
       const hungUp = new AbortController();
       const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
-      const logged = (pattern: RegExp) => waitForUplinkCondition(() => lines.some((line) => pattern.test(line)), String(pattern));
+      const logged = async (pattern: RegExp) => {
+        try {
+          await waitForUplinkCondition(() => lines.some((line) => pattern.test(line)), String(pattern), PIPE_WAIT_MILLISECONDS);
+        } catch (error) {
+          const seen = lines.length === 0 ? "(none)" : lines.join("\n");
+          throw new Error(`Expected log ${String(pattern)} did not arrive. Lines seen:\n${seen}`, { cause: error });
+        }
+      };
       const both = async () => {
         const sender = await dial("old"), receiver = await dial("new");
         await logged(/are connected/u);
@@ -113,7 +123,7 @@ const drain = (end: MovePipeEnd) => awaitUplinkOperation((async () => {
   const pieces: Buffer[] = [];
   try { for await (const piece of end.received) pieces.push(piece); } catch (error) { return { bytes: Buffer.concat(pieces), error: (error as Error).message }; }
   return { bytes: Buffer.concat(pieces), error: "none" };
-})(), "the pipe's end");
+})(), "the pipe's end", PIPE_WAIT_MILLISECONDS);
 
 const take = (end: MovePipeEnd, length: number) => awaitUplinkOperation(takeBytes(end, length), `${String(length)} bytes`);
 async function takeBytes(end: MovePipeEnd, length: number): Promise<Buffer> {
@@ -202,15 +212,17 @@ void test("a running pipe ends for both at the next check once the entry no long
 });
 
 void test("a sender that is gone reaches the receiver as a cut, whether it broke off or closed", async (context) => {
-  await withPipe(context, async ({ both, logged }) => {
-    const { sender, receiver } = await both();
-    await sender.send(Buffer.from("half"));
-    const got = drain(receiver);
-    await logged(/are connected/u);
-    sender.close();
-    assert.equal((await got).error, "The pipe was cut.");
-    await logged(/the connection of old ended; .*old sent 4 bytes/u);
-  });
+  for (let attempt = 1; attempt <= 150; attempt += 1) {
+    await withPipe(context, async ({ both, logged }) => {
+      const { sender, receiver } = await both();
+      await sender.send(Buffer.from("half"));
+      const got = drain(receiver);
+      await logged(/are connected/u);
+      sender.close();
+      assert.equal((await got).error, "The pipe was cut.");
+      await logged(/the connection of old ended; .*old sent 4 bytes/u);
+    });
+  }
 });
 
 void test("a receiver that dials again never gets bytes of the old pair: the sender's pipe ends too", async (context) => {
