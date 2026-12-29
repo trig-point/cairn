@@ -110,6 +110,20 @@ await test("Windows setup acquires its shared lock using the canonical home", as
   } finally { verifyRealSetupLock = false; }
 });
 
+await test("setup refuses kept gateways before the first question, and writes nothing", async context => {
+  const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "setup-kept-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
+    CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
+  await mkdir(join(root, ".kept-model-gateways"));
+  const lines: string[] = [], questions: string[] = [];
+  assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, isTTY: true,
+    print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } }), 1, lines.join("\n"));
+  assert.deepEqual(questions, []);
+  assert.ok(lines.some(line => line.startsWith("Nothing changed. ") && line.includes("holds kept model gateways.")), lines.join("\n"));
+  await assert.rejects(access(resolveSetupAnswersPath(environment)), { code: "ENOENT" });
+});
+
 await test("setup refuses older corpus leftovers before questions and resumes its own unfinished install", async context => {
   const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "setup-leftovers-")));
   context.after(() => rm(root, { recursive: true, force: true }));

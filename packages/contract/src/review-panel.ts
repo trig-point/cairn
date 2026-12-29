@@ -1,4 +1,5 @@
 import { extractMachineVerdict } from "./review-verdict.ts";
+import { GEMINI_HELIUM_MODEL } from "./agent-effort.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
@@ -22,7 +23,7 @@ export function oneCompanyLine(company: ReviewCompany, offered: readonly ReviewC
 /** The models that can read a repair, in the order they are tried. */
 export const repairModels: readonly Readonly<{ model: string; company: "openai" | "anthropic" | "google" }>[] = [
   { model: "gpt-6.2-sol", company: "openai" }, { model: "claude-opus-5-6", company: "anthropic" }, { model: "gemini-4-neon", company: "google" },
-  { model: "gpt-6.1-terra", company: "openai" }, { model: "claude-sonnet-5-6", company: "anthropic" }, { model: "gemini-4-hydrogen", company: "google" },
+  { model: "gpt-6.1-terra", company: "openai" }, { model: "claude-sonnet-5-6", company: "anthropic" }, { model: GEMINI_HELIUM_MODEL, company: "google" },
 ];
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;

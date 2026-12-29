@@ -55,7 +55,7 @@ function main(): void {
 
   if (problems.length > 0) {
     process.stderr.write(
-      `dependency-cruiser shrink-only baseline failed:\n  - ${problems.join("\n  - ")}\n`,
+      `dependency-cruiser shrink-only baseline failed:\n  - ${problems.join("\n  - ")}\nA new exported package name also belongs in tsconfig.depcruise.json.\n`,
     );
     process.exitCode = 1;
     return;
