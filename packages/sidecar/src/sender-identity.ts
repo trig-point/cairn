@@ -929,9 +929,26 @@ export type RoleChangeEvent = Readonly<{
   agent?: AttributedAgentStateMessage | undefined;
 }>;
 
-export type RoleGuideNotifier = Readonly<{ onRoleChanged(event: RoleChangeEvent): void }>;
+export type RoleGuideNotifier = Readonly<{
+  onRoleChanged(event: RoleChangeEvent): void;
+  recordBriefGuideDelivered(nodeId: string, occurrenceId: string, role: AgentRole): void;
+}>;
 
 const MAX_UNDELIVERED_NOTICES = 1_024;
+
+function addCappedKey(entries: Set<string>, key: string): void {
+  entries.delete(key);
+  entries.add(key);
+  while (entries.size > MAX_UNDELIVERED_NOTICES) {
+    const oldest = entries.values().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
+  }
+}
+
+function briefGuideKey(nodeId: string, occurrenceId: string, role: AgentRole): string {
+  return JSON.stringify([nodeId, occurrenceId, role]);
+}
 
 function resolveRunningAgent(
   roster: readonly AttributedAgentStateMessage[],
@@ -955,22 +972,19 @@ export function createRoleGuideNotifier(options: Readonly<{
   diagnostics: (message: string) => void;
 }>): RoleGuideNotifier {
   const undelivered = new Set<string>();
+  const briefGuides = new Set<string>();
   const markUndelivered = (keys: readonly string[]): void => {
-    for (const key of keys) {
-      undelivered.delete(key);
-      undelivered.add(key);
-      while (undelivered.size > MAX_UNDELIVERED_NOTICES) {
-        const oldest = undelivered.values().next().value;
-        if (oldest === undefined) break;
-        undelivered.delete(oldest);
-      }
-    }
+    for (const key of keys) addCappedKey(undelivered, key);
   };
   const clearUndelivered = (keys: readonly string[]): void => {
     for (const key of keys) undelivered.delete(key);
   };
   return {
+    recordBriefGuideDelivered(nodeId, occurrenceId, role) {
+      addCappedKey(briefGuides, briefGuideKey(nodeId, occurrenceId, role));
+    },
     onRoleChanged(event) {
+      let retryKeys: readonly string[] | undefined;
       try {
         const keys = event.refs.map(refKeyOf);
         const guide = roleGuide(event.effectiveRole);
@@ -983,14 +997,16 @@ export function createRoleGuideNotifier(options: Readonly<{
         const retryAfterFailure = event.explicitChoice && keys.some(key => undelivered.has(key));
         if (!changed && !retryAfterFailure) return;
         clearUndelivered(keys);
+        retryKeys = keys;
         const resolved = event.agent ?? resolveRunningAgent(options.roster(), event.refs);
         if (resolved === undefined) {
           markUndelivered(keys);
           options.diagnostics(`Role guide notice for ${targetRole} on ${event.refs[0].node} not sent: agent is not running.`);
           return;
         }
-        // An agent whose start brief already carried this role's guide line needs no second notice.
-        if (!retryAfterFailure && event.previousRole === undefined && resolved.message.startedRole === targetRole) {
+        // Silent only when this host saw a brief with this role's guide line arrive at this running agent.
+        if (!retryAfterFailure && event.previousRole === undefined
+          && briefGuides.has(briefGuideKey(resolved.nodeId, resolved.message.occurrenceId, targetRole))) {
           return;
         }
         if (resolved.message.sessionId === null) {
@@ -1038,6 +1054,7 @@ export function createRoleGuideNotifier(options: Readonly<{
           },
         );
       } catch (error: unknown) {
+        if (retryKeys !== undefined) markUndelivered(retryKeys);
         const detail = error instanceof Error ? error.message : String(error);
         options.diagnostics(`Role guide notice failed: ${detail}`);
       }

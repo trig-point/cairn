@@ -10,7 +10,7 @@ import { roleGuideLine } from "@cairn/contract/guides";
 import { directorRoleDisposition, directorStarts, operatorStartRole } from "../src/director-role.ts";
 import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-identity.ts";
+import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore, type RoleChangeEvent } from "../src/sender-identity.ts";
 import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const NODE = "laptop";
@@ -242,11 +242,19 @@ void test("director role set sends one orchestrator guide notice to the right ag
   assert.equal(identities.roleForRef(cairn("fresh")), "orchestrator");
   assert.equal(diagnostics.length, 3);
   assert.equal(errors.length, 0);
+  // A throwing submitNotice kept the retry mark so a later pick succeeds.
+  failMode = "ok";
+  assert.equal(await send("maple", "set", "fresh"), "done");
+  assert.equal(notices.length, 3);
 
-  // Starts (directorStarts and operatorStartRole) never notify.
-  const starts = directorStarts(baseOptions);
+  // Starts (directorStarts and operatorStartRole) never notify even when wired with onRoleChanged.
+  const startEvents: RoleChangeEvent[] = [];
+  const startOptions = { ...baseOptions, onRoleChanged: (event: RoleChangeEvent) => { startEvents.push(event); notifier.onRoleChanged(event); } };
+  const starts = directorStarts(startOptions);
   assert.equal(starts.record(started("new-orch"), DIRECTOR, true), "set");
-  const startRole = operatorStartRole(baseOptions);
+  const startRole = operatorStartRole(startOptions);
   startRole.minted(NODE, "cairn-op-orch");
-  assert.equal(notices.length, 2);
+  startRole.started(started("op-started"));
+  assert.deepEqual(startEvents, []);
+  assert.equal(notices.length, 3);
 });

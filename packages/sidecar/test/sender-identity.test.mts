@@ -1059,57 +1059,72 @@ void test("web role menu sends one orchestrator guide notice to the right agent,
   assert.equal(diagnosticCount(), diagnosticsBefore + 2);
 });
 
-void test("an agent whose startedRole is already orchestrator gets no second notice, while a hand-started agent with no startedRole is notified", { timeout: ceiling }, async (context) => {
-  const dir = await mkdtemp(join(tmpdir(), "sender-started-role-notice-"));
+const boundOrch = (tag: string, cairnAgentId: string, startedRole?: "orchestrator") => ({
+  nodeId: "worker-a",
+  message: {
+    type: "agent.state", agentId: `agent-${tag}`, occurrenceId: `occ-${tag}`, paneId: `pane-${tag}`,
+    name: `${tag}-orch`, agentName: `${tag}-orch`, agentKind: "claude", sessionId: `session-${tag}`,
+    cairnAgentId, cairnAgentIdStatus: "bound", ...(startedRole === undefined ? {} : { startedRole }),
+  } as unknown as AgentStateMessage,
+});
+
+void test("only a delivered start brief with the guide line suppresses the first role notice, startedRole alone still notifies", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "sender-brief-guide-notice-"));
   const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
   context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
-  const [startedOrchId, manualOrchId] = [randomUUID(), randomUUID()];
-  const roster = [
-    {
-      nodeId: "worker-a",
-      message: {
-        type: "agent.state", agentId: "agent-started", occurrenceId: "occ-started", paneId: "pane-started",
-        name: "started-orch", agentName: "started-orch", agentKind: "claude", sessionId: "session-started",
-        cairnAgentId: startedOrchId, cairnAgentIdStatus: "bound", startedRole: "orchestrator",
-      } as unknown as AgentStateMessage,
-    },
-    {
-      nodeId: "worker-a",
-      message: {
-        type: "agent.state", agentId: "agent-manual", occurrenceId: "occ-manual", paneId: "pane-manual",
-        name: "manual-orch", agentName: "manual-orch", agentKind: "claude", sessionId: "session-manual",
-        cairnAgentId: manualOrchId, cairnAgentIdStatus: "bound",
-      } as unknown as AgentStateMessage,
-    },
-  ];
+  const [briefedOrchId, resumedOrchId, undeliveredOrchId] = [randomUUID(), randomUUID(), randomUUID()];
+  const roster = [boundOrch("briefed", briefedOrchId, "orchestrator"), boundOrch("resumed", resumedOrchId, "orchestrator"), boundOrch("undelivered", undeliveredOrchId, "orchestrator")];
   const sent: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
   const notifier = createRoleGuideNotifier({
-    identities: store,
-    roster: () => roster,
-    reports: {
-      submitNotice: (target, text, receipts) => {
-        sent.push({ target, text });
-        receipts?.written();
-        receipts?.settled("written");
-      },
-    },
-    diagnostics: () => undefined,
+    identities: store, roster: () => roster, diagnostics: () => undefined,
+    reports: { submitNotice: (target, text, receipts) => { sent.push({ target, text }); receipts?.written(); receipts?.settled("written"); } },
   });
+  notifier.recordBriefGuideDelivered("worker-a", "occ-briefed", "orchestrator");
   const roles = createAgentRolesDisposition(store, () => roster, (event) => notifier.onRoleChanged(event));
   const operatorContext = makeContext({ sent: [], operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
   const setRole = async (cairnId: string, role: "orchestrator" | "lane") => {
-    if (roles.disposition.kind === "handler") {
-      await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref: { kind: "cairn", node: "worker-a", value: cairnId }, role } }, operatorContext);
-    }
+    if (roles.disposition.kind === "handler") await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref: { kind: "cairn", node: "worker-a", value: cairnId }, role } }, operatorContext);
   };
-  await setRole(startedOrchId, "orchestrator");
+  await setRole(briefedOrchId, "orchestrator");
   assert.equal(sent.length, 0);
-  await setRole(manualOrchId, "orchestrator");
+  await setRole(resumedOrchId, "orchestrator");
   assert.equal(sent.length, 1);
-  assert.equal(sent[0]?.target.sessionId, "session-manual");
-  // Changing a started orchestrator to Lane and back to Orchestrator notifies it again.
-  await setRole(startedOrchId, "lane");
-  await setRole(startedOrchId, "orchestrator");
+  assert.equal(sent[0]?.target.sessionId, "session-resumed");
+  await setRole(undeliveredOrchId, "orchestrator");
   assert.equal(sent.length, 2);
-  assert.equal(sent[1]?.target.sessionId, "session-started");
+  assert.equal(sent[1]?.target.sessionId, "session-undelivered");
+  await setRole(briefedOrchId, "lane");
+  await setRole(briefedOrchId, "orchestrator");
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2]?.target.sessionId, "session-briefed");
+});
+
+void test("a throwing submitNotice marks the role for retry on the next explicit pick", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "sender-throw-retry-notice-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const cairnId = randomUUID();
+  const roster = [boundOrch("retry", cairnId)];
+  const sent: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
+  const diagnostics: string[] = [];
+  let shouldThrow = true;
+  const notifier = createRoleGuideNotifier({
+    identities: store, roster: () => roster, diagnostics: (message) => { diagnostics.push(message); },
+    reports: { submitNotice: (target, text, receipts) => { if (shouldThrow) throw new Error("queue unavailable"); sent.push({ target, text }); receipts?.written(); receipts?.settled("written"); } },
+  });
+  const roles = createAgentRolesDisposition(store, () => roster, (event) => notifier.onRoleChanged(event));
+  const operatorContext = makeContext({ sent: [], operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
+  const setRole = async () => {
+    if (roles.disposition.kind === "handler") await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref: { kind: "cairn", node: "worker-a", value: cairnId }, role: "orchestrator" } }, operatorContext);
+  };
+  await setRole();
+  assert.equal(store.roleForRef({ kind: "cairn", node: "worker-a", value: cairnId }), "orchestrator");
+  assert.equal(sent.length, 0);
+  assert.equal(diagnostics.length, 1);
+  shouldThrow = false;
+  await setRole();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.target.sessionId, "session-retry");
+  await setRole();
+  assert.equal(sent.length, 1);
 });

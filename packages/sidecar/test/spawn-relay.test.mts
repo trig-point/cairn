@@ -2052,3 +2052,26 @@ void test("a resumed orchestrator-named agent gets no role guide line in its bri
   const plainBytes = requesters[1]!.kickoffBytes!({ kind: "standalone" });
   assert.equal(orchBytes, plainBytes);
 });
+
+void test("SpawnRelay reports a delivered role guide only when a brief with the guide line finishes with outcome started", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const delivered: Array<readonly [string, string, string]> = [];
+  const onBriefRoleGuideDelivered = (nodeId: string, occurrenceId: string, role: string) => {
+    delivered.push([nodeId, occurrenceId, role]);
+  };
+  const fresh = harness();
+  assert.equal((await new SpawnRelay({ ...fresh.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "crew-orch" }, new AbortController().signal)).outcome, "started");
+  assert.deepEqual(delivered, [["target", spawned.occurrenceId, "orchestrator"]]);
+
+  const resumed = harness();
+  assert.equal((await new SpawnRelay({ ...resumed.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "crew-orch", resumeSessionId: "11111111-1111-4111-8111-111111111111" }, new AbortController().signal)).outcome, "started");
+  assert.equal(delivered.length, 1);
+
+  const failed = harness();
+  failed.options.input.handleClientMessage = () => Promise.resolve({ type: "error", requestId: "request", code: "validation-failed", message: "not written" });
+  assert.equal((await new SpawnRelay({ ...failed.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "crew-orch" }, new AbortController().signal)).outcome, "started-not-delivered");
+  assert.equal(delivered.length, 1);
+
+  const plain = harness();
+  assert.equal((await new SpawnRelay({ ...plain.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "worker" }, new AbortController().signal)).outcome, "started");
+  assert.equal(delivered.length, 1);
+});

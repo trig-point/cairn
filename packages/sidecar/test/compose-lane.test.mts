@@ -2976,13 +2976,17 @@ void test("composed host delivers one orchestrator guide notice through ReportPr
   const prompts = () => world.actionRequests.filter(frame => frame.action === "agent.prompt");
   const promptBody = (frame: ConnectorActionRequestFrame) => String(frame.payload.text).split("\n").slice(1).join("\n");
 
-  // 1. Web menu promotes web-agent, then repeats the same role before another agent's notice travels the same queue.
+  // 1. Web menu promotes web-agent, repeats the same role, then cycles Lane -> Orchestrator on the same session queue.
   const webRef = { kind: "cairn", node: LANE_NODE_ID, value: webCairn } as const;
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
-  await waitFor(() => prompts().some(frame => frame.payload.paneId === "pane-web"), "web menu orchestrator guide notice");
+  await waitFor(() => prompts().filter(frame => frame.payload.paneId === "pane-web").length === 1, "web menu orchestrator guide notice");
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-repeat", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-lane", operation: { action: "set", ref: webRef, role: "lane" } }))?.type, "agent.roles.snapshot");
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-again", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
+  await waitFor(() => prompts().filter(frame => frame.payload.paneId === "pane-web").length >= 2, "second web menu orchestrator guide notice");
+  assert.equal(prompts().filter(frame => frame.payload.paneId === "pane-web").length, 2);
 
-  // 2. Director role tool promotes dir-agent (its notice follows the repeat through ReportPrompts).
+  // 2. Director role tool promotes dir-agent.
   const dirReply = await exchange(lane, { type: "director.role.request", requestId: "dir-set", paneId: PANE_ID,
     operation: { action: "set", nodeId: LANE_NODE_ID, occurrenceId: dirTargetRow.occurrenceId } });
   assert.partialDeepStrictEqual(dirReply, { type: "director.role.result", outcome: "done" });
@@ -2993,9 +2997,10 @@ void test("composed host delivers one orchestrator guide notice through ReportPr
   assert.deepEqual(boardReply, { type: "tracked-work.orchestrator.saved", requestId: "board-set", itemId: "item-1" });
   await waitFor(() => prompts().some(frame => frame.payload.paneId === "pane-board"), "board orchestrator guide notice");
 
-  // Count after both later notices settled through ReportPrompts, proving the repeat emitted nothing.
+  // Count after all notices settled: two at pane-web (proving the repeat emitted nothing), one at pane-dir, one at pane-board.
   const sent = prompts();
-  assert.equal(sent.length, 3);
+  assert.equal(sent.filter(frame => frame.payload.paneId === "pane-web").length, 2);
+  assert.equal(sent.length, 4);
   for (const [paneId, agentName] of [["pane-web", "web-agent"], ["pane-dir", "dir-agent"], ["pane-board", "board-agent"]] as const) {
     const match = sent.find(frame => frame.payload.paneId === paneId);
     assert.ok(match !== undefined, paneId);

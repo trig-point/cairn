@@ -2005,6 +2005,7 @@ async function composeStartedSidecar(
         isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true }),
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
+    onBriefRoleGuideDelivered: (nodeId, occurrenceId, role) => roleGuideNotifier.current?.recordBriefGuideDelivered(nodeId, occurrenceId, role),
   });
   uplink?.useSpawnRelay(spawnRelay);
   uplink?.useMergedPullRequests(createMergedPullRequestsRead(github));

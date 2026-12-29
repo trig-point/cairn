@@ -168,6 +168,12 @@ function deletedItems(frame: unknown): readonly string[] | null {
   return reply.success ? reply.data.itemIds : null;
 }
 
+function orchestratorSaveOutcome(frame: unknown): OrchestratorSave {
+  const parsed = trackedWorkOrchestratorSavedSchema.safeParse(frame);
+  if (!parsed.success) return "refused";
+  return parsed.data.roleMissing === true ? "saved-role-missing" : "saved";
+}
+
 export function createTrackedWorkReader(send: (text: string) => boolean, now = () => performance.now()) {
   let active = false;
   let connection: "connecting" | "connected" | "offline" = "connecting";
@@ -431,13 +437,7 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
     else if ((reading.kind === "failed" || reading.kind === "disconnected") && reading.last !== null) publish({ ...reading, last: without(reading.last) });
   }
 
-  function orchestratorSaveOutcome(frame: unknown): OrchestratorSave {
-  const parsed = trackedWorkOrchestratorSavedSchema.safeParse(frame);
-  if (!parsed.success) return "refused";
-  return parsed.data.roleMissing === true ? "saved-role-missing" : "saved";
-}
-
-/** Takes only tracked work replies and errors whose request ID has this reader's prefix; any other frame passes on. */
+  /** Takes only tracked work replies and errors whose request ID has this reader's prefix; any other frame passes on. */
   function receive(frame: unknown, text: string): boolean {
     if (typeof frame !== "object" || frame === null || !("type" in frame)) return false;
     const requestId = "requestId" in frame ? frame.requestId : undefined;
