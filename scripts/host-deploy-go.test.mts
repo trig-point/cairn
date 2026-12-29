@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
+import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
 import { JOURNAL_DEAD_AFTER_MS, parseGo, RUN_DEADLINE_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
 import type { RunJournal } from "../packages/contract/src/run-journal.ts";
 import { releasePublication } from "./deploy-release.mts";
@@ -538,6 +538,19 @@ const UNWIND_SPEC: Record<"run" | "dry", Record<string, [string, string, string]
   },
 };
 
+const testUnwindPlan = (mode: "run" | "dry", step: (typeof STEPS)[number], reading: Reading, outcome: string | undefined, m5Problems: number, beforeStop?: boolean): Plan => {
+  const host: SettleUpdateInput["host"] = reading === "unread"
+    ? { unread: true }
+    : { unread: false, reading: { claimed: step === "claimed" || step === "receipt" || reading === "contradicted", taskState: reading === "confirmed" ? "Ready" : "Running", receipt: step === "receipt" && outcome !== undefined ? { outcome } : null, stoppedList: beforeStop !== true } };
+  const settled = settleUpdate({
+    phase: "unwind", mode, step, m5Problems,
+    deploy: { release: target, previous: live, stage: "C:/work/new", previousStage: "C:/work/old", mode: "installing", goDigest: digest },
+    polledReceipt: step === "receipt" && outcome !== undefined ? { outcome } : null,
+    host, sender: { ok: true, folder: "/tmp/test", beforeBytes: Buffer.from(JSON.stringify(watchdog)), before: watchdog }, nowMs: 0,
+  });
+  return { watchdog: settled.record, exitCode: settled.exitCode };
+};
+
 void test("every step reached and host reading has one watchdog result and exit code", () => {
   const letter: Record<Plan["watchdog"], string> = { untouched: "U", restore: "R", keep: "K", live: "L", "alert-only": "A" };
   const readings: Reading[] = ["confirmed", "contradicted", "unread"];
@@ -554,14 +567,14 @@ void test("every step reached and host reading has one watchdog result and exit 
     for (const row of rows) {
       const [step, outcome] = row.split(" ") as [(typeof STEPS)[number], string | undefined];
       const actual = readings.map((reading) => {
-        const plan = decide(mode, step, reading, outcome, 0);
+        const plan = testUnwindPlan(mode, step, reading, outcome, 0);
         return `${letter[plan.watchdog]}${String(plan.exitCode)}`;
       });
       assert.deepEqual(actual, UNWIND_SPEC[mode][row], `${mode} ${row}`);
     }
   }
   // A dry go with M5 problems cannot pass, though its outcome stays DRY.
-  assert.deepEqual(decide("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
+  assert.deepEqual(testUnwindPlan("dry", "receipt", "confirmed", "DRY", 1), { watchdog: "untouched", exitCode: 2 });
 });
 
 void test("a held outcome records no deploy in run mode and never publishes", async (context) => {
@@ -575,11 +588,11 @@ void test("a held outcome records no deploy in run mode and never publishes", as
     writeFileSync(statePath, originalState);
     const details = { statePath, originalState, outcome, target, digest, folder };
     const makeLive = () => { throw new Error("a held outcome must never build a live record"); };
-    const dry = decide("dry", "receipt", "confirmed", outcome, 0);
+    const dry = testUnwindPlan("dry", "receipt", "confirmed", outcome, 0);
     assert.deepEqual(dry, { watchdog: "untouched", exitCode: 3 });
     assert.equal(hostDeploy.applyWatchdogPlan(dry, details, makeLive), undefined);
     assert.deepEqual(readFileSync(statePath), originalState);
-    const plan = decide("run", "receipt", "unread", outcome, 0);
+    const plan = testUnwindPlan("run", "receipt", "unread", outcome, 0);
     assert.deepEqual(plan, { watchdog: "alert-only", exitCode: 3 });
     assert.equal(hostDeploy.applyWatchdogPlan(plan, details, makeLive), undefined);
     const held = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
@@ -605,14 +618,14 @@ void test("a held restore that left Cairn off sends a person to the page, never 
   const outcome = "ROLLBACK-UNSAFE";
   const details = { statePath, originalState, outcome, target, digest, folder,
     receipt: { outcome, rollbackFailure: { step: "rollback-restore", reason: "tracked-work restore timed out" } } };
-  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
+  hostDeploy.applyWatchdogPlan(testUnwindPlan("run", "receipt", "confirmed", outcome, 0), details, () => assert.fail("unexpected live record"));
   const args = ["--publish-only", digest, "--ssh-host", "host", "--watchdog", machineFile(folder)];
   const recovery = `Cairn may be half restored there. Do not start its tasks. Follow docs/wiki/install/go-back.md. Run --adopt-held ${digest} only once the new release or the old one serves again.`;
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
     assert.match(error.message, new RegExp(`${recovery}$`, "u"));
     return true;
   });
-  hostDeploy.applyWatchdogPlan(decide("run", "receipt", "confirmed", outcome, 0), {
+  hostDeploy.applyWatchdogPlan(testUnwindPlan("run", "receipt", "confirmed", outcome, 0), {
     ...details, receipt: { ...details.receipt, rollbackRestart: { healthy: false } },
   }, () => assert.fail("unexpected live record"));
   assert.throws(() => hostDeploy.readDeployRequest(args), (error: Error) => {
@@ -635,7 +648,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const goDigest = sha256(goBytes);
   writeFileSync(join(folder, "go.json"), goBytes);
   writeFileSync(join(folder, "watchdog-before.json"), originalState);
-  const plan = decide("run", "receipt", "confirmed", outcome, 0);
+  const plan = testUnwindPlan("run", "receipt", "confirmed", outcome, 0);
   assert.equal(plan.watchdog, "alert-only");
   hostDeploy.applyWatchdogPlan(plan, { statePath, originalState, outcome, target, digest: goDigest, folder }, () => assert.fail("unexpected live record"));
   const held = readFileSync(statePath);
@@ -746,7 +759,7 @@ void test("a receipt read at the retire is the result when the last polls were u
   // The host was unreadable until the deadline and readable again at the retire, after the runner finished.
   const finished = unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: { outcome: "DONE" } });
   assert.deepEqual(finished, { step: "receipt", reading: "confirmed", outcome: "DONE" });
-  assert.deepEqual(decide("run", finished.step, finished.reading, finished.outcome, 0), { watchdog: "live", exitCode: 0 });
+  assert.deepEqual(testUnwindPlan("run", finished.step, finished.reading, finished.outcome, 0), { watchdog: "live", exitCode: 0 });
   assert.deepEqual(unwindFrom({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null }), { step: "claimed", reading: "confirmed", outcome: undefined });
   assert.deepEqual(unwindFrom({ reached: "receipt", outcome: "REFUSED" }, undefined), { step: "receipt", reading: "unread", outcome: "REFUSED" });
 });
@@ -756,7 +769,7 @@ void test("a Queued or Unknown task keeps the watchdog armed and the poll waitin
     for (const step of ["armed", "published", "started"] as const) {
       const reading = classifyReading(step, { claimed: false, taskState });
       assert.equal(reading, "contradicted", `${taskState} at ${step}`);
-      assert.deepEqual(decide("run", step, reading, undefined, 0), { watchdog: "keep", exitCode: 1 }, `${taskState} at ${step}`);
+      assert.deepEqual(testUnwindPlan("run", step, reading, undefined, 0), { watchdog: "keep", exitCode: 1 }, `${taskState} at ${step}`);
     }
     assert.equal(classifyReading("claimed", { claimed: true, taskState }), "contradicted", taskState);
     assert.equal(pollNext({ reached: "armed" }, { claimed: false, taskState, receipt: null }, 10_000, 10_000).done, false, taskState);
@@ -908,9 +921,9 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.equal(POLL_DEADLINE_MS, RUN_DEADLINE_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
   assert.equal(RUN_TASK_MINUTES, 80);
 
-  // Rule 1: dead before stop restores watchdog in decide().
-  assert.deepEqual(decide("run", "claimed", "confirmed", undefined, 0, { kind: "dead", direction: "forward", step: "preflight", beforeStop: true }), { watchdog: "restore", exitCode: 1 });
-  assert.deepEqual(decide("run", "claimed", "confirmed", undefined, 0, { kind: "dead", direction: "forward", step: "install", beforeStop: false }), { watchdog: "keep", exitCode: 1 });
+  // Rule 1: dead before stop restores watchdog in settleUpdate.
+  assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, true), { watchdog: "restore", exitCode: 1 });
+  assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, false), { watchdog: "keep", exitCode: 1 });
 
   // classifyReading uses the ended journal, not taskState alone; stoppedList flips beforeStop to false even on a prep step.
   assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", journal: prepJournal, journalMtime: mtime, hostNow: freshNow }), "contradicted");
@@ -1022,11 +1035,13 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     // 22 & F. Missing or broken sender folder blocks restore and hold.
     { name: "row 22a: missing folder blocks restore", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update/u, nextUpdateAllowed: false },
     { name: "row 22b: broken JSON blocks hold", input: { sender: brokenSender, host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update/u, nextUpdateAllowed: false },
-    // Unwind pre-claim & unread rows in the same table.
-    { name: "unwind staged", input: { phase: "unwind", step: "staged", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /before arming/u, nextUpdateAllowed: false },
-    { name: "unwind placed", input: { phase: "unwind", step: "placed", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /before arming/u, nextUpdateAllowed: false },
-    { name: "unwind armed confirmed", input: { phase: "unwind", step: "armed", host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: false, sentence: /previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    // Unwind pre-claim, unread, DONE, and DRY rows in the same table (saying "This update ..." / "Dry run ...", never "Earlier update ..." or "record updated to live" on DRY).
+    { name: "unwind staged", input: { phase: "unwind", step: "staged", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /^This update stopped before arming/u, nextUpdateAllowed: false },
+    { name: "unwind placed", input: { phase: "unwind", step: "placed", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /^This update stopped before arming/u, nextUpdateAllowed: false },
+    { name: "unwind armed confirmed", input: { phase: "unwind", step: "armed", host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: false, sentence: /^This update did not run on the host; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "unwind published unread", input: { phase: "unwind", step: "published", host: { unread: true } }, record: "keep", retireGo: false, sentence: /could not be read after the go/u, nextUpdateAllowed: false },
+    { name: "unwind receipt DONE", input: { phase: "unwind", step: "receipt", host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: false, sentence: /^This update .* ended DONE; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "unwind dry DRY", input: { phase: "unwind", mode: "dry", step: "receipt", host: { unread: false, reading: { receipt: { outcome: "DRY" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /^Dry run ended DRY; watchdog record untouched\.$/u, nextUpdateAllowed: false },
   ];
 
   for (const row of rows) {
@@ -1104,7 +1119,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     receipt: { digest: runDigest, mode: "run", outcome: "DONE", target: goObj.target, rollback: goObj.rollback },
   }, () => "v0.25.0"), "v0.25.0");
 
-  // Item 11: all encoded host commands stay under cmd.exe's 8,191-character limit.
+  // Item 11 & Point 1: all encoded host commands stay under cmd.exe's 8,191-character limit and name -TaskPath and -TaskName explicitly.
   const encodedLen = (script: string): number =>
     `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(hostScriptWithHeader(script), "utf16le").toString("base64")}`.length;
   for (const [label, script] of [
@@ -1115,5 +1130,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     ["factsScript(herdr)", factsScript("herdr", goObj.target.stage, target, beforeState.deploy!)],
   ] as const) {
     assert.ok(encodedLen(script) < CMD_LIMIT, `${label} is ${String(encodedLen(script))} chars, must stay under ${String(CMD_LIMIT)}`);
+    assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-runner'"), `${label} must name -TaskPath and -TaskName for runner task`);
+    assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-resume'"), `${label} must name -TaskPath and -TaskName for resume task`);
   }
 });

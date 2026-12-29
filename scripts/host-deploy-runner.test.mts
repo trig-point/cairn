@@ -18,7 +18,7 @@ import type { RecordedService } from "../packages/cli/src/install-shared-types.t
 import { enabledTaskDefinitions } from "../packages/host-service/src/windows-task.ts";
 import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { judgeLeaseMilliseconds } from "../packages/review-store/src/judge-owner.ts";
-import { decide } from "./host-deploy-go.mts";
+import { outcomeRecord } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
@@ -752,7 +752,7 @@ void test("the runner canary orders the checks, and every failure but an outside
       assert.equal(receipt.outcome, fixture.outcome);
       assert.equal(rollbacks, fixture.outcome === "ROLLED-BACK" ? 1 : 0);
     } else {
-      rollbackResults.push({ rollback, outcome: receipt.outcome, watchdog: decide("run", "receipt", "confirmed", receipt.outcome, 0).watchdog,
+      rollbackResults.push({ rollback, outcome: receipt.outcome, watchdog: outcomeRecord("run", receipt.outcome)?.watchdog ?? "keep",
         exit, calls: rollbacks });
       if (rollback === "failed") assert.partialDeepStrictEqual(receipt, { rollbackFailure: { step: "rollback-start" } });
     }
@@ -2721,7 +2721,7 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   mkdirSync(prePaths.owned, { recursive: true });
   const noticeDir = join(prePaths.root, "config");
   mkdirSync(noticeDir, { recursive: true });
-  const preIo = fakeIo({ tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running" } });
+  const preIo = fakeIo(undefined, { tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running" } });
   const preReceipt: Record<string, unknown> = {};
   const preRun = {
     go: trackGo("cairn"), paths: prePaths, digest: "a".repeat(64), receipt: preReceipt,
@@ -2748,7 +2748,7 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   const { paths: hbPaths } = await cutOff(context, "files", false);
   const hbDigest = goDigestOf(hbPaths);
   const hbJournalPath = runner.runJournalPath(hbPaths, hbDigest);
-  const baseIo = fakeIo({ child: (args: string[]) => { if (args[2] === "restore") rmSync(planOf(hbPaths)); return undefined; } });
+  const baseIo = fakeIo(undefined, { child: (args: string[]) => { if (args[2] === "restore") rmSync(planOf(hbPaths)); return undefined; } });
   let resumeBeatBefore = 0, resumeBeatAfter = 0;
   const hbIo: DeployIo = {
     ...baseIo.io,

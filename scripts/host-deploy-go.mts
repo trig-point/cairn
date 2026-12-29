@@ -375,11 +375,11 @@ export type HostSettlementReading = JournalReadingInput & {
 export type SettleUpdateInput = {
   phase: "takeover" | "unwind";
   mode: Go["mode"];
-  step?: Step;
-  m5Problems?: number;
+  step?: Step | undefined;
+  m5Problems?: number | undefined;
   deploy: WatchdogDeploy;
   /** Receipt already seen during polling if the final retire read failed in unwind. */
-  polledReceipt?: { outcome?: unknown; [key: string]: unknown } | null;
+  polledReceipt?: { outcome?: unknown; [key: string]: unknown } | null | undefined;
   host: { unread: true; error?: string; seconds?: number } | { unread: false; reading: HostSettlementReading };
   sender: SenderFolderReading;
   nowMs: number;
@@ -394,22 +394,34 @@ export type Settlement = {
 };
 
 const shortDigest = (deploy: WatchdogDeploy): string => (deploy.goDigest ?? "unknown").slice(0, 12);
+const updateSubject = (phase: "takeover" | "unwind", deploy: WatchdogDeploy): string =>
+  `${phase === "takeover" ? "Earlier" : "This"} update ${shortDigest(deploy)}`;
 const unchangedRecord = (phase: "takeover" | "unwind"): Plan["watchdog"] => (phase === "takeover" ? "untouched" : "keep");
 const GO_EXPIRE_WINDOW_MS = GO_VALID_MS + MAX_SKEW_MS;
 
-function settleStayedOutcome(id: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, r: HostSettlementReading, prefix: string, exitOnLive: number): Settlement {
+/** Maps a known receipt outcome to its watchdog record action and exit code; undefined means FAILED/unknown (check journal or hold). */
+export function outcomeRecord(mode: Go["mode"], outcome: string | undefined, unread = false): Plan | undefined {
+  if (isHeldOutcome(outcome)) return { watchdog: "alert-only", exitCode: 3 };
+  if (outcome === "REFUSED") return { watchdog: "restore", exitCode: 2 };
+  if (outcome === "ROLLED-BACK") return { watchdog: "restore", exitCode: 1 };
+  if (mode === "run" && outcome === "RESUME-UNCONFIRMED") return { watchdog: "live", exitCode: EXIT_CODES[outcome] };
+  if (outcome === (mode === "run" ? "DONE" : "DRY")) return { watchdog: mode === "run" ? "live" : "untouched", exitCode: unread ? 1 : 0 };
+  return undefined;
+}
+
+function settleStayedOutcome(subject: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, r: HostSettlementReading, prefix: string, exitOnLive: number): Settlement {
   const retireGo = phase === "takeover";
   if (r.health === "ok" && r.served === deploy.release) {
-    return { record: "live", retireGo, exitCode: exitOnLive, sentence: `Earlier update ${id} ${prefix} on the new release; record updated to live.` };
+    return { record: "live", retireGo, exitCode: exitOnLive, sentence: `${subject} ${prefix} on the new release; record updated to live.` };
   }
   if (r.health === "ok" && r.served === deploy.previous) {
-    return { record: "restore", retireGo, exitCode: 1, sentence: `Earlier update ${id} ${prefix} on the previous release; previous record restored.` };
+    return { record: "restore", retireGo, exitCode: 1, sentence: `${subject} ${prefix} on the previous release; previous record restored.` };
   }
-  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, sentence: `Earlier update ${id} ${prefix}, but host is not healthy on either release; follow docs/wiki/install/go-back.md.` };
+  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, sentence: `${subject} ${prefix}, but host is not healthy on either release; follow docs/wiki/install/go-back.md.` };
 }
 
 function settleFromReceipt(
-  id: string,
+  subject: string,
   mode: Go["mode"],
   phase: "takeover" | "unwind",
   deploy: WatchdogDeploy,
@@ -419,86 +431,87 @@ function settleFromReceipt(
 ): Settlement {
   const outcome = receiptOutcome(receiptObj);
   const retireGo = phase === "takeover";
-  if (isHeldOutcome(outcome)) {
-    return { record: "alert-only", retireGo: false, exitCode: 3, outcome, sentence: `Earlier update ${id} held (${outcome}); run --adopt-held ${deploy.goDigest ?? id}.` };
-  }
-  if (outcome === "REFUSED" || outcome === "ROLLED-BACK") {
-    return { record: "restore", retireGo, exitCode: outcome === "REFUSED" ? 2 : 1, outcome, sentence: `Earlier update ${id} ended ${outcome}; previous record restored.` };
-  }
-  if (mode === "run" && outcome === "RESUME-UNCONFIRMED") {
-    return { record: "live", retireGo, exitCode: EXIT_CODES[outcome], outcome, sentence: `Earlier update ${id} ended ${outcome}; record updated to live.` };
-  }
-  if (outcome === (mode === "run" ? "DONE" : "DRY")) {
-    return { record: mode === "run" ? "live" : "untouched", retireGo: mode === "run" && retireGo, exitCode: unread ? 1 : 0, outcome, sentence: `Earlier update ${id} ended ${outcome}; record updated to live.` };
+  const mapped = outcomeRecord(mode, outcome, unread);
+  if (mapped !== undefined) {
+    if (mapped.watchdog === "alert-only") {
+      return { record: "alert-only", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `${subject} held (${outcome}); run --adopt-held ${deploy.goDigest ?? shortDigest(deploy)}.` };
+    }
+    if (mapped.watchdog === "restore") {
+      return { record: "restore", retireGo, exitCode: mapped.exitCode, outcome, sentence: `${subject} ended ${outcome}; previous record restored.` };
+    }
+    if (mapped.watchdog === "live") {
+      return { record: "live", retireGo, exitCode: mapped.exitCode, outcome, sentence: `${subject} ended ${outcome}; record updated to live.` };
+    }
+    return { record: "untouched", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `Dry run ended ${outcome}; watchdog record untouched.` };
   }
   if (r !== undefined) {
     const jStatus = classifyJournal(r, r.taskState, r.resumeTaskState);
     if (jStatus.kind === "ended" && jStatus.end === "went-back") {
-      return { record: "restore", retireGo, exitCode: 1, outcome, sentence: `Earlier update ${id} was closed as went-back; previous record restored.` };
+      return { record: "restore", retireGo, exitCode: 1, outcome, sentence: `${subject} was closed as went-back; previous record restored.` };
     }
     if (jStatus.kind === "ended" && jStatus.end === "stayed") {
-      return { ...settleStayedOutcome(id, phase, deploy, r, "was closed as stayed", 1), outcome };
+      return { ...settleStayedOutcome(subject, phase, deploy, r, "was closed as stayed", 1), outcome };
     }
   }
-  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, outcome, sentence: `Earlier update ${id} ended ${outcome}; follow docs/wiki/install/go-back.md.` };
+  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, outcome, sentence: `${subject} ended ${outcome}; follow docs/wiki/install/go-back.md.` };
 }
 
-function settleUnarrived(id: string, deploy: WatchdogDeploy, nowMs: number): Settlement {
+function settleUnarrived(subject: string, deploy: WatchdogDeploy, nowMs: number): Settlement {
   const startedAtMs = Date.parse(deploy.startedAt ?? "");
   if (!Number.isFinite(startedAtMs)) {
-    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `Earlier update ${id} has no valid start time and never reached the host; follow docs/wiki/install/go-back.md.` };
+    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `${subject} has no valid start time and never reached the host; follow docs/wiki/install/go-back.md.` };
   }
   const ageMs = nowMs - startedAtMs;
   if (ageMs < GO_EXPIRE_WINDOW_MS) {
     const agoMin = Math.max(0, Math.round(ageMs / 60_000));
     const until = new Date(startedAtMs + GO_EXPIRE_WINDOW_MS).toISOString();
-    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `Earlier update ${id} was sent ${String(agoMin)} min ago and has not started; wait until ${until}.` };
+    return { record: "untouched", retireGo: false, exitCode: 1, sentence: `${subject} was sent ${String(agoMin)} min ago and has not started; wait until ${until}.` };
   }
-  return { record: "restore", retireGo: true, exitCode: 1, sentence: `Earlier update ${id} never reached the host; previous record restored.` };
+  return { record: "restore", retireGo: true, exitCode: 1, sentence: `${subject} never reached the host; previous record restored.` };
 }
 
-function settleEndedJournal(id: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, r: HostSettlementReading, end: JournalEnd): Settlement {
+function settleEndedJournal(subject: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, r: HostSettlementReading, end: JournalEnd): Settlement {
   const retireGo = phase === "takeover";
-  if (end === "completed") return { record: "live", retireGo, exitCode: 0, sentence: `Earlier update ${id} completed by its journal; record updated to live.` };
+  if (end === "completed") return { record: "live", retireGo, exitCode: 0, sentence: `${subject} completed by its journal; record updated to live.` };
   if (end === "went-back" || end === "refused") {
-    return { record: "restore", retireGo, exitCode: end === "refused" ? 2 : 1, sentence: `Earlier update ${id} ended ${end} by its journal; previous record restored.` };
+    return { record: "restore", retireGo, exitCode: end === "refused" ? 2 : 1, sentence: `${subject} ended ${end} by its journal; previous record restored.` };
   }
-  if (end === "stayed") return settleStayedOutcome(id, phase, deploy, r, "ended stayed", 0);
-  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, sentence: `Earlier update ${id} ended failed by its journal; follow docs/wiki/install/go-back.md.` };
+  if (end === "stayed") return settleStayedOutcome(subject, phase, deploy, r, "ended stayed", 0);
+  return { record: unchangedRecord(phase), retireGo: false, exitCode: 1, sentence: `${subject} ended failed by its journal; follow docs/wiki/install/go-back.md.` };
 }
 
-function settleWithoutReceipt(id: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, r: HostSettlementReading, nowMs: number): Settlement {
+function settleWithoutReceipt(subject: string, phase: "takeover" | "unwind", deploy: WatchdogDeploy, r: HostSettlementReading, nowMs: number): Settlement {
   const taskRunning = r.taskState === "Running" || r.resumeTaskState === "Running";
   const jStatus = classifyJournal(r, r.taskState, r.resumeTaskState);
   const unchanged = unchangedRecord(phase);
   const retireGo = phase === "takeover";
   if (taskRunning || jStatus.kind === "running" || jStatus.kind === "interrupted") {
     const where = jStatus.kind === "running" || jStatus.kind === "interrupted" ? jStatus.step ?? "an unknown step" : "an unknown step";
-    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `Earlier update ${id} is still active at ${where}; wait for it to finish.` };
+    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} is still active at ${where}; wait for it to finish.` };
   }
   if (jStatus.kind === "unreadable") {
-    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `Earlier update ${id} has an unreadable journal (${jStatus.cause}); follow docs/wiki/install/go-back.md.` };
+    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} has an unreadable journal (${jStatus.cause}); follow docs/wiki/install/go-back.md.` };
   }
   if (jStatus.kind === "dead") {
     return jStatus.beforeStop
-      ? { record: "restore", retireGo, exitCode: 1, sentence: `Earlier update ${id} died before it stopped anything; nothing was changed and previous record restored.` }
-      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `Earlier update ${id} died at ${jStatus.step ?? "an unknown step"}; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` };
+      ? { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` }
+      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died at ${jStatus.step ?? "an unknown step"}; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` };
   }
-  if (jStatus.kind === "ended") return settleEndedJournal(id, phase, deploy, r, jStatus.end);
+  if (jStatus.kind === "ended") return settleEndedJournal(subject, phase, deploy, r, jStatus.end);
   if (!isStopped(r.taskState)) {
-    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `Earlier update ${id} has unknown task state; wait for it to finish.` };
+    return { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} has unknown task state; wait for it to finish.` };
   }
   if (r.claimed === true) {
     return r.stoppedList === true
-      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `Earlier update ${id} died after stopping tasks without a journal; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` }
-      : { record: "restore", retireGo, exitCode: 1, sentence: `Earlier update ${id} died before it stopped anything; nothing was changed and previous record restored.` };
+      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died after stopping tasks without a journal; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` }
+      : { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` };
   }
-  return settleUnarrived(id, deploy, nowMs);
+  return settleUnarrived(subject, deploy, nowMs);
 }
 
 function settlePreClaim(step: Step, host: SettleUpdateInput["host"]): Settlement | undefined {
-  if (step === "not-started") return { record: "untouched", retireGo: false, exitCode: 2, sentence: "Update did not start." };
-  if (step === "staged" || step === "placed") return { record: "untouched", retireGo: false, exitCode: 1, sentence: "Update stopped before arming the watchdog." };
+  if (step === "not-started") return { record: "untouched", retireGo: false, exitCode: 2, sentence: "This update did not start." };
+  if (step === "staged" || step === "placed") return { record: "untouched", retireGo: false, exitCode: 1, sentence: "This update stopped before arming the watchdog." };
   if (step !== "armed" && step !== "started" && step !== "published") return undefined;
   if (host.unread) {
     return { record: "keep", retireGo: false, exitCode: 1, sentence: `The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.` };
@@ -506,13 +519,14 @@ function settlePreClaim(step: Step, host: SettleUpdateInput["host"]): Settlement
   const r = host.reading;
   const confirmed = r.claimed === false && r.taskState !== "Running" && r.resumeTaskState !== "Running" && isStopped(r.taskState);
   if (!confirmed) {
-    return { record: "keep", retireGo: false, exitCode: 1, sentence: "The host did not confirm the update stopped before running; follow docs/wiki/install/go-back.md." };
+    return { record: "keep", retireGo: false, exitCode: 1, sentence: "The host did not confirm this update stopped before running; follow docs/wiki/install/go-back.md." };
   }
-  return { record: "restore", retireGo: false, exitCode: step === "published" ? 2 : 1, sentence: "Update did not run on the host; previous record restored." };
+  return { record: "restore", retireGo: false, exitCode: step === "published" ? 2 : 1, sentence: "This update did not run on the host; previous record restored." };
 }
 
 function settleCore(input: SettleUpdateInput): Settlement {
   const id = shortDigest(input.deploy);
+  const subject = updateSubject(input.phase, input.deploy);
   if (input.phase === "takeover" && input.mode === "dry") {
     return { record: "untouched", retireGo: false, exitCode: 1, sentence: "Dry run does not take over an earlier update." };
   }
@@ -522,7 +536,7 @@ function settleCore(input: SettleUpdateInput): Settlement {
   }
   if (input.host.unread) {
     const polled = input.phase === "unwind" ? record(input.polledReceipt) : undefined;
-    if (polled !== undefined) return settleFromReceipt(id, input.mode, input.phase, input.deploy, polled, undefined, true);
+    if (polled !== undefined) return settleFromReceipt(subject, input.mode, input.phase, input.deploy, polled, undefined, true);
     if (input.phase === "unwind") {
       return { record: "keep", retireGo: false, exitCode: 1, sentence: `The host could not be read after the go: check that ${RUNNER_ROOT_LABEL}\\go.json is moved aside before the next run.` };
     }
@@ -533,11 +547,11 @@ function settleCore(input: SettleUpdateInput): Settlement {
   if (receiptObj !== undefined) {
     const taskRunning = r.taskState === "Running" || r.resumeTaskState === "Running";
     if (input.phase === "takeover" && taskRunning) {
-      return { record: "untouched", retireGo: false, exitCode: 1, sentence: `Earlier update ${id} has a receipt, but its task is still finishing.` };
+      return { record: "untouched", retireGo: false, exitCode: 1, sentence: `${subject} has a receipt, but its task is still finishing.` };
     }
-    return settleFromReceipt(id, input.mode, input.phase, input.deploy, receiptObj, r, false);
+    return settleFromReceipt(subject, input.mode, input.phase, input.deploy, receiptObj, r, false);
   }
-  return settleWithoutReceipt(id, input.phase, input.deploy, r, input.nowMs);
+  return settleWithoutReceipt(subject, input.phase, input.deploy, r, input.nowMs);
 }
 
 /**
@@ -548,42 +562,23 @@ export function settleUpdate(input: SettleUpdateInput): Settlement {
   let result = settleCore(input);
   if (input.mode === "dry") {
     const exitCode = result.exitCode === 0 && (input.m5Problems ?? 0) > 0 ? 2 : result.exitCode;
-    return { ...result, record: "untouched", retireGo: false, exitCode };
+    const sentence = input.phase === "takeover"
+      ? result.sentence
+      : result.outcome !== undefined
+        ? `Dry run ended ${result.outcome}; watchdog record untouched.`
+        : `Dry run stopped at ${input.step ?? "unwind"}; watchdog record untouched.`;
+    return { ...result, record: "untouched", retireGo: false, exitCode, sentence };
   }
-  const id = shortDigest(input.deploy);
+  const subject = updateSubject(input.phase, input.deploy);
   const unchanged = unchangedRecord(input.phase);
   const hasUnfinishedRestores = !input.host.unread && typeof input.host.reading.unfinishedRestores === "number" && input.host.reading.unfinishedRestores > 0;
   if (hasUnfinishedRestores && (result.record === "restore" || result.record === "live")) {
-    result = { record: unchanged, retireGo: false, exitCode: 1, sentence: `Earlier update ${id} left an unfinished restore on the host; follow docs/wiki/install/go-back.md.` };
+    result = { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} left an unfinished restore on the host; follow docs/wiki/install/go-back.md.` };
   }
   if ((result.record === "restore" || result.record === "alert-only") && !input.sender.ok) {
-    result = { record: unchanged, retireGo: false, exitCode: 1, sentence: `Cannot settle earlier update ${id}: ${input.sender.reason}.` };
+    result = { record: unchanged, retireGo: false, exitCode: 1, sentence: `Cannot settle ${subject.toLowerCase()}: ${input.sender.reason}.` };
   }
   return result;
-}
-
-const SYNTHETIC_DEPLOY: WatchdogDeploy = { release: "0".repeat(40), previous: "1".repeat(40), stage: "C:/work/new", previousStage: "C:/work/old", mode: "installing", goDigest: "a".repeat(64) };
-const SYNTHETIC_SENDER: SenderFolderReading = { ok: true, folder: "/tmp/sender", beforeBytes: Buffer.from("{}"), before: { expected: "1".repeat(40), deploy: { ...SYNTHETIC_DEPLOY, mode: "live" } } };
-
-/** Thin compatibility wrapper over settleUpdate for existing step/reading table tests; holds no decision logic of its own. */
-export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: string | undefined, m5Problems: number, journalStatus?: JournalStatus): Plan {
-  const host: SettleUpdateInput["host"] = reading === "unread"
-    ? { unread: true }
-    : {
-        unread: false,
-        reading: {
-          claimed: step === "claimed" || step === "receipt" || reading === "contradicted",
-          taskState: reading === "confirmed" ? "Ready" : "Running",
-          receipt: step === "receipt" && outcome !== undefined ? { outcome } : null,
-          stoppedList: !(journalStatus?.kind === "dead" && journalStatus.beforeStop),
-        },
-      };
-  const settled = settleUpdate({
-    phase: "unwind", mode, step, m5Problems, deploy: SYNTHETIC_DEPLOY,
-    polledReceipt: step === "receipt" && outcome !== undefined ? { outcome } : null,
-    host, sender: SYNTHETIC_SENDER, nowMs: 0,
-  });
-  return { watchdog: settled.record, exitCode: settled.exitCode };
 }
 
 /** The runner's own go-file refusals, checked on a first build before anything is staged. */
@@ -818,8 +813,8 @@ function hostReading(digest: string, more = ""): string {
   const receiptFile = literal(`${digest}.json`);
   const stepsRel = literal(`receipts\\${digest}.steps.jsonl`);
   return String.raw`$p="$root\private"; $claimed=Test-Path -LiteralPath (Join-Path $root ${claimRel})
-$state=(Get-ScheduledTask '\' ${literal(TASK_NAME)}).State.ToString()
-$rt=Get-ScheduledTask '\' ${literal(RESUME_TASK_NAME)} -EA SilentlyContinue; $rs=$(if($rt){$rt.State.ToString()}else{''})
+$state=(Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}).State.ToString()
+$rt=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -EA SilentlyContinue; $rs=$(if($rt){$rt.State.ToString()}else{''})
 $receipt=$null; foreach($f in 'receipts','receipts-dry'){ $rp=Join-Path (Join-Path $root $f) ${receiptFile}; if(Test-Path -LiteralPath $rp){ $receipt=Get-Content -LiteralPath $rp -Encoding UTF8 -Raw | ConvertFrom-Json } }
 $wait=$null; $sp=Join-Path $root ${stepsRel}; if(Test-Path -LiteralPath $sp){ $l=Get-Content -LiteralPath $sp -Encoding UTF8 | Where-Object { $_.Contains('"waitedMs"') } | Select-Object -Last 1; if($l){ $wait=$l | ConvertFrom-Json } }
 $hn=[DateTime]::UtcNow.ToString('o'); $jp=Join-Path $p ${journalRel}; $j=$null; $jm=$null
@@ -1181,7 +1176,7 @@ export type ApplySettlementContext = {
  * The ONE place that carries out a settlement: moves the old go.json aside on the host first (when required),
  * then updates the watchdog record, then announces the sentence. A failed retire leaves the record untouched.
  */
-export function applySettlement(decision: Settlement, ctx: ApplySettlementContext): { applied: boolean; liveRecord?: string; sentence: string } {
+export function applySettlement(decision: Settlement, ctx: ApplySettlementContext): { applied: boolean; liveRecord?: string | undefined; sentence: string } {
   const announce = ctx.announce ?? console.error;
   if (decision.retireGo) {
     try {
