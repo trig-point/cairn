@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { FindingsRecord } from "@cairn/contract/review-history-tools";
+import { isOpenAndSerious, type FindingsRecord } from "@cairn/contract/review-history-tools";
 import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOutcome } from "@cairn/contract/review-panel";
-import { countOrNotRead, readRunRound, readStoredRun, type StoredRun } from "./panel-runs.ts";
+import { countOrNotRead, readRunRound, readStoredRun, unrecordedPullRequestRuns, type StoredRun } from "./panel-runs.ts";
 import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { callerSeat, ownName, sentName, serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
@@ -64,6 +64,34 @@ function lookUp(problems: string[]) {
   };
 }
 
+const findingId = (foundBy: string, summary: string, locations: readonly string[]) =>
+  createHash("sha256").update(JSON.stringify([sentName(foundBy), summary, [...locations].sort()])).digest("hex").slice(0, 16);
+
+type RoundFinding = ReviewRoundInput["findings"][number];
+
+function downgradedSeriousFinding(prior: RoundFinding, next: RoundFinding): boolean {
+  if (prior.critical === true && next.critical !== true) return true;
+  return prior.touches !== undefined && prior.touches.some((touch) => !(next.touches ?? []).includes(touch));
+}
+
+function declaredWrongWithReason(finding: RoundFinding): boolean {
+  return (finding.assessment === "false_positive" || finding.assessment === "hallucination")
+    && typeof finding.reason === "string" && finding.reason.trim().length > 0;
+}
+
+/** Serious findings of the replaced round that this correction leaves out or downgrades without declaring them wrong. */
+function droppedSeriousFindingProblems(priorFindings: readonly RoundFinding[], nextFindings: readonly RoundFinding[]): string[] {
+  const byId = new Map(nextFindings.map((finding) => [finding.id, finding]));
+  const problems: string[] = [];
+  for (const prior of priorFindings) {
+    if (!isOpenAndSerious(prior)) continue;
+    const next = byId.get(prior.id) ?? byId.get(findingId(prior.foundBy, prior.summary, prior.locations));
+    if (next !== undefined && (declaredWrongWithReason(next) || !downgradedSeriousFinding(prior, next))) continue;
+    problems.push(`finding ${prior.id} ("${prior.summary}") is open and serious: keep it, or list it as declared wrong with a reason`);
+  }
+  return problems;
+}
+
 function decided(run: StoredRun, { findings, declinedHolds }: FindingsRecord, own: string) {
   const problems: string[] = [];
   const seatOf = lookUp(problems);
@@ -72,7 +100,7 @@ function decided(run: StoredRun, { findings, declinedHolds }: FindingsRecord, ow
   const finder = (name: string) => name === ownName ? own : seatOf(name, answered, "a review");
   const rows = findings.map((finding) => {
     const foundBy = finder(finding.foundBy);
-    const id = createHash("sha256").update(JSON.stringify([sentName(foundBy), finding.summary, [...finding.locations].sort()])).digest("hex").slice(0, 16);
+    const id = findingId(foundBy, finding.summary, finding.locations);
     return { ...finding, id, foundBy, corroboratedBy: finding.corroboratedBy.map(finder) };
   });
   const twice = rows.find((row, index) => rows.findIndex(({ id }) => id === row.id) !== index);
@@ -130,6 +158,8 @@ export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsR
     const { repo, correlationId, targetRef } = active.payload;
     return { ok: true, status: "already_recorded", roundKey: active.key, round: { repo, correlationId, targetRef, pr } };
   }
+  const dropped = droppedSeriousFindingProblems(active?.payload.findings ?? [], findings);
+  if (dropped.length > 0) return { ok: false, code: "INVALID_ROUND", problems: dropped };
   const { result } = countOrNotRead(database, run, required,
     { of: active?.key, round: { runs: [{ machine, runId }], declinedHolds, findings } });
   const recorded = record({ ...round, ...(result === "passed" && { roundVerdict: "SHIP" }), ...(result === "held" && { roundVerdict: "HOLD" }) });
@@ -148,9 +178,16 @@ export function runFindingsAnswer(database: DatabaseSync, input: FindingsRecord,
   const count = countOrNotRead(database, run, required);
   const command = (key: { machine: string; runId: string }) =>
     `cairn review-panel record ${key.runId}${key.machine === caller ? "" : ` --machine ${key.machine}`} --file <path>`;
+  const pullRequest = run.pullRequest;
+  const sameCommit = new Set(count.unrecordedRuns.map((key) => JSON.stringify([key.machine, key.runId])));
+  const otherCommits = pullRequest === undefined ? []
+    : unrecordedPullRequestRuns(database, pullRequest)
+      .filter((other) => !sameCommit.has(JSON.stringify([other.machine, other.runId])))
+      .map((other) => `No findings are recorded for run ${other.runId} of ${pullRequest.repository}#${pullRequest.number} (${other.commit}): ${command(other)}`);
   return { count, next: [
     ...count.openHolds.map((hold) => `${hold.reviewer} holds in run ${hold.runId}. To decline it, add {"reviewer":"${hold.reviewer}","reason":"<why>"} ` +
       `to declinedHolds in that run's whole file: ${command(hold)}`),
     ...count.unrecordedRuns.map((key) => `No findings are recorded for run ${key.runId}: ${command(key)}`),
+    ...otherCommits,
   ] };
 }

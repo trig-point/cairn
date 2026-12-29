@@ -376,6 +376,9 @@ async function patchExclusion(options: PanelOptions, { head, base }: Commits): P
   return resolvePatchExclusion(git, base, head, options.leftOutPaths);
 }
 
+const prFingerprint = (options: Pick<PanelOptions, "pr" | "prRepo">) =>
+  options.pr === undefined ? [] : ["pr", options.pr, options.prRepo ?? null];
+
 export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
@@ -388,7 +391,8 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     // "pool" alone also names earlier runs whose Codex seat used the machine's own login.
     ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : []),
     ...(options.leftOutPaths ? ["leave-out", ...options.leftOutPaths] : []),
-    ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : [])])).digest("hex");
+    ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : []),
+    ...prFingerprint(options)])).digest("hex");
 }
 
 function automaticFingerprint(options: StartOptions, prompt: string, calibration: string | undefined): string | undefined {
@@ -396,7 +400,7 @@ function automaticFingerprint(options: StartOptions, prompt: string, calibration
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
   return createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", repo, targetBranch, baseRemote, expectedHead, timeoutMs,
     toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
-    ...(options.promptFile === undefined ? ["standard-brief"] : [])])).digest("hex");
+    ...(options.promptFile === undefined ? ["standard-brief"] : []), ...prFingerprint(options)])).digest("hex");
 }
 
 async function requestedCommits(options: PanelOptions): Promise<Commits> {
@@ -911,6 +915,7 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
       base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, ...reviewerSetup, pullRequestAgent,
+      ...(options.pr !== undefined && { pullRequest: { number: options.pr, repository: options.prRepo } }),
       ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
       seats: results.map(result => {

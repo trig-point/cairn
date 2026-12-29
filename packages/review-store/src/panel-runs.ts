@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
@@ -232,6 +232,46 @@ export function countHead(database: DatabaseSync, { head, ...at }: Group & Reado
   const asked = { ...at, commit: head };
   const rows = commitRows(database, asked);
   return { ...countCommit(database, rows, asked, required), stored: rows.length > 0 };
+}
+
+type UnrecordedPullRequestRun = Readonly<{ machine: string; runId: string; commit: string; at: string }>;
+
+/** Runs of one pull request that gave a review and have no active recorded round. Runs without a stored pull request are never guessed. */
+export function unrecordedPullRequestRuns(
+  database: DatabaseSync, asked: Readonly<{ repository: string; number: number }>,
+): UnrecordedPullRequestRun[] {
+  if (!tableExists(database)) return [];
+  const rows = database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
+      WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') = ?
+      ORDER BY received_at, node_id, run_id`)
+    .all(asked.number) as Row[];
+  if (rows.length === 0) return [];
+  const candidates = rows.flatMap((row) => {
+    const body = JSON.parse(row.body_json) as Body;
+    return body.pullRequest?.number === asked.number
+      ? [{ ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats), prRepository: body.pullRequest.repository }]
+      : [];
+  });
+  const known = [...new Set([...candidates.map((run) => run.prRepository), ...storedRepoCounts(database).keys()])];
+  const resolution = resolveRepoSpellings(asked.repository, known, readRepoLinks(database));
+  if (!resolution.ok) return [];
+  const spellings = new Set(resolution.spellings);
+  const matching = candidates.filter((run) => spellings.has(run.prRepository));
+  const roundsByCommit = new Map<string, CountRound[]>();
+  const commitRounds = (repository: string, commit: string) => {
+    const key = JSON.stringify([repository, commit]);
+    let rounds = roundsByCommit.get(key);
+    if (rounds === undefined) {
+      rounds = roundsOf(database, repository, commit);
+      roundsByCommit.set(key, rounds);
+    }
+    return rounds;
+  };
+  return matching
+    .filter((run) => unrecordedRunsOf([run], commitRounds(run.repository, run.commit)).length > 0)
+    .sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)
+      || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId))
+    .map(({ machine, runId, commit, at }) => ({ machine, runId, commit, at }));
 }
 
 /** A count that could not be made is never read as passed. */

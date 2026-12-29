@@ -22,6 +22,7 @@ import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } fr
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
+import { unrecordedPullRequestRuns } from "../src/panel-runs.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { easternDay } from "@cairn/contract/review-report";
 import { loadSql } from "./support.mts";
@@ -2309,6 +2310,7 @@ void test("an agent's decisions become the run's round, and each correction leav
   const { store, decide, active, rounds, call } = decisionStore(context);
   store();
   const first = { findings: [accepted], declinedHolds: [{ reviewer: "codex", reason: "not reachable" }], pr: 12 };
+  const cleared = { findings: [accepted, { assessment: "false_positive", summary: "No such row", severity: "low", foundBy: sol, reason: "The row exists" }] };
   const second = { findings: [{ ...accepted, critical: true, touches: ["keys"] },
     { assessment: "false_positive", summary: "No such row", severity: "low", foundBy: sol, reason: "The row exists" }] };
   const said = (decisions: object) => {
@@ -2323,15 +2325,16 @@ void test("an agent's decisions become the run's round, and each correction leav
   assert.deepEqual(one.payload.declinedHolds!.map(({ reviewer, recordedBy }) => [reviewer, recordedBy]), [[sol, "one"]]);
   assert.deepEqual(one.payload.census.map(({ seatId, voteWeight, durationSource }) => [seatId, voteWeight, durationSource]),
     [[sol, 1, "measured"], ["conventions", 1, "measured"], ["sonnet", 1, "measured"]]);
-  const two = said(second);
-  assert.deepEqual([two.answer.count!.result, two.payload.roundVerdict, two.payload.pr, two.payload.declinedHolds, two.answer.supersedesRoundKey],
-    ["held", "HOLD", 12, undefined, one.answer.roundKey]);
-  assert.match(two.answer.next!.join("\n"), /codex holds in run panel-run-1.*"reviewer":"codex".*cairn review-panel record panel-run-1 --file/u);
+  const middle = said(cleared);
+  assert.deepEqual([middle.payload.pr, middle.payload.declinedHolds, middle.answer.supersedesRoundKey], [12, undefined, one.answer.roundKey]);
   const again = said(first);
   assert.deepEqual([again.answer.count!.result, again.payload.roundVerdict, again.payload.findings], ["passed", "SHIP", one.payload.findings]);
+  const two = said(second);
+  assert.deepEqual([two.answer.count!.result, two.payload.roundVerdict, two.payload.pr, two.payload.declinedHolds, two.answer.supersedesRoundKey],
+    ["held", "HOLD", 12, undefined, again.answer.roundKey]);
+  assert.match(two.answer.next!.join("\n"), /codex holds in run panel-run-1.*"reviewer":"codex".*cairn review-panel record panel-run-1 --file/u);
 
   // Back in the shape it was sent in, so a correction can start from it.
-  said(second);
   const read = call("review_run_read", { machine: "one", runId: "panel-run-1" }) as unknown as { decisions: { findings: { reason?: string }[] } };
   assert.deepEqual(read.decisions.findings.flatMap(({ reason }) => reason ?? []), ["The row exists"]);
   const before = rounds();
@@ -2405,7 +2408,104 @@ void test("a round whose findings can't be sent back is read as a problem that n
   assert.deepEqual([read.decisions, read.recorded.roundKey], [null, roundKey]);
   assert.ok(read.problem.includes(roundKey), read.problem);
   assert.match(read.problem, /written anew.*findings\.0\.critical.*findings\.0\.touches.*findings\.1\.assessment/u);
-  assert.equal(decide({}).status, "recorded", "a new file replaces it");
+  assert.equal(decide({}).code, "BAD_INPUT", "dropping unsorted findings is refused");
+  assert.equal(decide({ findings: [{ ...finding, assessment: "accepted", critical: false, touches: [] }] }).status, "recorded", "sorting them as not serious replaces it");
+});
+
+void test("a pull request's unrecorded runs return only its own runs with a review and never guess older runs", (context) => {
+  const { sql, writer, call, store, decide } = decisionStore(context);
+  assert.deepEqual(unrecordedPullRequestRuns(sql, { repository: "owner/repo", number: 7 }), [], "before the table exists");
+  const commitOne = "a".repeat(40);
+  const commitTwo = "b".repeat(40);
+  const prSeven = { repository: "owner/repo", number: 7 };
+  const prEight = { repository: "owner/repo", number: 8 };
+  // An older run without pullRequest, even with pullRequestAgent naming #7, is never guessed.
+  store({ runId: "legacy-run", commit: commitOne, pullRequestAgent: { commit: commitOne, askedAt: timestamp, state: "worker", repository: "owner/repo", number: 7 } });
+  const runOne = panelRun({ runId: "pr7-run-1", commit: commitOne, pullRequest: prSeven,
+    seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: "2026-12-28T01:00:00.000Z" }), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt: "2026-12-28T01:00:00.000Z" })] });
+  assert.equal(call("review_run_record", runOne).status, "recorded");
+  assert.equal(call("review_run_record", runOne).status, "already_recorded");
+  assert.equal(call("review_run_record", { ...runOne, pullRequest: prEight }).code, "RUN_CONFLICT");
+  // Another pull request on the exact same commit must not appear under PR #7.
+  store({ runId: "pr8-same-commit", commit: commitOne, pullRequest: prEight });
+  store({ runId: "pr7-run-2", commit: commitTwo, pullRequest: prSeven,
+    seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: "2026-12-28T02:00:00.000Z" })] }, "two");
+  // A run with no review output does not need recorded findings.
+  store({ runId: "pr7-no-review", commit: commitTwo, pullRequest: prSeven,
+    seats: [panelSeat(sol, "", { status: "unavailable", startedAt: "2026-12-28T03:00:00.000Z" })] });
+  assert.deepEqual(unrecordedPullRequestRuns(sql, prSeven), [
+    { machine: "one", runId: "pr7-run-1", commit: commitOne, at: "2026-12-28T01:00:00.000Z" },
+    { machine: "two", runId: "pr7-run-2", commit: commitTwo, at: "2026-12-28T02:00:00.000Z" },
+  ]);
+  assert.deepEqual(unrecordedPullRequestRuns(sql, prEight).map(({ runId }) => runId), ["pr8-same-commit"]);
+  // Recording findings for commitOne removes pr7-run-1 and names pr7-run-2 of commitTwo in next.
+  const recorded = decide({ runId: "pr7-run-1", findings: [] });
+  assert.equal(recorded.status, "recorded", JSON.stringify(recorded));
+  assert.match(recorded.next!.join("\n"), /No findings are recorded for run pr7-run-2 of owner\/repo#7 \(b{40}\): cairn review-panel record pr7-run-2 --machine two --file <path>/u);
+  assert.deepEqual(unrecordedPullRequestRuns(sql, prSeven), [
+    { machine: "two", runId: "pr7-run-2", commit: commitTwo, at: "2026-12-28T02:00:00.000Z" },
+  ]);
+  writer.changeRepositoryLink({ action: "link", githubId: 77, from: "owner/repo", to: "owner/renamed" });
+  assert.deepEqual(unrecordedPullRequestRuns(sql, { repository: "Owner/Renamed", number: 7 }).map(({ runId }) => runId), ["pr7-run-2"]);
+});
+
+void test("a correction refuses dropping or downgrading a serious finding unless declared wrong with a reason", (context) => {
+  const { store, decide, active, rounds } = decisionStore(context);
+  store();
+  const criticalFinding = { assessment: "accepted" as const, summary: "Auth bypass on token check", severity: "high" as const, locations: ["auth.ts:10"], foundBy: "sonnet", critical: true, touches: [] as string[] };
+  const touchedFinding = { assessment: "accepted" as const, summary: "Key leak in log", severity: "medium" as const, locations: ["keys.ts:20"], foundBy: sol, critical: false, touches: ["keys", "security"] };
+  const mildFinding = { assessment: "accepted" as const, summary: "Typo in message", severity: "low" as const, locations: ["ui.ts:5"], foundBy: "sonnet", critical: false, touches: [] as string[] };
+  const initial = { findings: [criticalFinding, touchedFinding, mildFinding], declinedHolds: [{ reviewer: sol, reason: "checked" }] };
+  assert.equal(decide(initial).status, "recorded");
+  const [{ payload }] = active() as [ReturnType<typeof active>[number]];
+  const criticalId = payload.findings.find(({ summary }) => summary === criticalFinding.summary)!.id;
+  const touchedId = payload.findings.find(({ summary }) => summary === touchedFinding.summary)!.id;
+
+  // Exact repeat is still already_recorded and writes no round.
+  const beforeRepeat = rounds();
+  assert.equal(decide(initial).status, "already_recorded");
+  assert.equal(rounds(), beforeRepeat);
+
+  // Dropping a serious finding is refused with its ID, summary, and remedy.
+  const dropped = decide({ ...initial, findings: [touchedFinding, mildFinding] });
+  assert.equal(dropped.code, "BAD_INPUT");
+  assert.ok(dropped.message!.includes(criticalId), dropped.message);
+  assert.ok(dropped.message!.includes(criticalFinding.summary), dropped.message);
+  assert.ok(dropped.message!.includes("keep it, or list it as declared wrong with a reason"), dropped.message);
+  assert.equal(rounds(), beforeRepeat);
+
+  // Downgrading critical or removing a touch is refused too.
+  const downgradedCritical = decide({ ...initial, findings: [{ ...criticalFinding, critical: false }, touchedFinding, mildFinding] });
+  assert.equal(downgradedCritical.code, "BAD_INPUT");
+  assert.ok(downgradedCritical.message!.includes(criticalId) && downgradedCritical.message!.includes("keep it, or list it as declared wrong with a reason"), downgradedCritical.message);
+  const downgradedTouches = decide({ ...initial, findings: [criticalFinding, { ...touchedFinding, touches: ["keys"] }, mildFinding] });
+  assert.equal(downgradedTouches.code, "BAD_INPUT");
+  assert.ok(downgradedTouches.message!.includes(touchedId) && downgradedTouches.message!.includes(touchedFinding.summary), downgradedTouches.message);
+  assert.equal(rounds(), beforeRepeat);
+
+  // Declaring wrong without a reason is refused by input validation.
+  const noReason = decide({ ...initial, findings: [{ ...criticalFinding, assessment: "false_positive" }, touchedFinding, mildFinding] });
+  assert.equal(noReason.code, "BAD_INPUT");
+  assert.equal(rounds(), beforeRepeat);
+
+  // Declaring serious findings wrong with a reason, dropping a non-serious finding, and changing non-serious text all go through.
+  const cleared = decide({
+    ...initial,
+    findings: [
+      { ...criticalFinding, assessment: "false_positive", reason: "Token is validated in caller" },
+      { ...touchedFinding, assessment: "hallucination", reason: "Logger redacts key field" },
+      { ...mildFinding, summary: "Reworded minor message typo" },
+    ],
+  });
+  assert.equal(cleared.status, "recorded", JSON.stringify(cleared));
+  const droppedMild = decide({
+    ...initial,
+    findings: [
+      { ...criticalFinding, assessment: "false_positive", reason: "Token is validated in caller" },
+      { ...touchedFinding, assessment: "hallucination", reason: "Logger redacts key field" },
+    ],
+  });
+  assert.equal(droppedMild.status, "recorded", JSON.stringify(droppedMild));
 });
 
 void test("two repositories with one commit are counted apart", (context) => {

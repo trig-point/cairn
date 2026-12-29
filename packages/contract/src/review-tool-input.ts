@@ -258,6 +258,7 @@ const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up",
 
 export const panelRunInput = z.strictObject({
   pullRequestAgent: pullRequestAgentRecord.optional(),
+  pullRequest: z.strictObject({ repository: repositoryName, number: z.number().int().positive() }).optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
@@ -329,6 +330,12 @@ export type PanelRunRead = z.output<typeof panelRunReadInput>;
 /** A stored round's findings in the form the repair check reads. */
 export const storedRepairFindings = z.array(roundInput.shape.findings.element
   .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true }).strip());
+
+/** Holds a merge until somebody answers it: critical, touching something sensitive, or sorted by nobody. */
+export function isOpenAndSerious({ assessment, critical, touches }: Pick<z.output<typeof storedRepairFindings>[number], "assessment" | "critical" | "touches">): boolean {
+  if (assessment === "false_positive" || assessment === "hallucination") return false;
+  return critical !== false || touches === undefined || touches.length > 0;
+}
 
 const repairQuestion = {
   repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
