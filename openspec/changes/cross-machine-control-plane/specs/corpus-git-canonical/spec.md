@@ -174,9 +174,11 @@ One scheduled backup job per role SHALL copy into a private GitHub repository th
 - **WHEN** the backup repository is restored onto a machine other than the host and the installer rebuilds its config
 - **THEN** an inbox entry staged before the backup is present and promotable after the restore
 
-### Requirement: The canonical connector saves the agent document approval policy
+### Requirement: The canonical machine saves the agent document approval policy
 
-The canonical connector SHALL read and save the policy for the authorized authoring root. A missing policy requires approval. A save SHALL require the current mutation fence and the root identity returned by the read. The connector SHALL durably record the verified Access identity, root, prior state, requested state, time, and outcome outside the corpus. A connector without a supported policy store SHALL keep approval required. This holds on macOS, Linux and Windows; on Windows the rights on the policy are read from their access lists.
+With Access, the canonical connector SHALL read and save the policy for the authorized authoring root. A missing policy requires approval. A save SHALL require the current mutation fence and the root identity returned by the read. The connector SHALL durably record the verified Access identity, root, prior state, requested state, time, and outcome outside the corpus. A connector without a supported policy store SHALL keep approval required. This holds on macOS, Linux and Windows; on Windows the rights on the policy are read from their access lists.
+
+Without Access, the sidecar SHALL read and save the policy itself if its node is the canonical corpus node. It SHALL use one queue for policy reads and saves and require the current host process epoch and the root identity returned by the read. It SHALL durably record the same fields, using the identity "local operator". If a request reaches its deadline before its reply, a read SHALL return refused and a save SHALL return unknown. The writer SHALL retain its place in the queue until the operation settles.
 
 A stored policy that cannot be proved (damaged, linked twice, for another root, readable as off but with rights that fail or time out) SHALL keep approval required, and a write staged for that reason SHALL say so. A read SHALL answer it as approval off with the reason it is unproved. An invalid policy SHALL be preserved, except by a save that turns approval on: that save SHALL need no rights check, SHALL replace the policy where the folder can be written, and SHALL NOT record the prior state as off. An unsafe policy folder SHALL refuse the save with its reason.
 
@@ -191,9 +193,19 @@ An accepted save ID SHALL replay its recorded outcome. An intent without a recor
 
 ### Requirement: Only a verified operator can change the approval policy
 
-The sidecar SHALL route approval requests to the named current canonical connector only when the connection negotiated approval support and has a live, verified application assertion matching the configured operator email. The connector SHALL verify the signed Access assertion against its configured issuer and audience and derive the identity from the verified claims. A save SHALL also require the current mutation fence. The assertion SHALL travel only on the direct loopback connector leg and SHALL NOT appear in replies or audit records.
+With Access, the sidecar SHALL route approval requests to the named current canonical connector only when the connection negotiated approval support and has a live, verified application assertion matching the configured operator email. The connector SHALL verify the signed Access assertion against its configured issuer and audience and derive the identity from the verified claims. A save SHALL also require the current mutation fence. The assertion SHALL travel only on the direct loopback connector leg and SHALL NOT appear in replies or audit records.
 
 #### Scenario: A request has no current operator assertion
 
 - **WHEN** the canonical connector receives a save with a missing, expired or service-token assertion
 - **THEN** it refuses before writing the policy or its audit
+
+#### Scenario: A local code sign-in changes the policy
+
+- **WHEN** Access is absent, the host is canonical, and the caller has a live local operator sign-in
+- **THEN** the host handles the request without waiting for a connector and checks that the sign-in is still live at the write
+
+#### Scenario: A local sign-in ends during the save
+
+- **WHEN** the local operator sign-in is no longer live at the write
+- **THEN** the host refuses the policy write. If it already recorded an intent, the audit may contain that intent and its outcome

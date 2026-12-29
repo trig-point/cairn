@@ -1,7 +1,9 @@
 import { isLiveOperator, type VerifiedOperatorAccess } from "../access/index.ts";
-import { type CorpusApprovalMessage, type CorpusApprovalResultMessage } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, type CorpusApprovalMessage, type CorpusApprovalResultMessage } from "@cairn/contract";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
-import { withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
+import { waitUntilBeforeDeadline, withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
+import { shownReason } from "@cairn/corpus-core/errors";
+import type { CorpusApprovalPort } from "@cairn/connector/corpus-approval";
 import type { AuthorityCaller, MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
 
 type ApprovalCaller = Readonly<{
@@ -16,11 +18,18 @@ type Options = Readonly<{
   epochFor: (nodeId: string) => string | undefined;
   callDeadlineMs: number;
   onRefusal: (event: string) => void;
+  local?: LocalCorpusApproval | undefined;
   clock?: MonotonicClock | undefined;
   timer?: FenceReadinessTimer | undefined;
 }>;
 
+export type LocalCorpusApproval = Readonly<{
+  writer: CorpusApprovalPort;
+  onDiagnostic: (error: unknown) => void;
+}>;
+
 type Reply = CorpusApprovalResultMessage["result"];
+type Refuse = (reason: string, outcome?: "refused" | "unsupported" | "operator-session-required", showReason?: boolean) => Reply;
 
 export class CorpusApprovalHandler {
   readonly #clock: MonotonicClock;
@@ -37,20 +46,67 @@ export class CorpusApprovalHandler {
     });
   }
 
+  async #handleLocal(local: LocalCorpusApproval, request: CorpusApprovalMessage["request"], caller: ApprovalCaller,
+    deadline: Deadline, current: () => boolean, refuse: Refuse): Promise<Reply> {
+    const sessionEnded = new Error("operator-session-required");
+    const check = () => {
+      if (!isLiveOperator(caller)) throw sessionEnded;
+      if (!current() || deadline.expired()) throw new Error("Approval request is no longer current");
+    };
+    const requireSession = () => refuse(sessionEnded.message, "operator-session-required");
+    const deadlineReply = (): Reply => request.op === "save" ? { outcome: "unknown" } : refuse("approval-deadline");
+    let accepted = false;
+    const handleError = (error: unknown): Reply => {
+      if (error === sessionEnded && !accepted) return requireSession();
+      local.onDiagnostic(error);
+      return accepted ? { outcome: "unknown" }
+        : refuse(shownReason(error instanceof Error ? error.message : String(error)), "refused", true);
+    };
+    const run = async (): Promise<Reply> => {
+      try {
+        check();
+        if (request.op === "read") {
+          const result = await local.writer.read({ accessIdentity: LOCAL_OPERATOR_NAME }, check);
+          return isLiveOperator(caller) ? result : requireSession();
+        }
+        const { saveId, rootId, approvalRequired } = request;
+        const result = await local.writer.save({ accessIdentity: LOCAL_OPERATOR_NAME, saveId, rootId, approvalRequired },
+          check, () => { accepted = true; });
+        if (result.outcome === "refused" || result.outcome === "audit-failed") {
+          if (!isLiveOperator(caller)) return requireSession();
+          if (result.outcome === "refused") return refuse(result.reason ?? "policy-refused", "refused", result.reason !== undefined);
+        }
+        return result;
+      } catch (error) {
+        return handleError(error);
+      }
+    };
+    // Reply by the deadline without releasing the writer's queue early.
+    const settled = await waitUntilBeforeDeadline(run(), deadline, this.#timer);
+    if (settled.kind === "timed-out") return deadlineReply();
+    return settled.kind === "resolved" ? settled.value : handleError(settled.error);
+  }
+
   async handle(message: CorpusApprovalMessage, caller: ApprovalCaller): Promise<CorpusApprovalResultMessage> {
     const { requestId, nodeId, controlEpoch, request } = message;
-    const { authority, canonicalNodeId, epochFor, callDeadlineMs, onRefusal } = this.#options;
+    const { authority, canonicalNodeId, epochFor, callDeadlineMs, onRefusal, local } = this.#options;
     const deadline = Deadline.after(callDeadlineMs, this.#clock);
-    const accessAssertion = caller.operatorAccess?.assertion;
-    const permitted = () => accessAssertion !== undefined && isLiveOperator(caller);
     const current = () => !caller.signal.aborted && epochFor(nodeId) === controlEpoch;
-    const refuse = (reason: string, outcome: "refused" | "unsupported" | "operator-session-required" = "refused"): Reply => {
+    const refuse: Refuse = (reason, outcome = "refused", showReason = false) => {
       if (request.op === "save") onRefusal(JSON.stringify({
         action: "corpus-approval-save-refused", reason, nodeId, saveId: request.saveId,
-        accessIdentity: caller.operatorAccess?.email ?? null,
+        accessIdentity: local !== undefined && caller.operatorAccess !== undefined ? LOCAL_OPERATOR_NAME : caller.operatorAccess?.email ?? null,
       }));
-      return { outcome };
+      return outcome === "refused" && showReason ? { outcome, reason } : { outcome };
     };
+    if (local !== undefined) {
+      const result = nodeId !== canonicalNodeId ? refuse("not-canonical-machine")
+        : !isLiveOperator(caller) ? refuse("operator-session-required", "operator-session-required")
+        : !current() ? refuse("route-unavailable") : await this.#handleLocal(local, request, caller, deadline, current, refuse);
+      return { type: "corpus.approval.result", requestId, nodeId, controlEpoch, result };
+    }
+    const accessAssertion = caller.operatorAccess?.assertion;
+    const permitted = () => accessAssertion !== undefined && isLiveOperator(caller);
     const route = async (): Promise<Reply> => {
       if (accessAssertion === undefined || !permitted()) return refuse("operator-session-required", "operator-session-required");
       if (nodeId !== canonicalNodeId) return refuse("not-canonical-machine");
