@@ -1,7 +1,5 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readPosixProcessStartedAtMs } from "./process-table.ts";
-import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { claudeTranscriptReaderFromConfig, resolveClaudeHome } from "./transcript/claude/mapping.ts";
 import { hasClaudeProfileSession } from "./claude-profile-launch.ts";
@@ -10,7 +8,7 @@ import { readClaudeSettingsLaunch } from "./claude-settings-launch.ts";
 import { readGeminiSessionLaunch, readGeminiSessionVersion, readGeminiSettingsLaunch } from "./gemini-session-launch.ts";
 import { museSessionLaunchReader, readMuseSessionVersion, resolveMuseHome } from "./muse-session-launch.ts";
 import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
-import { claudeSettingsBypass, LaunchReadback } from "./launch-readback.ts";
+import { claudeSettingsBypass, LaunchReadback, type LaunchReadbackOptions } from "./launch-readback.ts";
 import type { AgentRoutesConfig } from "./launch-routes.ts";
 import { claudeSettingsDirectory } from "./model-gateway/claude-settings-files.ts";
 import { gatewayRouteDirectories } from "./model-gateway/launch-route.ts";
@@ -43,11 +41,6 @@ export function agyHome(): string {
   return join(homedir(), ".gemini", "antigravity-cli");
 }
 
-export async function processStartedAtMs(pid: number, bounds: Readonly<{ timeoutMs: number; signal?: AbortSignal | undefined }>): Promise<number | undefined> {
-  return process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
-    : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
-}
-
 /** Identities come before the roster merge, which resolves a parent by its bound Cairn agent ID (CAI-2035). */
 export function stampAgentReadings(event: RawFeedEvent, readings: AgentReadings): RawFeedEvent {
   const order = [
@@ -58,7 +51,7 @@ export function stampAgentReadings(event: RawFeedEvent, readings: AgentReadings)
 }
 
 export function createPaneReaders(options: Readonly<{
-  transcript: Parameters<typeof claudeTranscriptReaderFromConfig>[0] & Readonly<{ codexHome?: string | undefined }>;
+  transcript: Parameters<typeof claudeTranscriptReaderFromConfig>[0] & Readonly<{ codexHome?: string | undefined; geminiHome?: string | undefined }>;
   stateRoot: string;
   nodeId: string;
   spawnRoot: string | undefined;
@@ -70,12 +63,13 @@ export function createPaneReaders(options: Readonly<{
   claudeProcesses: Readonly<{ processStartedAt: (sessionId: string) => Promise<number | undefined> }> | undefined;
   /** Undefined finds a Codex session's file by its ID. */
   codexServer: CodexAppServerClient | undefined;
+  readProcessStartedAt?: LaunchReadbackOptions["readProcessStartedAt"];
   readProcessInfo: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string, error?: unknown) => void;
 }>): Readonly<{ launchReadback: LaunchReadback; livePermissionMode: LivePermissionModeReader; paidPanes: PaidPaneReader }> {
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
-  const geminiHome = agyHome();
+  const geminiHome = transcript.geminiHome ?? agyHome();
   const museHome = resolveMuseHome();
   const gateway = gatewayRouteDirectories(options.stateRoot);
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
@@ -95,7 +89,7 @@ export function createPaneReaders(options: Readonly<{
       readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, { claudeHome, onDiagnostic }),
       readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
-      readProcessStartedAt: async (pid) => await processStartedAtMs(pid, { timeoutMs: 2_000 }),
+      ...(options.readProcessStartedAt === undefined ? {} : { readProcessStartedAt: options.readProcessStartedAt }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
       readCodexAsked: (sessionId) => sessionId === undefined ? undefined : codex.asked(sessionId),
       readMuseSessionLaunch: museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) }),

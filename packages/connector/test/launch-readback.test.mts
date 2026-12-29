@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile, appendFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readGeminiSessionLaunch } from "../src/gemini-session-launch.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 import { OTHER_ARGUMENTS_ENTRY } from "@cairn/contract";
 import { parseRawFeedEvent, type RawAgentSnapshot, type RawFeedEvent } from "@cairn/contract/fleet";
@@ -1042,7 +1042,7 @@ void test("a failed transcript read is tried again without a change of the file"
   assert.equal(agentsOf(readback.apply(list))[0]?.live_launch?.effort, "high");
 });
 
-void test("a gemini answer given before the running process started does not name its model", async (context) => {
+void test("a gemini answer given before the running process started does not name its model", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
   const geminiHome = await mkdtemp(join(tmpdir(), "cairn-launch-since-"));
   context.after(() => rm(geminiHome, { recursive: true, force: true }));
   const sessionId = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
@@ -1051,23 +1051,22 @@ void test("a gemini answer given before the running process started does not nam
   await writeFile(join(logs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-low",
     created_at: "2026-10-01T10:00:00Z" }));
   for (const [startedAt, model, effort] of [["2026-10-01T09:00:00Z", "gemini-4-neon", "low"], ["2026-10-01T11:00:00Z", "gemini-4-neon", "high"]] as const) {
-    let read = (): void => undefined;
-    const answered = new Promise<void>((resolve) => { read = resolve; });
-    const readback = new LaunchReadback({
+    const { launchReadback } = createPaneReaders({
+      transcript: { geminiHome } as Parameters<typeof createPaneReaders>[0]["transcript"],
+      stateRoot: geminiHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+      claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined, codexServer: undefined, claudeProcesses: undefined,
       readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
         foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-4-neon-high", "--conversation", sessionId] }] }),
       readProcessStartedAt: () => Promise.resolve(Date.parse(startedAt)),
-      readGeminiSessionLaunch: async (target) => {
-        const found = await readGeminiSessionLaunch(target, { geminiHome });
-        read();
-        return found;
-      },
+      onDiagnostic: () => undefined,
     });
     const list: RawFeedEvent = { event: "agent.list", agents: [lane({ pane_id: "pane-g", agent: "agy",
       agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: sessionId } })] };
-    readback.apply(list);
-    await answered;
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(agentsOf(readback.apply(list))[0]?.observed_launch, { source: "observed", model, effort }, startedAt);
+    let observed: RawAgentSnapshot["observed_launch"];
+    while (observed === undefined) {
+      observed = agentsOf(launchReadback.apply(list))[0]?.observed_launch;
+      if (observed === undefined) await settle();
+    }
+    assert.deepEqual(observed, { source: "observed", model, effort }, startedAt);
   }
 });

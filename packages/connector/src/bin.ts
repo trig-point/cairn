@@ -639,6 +639,18 @@ export async function buildConnector(
     return result.process_info;
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
+  const processReader = processTablePlatform === undefined ? undefined : new AgentProcessReader({
+    readProcessInfo: readPaneProcessInfo,
+    readStartedAtMs: processTablePlatform === "windows"
+      ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
+        Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
+      : async (pid, bounds) => await readPosixProcessStartedAtMs({
+        pid, signal: bounds?.signal,
+        timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+        maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+      }),
+    onDiagnostic,
+  });
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -967,7 +979,8 @@ export async function buildConnector(
     maxObservationActions: connectorConfig.uplink.maxObservationActions,
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
     ...createPaneReaders({
-      transcript: connectorConfig.transcript,
+      transcript: { ...connectorConfig.transcript, geminiHome },
+      readProcessStartedAt: async (pid) => (await processReader?.readBirth(pid))?.startedAtMs,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       spawnRoot: connectorConfig.paths.spawnRoot,
@@ -995,20 +1008,7 @@ export async function buildConnector(
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       },
-      ...(processTablePlatform === undefined ? {} : {
-        processReader: new AgentProcessReader({
-          readProcessInfo: readPaneProcessInfo,
-          readStartedAtMs: processTablePlatform === "windows"
-            ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
-              Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
-            : async (pid, bounds) => await readPosixProcessStartedAtMs({
-              pid, signal: bounds?.signal,
-              timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
-              maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-            }),
-          onDiagnostic,
-        }),
-      }),
+      ...(processReader === undefined ? {} : { processReader }),
       onDiagnostic,
     }),
     dispatchRoster: new DispatchRosterReader({

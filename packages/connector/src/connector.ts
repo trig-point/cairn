@@ -7,8 +7,8 @@ import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { PaidCodexPaneSessions } from "./paid-conversations.ts";
 import type { BalancerKeys } from "./uplink/gateway-provider-keys.ts";
 import type { CommandProofReader } from "./claude-command-proof.ts";
-import { readLinuxProcessClockMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
-import { processStartedAtMs, stampAgentReadings } from "./agent-readings.ts";
+import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, START_TIME_RESOLUTION_MS } from "./process-table.ts";
+import { stampAgentReadings } from "./agent-readings.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
@@ -23,6 +23,7 @@ import { herdrHookSequence } from "./actions/executor.ts";
 import { geminiSessionOf, UnroutedGemini } from "./actions/unrouted-gemini.ts";
 import type { StarterRecordPrivacy } from "./gemini-agent-proof.ts";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
+import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
 import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
@@ -1986,7 +1987,8 @@ export class FleetConnector {
   }
 
   private async agyBirth(pid: number, bounds: ProcessReadBounds): Promise<ProcessIdentity | undefined> {
-    const startedAtMs = await processStartedAtMs(pid, bounds);
+    const startedAtMs = process.platform === "win32" ? await readWindowsProcessStartedAtMs(pid, bounds.timeoutMs, bounds.signal)
+      : await readPosixProcessStartedAtMs({ pid, signal: bounds.signal, timeoutMs: Math.min(2_000, bounds.timeoutMs), maxBufferBytes: 65_536 });
     return startedAtMs === undefined ? undefined : { pid, startedAtMs };
   }
 
