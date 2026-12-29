@@ -13,7 +13,7 @@ export function toElkGraph(nodes: readonly DiagramNode[], edges: readonly Diagra
     children.push({
       id: node.id,
       width: preset.nodeWidth,
-      height: preset.nodeHeight,
+      height: node.height ?? preset.nodeHeight,
       ...(node.column === undefined ? {} : { layoutOptions: { "elk.partitioning.partition": String(node.column) } }),
     });
   }

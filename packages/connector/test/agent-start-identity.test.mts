@@ -155,6 +155,7 @@ async function world(t: test.TestContext, options: Readonly<{
   corpusMcpFlags?: boolean;
   beforeLaunch?: () => void;
   allowBypass?: boolean;
+  museRead?: boolean;
 }> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-start-identity-"));
   t.after(async () => await rm(directory, { recursive: true, force: true }));
@@ -229,6 +230,7 @@ async function world(t: test.TestContext, options: Readonly<{
     },
     ...(options.identities === "absent" ? {} : { identities }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...(options.museRead === undefined ? {} : { museRead: options.museRead }),
     ...(options.beforeLaunch === undefined
       ? {}
       : {
@@ -720,6 +722,24 @@ void test("a machine that does not allow bypass refuses it before any daemon cal
       await harness.replied();
       assert.equal(harness.reply().outcome, "refused");
       assert.equal(harness.reply().reason?.code, "bypass-not-allowed");
+      assert.deepEqual(harness.log, []);
+      assert.deepEqual(await harness.records(), []);
+    }
+  }
+});
+
+void test("a Muse bypass start or resume is refused before any daemon call where Muse conversations are not read", async (t) => {
+  const muse = { ...claudePayload({ permissionMode: "bypass" }), kind: "muse" };
+  for (const museRead of [undefined, false, true]) {
+    for (const payload of [muse, { ...muse, resumeSessionId: "01a2b7ab-ba3f-7e12-a717-10302d75fe46" }]) {
+      const harness = await world(t, { allowBypass: true, ...(museRead === undefined ? {} : { museRead }) });
+      harness.receive(payload);
+      await harness.replied();
+      if (museRead === true) {
+        assert.notEqual(harness.reply().reason?.code, "bypass-unrecorded");
+        continue;
+      }
+      assert.equal(harness.reply().reason?.code, "bypass-unrecorded");
       assert.deepEqual(harness.log, []);
       assert.deepEqual(await harness.records(), []);
     }

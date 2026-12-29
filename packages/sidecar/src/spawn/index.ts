@@ -1,3 +1,4 @@
+import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
@@ -559,6 +560,8 @@ export type SpawnHandlerOptions = Readonly<{
   readPaidModel?: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
+  /** Whether the machine's connector reads Muse conversations, so a Muse row there can show Bypass. */
+  museReadFor?: (nodeId: string) => boolean;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
   resumeFor?: (nodeId: string) => boolean;
   /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
@@ -815,6 +818,7 @@ export class SpawnHandler {
   /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
   readonly #paidStartRefusals = new WeakSet<ErrorMessage>();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
+  readonly #museReadFor: SpawnHandlerOptions["museReadFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
   readonly #resumeRolesFor: SpawnHandlerOptions["resumeRolesFor"];
@@ -867,6 +871,7 @@ export class SpawnHandler {
     this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
     this.#readPaidModel = options.readPaidModel;
     this.#bypassFor = options.bypassFor;
+    this.#museReadFor = options.museReadFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
     this.#resumeRolesFor = options.resumeRolesFor;
@@ -1152,7 +1157,8 @@ export class SpawnHandler {
       if (unqualified !== undefined) return unqualified;
       if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
       if (current.runtime !== reading.runtime) return "Runtime changed";
-      if (message.permissionMode === "bypass" && this.#bypassFor?.(message.nodeId) !== "allowed") return "Bypass unavailable";
+      const bypassRefusal = this.bypassRefusal(message, message.permissionMode ?? "default");
+      if (bypassRefusal !== undefined) return bypassRefusal;
       const resumeRefusal = this.resumeRefusal(message);
       if (resumeRefusal !== undefined) return resumeRefusal;
       const parent = this.resolveParent(message);
@@ -1777,21 +1783,9 @@ export class SpawnHandler {
     }
     const permissionMode = message.permissionMode ?? "default";
     // The connector refuses too; checking here first means a refused bypass never creates a pane.
-    if (permissionMode === "bypass") {
-      const bypass = this.#bypassFor?.(message.nodeId);
-      if (bypass !== "allowed") {
-        return {
-          kind: "error",
-          response: this.preSendError(
-            message,
-            "validation-failed",
-            bypass === "not-allowed"
-              ? `Bypass is not allowed on ${message.nodeId}.`
-              : `Update Cairn on ${message.nodeId} to use bypass.`,
-            "permissionMode",
-          ),
-        };
-      }
+    const bypassRefusal = this.bypassRefusal(message, permissionMode);
+    if (bypassRefusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", bypassRefusal, "permissionMode") };
     }
     const resumeRefusal = this.resumeRefusal(message);
     if (resumeRefusal !== undefined) {
@@ -1848,6 +1842,21 @@ export class SpawnHandler {
         };
   }
 
+  private bypassRefusal(message: AgentSpawnMessage, permissionMode: NonNullable<AgentSpawnMessage["permissionMode"]>): string | undefined {
+    if (permissionMode !== "bypass") return undefined;
+    const bypass = this.#bypassFor?.(message.nodeId);
+    if (bypass === "not-allowed") return `Bypass is not allowed on ${message.nodeId}.`;
+    if (bypass !== "allowed") return `Update Cairn on ${message.nodeId} to use bypass.`;
+    if (this.lacksMuseMark(message)) {
+      return `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`;
+    }
+    return undefined;
+  }
+
+  private lacksMuseMark(message: AgentSpawnMessage): boolean {
+    return message.kind === "muse" && this.#museReadFor?.(message.nodeId) !== true;
+  }
+
   private launchRefusal(message: AgentSpawnMessage, requester: SpawnRequester): ErrorMessage | undefined {
     // The connector refuses it too, but only after workspace.create has opened a pane.
     const route = this.#launchRouteFor?.(message.nodeId, message.kind);
@@ -1899,15 +1908,10 @@ export class SpawnHandler {
     const asked = message.resumeSessionId === undefined ? undefined : { name, sessionId: message.resumeSessionId };
     const payload = message.model === undefined ? asked : { name, model: message.model };
     if (payload === undefined) return paidStartRefusal("Choose a model for a paid key.");
-    let reading: AgentPaidModelReadResult | undefined;
-    try {
-      reading = await this.#readPaidModel?.(message.nodeId, payload);
-    } catch (error: unknown) {
-      this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`);
-    }
-    if (reading?.answer === "served") return reading.route;
-    return reading?.answer === "not-served" ? paidStartRefusal("This paid key does not serve that model.")
-      : { message: "The paid key's model list could not be read.", scope: "machine" };
+    const answer = await paidCodexModelAnswer(() => this.#readPaidModel?.(message.nodeId, payload),
+      error => this.#onDiagnostic(`Paid model question on ${message.nodeId} failed: ${describeFailure(error)}`));
+    if (typeof answer !== "string") return answer;
+    return answer === PAID_MODELS_UNREAD ? { message: answer, scope: "machine" } : paidStartRefusal(answer);
   }
 
   /** The connector checks the conversation again; this only spares an empty pane. */

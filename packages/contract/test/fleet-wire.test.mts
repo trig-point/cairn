@@ -2082,6 +2082,7 @@ const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
   "connector.corpus.serve.reply": true,
   "connector.revoke.self": true,
   "connector.github-token.request": true,
+  "connector.merged-pulls.request": true,
   "connector.lane-attempts.read": true,
   "connector.agent-profile.request": true,
 };
@@ -2101,6 +2102,7 @@ const SIDECAR_FRAME_TYPES: Record<SidecarToConnectorFrame["type"], true> = {
   "connector.corpus.serve": true,
   "connector.revoke.self.reply": true,
   "connector.github-token.reply": true,
+  "connector.merged-pulls.reply": true,
   "connector.lane-attempts.reply": true,
   "connector.agent-profile.reply": true,
 };
@@ -2813,6 +2815,19 @@ void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
   assert.equal(read("https://cairn-host"), "https://cairn-host");
   for (const bad of ["https://user:pw@cairn-host", "https://cairn-host/?key=1", "https://cairn-host/#t",
     "https://cairn-host/", "http://cairn-host", "cairn"]) assert.equal(read(bad), undefined, bad);
+});
+
+void test("a merged pull requests question and its answer cross the wire, and a bad one is refused", () => {
+  const requestId = randomUUID();
+  const request = { type: "connector.merged-pulls.request", requestId, repository: "owner/repo", branches: ["agent/x"] };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(request)), request);
+  assert.throws(() => parseConnectorFrame(JSON.stringify({ ...request, branches: [] })), UplinkWireError);
+  const reply = { type: "connector.merged-pulls.reply", requestId, result: { kind: "unread" } };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(reply)), reply);
+  assert.throws(() => parseSidecarFrame(JSON.stringify({ ...reply, result: { kind: "none" } })), UplinkWireError);
+  const read = { ...reply, result: { kind: "read", pulls: [], truncatedBranches: ["agent/x"] } };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(read)), read);
+  assert.throws(() => parseSidecarFrame(JSON.stringify({ ...reply, result: { kind: "read", pulls: [] } })), UplinkWireError);
 });
 
 void test("a lane copy request and its answers cross the wire, and a bad one is refused", () => {

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { resolveAgentIdentitiesPath } from "@cairn/connector";
+import { AgentProcessReader, resolveAgentIdentitiesPath } from "@cairn/connector";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -57,7 +57,7 @@ function row(conversation?: string, agent = "muse"): RawAgentSnapshot {
   };
 }
 
-async function world(context: TestContext, options: Readonly<{ museRead?: boolean; records?: boolean }> = {}) {
+async function world(context: TestContext, options: Readonly<{ museRead?: boolean; records?: boolean; bypassProcess?: AgentProcessReader }> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-host-muse-"));
   const rosterPath = join(directory, "dispatch-roster.json");
   const identities = { path: resolveAgentIdentitiesPath(rosterPath), herdrSession: "default" };
@@ -65,12 +65,13 @@ async function world(context: TestContext, options: Readonly<{ museRead?: boolea
     await writeFile(identities.path, JSON.stringify({ version: 1, records: { [RECORD_ID]: {
       herdrSession: "default", agentKind: "muse", launchPaneId: "w1:p1", launchTerminalId: "term_muse",
       tuple: { agent: "muse", source: "herdr:muse", kind: "id", value: FIRST },
+      ...(options.bypassProcess === undefined ? {} : { permissionMode: "bypass", launchProcess: { pid: 4242, startedAtMs: 1_000 } }),
     } } }));
   }
   const herdr = new Scripted();
   const connector = new Scripted();
   const source = new LocalMetadataFeedSource({ source: herdr, connectorFeed: connector, identities,
-    museRead: options.museRead ?? true, diagnostics: () => undefined });
+    museRead: options.museRead ?? true, museProcesses: options.bypassProcess, diagnostics: () => undefined });
   const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
   const kinds: string[] = [];
   consumer.subscribe(({ message }) => { kinds.push(message.type); });
@@ -125,4 +126,23 @@ void test("a Muse record binds the host's row where Muse conversations are read,
   const elsewhere = await world(context, { records: true, museRead: false });
   elsewhere.connector.list(row(FIRST));
   assert.equal(elsewhere.served()?.cairnAgentId ?? null, null);
+});
+
+void test("a host Muse bypass row loses its mark once another process is read on its launch terminal", async (context) => {
+  const panes: string[] = [];
+  const bypassProcess = new AgentProcessReader({
+    readProcessInfo: (paneId) => {
+      panes.push(paneId);
+      return Promise.resolve({ foreground_process_group_id: 5151, foreground_processes: [{ pid: 5151, argv: ["muse"] }] });
+    },
+    readStartedAtMs: () => Promise.resolve(2_000),
+  });
+  const { herdr, served } = await world(context, { records: true, bypassProcess });
+  assert.equal(served()?.permissionMode, "bypass", "before any reading the launch stands");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  herdr.list(row());
+  assert.equal(served()?.permissionMode, undefined);
+  const reads = panes.length;
+  herdr.list(row(undefined, "claude"));
+  assert.equal(panes.length, reads, "only a Muse row is read");
 });

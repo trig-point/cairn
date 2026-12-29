@@ -1,4 +1,5 @@
 import { UNRECORDED_LAUNCH_VALUE } from "@cairn/contract";
+import { permissionLabel } from "./permissionMode.ts";
 
 // Use a hyphen-minus: house style bans em dashes in rendered text too.
 const LAUNCH_PLACEHOLDER = "-";
@@ -61,7 +62,7 @@ export function launchPartsForRow(row: LaunchRow): Readonly<{ harness: string; m
 
 /** One line for a rail row or an agent header: harness, model and effort, placeholders included. */
 export function launchLineForRow(
-  row: SourcedRow & Readonly<{ permissionMode?: "bypass" }>,
+  row: SourcedRow & Parameters<typeof permissionLabel>[0],
   options: Readonly<{ markBypass?: boolean; markEffortSource?: boolean }> = {},
 ): string {
   const parts = launchPartsForRow(row);
@@ -73,7 +74,8 @@ export function launchLineForRow(
     ? `${parts.model}, changing`
     : parts.model;
   const line = [parts.harness, model, effort].join(" · ");
-  return row.permissionMode === "bypass" && options.markBypass !== false ? `${line} · bypass` : line;
+  const permission = permissionLabel(row);
+  return permission === "Bypass" && options.markBypass !== false ? `${line} · ${permission.toLowerCase()}` : line;
 }
 
 const LAUNCH_SOURCE_TEXT = {
