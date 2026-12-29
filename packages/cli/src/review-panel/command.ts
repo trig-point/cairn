@@ -260,6 +260,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 
 export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
+  startWindowsPreparation?: NonNullable<SeatProcessGate["windowsPreparation"]>["start"];
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
   /** Asks the host which companies review now; the installed route unless given. */
@@ -607,7 +608,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
         { seatSetup, login, notSetUp, snapshotCache, reviewerSetup, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
-          quickCheckout, recordRisk: !options.panel || auto?.recordRisk === true,
+          quickCheckout, startWindowsPreparation: execution.startWindowsPreparation, recordRisk: !options.panel || auto?.recordRisk === true,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -982,12 +983,10 @@ function watchCalibration(calibration: boolean, admission: ReviewAdmission, runI
 }
 
 function preparationFailure(checkoutRead: boolean, baseRead: boolean, checkoutError: unknown): string {
-  const openError = checkoutError instanceof AtomicOpenError ? checkoutError
-    : checkoutError instanceof Error && checkoutError.cause instanceof AtomicOpenError ? checkoutError.cause : undefined;
   const checkoutReason = !checkoutRead ? "Review checkout could not be read"
     : !baseRead ? "Review base could not be read" : "Review checkout or base could not be verified";
-  return openError === undefined ? checkoutReason
-    : `${checkoutReason}: Windows guarding program did not start the Git worker`;
+  return checkoutError instanceof AtomicOpenError
+    ? `${checkoutReason}: Windows guarding program did not start the Git worker` : checkoutReason;
 }
 
 async function runReservedPanel(options: PanelOptions, prompt: string,
@@ -995,7 +994,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; reviewerSetup: ReviewerSetup; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; snapshotCache: ReviewSnapshotCache; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
-    quickCheckout: Checkout | undefined; recordRisk: boolean;
+    quickCheckout: Checkout | undefined; recordRisk: boolean; startWindowsPreparation: ReviewExecution["startWindowsPreparation"];
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -1011,6 +1010,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const preparationEnds = Date.now() + options.timeoutMs;
   const windowsPreparation = (seat?: string) => windows ? {
     deadline: preparationEnds,
+    start: execution.startWindowsPreparation,
     unverifiedDrain: (words: string) => {
       exitWords.note(words);
       unverifiedDrain();

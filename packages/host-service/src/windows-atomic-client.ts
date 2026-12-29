@@ -180,7 +180,7 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
   const send = (kind: FrameKind, payload: Buffer): void => transport.send({ kind, runId: options.runId, sequence: sequence++, payload });
   const expect = async (kind: AtomicOpenStage, failure: AtomicOpenFailure): Promise<Frame> => {
     const frame = await transport.receive().catch(() => { throw new AtomicOpenError("closed", kind); });
-    if (frame.kind !== kind) throw new AtomicOpenError(failure);
+    if (frame.kind !== kind) throw new AtomicOpenError(failure, kind);
     return frame;
   };
   let killed = false;

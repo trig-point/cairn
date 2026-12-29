@@ -124,11 +124,14 @@ try {
       $actual=$nativeType.GetMethod('KnownFolder',$static).Invoke($null,@())
       Check ($actual -ceq $expected) 'known-folder selection changed'
       $cairn=Join-Path $expected 'Cairn';$parent=Join-Path $cairn 'atomic-sessions'
+      $before=if([IO.Directory]::Exists($cairn)){([IO.Directory]::GetAccessControl($cairn)).Sddl}else{$null}
       $lease=$null;$leaf=Join-Path $parent ([guid]::NewGuid().ToString('D'))
       try {
         $lease=[CairnAtomicFiles.DirectoryLease]::Open([IO.Path]::GetFileName($leaf))
         Check ($lease.Path -ceq $leaf) 'real known-folder leaf differs'
-        VerifyPrivate $cairn;VerifyPrivate $parent;VerifyPrivate $leaf
+        if($null -eq $before){VerifyPrivate $cairn}
+        else {Check (([IO.Directory]::GetAccessControl($cairn)).Sddl -ceq $before) 'existing Cairn ACL changed'}
+        VerifyPrivate $parent;VerifyPrivate $leaf
         Check ((Id $lease.ParentIdentity) -ceq [CairnDirectoryControl]::Identity($parent)) 'real parent identity differs'
         Check ((Id $lease.Identity) -ceq [CairnDirectoryControl]::Identity($leaf)) 'real leaf identity differs'
         $lease.Check()
@@ -376,21 +379,27 @@ try {
       @{accepted=$true;unchanged=$true}
     } finally {$lease.Dispose()}
   }
-  foreach($component in @('leaf','parent','ancestor')) {
+  foreach($component in @('leaf','parent','ancestor','Cairn')) {
     Case ('held '+$component+' ACL widening is refused after open') {
       $base=Join-Path $fixture ('held-acl-'+$component);Private $base
       $ancestor=Join-Path $base 'ancestor';Private $ancestor
+      $cairn=Join-Path $ancestor 'Cairn'
+      if($component -eq 'Cairn'){
+        [void][IO.Directory]::CreateDirectory($cairn)
+        Check (-not ([IO.Directory]::GetAccessControl($cairn)).AreAccessRulesProtected) 'Cairn fixture must inherit permissions'
+      }
       $lease=OpenFixture $base ([guid]::NewGuid().ToString('D')) @('ancestor')
-      $path=switch($component){'leaf'{$lease.Path};'parent'{$lease.ParentPath};'ancestor'{$ancestor}}
+      $path=switch($component){'leaf'{$lease.Path};'parent'{$lease.ParentPath};'ancestor'{$ancestor};'Cairn'{$cairn}}
       $sections=[Security.AccessControl.AccessControlSections]::Access
       $original=([IO.Directory]::GetAccessControl($path,$sections)).GetSecurityDescriptorSddlForm($sections)
       $identity=[CairnDirectoryControl]::Identity($path)
       try {
         $acl=AccessAcl $original
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'WriteData','Allow'))
+        $right=if($component -eq 'Cairn'){'CreateDirectories'}else{'WriteData'}
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),$right,'Allow'))
         [IO.Directory]::SetAccessControl($path,$acl)
         Check ([CairnDirectoryControl]::Identity($path) -ceq $identity) 'ACL fixture changed identity'
-        $reason=if($component -eq 'ancestor'){'ancestor owner or grants rejected'}else{'DACL'}
+        $reason=if($component -in @('ancestor','Cairn')){'ancestor owner or grants rejected'}else{'DACL'}
         @{failure=(Reject {$lease.Check()} $reason);identityUnchanged=$true}
       } finally {
         try {
@@ -510,6 +519,7 @@ await withAtomicPackage(async (fixture) => {
       "held leaf ACL widening is refused after open",
       "held parent ACL widening is refused after open",
       "held ancestor ACL widening is refused after open",
+      "held Cairn ACL widening is refused after open",
       "held owner change is refused after open when the token permits assignment",
       "held ancestor replaced by a junction is refused for reparse state",
       "malformed inputs and reset refuse or recover explicitly",

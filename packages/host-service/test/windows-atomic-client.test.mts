@@ -77,6 +77,14 @@ void test("a wrong server proof, a refused staging or a closed pipe stops the op
   assert.deepEqual([interrupted.reason, interrupted.waitingFor], ["closed", "staged"]);
 });
 
+void test("a wrong opening frame reports which frame was awaited", ceiling, async () => {
+  const guardian = new FakeGuardian({ runId: RUN });
+  guardian.push("staged", Buffer.alloc(0));
+  const error = await failure(openAtomicSession({ runId: RUN, budget: BUDGET, source: SOURCE }, guardian));
+  assert.ok(error instanceof AtomicOpenError);
+  assert.deepEqual([error.reason, error.waitingFor], ["greeting", "server-hello"]);
+});
+
 void test("the ready frame names the verified worker and its cutoff, and any other shape stops the open", ceiling, async () => {
   const { session } = await started();
   assert.deepEqual(session.worker, { pid: 4_002, birth: 333n, cutoff: 10_000 });
