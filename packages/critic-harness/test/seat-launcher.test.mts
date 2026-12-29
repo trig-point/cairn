@@ -3648,7 +3648,7 @@ void test("only a successful identical review snapshot is reused and shared snap
   const environment = snapshotGitEnvironment(process.env);
   let calls = 0;
   let nextFailure: Error | undefined;
-  let stopAfter: number | undefined;
+  let stopAfter = Number.POSITIVE_INFINITY;
   const stopped = new AbortController();
   const gate: SeatProcessGate = async start => {
     calls += 1;
