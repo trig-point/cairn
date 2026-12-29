@@ -690,12 +690,21 @@ export type PullRequestAgentRequestMessage = {
   });
 };
 
+export type PullRequestAgentFindMessage = {
+  type: "pull-request-agent.find";
+  requestId: string;
+  repository: string;
+  headOid: string;
+  baseBranch: string;
+};
+
 export type PullRequestAgentResultMessage = {
   type: "pull-request-agent.result";
   requestId: string;
   result: ({
     kind: "answer";
     repository: string;
+    number?: number | undefined;
     state: "worker" | "orchestrator" | "nobody" | "not-open" | "not-known";
     agents: Array<{
       name: string;
@@ -3984,6 +3993,7 @@ export type ClientMessage =
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
   | PullRequestAgentRequestMessage
+  | PullRequestAgentFindMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
   | OperatorAskRunMessage

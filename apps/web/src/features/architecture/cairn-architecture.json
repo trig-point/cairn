@@ -2514,6 +2514,23 @@
       ]
     },
     {
+      "id": "cli-asks-who-works",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Review panel: who works on the pull request?",
+      "pointers": [
+        {
+          "path": "packages/host-service/src/pull-request-agent-client.ts",
+          "symbol": "export async function findPullRequestAgentByHead("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-head.ts",
+          "symbol": "export function pullRequestFindDisposition("
+        }
+      ]
+    },
+    {
       "id": "cli-review-seats",
       "from": "cli",
       "to": "agent-clis",

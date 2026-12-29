@@ -41,6 +41,7 @@ import type {
   ReceiptCheckResultMessage,
   DesignDecisionResultMessage,
   PullRequestAgentRequestMessage,
+  PullRequestAgentFindMessage,
   PullRequestAgentResultMessage,
   OperatorRulingRequestMessage,
   OperatorRulingResultMessage,
@@ -857,12 +858,20 @@ export const pullRequestAgentRequestSchema = zod.object({
     "action": zod.literal("opened"),
   }).strict()]),
 }).strict();
+export const pullRequestAgentFindSchema = zod.object({
+  "type": zod.literal("pull-request-agent.find"),
+  "requestId": zod.string().min(1),
+  "repository": zod.string().min(1),
+  "headOid": zod.string().min(1),
+  "baseBranch": zod.string().min(1),
+}).strict();
 export const pullRequestAgentResultSchema = zod.object({
   "type": zod.literal("pull-request-agent.result"),
   "requestId": zod.string().min(1),
   "result": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("answer"),
     "repository": zod.string().min(1),
+    "number": zod.number().int().min(1).max(2147483647).optional(),
     "state": zod.enum(["worker", "orchestrator", "nobody", "not-open", "not-known"]),
     "agents": zod.array(zod.object({
       "name": zod.string().min(1),
@@ -4461,6 +4470,7 @@ export const wireMessageSchemas = {
   "receipt-check.result": receiptCheckResultSchema,
   "design-decision.result": designDecisionResultSchema,
   "pull-request-agent.request": pullRequestAgentRequestSchema,
+  "pull-request-agent.find": pullRequestAgentFindSchema,
   "pull-request-agent.result": pullRequestAgentResultSchema,
   "operator.ruling.request": operatorRulingRequestSchema,
   "operator.ruling.result": operatorRulingResultSchema,
@@ -4638,6 +4648,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
   pullRequestAgentRequestSchema,
+  pullRequestAgentFindSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
   operatorAskRunSchema,
@@ -4832,6 +4843,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
   pullRequestAgentRequestSchema,
+  pullRequestAgentFindSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
   operatorAskRunSchema,
@@ -5080,6 +5092,8 @@ type DesignDecisionResultMessageConformance = AssertMutuallyAssignable<DesignDec
 void (true satisfies DesignDecisionResultMessageConformance);
 type PullRequestAgentRequestMessageConformance = AssertMutuallyAssignable<PullRequestAgentRequestMessage, zod.infer<typeof pullRequestAgentRequestSchema>>;
 void (true satisfies PullRequestAgentRequestMessageConformance);
+type PullRequestAgentFindMessageConformance = AssertMutuallyAssignable<PullRequestAgentFindMessage, zod.infer<typeof pullRequestAgentFindSchema>>;
+void (true satisfies PullRequestAgentFindMessageConformance);
 type PullRequestAgentResultMessageConformance = AssertMutuallyAssignable<PullRequestAgentResultMessage, zod.infer<typeof pullRequestAgentResultSchema>>;
 void (true satisfies PullRequestAgentResultMessageConformance);
 type OperatorRulingRequestMessageConformance = AssertMutuallyAssignable<OperatorRulingRequestMessage, zod.infer<typeof operatorRulingRequestSchema>>;
