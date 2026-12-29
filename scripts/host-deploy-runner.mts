@@ -1227,7 +1227,7 @@ async function stopTasks(io: DeployIo, names: string[], timeoutMs: number, wayBa
 
 /** What an update stops, written before its first stop. Every way back starts these tasks again, and no others. */
 export type StoppedTasks = { digest: string; at: string; target: string; rollback: string; tasks: string[] };
-const stoppedFile = ({ owned }: Paths, digest: string): string => join(owned, `${digest}.stopped.json`);
+const stoppedFile = ({ owned }: Pick<Paths, "owned">, digest: string): string => join(owned, `${digest}.stopped.json`);
 
 function readStopped(paths: Paths, digest: string): string[] {
   const path = stoppedFile(paths, digest);
