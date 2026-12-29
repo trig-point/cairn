@@ -110,3 +110,12 @@ void test("setup's end names why the reviewers could not be checked and says not
   assert.equal(said, undefined);
   assert.deepEqual(logged.mock.calls.map(call => call.arguments), [["Reviewers could not be checked: host down"]]);
 });
+
+void test("setup includes elapsed time when reviewer progress is redirected", async context => {
+  const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-check-progress-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const waits: string[] = [];
+  await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, { gateway: false }, new AbortController().signal,
+    () => Promise.resolve({ state: "several" }), { isTerminal: false, write: line => { waits.push(line); } });
+  assert.equal(waits[0], "cairn: checking reviewers (0s)\n");
+});

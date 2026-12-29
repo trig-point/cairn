@@ -39,7 +39,7 @@ export async function reviewsNotActiveLine(context: ReviewContext, progress = bi
 export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
   add: AddReviewer, signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
   try {
-    const companies = await installWait({ progress }, "checking reviewers", admissionClock,
+    const companies = await installWait({ progress, elapsed: true }, "checking reviewers", admissionClock,
       () => withOutsideCommandStepFallback(REVIEWER_REPORT_MILLISECONDS, limit => {
         const ended = AbortSignal.any([signal, limit]);
         const stopped = new Promise<never>((_resolve, reject) => {
