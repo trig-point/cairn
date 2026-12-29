@@ -3526,7 +3526,7 @@ void test("a repair check stores one answer of a model that isn't the author, an
   reply = undefined;
   const silent = await run("repair-silent");
   assert.equal(silent.result, "not-checked");
-  assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-4-hydrogen"], "the next one tries only when one gave no answer");
+  assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-helium"], "the next one tries only when one gave no answer");
 
   const kept = async () => (await ask({ name: "review_run_read", arguments: { repository: "owner/repo", commit: head } }) as { repair: { result: string } }).repair.result;
   lost = true;
