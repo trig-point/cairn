@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { globSync } from "node:fs";
 import { defaultTestConcurrency, readTestConcurrency, readTestTimeout } from "../../../../scripts/run-package-tests.mts";
+import { TEST_REPORT_OPTIONS } from "../../../../scripts/test-file-junit.mts";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -263,6 +264,7 @@ try {
           "--test-reporter-destination=stdout",
           `--test-reporter=${pathToFileURL(resolve(webRoot, "test/support/web-test-progress.mts")).href}`,
           "--test-reporter-destination=stdout",
+          ...TEST_REPORT_OPTIONS,
           ...batch,
         ], {
           cwd: webRoot,

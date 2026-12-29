@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work (pr-read), host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, find PR owners, submit workflow changes (off Mac hosts) and read lane model settings (the director saves them). Non-lanes get Tracked Work, usage with Google limits (waiting up to 20s), role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
+      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, find PR owners, submit workflow changes (off Mac hosts) and read lane model settings (the director saves them). Non-lanes get Tracked Work, usage with Google limits (waiting up to 20s), role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks, ready tickets and fresh PR reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -750,12 +750,16 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads tracked Linear projects, outside plan tickets, tickets' approach requirements, imports initiatives, follows renamed repositories, stores PRs, last review rounds, approach checks, review tokens (data host), merges, started or ready tickets' checks, ready ones' waits. Machines give build tokens. A loopback listener checks webhooks; a tracked project's starts a read. Settings adds, deletes, lists off. The director adds projects, initiatives, sets orchestrators, board settings; stores its projects' next steps, PR agents, end reasons, ready orders, commits. Marks lanes in review or finished.",
+      "details": "Reads tracked Linear projects, outside plan tickets, tickets' approach requirements, imports initiatives, follows renamed repos, stores PRs, review rounds, approach checks, review tokens (data host), merges, started or ready tickets' checks, ready waits. Reads a PR fresh. Machines give build tokens. A loopback listener checks webhooks; a tracked project's starts a read. Settings adds, deletes, lists off. The director adds projects, initiatives, sets orchestrators, board settings; stores its projects' next steps, PR agents, end reasons, ready orders, commits. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-refresh.ts",
           "symbol": "export class TrackedWorkRefresher {"
+        },
+        {
+          "path": "packages/sidecar/src/tracked-work-read-pull.ts",
+          "symbol": "export function createReadPullNow("
         },
         {
           "path": "packages/sidecar/src/tracked-work-board-pass.ts",

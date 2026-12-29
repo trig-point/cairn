@@ -9,14 +9,14 @@ import { QUEUE_BRANCH_PREFIX, QUEUE_REF_PREFIX } from "../ci-package-selection.m
 import { DEFERRED_JOBS, QUICK_CHECK_STEPS, QUICK_RESULT_JOB, QUICK_TESTS_JOB } from "../ci-result.mts";
 import { checkMergifyConfig, MERGIFY_CONFIG_PATH } from "./mergify-config.mts";
 
-type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number };
+type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number; "continue-on-error"?: unknown };
 type TimingTargets = { prMinutes: Record<string, number>; setupMinutes: Record<string, number> };
 const targetsPath = "ci/targets.json";
 const QUEUE_GLOB = `${QUEUE_BRANCH_PREFIX}**`;
 const QUEUE_PUSH = `github.event_name == 'push' && startsWith(github.ref, '${QUEUE_REF_PREFIX}')`;
 const PR_CANCEL = "github.event_name == 'pull_request'";
 const QUEUE_JOBS = [QUICK_TESTS_JOB, "queue-result"];
-const QUEUE_NEEDS_EXCEPTIONS = new Set(["queue-result", "platform-result", "storybook", "coverage"]);
+const QUEUE_NEEDS_EXCEPTIONS = new Set(["queue-result", "platform-result", "storybook", "coverage", "test-results"]);
 const QUEUE_CHECKOUT = ".queue-main";
 const BUNDLE_CHECKOUT = "bundle";
 const QUICK_TEST_COMMAND = "node scripts/quick-tests.mts";
@@ -37,7 +37,10 @@ export const NIGHTLY_LEG_TARGET_MINUTES = 10;
 export const NIGHTLY_LEG_LIMIT_MINUTES = 15;
 const NIGHTLY_LEG_SETUP_MINUTES = 3;
 
-function validCoverageTiming(target: number | undefined, setup: number | undefined): boolean {
+/** Jobs that only report on the others, so no result may depend on them. */
+const REPORT_JOBS = ["coverage", "test-results"] as const;
+
+function validReportTiming(target: number | undefined, setup: number | undefined): boolean {
   return target !== undefined && setup !== undefined && Number.isSafeInteger(target) && Number.isSafeInteger(setup)
     && target > 0 && target <= 10 && setup >= 0 && setup <= 2 && setup < target;
 }
@@ -61,12 +64,13 @@ export function checkTargetEdits(previousSource: string, proposedSource: string)
       && target! <= (job === "queue-result" ? 5 : 15);
   }) && isDeepStrictEqual(proposed, { ...previous, prMinutes: { ...previous.prMinutes, ...additions }, setupMinutes: { ...previous.setupMinutes, ...setups } })) return;
 
-  const target = proposed.prMinutes?.coverage, setup = proposed.setupMinutes?.coverage;
-  const allowed = { ...previous, prMinutes: { ...previous.prMinutes, coverage: target }, setupMinutes: { ...previous.setupMinutes, coverage: setup } };
-  if (Object.hasOwn(previous.prMinutes, "coverage") || Object.hasOwn(previous.setupMinutes, "coverage")
-    || !validCoverageTiming(target, setup) || !isDeepStrictEqual(proposed, allowed)) {
-    throw new Error("ci/targets.json may only add bounded coverage or merge queue timing entries once");
-  }
+  const added = REPORT_JOBS.some((job) => {
+    const target = proposed.prMinutes?.[job], setup = proposed.setupMinutes?.[job];
+    const allowed = { ...previous, prMinutes: { ...previous.prMinutes, [job]: target }, setupMinutes: { ...previous.setupMinutes, [job]: setup } };
+    return !Object.hasOwn(previous.prMinutes, job) && !Object.hasOwn(previous.setupMinutes, job)
+      && validReportTiming(target, setup) && isDeepStrictEqual(proposed, allowed);
+  });
+  if (!added) throw new Error("ci/targets.json may only add bounded timing entries for one report job, once");
 }
 
 function checkTouchedNightlyStep(job: string, step: GuardrailStep): void {
@@ -83,7 +87,7 @@ function checkTouchedNightlyStep(job: string, step: GuardrailStep): void {
 function isTestStep(step: GuardrailStep): boolean {
   const testSteps = new Set(["Test and typecheck selected packages", "Web package tests", "PR browser checks with mocked networking", "Story tests", "Root script tests", "Test by package", "Web boundary red proofs", "Config guard red proof"]);
   const testCommand = /\b(?:pnpm|npm)\s+(?:(?:--filter(?:=|\s+)\S+|-F\s+\S+|-r|--recursive|--[^\s]+)\s+)*(?:run\s+)?test(?::[\w-]+)?(?:\s|$)|\bturbo\s+(?![^\n]*--dry)(?:run\s+)?(?:[\w:-]+\s+)*test\b|\bvitest\b|\bplaywright\s+test\b|\bnode\b[^\n]*--test(?:\s|=|$)|scripts\/ci-test-selection\.mts\s+--run|scripts\/package-task-report\.mts[^\n]*--task\s+test\b|scripts\/check-web-boundary-fixtures\.mts|scripts\/check-config-guard\.mts[^\n]*--prove-red/u;
-  return step.run === QUICK_TEST_COMMAND || testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "");
+  return step.id === "touched_nightly" || step.run === QUICK_TEST_COMMAND || testSteps.has(step.name ?? "") || testCommand.test(step.run ?? "");
 }
 
 export function checkTestTimeouts(source: string, targetsSource: string): void {
@@ -193,12 +197,42 @@ function checkCoverageJob(job: WorkflowJob | undefined, targets: TimingTargets, 
     if (target !== undefined || setup !== undefined) throw new Error("Coverage timing entries require the coverage job");
     return;
   }
-  if (!validCoverageTiming(target, setup)) throw new Error("Invalid coverage time target or setup allowance");
+  if (!validReportTiming(target, setup)) throw new Error("Invalid coverage time target or setup allowance");
   if (job.if !== "${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.route.result == 'success'" + (queue ? ` && ${FULL_ONLY}` : "") + " }}") throw new Error("coverage must run only on ready pull requests after routing");
   if (job["runs-on"] !== "ubuntu-latest") throw new Error("coverage must run on ubuntu-latest");
   if (!Array.isArray(job.needs) || !isDeepStrictEqual(job.needs.toSorted(), ["build-test-cli", "build-test-rest", "build-test-sidecar", "route"])) throw new Error("coverage must need route and all three coverage producers");
   const timeout = job["timeout-minutes"];
   if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0 || timeout > target!) throw new Error("coverage timeout must fit its PR time target");
+}
+
+const TEST_RESULTS_ACTIONS = new Set(["actions/download-artifact@v4", "Mergifyio/setup-cli@09c0dfea9eb887ea5c3fb36f0c13d42332828598"]);
+
+function grantsIdentity(permissions: unknown): boolean {
+  return permissions === "write-all" || (typeof permissions === "object" && permissions !== null && "id-token" in permissions);
+}
+
+function checkUploadJob(job: WorkflowJob): void {
+  if ("name" in job) throw new Error("test-results may not set a name");
+  if ("uses" in job || "container" in job || "services" in job) throw new Error("test-results may not call a workflow or use containers or services");
+  for (const step of job.steps ?? []) {
+    if (isTestStep(step)) throw new Error("test-results may not run tests");
+    if (step.uses !== undefined && (!TEST_RESULTS_ACTIONS.has(step.uses) || step.run !== undefined)) throw new Error("test-results has an unapproved action");
+    if (step.run !== undefined && /\b(?:node|pnpm|npm|npx)\b|(?:scripts|packages)[/\\]/u.test(step.run)) throw new Error("test-results may not run repository code");
+  }
+}
+
+function checkTestResults(workflow: { permissions?: unknown; jobs: Record<string, WorkflowJob> }): void {
+  if (grantsIdentity(workflow.permissions)) throw new Error("CI may not give every job an identity token");
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (name === "test-results") {
+      checkUploadJob(job);
+      continue;
+    }
+    if (grantsIdentity(job.permissions)) throw new Error(`${name} runs code of the pull request and may not ask for an identity token`);
+    const tests = (job.steps ?? []).filter(isTestStep);
+    if (job["continue-on-error"] !== undefined && tests.length > 0) throw new Error(`${name}: a test job may not continue on error`);
+    if (tests.some(step => "continue-on-error" in step)) throw new Error(`${name}: a test step may not continue on error`);
+  }
 }
 
 const QUICK_CHECK_COMMANDS = ["pnpm config:guard", "pnpm depcruise:baseline", "pnpm knip:baseline", "pnpm depcruise:cross-package"];
@@ -323,10 +357,11 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   const queue = Object.hasOwn(workflow.jobs, "queue-result");
   const expected = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "ci-result", "platform-result"];
   if (queue) expected.push(...QUEUE_JOBS);
-  if (Object.hasOwn(workflow.jobs, "coverage")) expected.push("coverage");
+  expected.push(...REPORT_JOBS.filter(job => Object.hasOwn(workflow.jobs, job)));
   if (JSON.stringify(Object.keys(workflow.jobs).sort()) !== JSON.stringify(expected.sort())) throw new Error("Unexpected CI jobs");
   checkCoverageJob(workflow.jobs.coverage, JSON.parse(targetsSource) as TimingTargets, queue);
-  if (Object.values(workflow.jobs).some(({ needs }) => needs === "coverage" || (Array.isArray(needs) && needs.includes("coverage")))) throw new Error("CI jobs must not depend on coverage");
+  for (const report of REPORT_JOBS) if (Object.values(workflow.jobs).some(({ needs }) => [needs ?? []].flat().includes(report))) throw new Error(`CI jobs must not depend on ${report}`);
+  checkTestResults(workflow);
   const form = mainCiForm(workflow.on, queue);
   checkMainCiForm(form, workflow.jobs, queue);
   const ciNeeds = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"];
