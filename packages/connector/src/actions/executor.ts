@@ -215,7 +215,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiCheckFlags, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
@@ -7277,7 +7277,7 @@ export class ActionExecutor {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
       if (request.payload.kind === "claude" && trustSeeded === "not-applicable") this.refuseClaudeHomeFolder(entry);
       // Ahead of the gate below, which must see a copy that could not be made.
-      const run = this.carryGeminiTrust(request, [...routeFlags, ...request.payload.args, ...harnessFlags], trustSeeded);
+      const run = this.carryGeminiTrust(request, withCheckRule(request.payload, [...routeFlags, ...request.payload.args, ...harnessFlags]), trustSeeded);
       trustSeeded = run.trustSeeded;
       // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
       if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
@@ -10257,6 +10257,12 @@ function geminiLaunchRefused(reason: StartRefusalCause): ActionRefusalError {
 
 async function verifyGeminiRoute(route: GeminiGatewayLaunchRoute): Promise<void> {
   await verifyGatewayRoute(route.verify);
+}
+
+function withCheckRule({ kind, name }: AgentStartActionPayload, flags: readonly string[]): readonly string[] {
+  const allowed = geminiCheckFlags(kind, name, flags);
+  if (!allowed.accepted) throw new ActionRefusalError("launch-precondition-failed", allowed.reason, allowed.reason);
+  return allowed.flags;
 }
 
 /** The early route also answers for Muse; only Gemini's own, or a gateway launch, counts for the Gemini steps. */

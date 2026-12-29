@@ -3309,6 +3309,7 @@ export type TranscriptPageMessage = {
     };
     abandoned: boolean;
     noFullOutput?: boolean | undefined;
+    failed?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;

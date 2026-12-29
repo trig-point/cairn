@@ -130,7 +130,7 @@ type AssistantBlock =
   | Readonly<{ kind: "text"; text: ClippedText }>
   | Readonly<{ kind: "tool"; toolKey: string; toolName: MaskedText; inputSummary: MaskedText }>;
 
-type ToolResult = Readonly<{ toolKey: string; text: ClippedText; storedPath: string | undefined }>;
+type ToolResult = Readonly<{ toolKey: string; text: ClippedText; failed: boolean; storedPath: string | undefined }>;
 
 type ParsedBody =
   | Readonly<{ kind: "none" }>
@@ -188,6 +188,7 @@ type IndexedItem = {
   blocks: number;
   canceled?: true;
   hasResult: boolean;
+  failed?: true;
   abandoned: boolean;
   /** The start offset of the record that last changed the item, or created it. */
   changedAt: number;
@@ -360,6 +361,7 @@ class ClaudeSessionIndex {
       }
       item.hasResult = true;
       item.text = result.text;
+      if (result.failed) item.failed = true;
       item.changedAt = record.startOffset;
       item.output = { recordOffset: record.startOffset, toolKey: result.toolKey, storedPath: result.storedPath };
       if (result.storedPath !== undefined) {
@@ -884,6 +886,7 @@ function toTranscriptItem(item: IndexedItem): MaskedItem {
         text: item.text?.text ?? null,
         clip: clipOf(item.text),
         abandoned: item.abandoned,
+        ...(item.failed === true ? { failed: item.failed } : {}),
       };
     case "agent":
     case "you":
@@ -1114,7 +1117,7 @@ function toolResultsBody(
     const storedPath = structured
       ?? PERSISTED_OUTPUT_PATTERN.exec(text)?.[1]
       ?? MCP_SAVED_OUTPUT_PATTERN.exec(text)?.[1];
-    results.push({ toolKey: block.tool_use_id, text: clipText(mask(text), clipBytes), storedPath });
+    results.push({ toolKey: block.tool_use_id, text: clipText(mask(text), clipBytes), failed: block.is_error === true, storedPath });
   }
   return { kind: "results", results };
 }

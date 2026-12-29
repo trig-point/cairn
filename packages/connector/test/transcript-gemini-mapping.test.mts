@@ -117,8 +117,40 @@ void test("shows each agy tool call as a row after its response text, with the r
     assert.deepEqual(toolRows(items), [
       ["run_command", "pnpm test", "2 passed"],
       ["read_file", "/work/example/a.ts", "Started in the background"],
-      ["call_mcp_tool", "lookup", "no such tool"],
+      ["docs.lookup", "", "no such tool"],
       ["update_steps", '{"steps":[]}', "Canceled by the user"],
+    ]);
+  });
+});
+
+// The calls and result lines of agy 1.6.4, with made-up servers; one turn held the first four calls.
+void test("names an agy call to a tool server by server and tool, and marks the ones that did not end well", async () => {
+  const call = (ServerName: string, extra: Record<string, unknown> = {}): Call => ({ name: "call_mcp_tool", args: { Arguments: {}, ServerName, ToolName: "index_status", ...extra } });
+  await withGeminiHome(async (geminiHome) => {
+    await writeTranscript(geminiHome, [
+      response(1, [call("cairn-corpus"), call("other"), call("cairn-corpus", { notAllowed: "x" }), call("no-such-server")], "Checking."),
+      result(2, "engine: cairn-corpus\ndocs: 3"),
+      result(3, "engine: other\ndocs: 3"),
+      result(4, "Error invalid tool call: invalid arguments:\n- additional properties 'notAllowed' not allowed",
+        { status: "INVALID", error: "invalid arguments:\n- additional properties 'notAllowed' not allowed" }),
+      result(5, "Encountered error in step execution", { status: "ERROR", error: "tool index_status is not enabled for server no-such-server" }),
+      response(6, [call("docs", { Arguments: { query: "rows" } }), command("sleep 60"), command("pnpm dev")]),
+      result(7, "3 hits"),
+      result(8, "Canceled by the user", { status: "CANCELED" }),
+      result(9, "Started in the background", { status: "RUNNING" }),
+      response(10, [{ name: "call_mcp_tool", args: { Arguments: "{}", ServerName: '"cairn-corpus"', ToolName: '"index_status"' } }]),
+      result(11, "engine: from transcript.jsonl"),
+    ]);
+    const items = await itemsOf(readerFor(geminiHome));
+    assert.deepEqual(items.flatMap((item) => item.kind === "tool" ? [[item.toolName, item.inputSummary, item.text?.split("\n")[0], item.failed]] : []), [
+      ["cairn-corpus.index_status", "{}", "engine: cairn-corpus", undefined],
+      ["other.index_status", "{}", "engine: other", undefined],
+      ["cairn-corpus.index_status", "{}", "Error invalid tool call: invalid arguments:", true],
+      ["no-such-server.index_status", "{}", "tool index_status is not enabled for server no-such-server", true],
+      ["docs.index_status", "rows", "3 hits", undefined],
+      ["run_command", "sleep 60", "Canceled by the user", true],
+      ["run_command", "pnpm dev", "Started in the background", undefined],
+      ["cairn-corpus.index_status", "", "engine: from transcript.jsonl", undefined],
     ]);
   });
 });

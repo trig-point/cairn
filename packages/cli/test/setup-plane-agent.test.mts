@@ -608,6 +608,9 @@ for (const [name, items, fault, code] of [
   ["an unreachable host", [toolItem("[host-unreachable] The corpus host cannot be reached.")], "uncertain", "tool-no-answer"],
   ["a tool the agent does not have", [toolItem("Error: No such tool available: mcp__cairn-corpus__index_status")], "uncertain", "tool-missing"],
   ["a call with no result yet", [toolItem("")], "uncertain", "tool-no-answer"],
+  ["a call recorded as failed", [{ ...toolItem(TOOL_ANSWER), failed: true } as Item], "uncertain", "tool-no-answer"],
+  ["the same tool on another server", [{ ...toolItem(TOOL_ANSWER), toolName: "my-cairn-corpus.index_status" } as Item], "uncertain", "tool-not-called"],
+  ["a server that agy does not have", [{ ...toolItem("tool index_status is not enabled for server cairn-corpus"), toolName: "cairn-corpus.index_status", failed: true } as Item], "uncertain", "tool-missing"],
 ] as const) {
   void test(`a tool check with ${name} fails as ${fault}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [asked(), ...items, reply()] } }, async ({ plane, runtime }) => {
     const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);

@@ -11,7 +11,7 @@ export const TOOL_REPORT_POLL_MILLISECONDS = 2_000;
 /** The helper prints this line when it starts to wait for the machines' tool reports. */
 export const SETUP_TOOLS_WAIT_LINE = JSON.stringify({ version: 1, waiting: "tools" });
 /** What the check proved about Cairn's tools for one agent. */
-export type SetupToolProof = "answered" | "answered-locally" | "not-registered" | "not-reported" | "calls-not-recognized";
+export type SetupToolProof = "answered" | "answered-locally" | "not-registered" | "not-reported" | "none-reported-yet";
 /** What the caller of a one-machine check says must be there. */
 export type SetupCheckExpectation = Readonly<{ kinds?: readonly SetupFinalAgent[]; build?: string }>;
 export function readExpectation(kinds: string | undefined, build: string | undefined): SetupCheckExpectation {

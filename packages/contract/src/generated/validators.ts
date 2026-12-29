@@ -3736,6 +3736,7 @@ export const transcriptPageSchema = zod.object({
 }),
     "abandoned": zod.boolean(),
     "noFullOutput": zod.boolean().optional(),
+    "failed": zod.boolean().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("divider"),
     "itemId": zod.string().min(1),

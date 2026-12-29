@@ -43,15 +43,16 @@ export function startRefusalFault(history: readonly ServerMessage[], requestId: 
   return { code: reply.daemonCode ?? reply.code, fault: known === "rollback" ? "build" : known === "external" ? "outside" : "uncertain" };
 }
 
-// Claude names it mcp__server__tool and Codex server.tool.
-const CHECK_TOOL = new RegExp(`cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}$`, "u");
+// Claude names it mcp__server__tool; Codex and Gemini server.tool.
+const CHECK_TOOL = new RegExp(`(?:^|__)cairn-corpus(?:__|[._])${SETUP_CHECK_CORPUS_TOOL}$`, "u");
 
 /** Passes only on the tool's own status lines, which a refusal or an unreachable host never prints. */
 export function requireToolAnswer(sincePrompt: TranscriptPageMessage["items"]): void {
   const calls = sincePrompt.flatMap(item => item.kind === "tool" && !item.abandoned && CHECK_TOOL.test(item.toolName) ? [item] : []);
-  if (calls.some(call => /^engine: \S/mu.test(call.text ?? "") && /^docs: \d+$/mu.test(call.text ?? ""))) return;
+  if (calls.some(call => call.failed !== true && /^engine: \S/mu.test(call.text ?? "") && /^docs: \d+$/mu.test(call.text ?? ""))) return;
   if (calls.length === 0) throw new SetupCheckFailure("uncertain", "tool-not-called", "The agent did not call Cairn's tool.");
   const answer = calls.at(-1)?.text ?? "";
-  if (answer.includes("No such tool available")) throw new SetupCheckFailure("uncertain", "tool-missing", "Cairn's tool is missing from the agent.");
+  // The first text is Claude's, the second agy's.
+  if (/No such tool available|is not enabled for server/u.test(answer)) throw new SetupCheckFailure("uncertain", "tool-missing", "Cairn's tool is missing from the agent.");
   throw new SetupCheckFailure("uncertain", "tool-no-answer", "Cairn's tool did not answer.");
 }

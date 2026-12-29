@@ -1061,6 +1061,7 @@ const transcriptItemField = {
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
       noFullOutput: { kind: "boolean", optional: true },
+      failed: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,

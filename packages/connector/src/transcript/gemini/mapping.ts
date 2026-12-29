@@ -7,6 +7,7 @@
  *
  * A call carries no id: the result of call k (from 0) of the response at step s is the GENERIC record
  * at step s + 1 + k. A RUNNING record is never written again, so it is that call's final result.
+ * A call to a tool server is named `call_mcp_tool`, with the server and the tool in its arguments.
  */
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
@@ -33,11 +34,13 @@ const INPUT_SUMMARY_FIELDS = ["CommandLine", "Path", "query", "Prompt", "ToolNam
 // The lines agy puts before a result's own text.
 const RESULT_HEADER_PATTERN = /^Created At: [^\n]*(?:\n|$)(?:Completed At: [^\n]*(?:\n|$))?/u;
 
+const FAILED_STATUSES: ReadonlySet<unknown> = new Set(["ERROR", "INVALID", "CANCELED"]);
+
 type ToolCall = Readonly<{ callNumber: number; toolName: MaskedText; inputSummary: MaskedText }>;
 type ParsedBody =
   | Readonly<{ kind: "you"; text: ClippedText; sentIds: readonly SentId[] }>
   | Readonly<{ kind: "response"; text: ClippedText | undefined; calls: readonly ToolCall[] }>
-  | Readonly<{ kind: "result"; text: ClippedText }>
+  | Readonly<{ kind: "result"; text: ClippedText; failed: boolean }>
   | Readonly<{ kind: "compaction" }>
   | Readonly<{ kind: "none" }>;
 type ParsedRecord = ParsedJsonlRecord & Readonly<{ stepKey: string; stepIndex: number | undefined; body: ParsedBody }>;
@@ -64,7 +67,7 @@ class GeminiSessionIndex extends JsonlSessionIndex<ParsedRecord> {
         break;
       }
       case "result":
-        this.setResult(record, record.stepIndex === undefined ? undefined : this.toolByResultStep.get(record.stepIndex), body.text);
+        this.setResult(record, record.stepIndex === undefined ? undefined : this.toolByResultStep.get(record.stepIndex), body.text, body.failed);
         break;
       case "none":
         break;
@@ -209,7 +212,9 @@ function parseGeminiRecord(rawRecord: GeminiRawRecord, clipBytes: number, mask: 
 function bodyOf(record: Record<string, unknown>, clipBytes: number, drops: string[], problems: string[], mask: TextMask): ParsedBody {
   if (record.type === "USER_INPUT") return userInputBody(record, clipBytes, drops, problems, mask);
   if (record.type === "PLANNER_RESPONSE") return plannerBody(record, clipBytes, drops, mask);
-  if (record.type === "GENERIC") return { kind: "result", text: clipText(mask(resultTextOf(record)), clipBytes) };
+  if (record.type === "GENERIC") {
+    return { kind: "result", text: clipText(mask(resultTextOf(record)), clipBytes), failed: FAILED_STATUSES.has(record.status) };
+  }
   if (record.type === "CHECKPOINT") return { kind: "compaction" };
   if (record.type === "ERROR_MESSAGE" && stringField(record, "error")?.trim()) {
     return { kind: "response", text: clipText(mask(record.error as string), clipBytes), calls: [] };
@@ -247,9 +252,18 @@ function toolCallsOf(value: unknown, drops: string[], mask: TextMask): ToolCall[
   if (!Array.isArray(value)) return [];
   return value.flatMap((call: unknown, callNumber) => {
     if (!isRecord(call)) { drops.push("tool-call:malformed"); return []; }
-    const name = stringField(call, "name");
-    return [{ callNumber, toolName: boundedLine(mask(name ?? "unknown")), inputSummary: inputSummaryOf(call.args, INPUT_SUMMARY_FIELDS, mask) }];
+    const server = serverCallOf(call);
+    return [{ callNumber, toolName: boundedLine(mask(server?.name ?? stringField(call, "name") ?? "unknown")),
+      inputSummary: inputSummaryOf(server === undefined ? call.args : server.input, INPUT_SUMMARY_FIELDS, mask) }];
   });
+}
+
+/** Named `server.tool`, as Codex names it. In `transcript.jsonl` each argument is JSON text, so a name stands in quotes. */
+function serverCallOf(call: Record<string, unknown>): Readonly<{ name: string; input: unknown }> | undefined {
+  if (call.name !== "call_mcp_tool" || !isRecord(call.args)) return undefined;
+  const { args } = call;
+  const [server, tool] = ["ServerName", "ToolName"].map((field) => stringField(args, field)?.replace(/^"(.*)"$/u, "$1"));
+  return server === undefined || tool === undefined ? undefined : { name: `${server}.${tool}`, input: args.Arguments };
 }
 
 function resultTextOf(record: Record<string, unknown>): string {
