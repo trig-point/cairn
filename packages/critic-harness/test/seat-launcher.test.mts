@@ -38,7 +38,7 @@ import { prepareCli, qualifyCli, reviewCliQualification, reviewCodexStore, SeatU
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
-import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion } from "../src/seat-snapshot.ts";
+import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
@@ -3674,4 +3674,66 @@ void test("review admission and Windows scratch folders stay under the home stat
   });
   assert.equal(installedAdmissionDirectory(home), join(home, ".local", "state", "cairn", "review-admission"));
   assert.equal(reviewSeatScratchRoot(home), join(home, ".local", "state", "cairn", "review-scratch"));
+});
+
+void test("only a successful identical review snapshot is reused and shared snapshots are immutable", { skip: process.platform === "win32" }, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-snapshot-cache-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const base = checkout(repo, [["first", "base", "100644"]]);
+  const head = checkout(repo, [["first", "new", "100644"], ["second", "other", "100644"]], base);
+  const next = checkout(repo, [["first", "next", "100644"]], head);
+  const environment = snapshotGitEnvironment(process.env);
+  let calls = 0;
+  let nextFailure: Error | undefined;
+  let stopAfter = Number.POSITIVE_INFINITY;
+  const stopped = new AbortController();
+  const gate: SeatProcessGate = start => {
+    calls += 1;
+    if (nextFailure) {
+      const error = nextFailure;
+      nextFailure = undefined;
+      return Promise.reject(error);
+    }
+    return Promise.resolve(start(() => undefined)).then(result => {
+      if (calls === stopAfter) stopped.abort(new Error("snapshot stopped"));
+      return result;
+    });
+  };
+  const cache: ReviewSnapshotCache = new Map();
+  const load = (commit = head, limit = 128 * 1024, excluded?: PatchExclusion, signal = new AbortController().signal, withCommitMessages = false) => {
+    const scratch = mkdtempSync(join(root, "read-"));
+    return createReviewSnapshot(repo, scratch, commit, base, environment, Date.now() + 30_000, signal, "git", limit, gate, excluded, withCommitMessages, cache);
+  };
+  const first = await load();
+  const started = calls;
+  assert.ok(started > 0);
+  assert.equal((await load()).files, first.files);
+  assert.equal(calls, started);
+  for (const snapshot of [first, first.files, first.files[0], first.omitted]) assert.ok(Object.isFrozen(snapshot));
+  const misses = [
+    () => load(next),
+    () => load(head, 128 * 1024, undefined, undefined, true),
+    () => load(head, 256 * 1024),
+    () => load(head, 128 * 1024, { paths: ["first"], files: ["first"] }),
+    () => load(head, 128 * 1024, { paths: ["second"], files: ["second"] }),
+  ];
+  for (const read of misses) {
+    const before = calls;
+    const snapshot = await read();
+    assert.ok(calls > before);
+    if (snapshot.excluded) assert.ok(Object.isFrozen(snapshot.excluded));
+  }
+  const error = new Error("Git read failed");
+  const entries = cache.size;
+  nextFailure = error;
+  await assert.rejects(load(next, 512 * 1024), error);
+  assert.equal(cache.size, entries);
+  stopAfter = calls + started;
+  await assert.rejects(load(head, 512 * 1024, undefined, stopped.signal), /snapshot stopped/u);
+  assert.equal(cache.size, entries);
+  const before = calls;
+  await load(head, 512 * 1024);
+  assert.ok(calls > before);
+  assert.equal(cache.size, entries + 1);
 });

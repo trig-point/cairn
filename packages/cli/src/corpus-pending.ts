@@ -2,7 +2,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { assertBootstrapFiles, type BootstrapTemplate } from "@cairn/corpus-core";
 import { requirePrivateFile } from "./corpus-files.ts";
-import { readWindowsKeyDescriptor } from "./backup/key-acl.ts";
+import { readWindowsFileDescriptor } from "@cairn/host-service";
 import { OlderCorpusRecordError, isOlderCorpusRecord, parsePendingRecordShape, type CorpusPending, type LocalCorpusPending } from "./corpus-older-install.ts";
 
 export type { CorpusPhase, CorpusPending, LocalCorpusPending } from "./corpus-older-install.ts";
@@ -33,7 +33,7 @@ function refuseOlderRecord(text: string, template: BootstrapTemplate): never {
   throw new OlderCorpusRecordError(record.root);
 }
 
-export async function readCorpusPending(path: string, template: BootstrapTemplate, platform = process.platform, readDescriptor = readWindowsKeyDescriptor): Promise<CorpusPending | undefined> {
+export async function readCorpusPending(path: string, template: BootstrapTemplate, platform = process.platform, readDescriptor = readWindowsFileDescriptor): Promise<CorpusPending | undefined> {
   const text = await readPendingText(path, platform, readDescriptor);
   return text === undefined ? undefined : parseCorpusPending(text, template);
 }
@@ -43,7 +43,7 @@ export async function readLocalCorpusPending(path: string, template: BootstrapTe
   return text === undefined ? undefined : parseLocalCorpusPending(text, template);
 }
 
-async function readPendingText(path: string, platform: NodeJS.Platform, readDescriptor = readWindowsKeyDescriptor): Promise<string | undefined> {
+async function readPendingText(path: string, platform: NodeJS.Platform, readDescriptor = readWindowsFileDescriptor): Promise<string | undefined> {
   try { await lstat(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
   await requirePrivateFile(path, "CORPUS_PENDING_UNSAFE", platform, readDescriptor);
