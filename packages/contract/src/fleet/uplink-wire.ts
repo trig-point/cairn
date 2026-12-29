@@ -3226,6 +3226,14 @@ function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartAc
   };
 }
 
+function parseAgentStartSettings(payload: Record<string, unknown>, kind: string): ReturnType<typeof parseStartSettings> {
+  const settings = parseStartSettings(payload);
+  if (settings.effort === "minimal" && !agentKindAcceptsEffort(kind, settings.effort)) {
+    throw new UplinkWireError("Invalid start effort for agent kind");
+  }
+  return settings;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
@@ -3233,10 +3241,6 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
   const kind = requiredString(payload, "kind");
-  const settings = parseStartSettings(payload);
-  if (settings.effort === "minimal" && !agentKindAcceptsEffort(kind, settings.effort)) {
-    throw new UplinkWireError("Invalid start effort for agent kind");
-  }
   return {
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
@@ -3257,7 +3261,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...settings,
+    ...parseAgentStartSettings(payload, kind),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...parseResume(payload),
