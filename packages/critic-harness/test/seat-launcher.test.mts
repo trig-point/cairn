@@ -1276,6 +1276,69 @@ void test("signed-in Codex output retains its subscription pool", context => {
   assert.equal(outcome.usage?.pool, "codex-cap");
 });
 
+void test("Codex counts a captured review after a reconnect error and turn completion", context => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-codex-reconnect-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const output = join(scratch, "review.json");
+  const review = "This substantive review contains enough detail to satisfy the output contract.";
+  const capture = captureSeatOutput("codex", "fixture", output, []);
+  capture.record(JSON.stringify({ type: "error", message: "Reconnecting... 1/5 (stream disconnected before completion)" }));
+  writeFileSync(output, JSON.stringify({ review }));
+  capture.record(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1 } }));
+  const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  assert.equal(outcome.status, "reviewed");
+  assert.equal(outcome.text, review);
+  assert.equal(outcome.usage?.inputTokens, 1);
+  assert.equal(capture.finish({ code: 1, diagnostic: "", droppedRow: false }).status, "harness_error");
+});
+
+void test("Codex reports an error without later completion using a fixed reason", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"turn.completed"}');
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (private request context)"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "harness_error", reason: "Codex review failed (connection lost)",
+  });
+});
+
+void test("Codex keeps a failed turn fatal after an error and a later completion", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (private request context)"}');
+  capture.record('{"type":"turn.failed","error":{"message":"403 Forbidden: private request context"}}');
+  capture.record('{"type":"turn.completed"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "unavailable", reason: "Codex review failed (refused)",
+  });
+});
+
+void test("Codex does not retry when a later failure supersedes a reconnect error", () => {
+  let retries = 0;
+  const capture = captureSeatOutput("codex", "fixture", "", [], false, () => { retries += 1; });
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion)"}');
+  capture.record('{"type":"turn.failed","error":{"message":"Connection refused"}}');
+  const outcome = capture.finish({ code: 1, diagnostic: "", droppedRow: false });
+  assert.equal(retries, 0);
+  assert.deepEqual(outcome, { status: "harness_error", reason: "Codex review failed (connection lost)" });
+});
+
+void test("Codex preserves the account reset time when completion is followed by a nonzero exit", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record(JSON.stringify({ type: "error", message: "You’ve hit your usage limit. Try again at 3:05 PM." }));
+  capture.record('{"type":"turn.completed"}');
+  assert.deepEqual(capture.finish({ code: 1, diagnostic: "", droppedRow: false }), {
+    status: "unavailable", reason: "Account limit is used up, resets 3:05 PM",
+  });
+});
+
+void test("Codex rejects an error without a message after turn completion", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"turn.completed"}');
+  capture.record('{"type":"error"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "harness_error", reason: "Codex review failed (other)",
+  });
+});
+
 async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "snapshot") {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-preparation-drain-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
