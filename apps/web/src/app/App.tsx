@@ -103,6 +103,7 @@ import { Toaster } from "../shared/ui/index.ts";
 import { resetAppSessionState } from "./session.js";
 import type { AuthContext } from "./auth.ts";
 import { LOCAL_SIGN_IN_STORAGE_KEY, SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, SIGN_OUT_FAILED, clearLocalSignIn, endLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts } from "../features/transport/localSignIn.ts";
+import { clearKeptDrafts } from "../shared/keptDrafts.ts";
 import { signedInAs } from "./startSignIn.ts";
 import { browserServedLocation, isTunnelServedOrigin } from "./tunnelSession.ts";
 
@@ -144,6 +145,7 @@ export function App({
   const [needsSignOutRetry, setNeedsSignOutRetry] = useState(() => auth.signInNotice === SIGN_OUT_PENDING || hasPendingSignOuts());
   const forgetManagedToken = useCallback((notice?: string): void => {
     clearStoredAuthToken();
+    clearKeptDrafts();
     setToken(undefined);
     if (localSignIn !== undefined) clearLocalSignIn(localSignIn);
     setLocalSignIn(undefined);

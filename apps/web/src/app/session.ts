@@ -6,7 +6,6 @@ import type { DirectoryListingStore } from "../features/spawn/directory.ts";
 import type { KeyboardStateStore } from "../features/keyboard/state.js";
 import type { PaneRecentStore } from "../features/recent-history/index.ts";
 import { forgetRememberedAgent, type AgentsViewStorage } from "./layout/agentsViewTarget.ts";
-import { clearKeptDrafts } from "../shared/keptDrafts.ts";
 
 export interface AppSessionResetDependencies {
   readonly queryClient: { clear: () => void };
@@ -20,7 +19,6 @@ export interface AppSessionResetDependencies {
   readonly resetFleetSource?: (() => void) | undefined;
   readonly resetChatTranscripts?: (() => void) | undefined;
   readonly agentsViewStorage?: AgentsViewStorage;
-  readonly keptDraftsStorage?: Pick<Storage, "removeItem">;
 }
 
 export function resetAppSessionState({
@@ -35,7 +33,6 @@ export function resetAppSessionState({
   resetFleetSource,
   resetChatTranscripts,
   agentsViewStorage,
-  keptDraftsStorage,
 }: AppSessionResetDependencies): void {
   leaseStore.reset();
   sendStore?.reset();
@@ -47,6 +44,5 @@ export function resetAppSessionState({
   resetFleetSource?.();
   resetChatTranscripts?.();
   forgetRememberedAgent(agentsViewStorage);
-  clearKeptDrafts(keptDraftsStorage);
   queryClient.clear();
 }

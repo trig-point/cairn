@@ -4,6 +4,7 @@ import {
   type AuthContext,
 } from "./auth.ts";
 import { forgetRememberedAgent, type AgentsViewStorage } from "./layout/agentsViewTarget.ts";
+import { clearKeptDrafts } from "../shared/keptDrafts.ts";
 import {
   ACCESS_LOGOUT_PATH,
   browserServedLocation,
@@ -37,8 +38,10 @@ export function signOut(
   servedLocation: ServedLocation | undefined = browserServedLocation(),
   navigate: (destination: SignOutDestination) => void = navigateToDestination,
   agentsViewStorage?: AgentsViewStorage,
+  keptDraftsStorage?: Pick<Storage, "removeItem">,
 ): void {
   forgetRememberedAgent(agentsViewStorage);
+  clearKeptDrafts(keptDraftsStorage);
   if (auth.endLocalSession?.() === true && auth.accessSession !== true) return;
   const destination = resolveSignOutDestination(auth, servedLocation);
   if (destination === LOCAL_SIGN_OUT_PATH) {

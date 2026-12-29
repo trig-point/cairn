@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { applyBuildRevisionResult, createBuildRevisionRunner, type BuildRevisionNoticeState } from "../src/app/buildRevision.ts";
 import { resetAppSessionState } from "../src/app/session.ts";
+import { signOut } from "../src/app/signOut.ts";
 import {
   changedFieldsHoldUnsentWork,
   noteChangedField,
@@ -17,7 +18,7 @@ import { LeaseStateStore } from "../src/features/lease/state.ts";
 import { DraftImageList, hasDraftImages } from "../src/features/send/draftImages.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
 import { SpawnStateStore, emptySpawnDraft } from "../src/features/spawn/state.ts";
-import { LOCAL_SIGN_IN_STORAGE_KEY, clearLocalSignIn } from "../src/features/transport/localSignIn.ts";
+import { LOCAL_SIGN_IN_STORAGE_KEY, clearLocalSignIn, endLocalSignIn } from "../src/features/transport/localSignIn.ts";
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { formatHostUpdateNotice, formatTransportNotice } from "../src/shared/fleet/transport.ts";
@@ -279,7 +280,7 @@ void test("half-written composer text and its terminal are kept for the page tha
   assert.deepEqual(takeDrafts(storage).composers, []);
 });
 
-void test("sign-out and session reset clear kept drafts from memory and storage, while an update reload keeps them", (context) => {
+void test("sign-out clears kept drafts from memory and storage, while an expired local sign-in or update reload keeps them", async (context) => {
   const session = memory();
   context.after(() => {
     resetChangedFields();
@@ -306,25 +307,29 @@ void test("sign-out and session reset clear kept drafts from memory and storage,
   }), true);
   assert.notEqual(session.allText(), "", "update reload keeps drafts in sessionStorage");
 
-  // Clearing an older sign-in does not wipe a newer sign-in's drafts.
-  clearLocalSignIn("older-sign-in", local, session);
-  assert.equal(getAnswerDraft(key), "draft answer");
-  assert.notEqual(session.allText(), "");
+  // A local sign-in that only ran out (clearLocalSignIn + clearSession) leaves kept drafts intact for re-sign-in.
+  clearLocalSignIn("sign-in-1", local);
+  resetAppSessionState({ queryClient: { clear: () => undefined }, leaseStore: new LeaseStateStore() });
+  assert.equal(getAnswerDraft(key), "draft answer", "expired local sign-in keeps answer drafts");
+  assert.equal(composers.draftFor({ machine: "m1", paneId: "p1", id: "t1", sessionId: "s1" }).text, "draft composer");
+  assert.notEqual(session.allText(), "", "expired local sign-in leaves stored drafts intact");
 
-  // Ending the active local sign-in wipes both memory and sessionStorage.
-  clearLocalSignIn("sign-in-1", local, session);
-  assert.equal(getAnswerDraft(key), "", "clearLocalSignIn clears in-memory answer drafts");
-  assert.equal(takeDroppedPrompt("m1", "s1"), undefined, "clearLocalSignIn clears in-memory dropped prompts");
-  assert.deepEqual(takeDrafts(session), { composers: [], answers: {}, prompts: {} }, "clearLocalSignIn removes stored drafts");
+  // Explicit local sign-out wipes both memory and sessionStorage.
+  local.setItem(LOCAL_SIGN_IN_STORAGE_KEY, "sign-in-2");
+  const okEnd: typeof fetch = () => Promise.resolve(Response.json({}));
+  await endLocalSignIn("sign-in-2", okEnd, local, session);
+  assert.equal(getAnswerDraft(key), "", "endLocalSignIn clears in-memory answer drafts");
+  assert.equal(takeDroppedPrompt("m1", "s1"), undefined, "endLocalSignIn clears in-memory dropped prompts");
+  assert.deepEqual(takeDrafts(session), { composers: [], answers: {}, prompts: {} }, "endLocalSignIn removes stored drafts");
 
-  // Session reset (clearSession in App.tsx) wipes kept drafts even when localStorage was already cleared by another tab.
+  // Explicit signOut (Access / passphrase / local) wipes kept drafts from memory and storage.
   setAnswerDraft(key, "another answer");
   setDroppedPrompt("m1", "s1", "another prompt");
   keepDrafts(session, [{ paneKey: "m1 p1", text: "another composer", route: "prompt" }]);
-  resetAppSessionState({ queryClient: { clear: () => undefined }, leaseStore: new LeaseStateStore(), keptDraftsStorage: session });
+  signOut({ token: "passphrase" }, undefined, () => undefined, undefined, session);
   composers.clear();
-  assert.equal(composers.draftFor({ machine: "m1", paneId: "p1", id: "t1", sessionId: "s1" }).text, "", "ComposerDrafts.clear removes in-memory composer text");
-  assert.equal(getAnswerDraft(key), "", "resetAppSessionState clears in-memory answer drafts");
-  assert.equal(takeDroppedPrompt("m1", "s1"), undefined, "resetAppSessionState clears in-memory dropped prompts");
-  assert.deepEqual(takeDrafts(session), { composers: [], answers: {}, prompts: {} }, "resetAppSessionState removes stored drafts");
+  assert.equal(composers.draftFor({ machine: "m1", paneId: "p1", id: "t1", sessionId: "s1" }).text, "");
+  assert.equal(getAnswerDraft(key), "", "signOut clears in-memory answer drafts");
+  assert.equal(takeDroppedPrompt("m1", "s1"), undefined, "signOut clears in-memory dropped prompts");
+  assert.deepEqual(takeDrafts(session), { composers: [], answers: {}, prompts: {} }, "signOut removes stored drafts");
 });

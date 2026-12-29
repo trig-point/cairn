@@ -36,6 +36,7 @@ if (rootElement === null) {
 const root = createRoot(rootElement);
 // Not a top-level await: the bundler would then load the schemas before browser-validation, and the page's policy forbids the eval they try.
 async function start(): Promise<void> {
+  const hadLocalSignIn = readLocalSignIn() !== undefined;
   const signIn = await startSignIn({
     code: arrivedSignInCode,
     tunnelServed: servedLocation !== undefined && isTunnelServedOrigin(servedLocation),
@@ -43,7 +44,7 @@ async function start(): Promise<void> {
     onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
   });
   const entryAuth = { ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) };
-  if (entryAuth.signInMode !== undefined && entryAuth.signInMode !== "local-unavailable" && !isAuthenticatedContext(entryAuth)) {
+  if (!hadLocalSignIn && entryAuth.signInMode !== undefined && entryAuth.signInMode !== "local-unavailable" && !isAuthenticatedContext(entryAuth)) {
     clearKeptDrafts();
   }
   let signRequests = signIn.signInMode === "local";

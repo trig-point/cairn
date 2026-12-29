@@ -43,11 +43,8 @@ export const readLocalSignIn = (storage = browserStorage()): string | undefined 
 };
 
 /** Removes only the sign-in that ended: another tab may have stored a newer one. */
-export function clearLocalSignIn(signIn: string, storage = browserStorage(), draftStorage?: Pick<Storage, "removeItem">): void {
-  if (storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) === signIn) {
-    storage.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
-    clearKeptDrafts(draftStorage);
-  }
+export function clearLocalSignIn(signIn: string, storage = browserStorage()): void {
+  if (storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) === signIn) storage.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
 }
 
 /** Takes the code from behind the # and clears the address, so that no history entry keeps the code. */
@@ -138,7 +135,8 @@ async function finishSignOut(signIn: string, send: typeof fetch, storage: SignIn
 }
 
 /** Keeps a sign-out available across reloads before removing it from active use. */
-export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<string> {
+export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch, storage = browserStorage(), draftStorage?: Pick<Storage, "removeItem">): Promise<string> {
+  clearKeptDrafts(draftStorage);
   try {
     if (storage === undefined) throw new Error("Sign-out storage unavailable");
     savePendingSignOuts(storage, [...new Set([...pendingSignOuts(storage), signIn])]);
