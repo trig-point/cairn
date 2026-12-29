@@ -1278,12 +1278,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.lastHarness.get(nodeId);
   }
 
-  public controlHarnessVersion(nodeId: string, kind: "claude" | "codex" | "muse"): string | undefined {
+  public controlHarnessVersion(nodeId: string, kind: SupportedAgentKind): string | undefined {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.agentCliPresence?.[kind] === "missing") return undefined;
     const report = leg.harness;
-    const runtime = kind === "claude" ? report?.claudeCode : report?.[kind];
-    return runtime?.status === "read" ? runtime.value.version : undefined;
+    const runtime = report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind];
+    if (runtime?.status === "read") return runtime.value.version;
+    if (kind === "gemini" && leg.agentCliPresence?.gemini === "present" && runtime?.source === "pane") {
+      const service = runtime.alternates?.find(copy => copy.origin !== "pane" && copy.version.status === "read");
+      if (service?.version.status === "read") return service.version.value.version;
+    }
+    return undefined;
   }
 
   /**

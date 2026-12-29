@@ -1,10 +1,10 @@
-import { gatewayAnswerTokenLimit } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, glmReviewModelId } from "@cairn/contract/review-panel";
 
-export const REVIEW_MODEL_IDS = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"] as const;
+export const REVIEW_MODEL_IDS = ["ember-1", "qwen3.8-2.4t-a95b"] as const;
 
 const JUDGE_MODEL_ID = "deepseek-v4.1-flash-1017";
 /** Served when the upstream catalog lists them; readiness never waits on one. */
-const OPTIONAL_MODEL_IDS = ["ergo-1.0", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"] as const;
+const OPTIONAL_MODEL_IDS = [glmReviewModelId, "glm-5.3", "ergo-1.0", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"] as const;
 const ALLOWED_MODEL_IDS: readonly string[] = [...REVIEW_MODEL_IDS, JUDGE_MODEL_ID, ...OPTIONAL_MODEL_IDS];
 
 export const MAX_TEXT_LENGTH = 1_048_576;

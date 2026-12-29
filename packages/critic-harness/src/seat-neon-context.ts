@@ -11,6 +11,7 @@ const AGENT_CONFIG_NAMES: ReadonlySet<string> = new Set([".agents", ".agent", "_
 export const NEON_PATCH_FILE = "review-patch.diff";
 export const NEON_LIST_FILE = "review-files.txt";
 export const NEON_USES_FILE = "review-uses.txt";
+export const NEON_MESSAGES_FILE = "review-commits.txt";
 
 // An aid for a reader with no search, not a parse: a name it misses only means less context.
 const DECLARED = /\b(?:function\*?|const|let|var|class|interface|type|enum|def|func|fn|struct|trait)\s+([A-Za-z_$][\w$]*)/gu;
@@ -58,8 +59,8 @@ async function namedPlaces(root: string, files: readonly string[], names: readon
   return places;
 }
 
-/** Adds the patch, a file list and the places each changed name is used to a writable copy of the committed files. */
-export async function writeNeonContext(root: string, patch: string, signal: AbortSignal): Promise<void> {
+/** Adds the patch, the commit messages, a file list and the places each changed name is used to a writable copy of the committed files. */
+export async function writeNeonContext(root: string, patch: string, messages: readonly string[], signal: AbortSignal): Promise<void> {
   const files = listFiles(root).sort();
   const places = await namedPlaces(root, files, changedNames(patch), signal);
   let uses = "Lines that name what the patch declares or changes (path:line: text), source before tests.\n";
@@ -72,4 +73,5 @@ export async function writeNeonContext(root: string, patch: string, signal: Abor
   await write(NEON_PATCH_FILE, patch);
   await write(NEON_LIST_FILE, `${files.join("\n")}\n`);
   await write(NEON_USES_FILE, uses);
+  if (messages.length) await write(NEON_MESSAGES_FILE, messages.join("\n\n"));
 }
