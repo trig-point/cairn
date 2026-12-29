@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
 import { GATEWAY_MOVE_LABEL, mergedResources, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -48,7 +48,7 @@ export async function heldCodexLogins(cairnState: string, adapters: readonly Mod
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
 // from the pinned repository, at any tag, so a balancer from an older build is found too.
 const BALANCERS = [
-  { image: MODEL_GATEWAY_IMAGES.claude.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.claude, `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`], volume: "teamclaude-data" },
+  { image: MODEL_GATEWAY_IMAGES.claude.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.claude, `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`], volume: MODEL_GATEWAY_VOLUME_NAMES.claude },
   { image: MODEL_GATEWAY_IMAGES.codex.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.codex], volume: CODEX_LB_VOLUME },
 ] as const;
 

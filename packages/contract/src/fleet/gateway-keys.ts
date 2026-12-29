@@ -8,6 +8,12 @@ import { GEMINI_HELIUM_MODELS } from "../agent-effort.ts";
  * labels. The gateway machine's connector mints a key, the sidecar carries it once in memory, and
  * the machine's connector stores it.
  */
+/** Named data volumes used by the default gateway install plan. */
+export const MODEL_GATEWAY_VOLUME_NAMES: Readonly<Record<ModelBalancerId, string>> = Object.freeze({
+  claude: "teamclaude-data",
+  codex: "codex-lb-data",
+  gemini: "cliproxyapi-data",
+});
 /** Container names reserved for each model gateway balancer. */
 export const MODEL_GATEWAY_CONTAINER_NAMES = { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" } as const;
 
