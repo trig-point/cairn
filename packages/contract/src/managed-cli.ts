@@ -64,6 +64,6 @@ export function codexVersionRefusalLine(requiredVersion: string, found: string):
 export function geminiModelMismatchLine(requestedModel: string, actualModel: string, agentEnded: boolean, paneId?: string): string {
   if (agentEnded) return `agy ran ${actualModel} instead of ${requestedModel}.`;
   return paneId === undefined
-    ? `agy ran ${actualModel} instead of ${requestedModel}. It still runs; end it there.`
+    ? `agy ran ${actualModel} instead of ${requestedModel}. It still runs.`
     : `agy ran ${actualModel} instead of ${requestedModel}. It still runs in pane ${paneId}; end it there.`;
 }

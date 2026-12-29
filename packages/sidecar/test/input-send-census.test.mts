@@ -137,11 +137,11 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
-  // Test contract corrected because: CAI-7068 types agy's exit for a saved switch on Windows.
-  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_text":
-    "a saved switch's end on Windows: /exit into the checked agy at an empty input box",
-  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_keys":
-    "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit",
+  // Test contract corrected because: CAI-7068 and CAI-7857 share askGeminiToExitOnWindows to type agy's exit on Windows.
+  "packages/connector/src/actions/executor.ts :: askGeminiToExitOnWindows :: this.requestDaemon :: pane.send_text":
+    "ending a checked agy on Windows for a saved model switch or a start that ran another model: /exit into the pane",
+  "packages/connector/src/actions/executor.ts :: askGeminiToExitOnWindows :: this.requestDaemon :: pane.send_keys":
+    "ending a checked agy on Windows for a saved model switch or a start that ran another model: Enter only once the box is read holding exactly /exit",
   "packages/connector/src/actions/executor.ts :: pressCtrlCForExit :: this.requestDaemon :: pane.send_keys":
     "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves",
   // Test contract corrected because: CAI-7062 answers Claude's question about background work, which holds its exit on Windows.

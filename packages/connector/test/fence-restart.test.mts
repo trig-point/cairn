@@ -806,8 +806,12 @@ void test("the connector records a moved pane's conversation on its lane, and re
 
 void test("StartAttempts keeps a Gemini model mismatch refusal across a connector restart and never settles ready", async context => {
   const root = await mkdtemp(join(tmpdir(), "cairn-gemini-mismatch-restart-"));
-  context.after(() => rm(root, { recursive: true, force: true }));
   const first = new StartAttempts(root, NODE_ID);
+  const stores: StartAttempts[] = [first];
+  context.after(async () => {
+    for (const store of stores) store.close();
+    await rm(root, { recursive: true, force: true });
+  });
   const pane = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
   const marker = {
     link: join(root, "agy"), script: join(root, "launch"), argvDigest: "digest-1",
@@ -834,7 +838,7 @@ void test("StartAttempts keeps a Gemini model mismatch refusal across a connecto
   first.close();
 
   const restarted = new StartAttempts(root, NODE_ID);
-  context.after(() => restarted.close());
+  stores.push(restarted);
   assert.deepEqual(restarted.launchSettlement("attempt-settled"), {
     kind: "model-mismatch", attemptId: "attempt-settled",
     requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,

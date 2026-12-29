@@ -145,14 +145,27 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   const attempts = requests.slice(before).map(request => "placement" in request && request.placement.startId);
   // The machine-not-connected start sends its one confirmation 11 times under the same start ID.
   assert.deepEqual([attempts.length, new Set(attempts).size], [24, 7]);
+  const runInProcess = async (argv: readonly string[]): Promise<Readonly<{ exit: number; stderr: string }>> => {
+    output.length = warnings.length = progress.length = 0;
+    const accountUserInfo = os.userInfo;
+    os.userInfo = (() => ({ ...accountUserInfo(), homedir: root })) as typeof os.userInfo;
+    syncBuiltinESMExports();
+    try {
+      const exit = await runLaneStartCommand([...argv, ...managed], options);
+      return { exit, stderr: warnings.join("\n") };
+    } finally {
+      os.userInfo = accountUserInfo;
+      syncBuiltinESMExports();
+    }
+  };
   refusal = {
     relay: 1, outcome: "refused", code: "gemini-model-mismatch",
     message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)",
   };
-  const geminiMismatch = await callCli(managed, command);
+  const geminiMismatch = await runInProcess(command);
   const geminiMismatchId = lastPlacement().placement.startId;
   refusal = undefined;
-  assert.match((await callCli(managed, command)).stderr, /Launch route changed/u);
+  assert.match((await runInProcess(command)).stderr, /Launch route changed/u);
   await placementContext.test("the CLI exits non-zero and prints both models on a Gemini model mismatch", () => {
     assert.deepEqual([
       geminiMismatch.exit,
@@ -167,10 +180,10 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   };
   refusal = unprovedReply;
   const unprovedCommand = command.map((part) => part === "capacity-worker" ? "gemini-unproved" : part);
-  const unprovedMismatch = await callCli(managed, unprovedCommand);
+  const unprovedMismatch = await runInProcess(unprovedCommand);
   const unprovedStartId = lastPlacement().placement.startId;
   refusal = undefined;
-  await callCli(managed, unprovedCommand);
+  await runInProcess(unprovedCommand);
   const replayedStartId = lastPlacement().placement.startId;
   await placementContext.test("the CLI keeps the journal entry when an unproved Gemini mismatch leaves the agent running", () => {
     assert.deepEqual([
