@@ -127,7 +127,7 @@ try {
     } else {
       $missing = @($savedTasks | Where-Object { $present -notcontains $_ })
       if ($missing.Count -gt 0) { $notes.Add("missing: $($missing -join ', ')") }
-      $expected = @($savedTasks | Where-Object { $present -contains $_ })
+      $expected = $savedTasks
       $actual = @($after | Where-Object { ($savedTasks -contains $_.TaskName) -and $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
     }
     if ($taskErrors.Count -gt 0) { $notes.Add($taskErrors -join '; ') }

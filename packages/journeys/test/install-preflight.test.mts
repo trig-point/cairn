@@ -217,9 +217,10 @@ $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name 
     {
       case: "missing-at-restore", pausedEnabled: [], restoredEnabled: ["Windows Defender Cache Maintenance", "Windows Defender Extra"],
       taskRowPause: "OK: Defender scheduled tasks enabled (2 found) expected [], read []",
-      taskRowRestore: "OK: Defender scheduled tasks enabled (2 found) expected [Windows Defender Cache Maintenance], read [Windows Defender Cache Maintenance] (missing: Windows Defender Cleanup)",
-      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [],
-      maintenanceValue: null, taskCallCount: 3, backupRemoved: true,
+      taskRowRestore: "FAIL: Defender scheduled tasks enabled (2 found) expected [Windows Defender Cache Maintenance, Windows Defender Cleanup], read [Windows Defender Cache Maintenance] (missing: Windows Defender Cleanup)",
+      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [],
+      restoreFailures: ["FAIL: Defender scheduled tasks enabled (2 found) expected [Windows Defender Cache Maintenance, Windows Defender Cleanup], read [Windows Defender Cache Maintenance] (missing: Windows Defender Cleanup)"],
+      maintenanceValue: null, taskCallCount: 3, backupRemoved: false,
     },
     {
       case: "disable-fails", pausedEnabled: ["Windows Defender Cleanup"], restoredEnabled: ["Windows Defender Cache Maintenance", "Windows Defender Cleanup"],
