@@ -507,11 +507,13 @@ h1 {
     --cairn-titlebar-inset-right: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
   }
 
-  .page-shell {
+  .page-shell,
+  [data-titlebar-screen] {
     padding-top: calc(var(--cairn-titlebar-bottom) + var(--spacing-5));
   }
 
-  .page-shell::before {
+  .page-shell::before,
+  [data-titlebar-screen]::before {
     content: "";
     position: fixed;
     top: var(--cairn-titlebar-top);
@@ -550,10 +552,17 @@ h1 {
     --cairn-titlebar-inset-right: 0px;
   }
 
-  [data-slot="dialog-overlay"],
+  [data-slot="dialog-overlay"] {
+    top: var(--cairn-titlebar-bottom);
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+
   [data-slot="dialog-content"],
   [data-side-drawer],
-  [data-detail-host-overlay] {
+  [data-detail-host-overlay],
+  [data-radix-popper-content-wrapper],
+  [data-sonner-toaster] {
     -webkit-app-region: no-drag;
     app-region: no-drag;
   }
