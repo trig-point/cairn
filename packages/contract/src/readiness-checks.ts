@@ -15,16 +15,25 @@ export const REQUIRED_CHECK_ANSWERS = [
   "not-read",
   "running",
   "missing",
+  "from-queue",
   "skipped",
   "neutral",
   "passed",
 ] as const;
 export type RequiredCheckAnswer = (typeof REQUIRED_CHECK_ANSWERS)[number];
 
-export type JudgedCheck = Readonly<{ name: string; app: number | null; answer: RequiredCheckAnswer; reason?: string }>;
+export type JudgedCheck = Readonly<{
+  name: string;
+  app: number | null;
+  answer: RequiredCheckAnswer;
+  reason?: string;
+  checkRun?: number;
+  workflowRun?: number;
+}>;
 
 export type ReadinessChecks =
-  | Readonly<{ answer: "conflict" | "merge-queue" | "nothing-required" }>
+  | Readonly<{ answer: "conflict" }>
+  | Readonly<{ answer: "nothing-required"; inQueue?: true }>
   /** What the branch requires is unknown. A commit that was not read gives each required check "not-read" instead. */
   | Readonly<{ answer: "list-not-read"; reason: string }>
-  | Readonly<{ answer: RequiredCheckAnswer; checks: readonly JudgedCheck[] }>;
+  | Readonly<{ answer: RequiredCheckAnswer; checks: readonly JudgedCheck[]; inQueue?: true }>;

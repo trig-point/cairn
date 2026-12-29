@@ -281,6 +281,36 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   const movedJson = await pullRequestRead(context, [pullAnswered(changed)], ["--json"]);
   assert.deepEqual([movedJson.code, JSON.parse(movedJson.out[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, changed)]);
   assert.equal((JSON.parse(movedJson.out[0]!) as { message: string }).message, PULL_REQUEST_READ_CHANGED);
+
+  type CheckValue = Extract<Extract<PullRequestReadAnswer, { kind: "reading" }>["checks"], { kind: "read" }>["value"];
+  const kinds: readonly (readonly [string, CheckValue, RegExp, RegExp?])[] = [
+    ["conflict", { answer: "conflict" }, /Required checks: merge conflict \(/u],
+    ["nothing-required", { answer: "nothing-required" }, /Required checks: none required \(/u],
+    ["nothing-required in queue", { answer: "nothing-required", inQueue: true }, /Required checks: none required, in the merge queue \(/u],
+    ["passed in queue", { answer: "passed", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "passed", checkRun: 12, workflowRun: 3 }] },
+      /Required checks: passed, in the merge queue \(/u, / {2}ci-result: passed \(app 15368\)/u],
+    ["from-queue", { answer: "from-queue", checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }] },
+      /Required checks: comes from the merge queue \(/u, / {2}ci-result: comes from the merge queue \(app 15368\)/u],
+    ["from-queue in queue", { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }] },
+      /Required checks: comes from the merge queue, in the merge queue \(/u],
+    ["running unknown", { answer: "running", checks: [{ name: "ci-result", app: 15368, answer: "running", reason: "mergeable-unknown", checkRun: 12, workflowRun: 3 }] },
+      /Required checks: running \(/u, / {2}ci-result: running \(app 15368\) \(mergeable-unknown\)/u],
+    ["missing", { answer: "missing", checks: [{ name: "ci-result", app: 15368, answer: "missing" }] },
+      /Required checks: missing \(/u, / {2}ci-result: missing \(app 15368\)/u],
+    ["not-read", { answer: "not-read", checks: [{ name: "ci-result", app: 15368, answer: "not-read", reason: "only-on-merge-commit" }] },
+      /Required checks: not-read \(/u, / {2}ci-result: not-read \(app 15368\) \(only-on-merge-commit\)/u],
+    ["skipped", { answer: "skipped", checks: [{ name: "ci-result", app: 15368, answer: "skipped" }] },
+      /Required checks: skipped \(/u, / {2}ci-result: skipped \(app 15368\)/u],
+    ["neutral", { answer: "neutral", checks: [{ name: "ci-result", app: 15368, answer: "neutral" }] },
+      /Required checks: neutral \(/u, / {2}ci-result: neutral \(app 15368\)/u],
+  ];
+  for (const [label, checksValue, firstLine, checkLine] of kinds) {
+    const sample: PullRequestReadAnswer = { ...reading, checks: { kind: "read", value: checksValue, readAt: stamp } };
+    const printed = await pullRequestRead(context, [pullAnswered(sample)]);
+    assert.equal(printed.code, 0, label);
+    assert.match(printed.out[1]!, firstLine, label);
+    if (checkLine !== undefined) assert.match(printed.out[2]!, checkLine, label);
+  }
 });
 
 void test("tracked-work pr-read translates quota limits without retrying, stops on abort during retry pause, reports connection failures and reaches a real host", SOCKET, async context => {

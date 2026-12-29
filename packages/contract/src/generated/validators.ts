@@ -1810,65 +1810,96 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "value": zod.discriminatedUnion("answer", [zod.object({
         "answer": zod.literal("conflict"),
       }).strict(), zod.object({
-        "answer": zod.literal("merge-queue"),
-      }).strict(), zod.object({
         "answer": zod.literal("nothing-required"),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("failed"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("not-read"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("running"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("missing"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
+      }).strict(), zod.object({
+        "answer": zod.literal("from-queue"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("skipped"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("neutral"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("passed"),
         "checks": zod.array(zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
-          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
           "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
+        "inQueue": zod.literal(true).optional(),
       }).strict()]),
       "readAt": zod.string().min(1),
     }).strict(), zod.object({

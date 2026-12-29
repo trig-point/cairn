@@ -135,7 +135,7 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 
 | `kind` with `--json` | Meaning |
 |---|---|
-| `reading` | Prints the head commit and target branch (with initial read and verification times), each required check, the review result for that commit and the linked ticket, each with its read time or the reason it was not read. A review round without a stored review run carries `targetBranch: null` and says `Review target branch not known.`. |
+| `reading` | Prints the head commit and target branch (with initial read and verification times), each required check, the review result for that commit and the linked ticket, each with its read time or the reason it was not read. A pull request in a merge queue carries `inQueue: true` ("in the merge queue"), and a required check absent from the head commit once its runs have ended carries `from-queue` ("comes from the merge queue") when the pull request can go through a queue. A review round without a stored review run carries `targetBranch: null` and says `Review target branch not known.`. |
 | `changed` | The head commit or target branch moved during the read; both report `Changed, ask again` with what moved. |
 | `not-read` | The host could not read the pull request (including repositories Cairn is not connected to, connection failures and GitHub limits), and `reason` says why. |
 

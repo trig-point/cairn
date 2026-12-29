@@ -149,9 +149,12 @@ const pullJudgedCheckList: FieldTable = {
         app: { kind: "integer", min: 1, nullable: true },
         answer: { kind: "enum", values: REQUIRED_CHECK_ANSWERS },
         reason: { kind: "string", minLength: 1, optional: true },
+        checkRun: { kind: "integer", min: 1, optional: true },
+        workflowRun: { kind: "integer", min: 1, optional: true },
       },
     },
   },
+  inQueue: { kind: "literal", value: true, optional: true },
 };
 
 const pullRequiredField: FieldDefinition = {
@@ -171,12 +174,12 @@ const pullChecksField: FieldDefinition = {
   discriminator: "answer",
   variants: {
     conflict: {},
-    "merge-queue": {},
-    "nothing-required": {},
+    "nothing-required": { inQueue: { kind: "literal", value: true, optional: true } },
     failed: pullJudgedCheckList,
     "not-read": pullJudgedCheckList,
     running: pullJudgedCheckList,
     missing: pullJudgedCheckList,
+    "from-queue": pullJudgedCheckList,
     skipped: pullJudgedCheckList,
     neutral: pullJudgedCheckList,
     passed: pullJudgedCheckList,

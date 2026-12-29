@@ -10,6 +10,8 @@ import type { BranchChecks } from "./tracked-work-store.ts";
 export type ReadinessSource = Readonly<{
   query(call: SingleCall): Promise<SingleReply>;
   rest(path: string): Promise<GitHubRestReply>;
+  /** Waits before re-reading an unknown mergeable state. Resolves false when aborted. */
+  wait?: (milliseconds: number) => Promise<boolean>;
 }>;
 /** `base` is the branch whose required checks the caller read. */
 export type CommitAddress = Readonly<{ owner: string; name: string; number: number; head: string; base: string }>;
@@ -28,11 +30,22 @@ const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: I
   repository(owner: $owner, name: $name) {
     object(expression: $head) { ... on Commit { oid statusCheckRollup { contexts(first: 100, after: $after) { ${CONTEXTS} } } } }
     pullRequest(number: $number) {
-      headRefOid baseRefName mergeable isMergeQueueEnabled
+      headRefOid baseRefName mergeable isMergeQueueEnabled isInMergeQueue
       potentialMergeCommit { statusCheckRollup { contexts(first: 100) { ${CONTEXTS} } } }
     }
   }
 }`;
+const MERGEABLE_QUERY = `query ReadinessMergeable($owner: String!, $name: String!, $number: Int!) {
+  rateLimit { cost limit remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { headRefOid baseRefName mergeable }
+  }
+}`;
+/** External merge queues recognized from their head check run: present means a queue is active, running means in it. */
+const QUEUE_CHECKS: readonly Readonly<{ name: string; app: number }>[] = [
+  { name: "Mergify Merge Queue", app: 10562 },
+];
+const MERGEABLE_RETRY_MS = [1_000, 3_000] as const;
 
 /** NEUTRAL is an answer of its own here, apart from the skipped it counts as elsewhere. */
 function answerOf(state: unknown): RequiredCheckAnswer | undefined {
@@ -209,10 +222,56 @@ async function readHead(source: ReadinessSource, address: CommitAddress, again =
   return { pull, runs, statuses };
 }
 
-async function readCommitFacts(source: ReadinessSource, address: CommitAddress): Promise<CommitFacts | UnreadCommit> {
+const mergeableOf = (value: unknown): CommitFacts["conflict"] =>
+  value === "MERGEABLE" ? "none" : value === "CONFLICTING" ? "conflict" : "unknown";
+
+const defaultWait = (milliseconds: number): Promise<boolean> =>
+  new Promise((resolve) => { setTimeout(() => resolve(true), milliseconds); });
+
+function queueStateOf(pull: Fields, runs: readonly CommitCheckRun[]): Readonly<{ queue: boolean; inQueue: boolean }> {
+  let queue = pull.isMergeQueueEnabled === true || pull.isInMergeQueue === true;
+  let inQueue = pull.isInMergeQueue === true;
+  for (const entry of QUEUE_CHECKS) {
+    const matching = runs.filter((run) => run.name === entry.name && run.app === entry.app);
+    if (matching.length === 0) continue;
+    queue = true;
+    const newest = matching.reduce((latest, run) => run.id > latest.id ? run : latest);
+    if (newest.answer === "running") inQueue = true;
+  }
+  return { queue, inQueue };
+}
+
+async function readMergeable(source: ReadinessSource, { owner, name, number, head, base }: CommitAddress): Promise<Readonly<{ conflict: CommitFacts["conflict"] }> | UnreadCommit> {
+  const reply = await source.query({ query: MERGEABLE_QUERY, variables: { owner, name, number } });
+  if ("failure" in reply) return { failure: reply.failure };
+  if (reply.errors.length > 0) return { failure: "read-error" };
+  const pull = fields(fields(reply.data.repository)?.pullRequest);
+  if (typeof pull?.headRefOid !== "string") return { failure: "malformed-response" };
+  if (pull.headRefOid !== head) return { failure: "head-changed" };
+  if (pull.baseRefName !== base) return { failure: "base-changed" };
+  return { conflict: mergeableOf(pull.mergeable) };
+}
+
+async function resolveMergeable(source: ReadinessSource, address: CommitAddress): Promise<Readonly<{ conflict: CommitFacts["conflict"] }> | UnreadCommit> {
+  const wait = source.wait ?? defaultWait;
+  for (const delay of MERGEABLE_RETRY_MS) {
+    if (!(await wait(delay))) return { failure: "aborted" };
+    const next = await readMergeable(source, address);
+    if ("failure" in next || next.conflict !== "unknown") return next;
+  }
+  return { conflict: "unknown" };
+}
+
+async function readCommitFacts(source: ReadinessSource, address: CommitAddress, waitOnUnknown: boolean): Promise<CommitFacts | UnreadCommit> {
   const read = await readHead(source, address);
   if ("failure" in read) return read;
   const { pull, runs, statuses } = read;
+  let conflict = mergeableOf(pull.mergeable);
+  if (conflict === "unknown" && waitOnUnknown) {
+    const retried = await resolveMergeable(source, address);
+    if ("failure" in retried) return retried;
+    conflict = retried.conflict;
+  }
   const merged = fields(fields(fields(pull.potentialMergeCommit)?.statusCheckRollup)?.contexts);
   const mergeRuns: CommitCheckRun[] = [];
   const mergeStatuses: CommitStatus[] = [];
@@ -220,19 +279,20 @@ async function readCommitFacts(source: ReadinessSource, address: CommitAddress):
   const workflowRuns = await readWorkflowRuns(source, address);
   const marked = await markSuperseded(source, address, runs, workflowRuns);
   if ("failure" in marked) return marked;
+  const { queue, inQueue } = queueStateOf(pull, marked);
   return {
     runs: marked,
     statuses,
     workflowRuns,
     mergeCommit: { runs: mergeRuns, statuses: mergeStatuses, complete: fields(merged?.pageInfo)?.hasNextPage !== true },
-    conflict: pull.mergeable === "MERGEABLE" ? "none" : pull.mergeable === "CONFLICTING" ? "conflict" : "unknown",
-    mergeQueue: pull.isMergeQueueEnabled === true,
+    conflict,
+    queue,
+    inQueue,
   };
 }
 
 /** Judges one commit. "Passed" rests on a second full read, whose answer is the answer. */
 export async function readReadinessChecks(source: ReadinessSource, address: CommitAddress, required: BranchChecks, ownApp: number | null): Promise<ReadinessChecks> {
-  const judge = async () => judgeRequiredChecks(required, await readCommitFacts(source, address), ownApp);
-  const first = await judge();
-  return first.answer === "passed" ? judge() : first;
+  const first = judgeRequiredChecks(required, await readCommitFacts(source, address, true), ownApp);
+  return first.answer === "passed" ? judgeRequiredChecks(required, await readCommitFacts(source, address, false), ownApp) : first;
 }

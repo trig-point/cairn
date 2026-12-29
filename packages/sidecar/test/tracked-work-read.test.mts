@@ -1355,20 +1355,22 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
   assert.deepEqual(unconnected.answer, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED });
   assert.equal(calls, 0);
 
-  // Table of every wire answer shape (list-not-read, conflict, merge-queue, nothing-required, check with reason,
-  // none-for-this-commit, round with targetBranch, linked ticket read/unread + otherLinksNotRead, quota limits).
+  // Table of every wire answer shape (list-not-read, conflict, nothing-required with and without inQueue, from-queue,
+  // check with reason and run IDs, none-for-this-commit, round with targetBranch, linked ticket, quota limits).
   const ticketValue = { key: "CAI-1", title: "Ticket", status: { name: "Done", category: "completed" as const }, project: "Cairn", updatedAt: stamp };
   const shapes: readonly (readonly [string, RawReading, (answer: Extract<Reply, { type: "tracked-work.pull-request.result" }>["answer"]) => void])[] = [
     ["list-not-read", baseReading({ checks: { kind: "read", value: { answer: "list-not-read", reason: "rules-missing" }, readAt: stamp } }),
       (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "not-read", reason: "rules-missing" }); }],
     ["conflict", baseReading({ checks: { kind: "read", value: { answer: "conflict" }, readAt: stamp } }),
       (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "conflict" } }); }],
-    ["merge-queue", baseReading({ checks: { kind: "read", value: { answer: "merge-queue" }, readAt: stamp } }),
-      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "merge-queue" } }); }],
     ["nothing-required", baseReading({ checks: { kind: "read", value: { answer: "nothing-required" }, readAt: stamp } }),
       (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "nothing-required" } }); }],
-    ["check with reason", baseReading({ checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed" }] }, readAt: stamp } }),
-      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed" }] } }); }],
+    ["nothing-required in queue", baseReading({ checks: { kind: "read", value: { answer: "nothing-required", inQueue: true }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "nothing-required", inQueue: true } }); }],
+    ["from-queue in queue with IDs", baseReading({ checks: { kind: "read", value: { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }, { name: "lint", app: 15368, answer: "passed", checkRun: 42, workflowRun: 7 }] }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }, { name: "lint", app: 15368, answer: "passed", checkRun: 42, workflowRun: 7 }] } }); }],
+    ["check with reason and checkRun", baseReading({ checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed", checkRun: 99 }] }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed", checkRun: 99 }] } }); }],
     ["none-for-this-commit", baseReading({ review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: older }, readAt: stamp } }),
       (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.review, { kind: "read", readAt: stamp, value: { kind: "none-for-this-commit", olderCommit: older } }); }],
     ["round with targetBranch", baseReading({ review: { kind: "read", value: { kind: "round", round: { number: 2, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: "main" } }, readAt: stamp } }),

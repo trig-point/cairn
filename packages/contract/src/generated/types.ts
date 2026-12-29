@@ -1658,65 +1658,96 @@ export type TrackedWorkPullRequestResultMessage = {
       value: ({
         answer: "conflict";
       } | {
-        answer: "merge-queue";
-      } | {
         answer: "nothing-required";
+        inQueue?: true | undefined;
       } | {
         answer: "failed";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
       } | {
         answer: "not-read";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
       } | {
         answer: "running";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
       } | {
         answer: "missing";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "from-queue";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
       } | {
         answer: "skipped";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
       } | {
         answer: "neutral";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
       } | {
         answer: "passed";
         checks: Array<{
           name: string;
           app: number | null;
-          answer: "failed" | "not-read" | "running" | "missing" | "skipped" | "neutral" | "passed";
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
           reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
         }>;
+        inQueue?: true | undefined;
       });
       readAt: string;
     } | {
