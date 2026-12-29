@@ -8,7 +8,7 @@ import test from "node:test";
 import { discoverSlashCommands, SlashCommandReader } from "../src/slash-commands.ts";
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 
-void test("discovery reads commands, nested names, invocable skills, scoped plugins and excludes Codex custom invocations", async () => {
+void test("discovery reads Claude commands and scoped plugins and lists Codex skills as slash commands", async () => {
   const root = await mkdtemp(join(tmpdir(), "slash-commands-"));
   const claudeHome = join(root, "claude");
   const codexHome = join(root, "codex");
@@ -25,6 +25,12 @@ void test("discovery reads commands, nested names, invocable skills, scoped plug
     await write(join(claudeHome, "skills", "hidden", "SKILL.md"), "---\nname: hidden\nuser-invocable: false\n---\nsecret");
     await write(join(claudeHome, "commands", "broken.md"), "---\ndescription: [unterminated\n---");
     await write(join(codexHome, "prompts", "draft.md"), "---\ndescription: Draft a PR\n---\nsecret");
+    await write(join(codexHome, "skills", "watch", "SKILL.md"), "---\nname: watch\ndescription: Watch the lane\n---");
+    await write(join(root, ".agents", "skills", "status", "SKILL.md"), "---\nname: status\ndescription: Status skill\n---");
+    await write(join(root, ".agents", "skills", "standup", "SKILL.md"), "---\nname: standup\ndescription: Write the standup\n---");
+    await write(join(cwd, ".agents", "skills", "logbook", "SKILL.md"), "---\nname: logbook\ndescription: Write the logbook\n---");
+    await write(join(cwd, ".git"), "gitdir: ../unused");
+    await mkdir(join(cwd, "nested"));
     await write(join(cwd, ".claude", "commands", "local.md"), "---\ndescription: Project command\n---");
     await write(join(plugin, "commands", "review.md"), "---\ndescription: Review changes\n---");
     await write(join(claudeHome, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: {
@@ -41,7 +47,11 @@ void test("discovery reads commands, nested names, invocable skills, scoped plug
     assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "claude", cwd, projectOnly: true }), [
       { name: "/local", description: "Project command" },
     ]);
-    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex" }), []);
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex" }), [
+      { name: "/standup", description: "Write the standup" }, { name: "/watch", description: "Watch the lane" },
+    ]);
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex", cwd, projectOnly: true }), [{ name: "/logbook", description: "Write the logbook" }]);
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex", cwd: join(cwd, "nested"), projectOnly: true }), [{ name: "/logbook", description: "Write the logbook" }]);
     assert.ok(diagnostics.some((message) => message.includes("broken.md")));
     assert.equal(JSON.stringify(await discoverSlashCommands({ ...options, agentKind: "claude" })).includes("secret"), false);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -495,5 +505,52 @@ void test("an unreadable claudeHome skips the home pane's project scan with one 
     syncBuiltinESMExports();
     assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "claude", cwd: homeDirectory, projectOnly: true }), []);
     assert.equal(diagnostics.filter((message) => message.includes("cannot read: claude project .claude")).length, 1, diagnostics.join(" | "));
+  } finally { context.mock.restoreAll(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
+});
+
+void test("Codex root lookup reports a .git read error and thread lookup reads live and past project skills", async (context) => {
+  const { root, write, diagnostics, options } = await linkedFixture();
+  const liveCwd = join(root, "live");
+  const nestedCwd = join(liveCwd, "nested");
+  const pastCwd = join(root, "past");
+  try {
+    await write(join(options.codexHome, "skills", "watch", "SKILL.md"), "---\nname: watch\ndescription: Watch\n---");
+    await write(join(liveCwd, ".agents", "skills", "parent-skill", "SKILL.md"), "---\nname: parent-skill\ndescription: Parent\n---");
+    await write(join(nestedCwd, ".agents", "skills", "local-skill", "SKILL.md"), "---\nname: local-skill\ndescription: Local\n---");
+    await write(join(pastCwd, ".agents", "skills", "past-skill", "SKILL.md"), "---\nname: past-skill\ndescription: Past\n---");
+    const blockedGit = join(nestedCwd, ".git");
+    const originalLstat = filesystem.lstat;
+    context.mock.method(filesystem, "lstat", (...arguments_: Parameters<typeof originalLstat>) =>
+      arguments_[0] === blockedGit ? Promise.reject(Object.assign(new Error("fixture access denied"), { code: "EACCES" })) : originalLstat(...arguments_));
+    syncBuiltinESMExports();
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex", cwd: nestedCwd, projectOnly: true }), [
+      { name: "/local-skill", description: "Local" },
+    ]);
+    assert.ok(diagnostics.some((message) => message.includes("cannot check Codex project root (Error)")));
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+    const reader = new SlashCommandReader(options);
+    await reader.refresh();
+    reader.apply({
+      event: "agent.list",
+      agents: [{
+        terminal_id: "term-codex", agent_status: "done", pane_id: "pane-codex", workspace_id: "w1",
+        agent: "codex", cwd: liveCwd, agent_session: { agent: "codex", kind: "id", source: "herdr:codex", value: "THREAD-LIVE" },
+      }],
+    });
+    await reader.refresh();
+    const pastThread = "01a0ede1-7102-7b33-a371-0587ae9a5f35";
+    const startedAt = new Date(Number.parseInt(pastThread.replace("-", "").slice(0, 12), 16));
+    const dayFolder = join(options.codexHome, "sessions", String(startedAt.getFullYear()),
+      String(startedAt.getMonth() + 1).padStart(2, "0"), String(startedAt.getDate()).padStart(2, "0"));
+    await write(join(dayFolder, `rollout-2026-10-01-${pastThread}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { cwd: pastCwd } })}\n`);
+    const archivedThread = "00000000-0000-4000-8000-0000000000aa";
+    await write(join(options.codexHome, "archived_sessions", `rollout-2026-10-01-${archivedThread}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { cwd: pastCwd } })}\n`);
+    assert.deepEqual(await reader.codexSkillNamesForThread("thread-live"), ["/watch", "/parent-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread(pastThread), ["/watch", "/past-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread(archivedThread), ["/watch", "/past-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread("thread-unknown"), ["/watch"]);
+    assert.deepEqual(await reader.readCodexSkillNames(pastCwd), ["/watch", "/past-skill"]);
+    reader.stop();
   } finally { context.mock.restoreAll(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
 });
