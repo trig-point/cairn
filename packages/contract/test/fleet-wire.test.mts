@@ -136,6 +136,16 @@ void test("a Gemini model mismatch refusal and settlement carry bounded model la
   });
 });
 
+void test("an installed agy model refusal names only a gateway model on start and switch", () => {
+  for (const action of ["agent.start", "agent.switch"]) {
+    const reply = (cause: string) => JSON.stringify({ type: "connector.action.reply", requestId: "request", action,
+      outcome: "refused", reason: { code: "launch-precondition-failed", cause } });
+    const valid = reply("Installed agy does not list gemini-3.1-flash-lite-preview.");
+    assert.deepEqual(parseConnectorFrame(valid), JSON.parse(valid));
+    assert.throws(() => parseConnectorFrame(reply("Installed agy does not list arbitrary-model.")), UplinkWireError);
+  }
+});
+
 void test("only a refused agent.start names the folder of a conversation, within its bounds", () => {
   const frame = (reason: Readonly<Record<string, unknown>>, over: Readonly<Record<string, unknown>> = {}) => JSON.stringify({
     type: "connector.action.reply", requestId: "start-1", action: "agent.start", outcome: "refused",

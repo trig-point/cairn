@@ -262,6 +262,17 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.deepEqual([refusedCli.exit, /unknown-machine/u.test(refusedCli.stderr)], [1, true]);
     assert.equal(requests.length, 12);
     assert.deepEqual([requests[1]?.permissionMode, requests[1]?.parentName], [undefined, undefined]);
+    await context.test("lane start prints the Gemini model refused by the selected machine", async () => {
+      const model = "gemini-3.1-flash-lite-preview";
+      const gemini = args.map(value => value === "codex" ? "gemini" : value === pins.model ? model : value);
+      const message = `Installed agy does not list ${model}.`;
+      hooks.reply = { relay: 1, outcome: "refused", code: "gemini_refused", message };
+      const result = await callCli([], gemini);
+      assert.equal(result.exit, 1);
+      assert.ok(result.stderr.includes(message));
+      assert.partialDeepStrictEqual(requests.at(-1), { kind: "gemini", nodeId: "member", model });
+      requests.pop();
+    });
     await context.test("Muse starts without a profile and names launch refusals", async () => {
       const muse = args.map(value => value === "codex" ? "muse" : value);
       hooks.reply = { relay: 1, outcome: "refused", code: "validation-failed", message: "Muse can't run in bypass on member yet" };

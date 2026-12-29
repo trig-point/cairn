@@ -6,6 +6,7 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
   GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   GEMINI_MODEL_EFFORT_SUFFIX,
   agentCliExecutableFor,
   geminiEffortsInModelName,
@@ -631,6 +632,11 @@ function gatewayGeminiModels(listed: readonly string[]): readonly string[] {
     }
   }
   return [...models];
+}
+
+export function gatewayGeminiModelListed(model: string, listed: readonly string[]): boolean {
+  const heliumModels: readonly string[] = GEMINI_HELIUM_MODELS;
+  return heliumModels.includes(model) || gatewayGeminiModels(listed).includes(model);
 }
 
 /** Writes a problem's line when it begins or changes, not at every read while it lasts. */

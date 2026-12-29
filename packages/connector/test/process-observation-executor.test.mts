@@ -2456,19 +2456,26 @@ void test("a Gemini model switch ends agy only for a model its route serves and 
     else process.env.CAIRN_AGY_PATH = previous;
   });
   for (const [name, agy, words] of [
-    ["gateway, served", { model: "gemini-4-neon", gateway: true }, undefined],
+    ["gateway, served and listed", { model: "gemini-4-neon", gateway: true, listedModels: ["gemini-4-neon"] }, undefined],
+    ["gateway, served but unlisted", { model: "gemini-3.1-flash-lite-preview", gateway: true, listedModels: ["gemini-4-neon"] },
+      "Installed agy does not list gemini-3.1-flash-lite-preview."],
+    ["gateway, list unread", { model: "gemini-4-neon", gateway: true }, undefined],
+    ["gateway, suffixed catalog entry for base model", { model: "gemini-4-hydrogen", gateway: true, listedModels: ["gemini-4-hydrogen-high"] }, undefined],
+    ["gateway, injected model", { model: "gemini-helium", gateway: true, listedModels: ["gemini-4-neon"] }, undefined],
     ["gateway, unserved", { model: "gemini-9-nowhere", gateway: true }, AGENT_SWITCH_REFUSALS.modelNotServed],
     ["own login, listed", { model: "gemini-9-own", listedModels: ["gemini-9-own"] }, undefined],
     ["own login, unlisted", { model: "gemini-9-own", listedModels: ["gemini-4-neon-low"] }, AGENT_SWITCH_REFUSALS.modelNotServed],
     ["own login, list unread", { model: "gemini-9-own" }, AGENT_SWITCH_REFUSALS.modelsUnread],
-    ["a background task since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "task" }, AGENT_SWITCH_REFUSALS.backgroundTask],
-    ["working since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "working" }, AGENT_SWITCH_REFUSALS.busy],
+    ["a background task since the save", { model: "gemini-4-neon", gateway: true, listedModels: ["gemini-4-neon"], busyAfterSave: "task" }, AGENT_SWITCH_REFUSALS.backgroundTask],
+    ["working since the save", { model: "gemini-4-neon", gateway: true, listedModels: ["gemini-4-neon"], busyAfterSave: "working" }, AGENT_SWITCH_REFUSALS.busy],
   ] as const) {
     signal.mock.resetCalls();
     const fixture = await switchEndFixture(context, { platform: "darwin", agy });
     const reply = await fixture.end();
     assert.equal(reply.outcome === "refused" ? "cause" in reply.reason && reply.reason.cause : undefined, words, name);
     assert.deepEqual([signal.mock.callCount(), fixture.sent], [words === undefined ? 1 : 0, []], name);
+    assert.equal(fixture.diagnostics.some(line => line.includes("agy models unavailable")),
+      name === "gateway, list unread", name);
   }
 });
 

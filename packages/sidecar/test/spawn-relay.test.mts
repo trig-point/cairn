@@ -240,6 +240,7 @@ void test("a relayed caller reads a Gemini gateway refusal without a request num
   for (const [message, expected] of [
     ["Gemini gateway port not ready.", "Gemini gateway port not ready."],
     ["May be open in gem-one.", "May be open in gem-one."],
+    ["Installed agy does not list gemini-3.1-flash-lite-preview.", "Installed agy does not list gemini-3.1-flash-lite-preview."],
     ["Agent did not start", "Agent did not start (request=r1)"],
   ] as const) {
     const spawn = { handleManagedMessage: () => Promise.resolve({ type: "error", requestId: "r", code: "spawn-failed", message, dispatch: "request=r1" }) };
@@ -791,6 +792,8 @@ void test("managed relay sends no brief on a Gemini model mismatch, marks unprov
     { name: "ended", start: { outcome: "refused" as const, reason: { code: "gemini-model-mismatch" as const, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true } }, withAttempt: true, expectedOutcome: "refused" as const },
     { name: "unproved", start: { outcome: "refused" as const, reason: { code: "gemini-model-mismatch" as const, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false } }, withAttempt: false, expectedOutcome: "placement" as const },
     { name: "restarted", start: { outcome: "unknown" as const, cause: "connector restarted" }, withAttempt: true, expectedOutcome: "refused" as const },
+    { name: "unlisted", start: { outcome: "refused" as const, reason: { code: "launch-precondition-failed" as const,
+      cause: "Installed agy does not list gemini-3.1-flash-lite-preview." } }, withAttempt: true, expectedOutcome: "refused" as const },
   ]) {
     const world = spawnHarness(nodeId, {
       managedRouteFor: () => route,
@@ -811,7 +814,7 @@ void test("managed relay sends no brief on a Gemini model mismatch, marks unprov
             kind: "bound", start: "consumed",
             pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
             receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
-            settlement: {
+            settlement: scenario.name === "unlisted" ? { kind: "no-write", attemptId } : {
               kind: "model-mismatch", attemptId,
               requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
             },
@@ -831,7 +834,12 @@ void test("managed relay sends no brief on a Gemini model mismatch, marks unprov
     const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity) });
     const reply = await relay.relay("source", geminiRequest, new AbortController().signal);
     assert.equal(reply.outcome, scenario.expectedOutcome, `${scenario.name}: ${JSON.stringify(reply)}`);
-    assert.match("message" in reply ? reply.message ?? "" : "", /Gemini 4 Neon \(High\)/u, scenario.name);
+    if (scenario.name === "unlisted") {
+      assert.partialDeepStrictEqual(reply, { outcome: "refused", code: "gemini_refused" });
+      assert.match("message" in reply ? reply.message ?? "" : "", /^Installed agy does not list gemini-3\.1-flash-lite-preview\./u);
+    } else {
+      assert.match("message" in reply ? reply.message ?? "" : "", /Gemini 4 Neon \(High\)/u, scenario.name);
+    }
     assert.match("message" in reply ? reply.message ?? "" : "", /gemini-3\.1-flash-lite-preview/u, scenario.name);
     if (scenario.name === "unproved") {
       assert.equal("message" in reply ? reply.message : "", "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane. (request=spawn-request-3)");

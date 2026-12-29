@@ -215,6 +215,14 @@ void test("a Gemini start refused for the wrong model keeps no journal entry", (
   }), true);
 });
 
+void test("a closed Gemini start refused for an unlisted model keeps no journal entry", () => {
+  const request = { relay: 1, name: "placed", kind: "gemini", workingDirectory: ".", oneShot: false,
+    firstPrompt: "Begin", placement: lanePlacement("member") } as const;
+  const offer = { startId: request.placement.startId, kind: request.kind, nodeId: "member",
+    route: { label: "Gemini gateway", revision: "f".repeat(64) } };
+  assert.equal(confirmedLaneReusable(request, offer, { relay: 1, outcome: "refused", code: "gemini_refused" }), true);
+});
+
 void test("a Gemini start that still runs the wrong model keeps its journal entry", () => {
   assert.equal(confirmedLaneReusable(undefined as never, undefined as never, {
     relay: 1, outcome: "placement", status: "consumed", nodeId: "member",

@@ -77,6 +77,16 @@ void test("Spawn offers a Gemini catalog ID with its effort and no separate effo
   assert.equal(withModelEffort(draft, reachableFeeds("", [shared], draft.kind)).effort, "");
 });
 
+void test("Gemini spawn keeps the machine's gateway catalog without adding built-in models", () => {
+  const catalog = ["gemini-helium", "gemini-4-neon-high", "gemini-4-hydrogen"];
+  const snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("member", { gemini: catalog }), OBSERVED_AT);
+  const feed = feedOf(snapshot, "member");
+  assert.ok(feed);
+  assert.deepEqual(knownModelsForKind("gemini", feed), catalog);
+  assert.deepEqual(knownModelsForKind("gemini", reachableFeeds("", [{ machine: "member", disabled: false,
+    feed: { ...feed, agentCliPresence: { gemini: "present" } } }], "gemini")), catalog);
+});
+
 const lunaLevels = ["low", "medium"];
 const codexFeed = (): MachineFeed | undefined => feedOf(reduceFleetMessage(emptySnapshot(),
   feedStatus("mac", { codex: ["gpt-6-luna", "gpt-unreadable"] }, [{ model: "gpt-6-luna", efforts: lunaLevels }, { model: "gpt-hidden", efforts: ["high"] }]),

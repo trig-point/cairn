@@ -329,6 +329,7 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
+    geminiModels?: ActionExecutorOptions["geminiModels"];
     newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
@@ -402,6 +403,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    geminiModels: options.geminiModels,
     ...newGeminiStartOption(options.newGeminiStart),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
@@ -4957,6 +4959,8 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
     { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unserved Helium level", result: current, payload: { attempt, model: "gemini-helium-max", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
+    { label: "model missing from installed agy", result: current, payload: { attempt, model: "gemini-3.1-flash-lite-preview", expectedRoute: managedRoute },
+      listedModels: ["gemini-4-neon-high"], cause: "Installed agy does not list gemini-3.1-flash-lite-preview." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
@@ -4975,6 +4979,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
       client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" } },
         afterAdmission: () => { admitted = row.admitted ?? true; } });
       const world = actionWorld(client, { launchRoute: () => row.result, startAttempts: store, platform: "darwin",
+        geminiModels: () => Promise.resolve(row.listedModels),
         fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
         githubLane: { supportsStartRefusalCause: () => true },
         isAdmittedLink: () => admitted,
@@ -5078,7 +5083,7 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
   }
 });
 
-void test("a managed Gemini start passes its admitted route to ACP session creation", context => {
+function checkManagedGeminiStart(context: TestContext, catalog: "unused" | "listed" | "unread"): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "cairn-gateway-acp-"));
   const store = new StartAttempts(root, NODE_ID);
   context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -5094,7 +5099,12 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
   const unexpected = () => assert.fail("unexpected identity operation");
   const client = new FakeDaemonClient();
   client.enqueue("pane.get", { result: { pane } });
+  const model = "gemini-3.1-flash-lite-preview";
+  const diagnostics: string[] = [];
+  let modelReads = 0;
   const world = actionWorld(client, {
+    diagnostics,
+    geminiModels: () => { modelReads++; return Promise.resolve(catalog === "listed" ? [model] : undefined); },
     startAttempts: store,
     isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
@@ -5112,12 +5122,23 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
     },
   });
   world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id,
-    args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
+    ...(catalog === "unused" ? {} : { model, expectedRoute: route.managedRoute }), args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
   return until(() => replies(world.link).length > 0).then(() => {
     assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: "Gemini gateway ACP unavailable" });
     assert.deepEqual(client.calls.map(call => call.method), ["pane.get"]);
+    assert.equal(modelReads, catalog === "unused" ? 0 : 1);
+    assert.equal(diagnostics.some(line => line.includes("agy models unavailable")), catalog === "unread");
   });
-});
+}
+
+void test("a managed Gemini start passes its admitted route to ACP session creation",
+  context => checkManagedGeminiStart(context, "unused"));
+
+void test("a listed gateway Gemini model reaches ACP session creation",
+  context => checkManagedGeminiStart(context, "listed"));
+
+void test("an unread agy catalog is diagnosed and lets a gateway Gemini start reach ACP",
+  context => checkManagedGeminiStart(context, "unread"));
 
 // Test contract corrected because: a gateway start must never tell anyone to sign in to Google.
 void test("an agy authentication error asks for a Google sign-in only off the gateway", async context => {

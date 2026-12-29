@@ -128,6 +128,8 @@ export {
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
+  geminiModelUnlistedCause,
+  isGeminiModelUnlistedCause,
   isMayBeOpenCause,
   mayBeOpenCause,
   GATEWAYS_MOVING,
