@@ -9,7 +9,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import {
-  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
+  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, type LocalSignInList, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS,
 } from "@cairn/contract";
@@ -111,8 +111,8 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
     const response = await call(LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: await response.json() as { code?: string; origin?: string } };
   };
-  const redeem = async (code: string, origin = local) => {
-    const response = await call(LOCAL_SIGN_IN_PATH, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code }) });
+  const redeem = async (code: string, origin = local, userAgent = "test-browser") => {
+    const response = await call(LOCAL_SIGN_IN_PATH, { method: "POST", headers: { origin, "content-type": "application/json", "user-agent": userAgent }, body: JSON.stringify({ code }) });
     return { status: response.status, body: await response.json() as { signIn?: string; error?: string } };
   };
   const signIn = async () => (await redeem((await mint()).body.code!)).body.signIn!;
@@ -139,7 +139,7 @@ async function openPage(handle: SidecarHandle, token: string) {
   await withTestDeadline(new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); }), "the page connects");
   const closed = new Promise<number>(resolve => socket.once("close", code => resolve(code)));
   const hello = await withTestDeadline(runClientHello(socket, {
-    requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY], timeoutMilliseconds: 1_000,
+    requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY], timeoutMilliseconds: 1_000,
   }), "hello");
   return { socket, hello, closed };
 }
@@ -181,6 +181,52 @@ void test("ending a sign-in closes its open page at once and leaves the others",
   beside.socket.close();
 });
 
+void test("only a live local sign-in can list and end another sign-in, and the old file reader sees only the survivor", async context => {
+  const world = await host(context);
+  const operator = await world.signIn();
+  const operatorPage = await openPage(world.handle, operator);
+  context.after(() => { operatorPage.socket.terminate(); });
+  assert.ok(operatorPage.hello.peerCapabilities.includes(LOCAL_SIGN_IN_LIST_CAPABILITY));
+  const nextMessage = new Promise<string>(resolve => operatorPage.socket.once("message", data => resolve(Buffer.isBuffer(data) ? data.toString("utf8") : "")));
+  const target = (await world.redeem((await world.mint()).body.code!, world.local,
+    "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0.0.0 Safari/537.36")).body.signIn!;
+  assert.deepEqual(JSON.parse(await withTestDeadline(nextMessage, "the list changes on the open page")), { type: "local-sign-ins-changed" });
+  const targetPage = await openPage(world.handle, target);
+  context.after(() => { targetPage.socket.terminate(); });
+  const passphrase = { origin: world.local, authorization: `Bearer ${VALID_TOKEN}` };
+  const ownerId = targetPage.hello.ownerId;
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, passphrase), 401);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, passphrase, { ownerId }), 401);
+  const credentials = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: operator };
+  const list = async () => {
+    const response = await world.call(LOCAL_SIGN_IN_LIST_PATH, { method: "POST", headers: credentials });
+    assert.equal(response.status, 200);
+    return await response.json() as LocalSignInList;
+  };
+  assert.equal((await list()).currentOwnerId, operatorPage.hello.ownerId);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, credentials, { ownerId }), 200);
+  assert.equal((await world.check(operator)).status, 200);
+  assert.equal(await withTestDeadline(targetPage.closed, "the targeted page closes"), 1008);
+  assert.equal(operatorPage.socket.readyState, WebSocket.OPEN);
+  const history = (await list()).signIns.find(row => row.ownerId === ownerId);
+  assert.equal(history?.endedAt, world.clock.now);
+  assert.equal(history?.browser, "Chrome on Windows");
+  const stored = JSON.parse(await readFile(world.path, "utf8")) as {
+    signIns: Array<Record<string, unknown>>;
+    ended: Array<Record<string, unknown>>;
+  };
+  const oldReader = stored.signIns.filter(row => typeof row.ownerId === "string" && row.ownerId !== ""
+    && typeof row.tokenHash === "string" && typeof row.createdAt === "number" && typeof row.usedAt === "number");
+  assert.deepEqual(oldReader.map(row => row.ownerId), [operatorPage.hello.ownerId]);
+  assert.deepEqual(stored.ended, [history]);
+  world.advance(LOCAL_SIGN_IN_IDLE_MS - 1);
+  assert.equal(await world.use(operator), 200);
+  assert.ok((await list()).signIns.some(row => row.ownerId === ownerId));
+  world.advance(1);
+  assert.ok(!(await list()).signIns.some(row => row.ownerId === ownerId));
+  operatorPage.socket.close();
+});
+
 void test("a sign-in ends after 30 days without use, and only the page's report is use", async context => {
   const world = await host(context);
   const [used, idle] = [await world.signIn(), await world.signIn()];
@@ -197,6 +243,11 @@ void test("a sign-in ends after 30 days without use, and only the page's report 
   assert.equal(await withTestDeadline(page.closed, "the idle page is closed"), 1008);
   assert.equal((await world.check(idle)).status, 401);
   assert.equal((await world.check(used)).status, 200);
+  const history = await world.call(LOCAL_SIGN_IN_LIST_PATH, {
+    method: "POST", headers: { origin: world.local, [LOCAL_SIGN_IN_HEADER]: used },
+  });
+  const list = await history.json() as LocalSignInList;
+  assert.equal(list.signIns.find(row => row.ownerId === page.hello.ownerId)?.endedAt, world.clock.now);
 });
 
 void test("sign-ins are kept owner-only across a restart, without the token, and an unreadable file signs out by name", async context => {
@@ -282,6 +333,8 @@ void test("a sign-in that already ended closes the socket that still arrives", (
 void test("with Cloudflare Access there is no local sign-in", async context => {
   const world = await host(context, { access: true });
   assert.equal((await world.mint()).status, 404);
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, { origin: world.local }), 404);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, { origin: world.local }, { ownerId: "local-browser" }), 404);
   const health = await (await world.call(SIDECAR_HEALTHZ_PATH)).json() as { accessVerification: string };
   assert.equal(health.accessVerification, "on");
 });

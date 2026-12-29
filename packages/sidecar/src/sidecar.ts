@@ -60,7 +60,7 @@ import {
   type VerifiedOperatorAccess,
 } from "./access/index.ts";
 import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
-import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_PATH, type SignInReading } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_PATH, type ServerMessage, type SignInReading } from "@cairn/contract";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
@@ -268,6 +268,8 @@ export async function startSidecar(
       accessRequired: accessConfigured || localSignIn !== undefined,
       ...signedInSocket(webSocket, localSignIn),
       localSignInHosted: localSignIns !== undefined,
+      ...(localSignIn === undefined || localSignIns === undefined || automationExpiresAt !== undefined || setupHostCurrent !== undefined
+        ? {} : { onLocalSignInsChanged: localSignIns.onChange }),
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
       sessionCommandsHosted: options.sessionCommandsHosted === true,
@@ -375,6 +377,7 @@ export type BrowserSocketOptions = Readonly<{
   /** An owner this connection already proved, which overrides any resume token. */
   identity?: HelloIdentity;
   localSignInHosted?: boolean;
+  onLocalSignInsChanged?: LocalSignIns["onChange"];
   laneNodeId?: string;
   laneCredentialCurrent?: () => boolean;
   laneAskOwner?: string | undefined;
@@ -383,6 +386,11 @@ export type BrowserSocketOptions = Readonly<{
 
 function localSignInCapabilities(hosted: boolean | undefined): readonly (typeof LOCAL_SIGN_IN_CAPABILITY)[] {
   return hosted === true ? [LOCAL_SIGN_IN_CAPABILITY] : [];
+}
+
+function localSignInListCapabilities(options: BrowserSocketOptions, offered: readonly string[]): readonly (typeof LOCAL_SIGN_IN_LIST_CAPABILITY)[] {
+  return options.onLocalSignInsChanged !== undefined && offered.includes(LOCAL_SIGN_IN_LIST_CAPABILITY)
+    ? [LOCAL_SIGN_IN_LIST_CAPABILITY] : [];
 }
 
 /** Runs the browser hello on an authenticated socket, then hands it to the router with the frames sent meanwhile. */
@@ -421,6 +429,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.laneNodeId === undefined || LANE_READS_SLICES) supported.push(TRACKED_WORK_SLICES_CAPABILITY);
       if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);
       supported.push(...localSignInCapabilities(options.localSignInHosted));
+      supported.push(...localSignInListCapabilities(options, hello.capabilities));
       return joinRequestsEligible
         ? [...supported, JOIN_REQUESTS_CAPABILITY,
           ...(hello.capabilities.includes(JOIN_ANSWER_CAPABILITY) ? [
@@ -441,6 +450,14 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
   }).then(
     (helloResult) => {
       webSocket.off("message", bufferPostHelloFrames);
+      if (helloResult.peerCapabilities.includes(LOCAL_SIGN_IN_LIST_CAPABILITY) && options.revoked?.aborted === false) {
+        const stop = options.onLocalSignInsChanged?.(() => {
+          if (options.revoked?.aborted === false && webSocket.readyState === webSocket.OPEN) {
+            webSocket.send(JSON.stringify({ type: "local-sign-ins-changed" } satisfies ServerMessage));
+          }
+        });
+        if (stop !== undefined) webSocket.once("close", stop);
+      }
       const connectionResult = options.onConnection?.({
         socket: webSocket,
         version: helloResult.version,
