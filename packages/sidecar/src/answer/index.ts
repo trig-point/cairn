@@ -1548,11 +1548,11 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
   return classifyCodexComposer(rows.map((row) => row.raw))?.idle === true;
 }
 
-// The hint names the key of its platform: the first form is the Mac's, the second is Windows'.
-const MUSE_COMPOSER_RULE = /^─{2,} Voice input \((?:⌥ \+ v|Alt\+V) to start\) ─{10,}$/u;
+// The hint names the key of its platform; after a tool run Muse appends the expand shortcut.
+const MUSE_COMPOSER_RULE = /^─{2,} Voice input \((?:⌥ \+ v|Alt\+V) to start\)(?: · ctrl\+o to expand)? ─{10,}$/u;
 // The last part names the permission mode. Any word passes; the rest of the box says whether it is empty.
 const MUSE_FOOTER = /^[^·]+(?: · [^·]+){3,}$/u;
-const MUSE_ACTIVITY = /^[◈◇] .+ \([^()]+ · esc to interrupt\)$/u;
+const MUSE_ACTIVITY = /^[◈◇◆] .+ \((?:[^()]+ · )?esc to interrupt\)$/u;
 
 function isMuseEmptyPrompt(rows: readonly PromptRow[]): boolean {
   const footer = rows.at(-1);
