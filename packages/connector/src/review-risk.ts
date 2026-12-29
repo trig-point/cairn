@@ -196,7 +196,7 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       if (stored === undefined) return { state: "calculating", ...said };
       return {
         state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
-        ...stored.answer, mergeBase: stored.mergeBase, quickSeats: RISK_RULES.quickSeats, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
+        ...stored.answer, pr: stored.pr, mergeBase: stored.mergeBase, quickSeats: RISK_RULES.quickSeats, scoreVersion: key.scoreVersion, rulesVersion: key.rulesVersion, ...said,
       };
     },
     /** A round was recorded; a review bot's rounds are no panel and start nothing. */

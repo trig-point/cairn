@@ -22,7 +22,8 @@ import { approachRequirements, approachVerdict, classifyCompletedReview, credent
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, reviewGit, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, reviewGit, runCalibrationPanel, runPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { keepPanelChoice, readPanelChoice } from "../src/review-panel/panel-choice.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../src/review-panel/repair.ts";
 import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
@@ -382,17 +383,17 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const errors: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
   const header = writeGatewayHeader(scratch, baseUrl);
-  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8") => {
+  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8", ...flags: string[]) => {
     writeFileSync(prompt, "x".repeat(promptBytes));
     process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
     errors.length = 0;
     requests = 0;
     const output: string[] = [];
     const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
-      "--include", include], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+      ...(include ? ["--include", include] : []), ...flags], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
     const sizes = /no seat started\. (?:sonnet|conventions): Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
     const seats = output[0] ? (JSON.parse(output[0]) as { seats: unknown[] }).seats.length : 0;
-    return { exitCode, sizes, seats, requests };
+    return { exitCode, sizes, seats, requests, words: errors.join("") };
   };
   const far = 100_000;
   const over = await run("patch-fit", far);
@@ -428,6 +429,15 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD~1"]);
   const leftOut = await run("patch-left-out", 100);
   assert.deepEqual([leftOut.sizes, leftOut.seats], [null, 2]);
+  writeFileSync(join(repo, "large.ts"), lines(5_000));
+  writeFileSync(join(repo, "small.ts"), "export const kept = true;\n");
+  commit("expand the large file");
+  const automatic = await run("automatic-patch-fit", far, "", "--panel", "auto");
+  assert.deepEqual([automatic.exitCode, automatic.seats, automatic.requests], [2, 0, 0]);
+  assert.ok(automatic.sizes);
+  const retried = await run("automatic-patch-fit", far, "", "--panel", "auto", "--leave-out", "large.ts");
+  assert.ok(retried.seats > 0, retried.words);
+
 });
 
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
@@ -3065,7 +3075,7 @@ async function autoFixture(context: TestContext) {
   const bin = process.env.PATH!.split(delimiter)[0]!;
   writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
   const quickSeats = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
-  const reply = { state: "answered", picksPanel: true, level: "quick", reasons: ["production-file"], mergeBase: base, quickSeats, scoreVersion: 1, rulesVersion: 2 };
+  const reply = { state: "answered", picksPanel: true, level: "quick", reasons: ["production-file"], mergeBase: base, quickSeats, scoreVersion: 1, rulesVersion: 2, pr: 7 };
   let host: object | undefined = reply;
   const asked: unknown[] = [];
   const execution = { ...fixture.execution, askRisk: (question: unknown, signal: AbortSignal) => {
@@ -3106,6 +3116,8 @@ void test("--panel auto runs the panel the risk level names, and code whose leve
     ["auto-undecided", { state: "could-not-decide", level: undefined, reasons: ["unread-change"] }, full, undefined],
     ["auto-unknown-level", { level: "half" }, full, undefined],
     ["auto-other-base", { ...text, mergeBase: head }, full, { panel: "full", level: "none" }],
+    ["auto-no-pr-quick", { pr: null }, full, { panel: "full", level: "quick" }],
+    ["auto-no-pr-text", { ...text, pr: null }, full, { panel: "full", level: "none" }],
     ["auto-from-head", { ...text, fromHead: true }, full, { panel: "full", level: "none" }],
   ];
   for (const [id, answer, seats, choice] of cases) {
@@ -3144,6 +3156,54 @@ void test("one request ID keeps its first panel when the level changes", posix, 
   assert.match(errors.join(""), /Request ID was used for a different review/u);
 });
 
+void test("a checkout dirtied while awaiting the risk answer or store reply needs the full panel or refuses a pinned run", posix, async context => {
+  const { auto, says, execution, repo, head, full } = await autoFixture(context);
+  const changed = join(repo, "while-waiting.txt");
+  const dirty = () => writeFileSync(changed, "changed\n");
+  const risk = { askRisk: async (...args: Parameters<typeof execution.askRisk>) => {
+    const answer = await execution.askRisk(...args);
+    dirty();
+    return answer;
+  } };
+  assert.deepEqual((await auto("dirty-during-risk", risk)).seats, full);
+  rmSync(changed);
+  assert.equal((await auto("pinned-dirty-during-risk", risk, "--expected-head", head)).exitCode, 2);
+  rmSync(changed);
+  says({ level: "none", reasons: ["harmless-text"] });
+  const store: PanelSend = async (...args) => {
+    if (args[0].name === "review_no_panel_record") dirty();
+    return execution.sendPanelRun(...args);
+  };
+  assert.deepEqual((await auto("dirty-during-store", { sendPanelRun: store })).seats, full);
+  rmSync(changed);
+  assert.equal((await auto("pinned-dirty-during-store", { sendPanelRun: store }, "--expected-head", head)).exitCode, 2);
+});
+
+void test("a no-panel request ID cannot start a repair", posix, async context => {
+  const { auto, says, execution } = await autoFixture(context);
+  says({ level: "none", reasons: ["harmless-text"] });
+  assert.equal((await auto("no-panel-repair")).status, "not-needed");
+  await assert.rejects(runPanel({ mode: "repair", requestId: "no-panel-repair", timeoutMs: 1000, start: {
+    key: "repair-fixture", fingerprint: () => "repair-fixture", run: async () => assert.fail("The repair started"),
+  } }, "", () => assert.fail("A repair result was printed"), execution), /Request ID was used for a different review/u);
+});
+
+void test("an unstarted stored quick choice falls back when its reviewer is missing or unknown", posix, async context => {
+  const { auto, full } = await autoFixture(context);
+  assert.equal((await auto("quick-source")).status, "passed");
+  const choice = readPanelChoice("quick-source");
+  assert.ok(choice?.panel === "quick");
+  keepPanelChoice("quick-unknown", { ...choice, seats: ["unknown-reviewer"] });
+  const unknown = await auto("quick-unknown");
+  assert.deepEqual(unknown.seats, full, unknown.said);
+  assert.match(unknown.said, /unknown-reviewer/u);
+  keepPanelChoice("quick-missing", choice);
+  rmSync(join(process.env.PATH!.split(delimiter)[0]!, "claude"));
+  const missing = await auto("quick-missing");
+  assert.ok(full.every(seat => missing.seats?.includes(seat)), missing.said);
+  assert.match(missing.said, /sonnet is not set up/u);
+});
+
 void test("a repeated request ID gives its finished quick panel after one of its reviewers was paused", posix, async context => {
   const { auto, asked, quickSeats, head, args, execution } = await autoFixture(context);
   const quick = await auto("paused-later", {}, "--expected-head", head);
@@ -3157,6 +3217,13 @@ void test("a repeated request ID gives its finished quick panel after one of its
   const shipped: string[] = [];
   await runShipReviewCommand(["run", ...args("paused-later", "--panel", "auto", "--expected-head", head)], line => shipped.push(line), execution);
   assert.equal((JSON.parse(shipped[0]!) as { kind: string }).kind, "review", shipped[0]);
+  const old = readPanelChoice("paused-later");
+  assert.ok(old?.panel === "quick");
+  const choiceFile = join(dirname(resolveReviewRunsRoot()), "review-choices", "paused-later.json");
+  writeFileSync(choiceFile, JSON.stringify({ ...old, seats: ["retired-reviewer"] }));
+  const retired = await auto("paused-later", {}, "--expected-head", head);
+  assert.deepEqual([retired.exitCode, retired.output, asked], [0, quick.output, []], retired.said);
+
 });
 
 void test("the full panel runs when no panel can't be stored, the checkout is dirty, a quick reviewer is missing or no answer comes in time", posix, async context => {

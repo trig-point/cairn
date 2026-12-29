@@ -792,7 +792,7 @@
       "name": "Review risk",
       "technology": "TypeScript, data host",
       "description": "Calculates how much review a commit needs and records the answer.",
-      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. It records only: every review panel runs as before. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
+      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. With panel selection enabled on the host, a caller can ask for automatic selection. A known pull request can get a quick panel or skip the panel for text-only changes. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
       "pointers": [
         {
           "path": "packages/connector/src/review-risk.ts",

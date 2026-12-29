@@ -128,6 +128,7 @@ export const riskReadReply = z.object({
   level: riskLevel.optional(), reasons: z.array(text).optional(), mergeBase: text.nullable().optional(),
   /** Judged at the pull request's present head, not at the asked commit. */
   fromHead: z.literal(true).optional(),
+  pr: z.number().int().positive().nullable().optional(),
   quickSeats: z.array(text).min(1).optional(), scoreVersion: count.optional(), rulesVersion: count.optional(),
 });
 export type RiskReadReply = z.output<typeof riskReadReply>;

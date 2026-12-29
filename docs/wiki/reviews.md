@@ -75,6 +75,15 @@ The terminal also prints the whole result as one very long line of JSON. There, 
 names the folder, and `panelStatus` says whether enough reviewers answered. `passed` means more
 than half gave a verdict. It does not mean they said `SHIP`, so read each verdict.
 
+## Let Cairn choose the panel
+
+Add `--panel auto` to `cairn review-panel`. When the host enables panel selection
+and knows the pull request, it can choose fewer reviewers or skip a text-only change.
+If it cannot verify that the smaller panel applies, it runs the full panel.
+
+A skipped panel prints `panelStatus: "not-needed"`. No reviewers ran and no review
+verdict was recorded.
+
 ## Check a repair
 
 If a review passed with findings and you then changed the branch, another model can read what changed

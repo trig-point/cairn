@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { requestLocalReviewHistory } from "@cairn/connector";
 import { loadConfig } from "@cairn/contract/config";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { joinAloneSeats, runReviewPanelCommand, withPanelChoice } from "./command.ts";
+import { joinAloneSeats, runReviewPanelCommand } from "./command.ts";
 import { parseReviewPanelOptions, reviewHeadOption } from "./options.ts";
 import { readPanelChoice } from "./panel-choice.ts";
 import type { PanelEnvelope } from "./panel-envelope.ts";
@@ -48,7 +48,10 @@ function readEvidence(raw: string, options: PanelOptions, expectedHead: string, 
   }
   const runDir = join(root, options.requestId);
   const sidecarDir = join(artifactRoot ?? options.sidecarDir ?? root, options.requestId);
-  const seats = options.seats.map(seat => seat.id);
+  const seats = options.panel === "auto" ? envelope.selectedSeatIds : options.seats.map(seat => seat.id);
+  if (!Array.isArray(seats) || !seats.every((seat): seat is string => typeof seat === "string" && /^[a-z0-9][a-z0-9.-]*$/iu.test(seat))) {
+    throw new Error("Invalid reviewer IDs in the panel result");
+  }
   const read = readReviewRunManifest(runDir);
   if (read.kind !== "ok") throw new Error(read.message);
   const { manifest } = read;
@@ -73,9 +76,8 @@ async function runReview(args: string[], execution: PanelExecution, answer: (set
     answered = true;
     answer(() => {
       const choice = parsed.panel && readPanelChoice(parsed.requestId);
-      if (choice?.panel === "none") return noPanelResult(exit, outputs, choice.result, expectedHead);
-      // The panel adds a lone company's second model, so the evidence is checked against the same choice.
-      return readResult(exit, outputs, joinAloneSeats(withPanelChoice(parsed, choice), config), expectedHead, execution.artifactRoot);
+      if (choice?.panel === "none" && outputs[0] === choice.result) return noPanelResult(exit, outputs, choice.result, expectedHead);
+      return readResult(exit, outputs, joinAloneSeats(parsed, config), expectedHead, execution.artifactRoot);
     });
   };
   const exit = await runReviewPanelCommand(args, text => outputs.push(text), { ...execution, beforeDelivery: settle });

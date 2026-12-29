@@ -32,6 +32,7 @@ export function decidePanel(answer: RiskReadReply, mergeBase: string, missingSea
   if (state !== "answered" || !level || !reasons || scoreVersion === undefined || rulesVersion === undefined) return fullPanel("the host could not decide");
   const said = { level, reasons, scoreVersion, rulesVersion };
   if (level === "full") return fullPanel("the risk level is full", said);
+  if (answer.pr == null) return fullPanel("no pull request is known for the commit", said);
   if (answer.fromHead) return fullPanel("the risk level was read at another commit", said);
   if (answer.mergeBase !== mergeBase) return fullPanel("the risk level was read against another merge base", said);
   if (level === "none" && reasons.includes("harmless-text")) return { panel: "none", why: "only text changed", said };

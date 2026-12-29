@@ -492,11 +492,13 @@ void test("no panel is stored only with the switch on, and only for the text cha
     return host;
   };
   for (const picks of [undefined, false]) assert.match(await store(await answered(picks, "README.md", 1)), /^PANEL_NEEDED: The risk level picks no panel on this host/u);
-  assert.match(await store(await answered(true, "README.md")), /^PANEL_NEEDED: no pull request is known for the commit/u);
+  const withoutPr = await answered(true, "README.md");
+  assert.equal((await withoutPr.ask({ commit: commit("a") })).pr, null);
+  assert.match(await store(withoutPr), /^PANEL_NEEDED: no pull request is known for the commit/u);
   const text = await answered(true, "README.md", 1);
   const said = await text.ask({ commit: commit("a") });
-  assert.deepEqual([said.picksPanel, said.level, said.mergeBase, said.quickSeats], [true, "none", mergeBase, [...RISK_RULES.quickSeats]]);
-  for (const other of [{ commit: commit("b") }, { rulesVersion: RISK_RULES.version + 1 }]) assert.match(await store(text, other), /^PANEL_NEEDED: the stored level/u);
+  assert.deepEqual([said.picksPanel, said.level, said.mergeBase, said.quickSeats, said.pr], [true, "none", mergeBase, [...RISK_RULES.quickSeats], 1]);
+  for (const other of [{ commit: commit("b") }, { rulesVersion: RISK_RULES.version + 1 }]) assert.match(await store(text, other), /^PANEL_NEEDED: no answer is stored/u);
   assert.match(await store(text, { mergeBase: commit("d") }), /^PANEL_NEEDED: the answer was read against another merge base/u);
   const writer = text.opened(openReviewRoundWriter({ databasePath: text.databasePath, environment: {} }));
   writer.recordRiskAnswer({ repository: "owner/repo", commit: commit("d"), scoreVersion: 1, rulesVersion: RISK_RULES.version, base: "main", mergeBase, pr: 1, cutOff: null,

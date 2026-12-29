@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -390,6 +391,16 @@ function quickSeatProblem(ids: readonly string[], options: PanelOptions, billing
   return missing && `quick reviewer ${missing.id} is not set up here`;
 }
 
+class ReviewCheckoutChanged extends Error {}
+
+async function stillClean(options: PanelOptions, head: string): Promise<boolean> {
+  const repo = realpathSync.native(options.repo);
+  const checkout = await checkoutSnapshot(repo, reviewGit(repo));
+  if (checkout.treeClean && checkout.headSha === head) return true;
+  if (options.expectedHead !== undefined) throw new ReviewCheckoutChanged("Checkout changed while choosing the review panel");
+  return false;
+}
+
 type RiskChoice = Readonly<{ billing: Billing["requested"] | undefined; routes: ApiRoutes; config: ReviewConfig; execution: ReviewExecution; signal: AbortSignal }>;
 
 /** Asks for the commit's risk level and picks the panel. A "none" counts only once the host has confirmed its row. */
@@ -407,54 +418,67 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
     const mergeBase = await singleMergeBase(git, base, head);
     const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base }, signal, execution.askRisk, execution.riskLimit);
     const picked = decidePanel(answer, mergeBase, ids => quickSeatProblem(ids, options, billing, routes, config));
-    if (picked.panel !== "none") return picked;
+    if (picked.panel === "full") return picked;
+    if (!await stillClean(options, head)) return fullPanel("the checkout changed while asking for risk", picked.said);
+    if (picked.panel === "quick") return picked;
     const { scoreVersion, rulesVersion } = picked.said;
     const change = { runId: options.requestId, repository, commit: head, targetBranch: options.targetBranch, mergeBase, scoreVersion, rulesVersion };
     const stored = await (execution.sendPanelRun ?? sendPanelRun)({ name: "review_no_panel_record", arguments: change,
       operationId: `no-panel-${createHash("sha256").update(options.requestId).digest("hex")}` }, AbortSignal.any([signal, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)]));
+    if (!await stillClean(options, head)) return fullPanel("the checkout changed while recording no panel", picked.said);
     if (stored.kind !== "stored") return fullPanel(`"no panel" was not stored: ${stored.why}`, picked.said);
     return { ...picked, result: JSON.stringify(noPanelEnvelope(change, picked.said)) };
   } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof ReviewCheckoutChanged) throw error;
     return fullPanel(errorWords(error));
   }
 }
 
-/** The panel one `--panel auto` request ID keeps, settled before admission; undefined without the option. An ID that was admitted without one replays its run. */
+/** Picks a panel and checks a stored choice before starting any new run. */
 async function settlePanel(options: StartOptions, prompt: string, admission: ReviewAdmission, choice: RiskChoice) {
-  if (options.mode === "repair") return undefined;
   const { billing, routes, config, execution, signal } = choice;
+  const saved = execution.calibration === undefined ? readPanelChoice(options.requestId) : undefined;
   if (options.mode !== undefined || !options.panel) {
-    // An ID that chose no panel is not in the admission store, so its other use is refused here.
-    if (execution.calibration === undefined && readPanelChoice(options.requestId)) throw new Error("Request ID was used for a different review");
+    if (saved) throw new Error("Request ID was used for a different review");
     return undefined;
   }
-  const commits = await requestedCommits(options);
-  const fingerprint = requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
-  let settled: PanelChoice | undefined = readPanelChoice(options.requestId);
-  if (!settled && !admission.lookup(options.requestId, fingerprint)) {
-    const picked: PanelChoice = { version: 1, fingerprint, ...await pickPanel(options, commits, choice) };
-    signal.throwIfAborted();
-    try { settled = keepPanelChoice(options.requestId, picked); }
-    catch (error) { settled = { version: 1, fingerprint, ...fullPanel(`the choice was not stored: ${errorWords(error)}`, picked.said) }; }
+  let commits = await requestedCommits(options);
+  const login = readSeatLogin(options.seats, config);
+  let fingerprint = requestFingerprint(options, prompt, billing, routes, commits, login);
+  if (saved && saved.fingerprint !== fingerprint) throw new Error("Request ID was used for a different review");
+  if (admission.lookup(options.requestId, fingerprint)) return { commits, fingerprint, options };
+  let picked: PanelDecision & { result?: string } = saved ?? await pickPanel(options, commits, choice);
+  signal.throwIfAborted();
+  if (saved && picked.panel !== "full" && (!commits.head || !await stillClean(options, commits.head))) {
+    picked = fullPanel("the checkout changed since choosing the panel", picked.said);
   }
-  if (settled && settled.fingerprint !== fingerprint) throw new Error("Request ID was used for a different review");
-  if (settled) process.stderr.write(`Review panel: ${settled.panel === "none" ? "no panel needed" : `${settled.panel} panel`}, ${settled.why}\n`);
-  return { commits, fingerprint, result: settled?.panel === "none" ? settled.result : undefined, options: withPanelChoice(options, settled) };
+  if (saved && picked.panel === "quick") {
+    const problem = quickSeatProblem(picked.seats, options, billing, routes, config);
+    if (problem !== undefined) picked = fullPanel(problem, picked.said);
+  }
+  if (picked.panel === "full") {
+    commits = await requestedCommits(options);
+    fingerprint = requestFingerprint(options, prompt, billing, routes, commits, login);
+  }
+  process.stderr.write(`Review panel: ${picked.panel === "none" ? "no panel needed" : `${picked.panel} panel`}, ${picked.why}\n`);
+  return { commits, fingerprint, options: withPanelChoice(options, picked), result: picked.panel === "none" ? picked.result : undefined,
+    unsaved: saved ? undefined : { version: 1 as const, fingerprint, ...picked } };
 }
 
-/** The options with the seats the stored choice names; without one, or for the full panel, as they were. */
-export function withPanelChoice(options: PanelOptions, choice: PanelChoice | undefined): PanelOptions {
-  if (!choice || choice.panel === "none") return options;
+function rememberPanel(id: string, choice: PanelChoice): boolean {
+  return isDeepStrictEqual(keepPanelChoice(id, choice), choice);
+}
+
+function withPanelChoice(options: PanelOptions, choice: PanelDecision): PanelOptions {
+  if (choice.panel === "none") return options;
   const chosen = { ...options, ...(choice.said && { panelChoice: { panel: choice.panel, ...choice.said } }) };
   if (choice.panel === "full") return chosen;
-  // Whether they can run was asked when the choice was made; asking again would hide a finished result after a pause.
   const seats = choice.seats.map(id => {
     const seat = reviewPanelRoster.find(known => known.id === id);
-    if (!seat) throw new Error(`Stored quick panel names an unknown reviewer: ${id}`);
+    if (!seat) throw new Error(`Unknown quick reviewer: ${id}`);
     return seat;
   });
-  // The quick panel is exactly its reviewers, so no second model joins it.
   return { ...chosen, seats, aloneSeats: [] };
 }
 
@@ -628,23 +652,30 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
     const config = readReviewConfig();
     admission.panelSlots = reviewPanelSlots(config);
     const routes = providerRoutes();
-    const settled = await settlePanel(options, prompt, admission, { billing, routes, config, execution, signal: abort.signal });
-    if (settled?.result !== undefined) {
-      output(settled.result);
-      return 0;
-    }
-    const start = await prepareStart(settled?.options ?? options, prompt, billing, routes, execution, config, settled);
-    const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
-    if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
-    if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
-    else {
-      const fingerprint = await start.fingerprint();
-      // Before admission, so a refused ID stays free. A recorded ID is replayed without measuring.
-      const refused = admission.lookup(runId, fingerprint) ? undefined : await start.patchRefusal?.(abort.signal);
+    const choice = { billing, routes, config, execution, signal: abort.signal };
+    let start: PreparedStart;
+    let fingerprint: string;
+    for (;;) {
+      const settled = await settlePanel(options, prompt, admission, choice);
+      if (settled?.result !== undefined) {
+        if (settled.unsaved && !rememberPanel(runId, settled.unsaved)) continue;
+        output(settled.result);
+        return 0;
+      }
+      start = await prepareStart(settled?.options ?? options, prompt, billing, routes, execution, config, settled);
+      fingerprint = execution.calibration === undefined ? await start.fingerprint() : "";
+      const refused = execution.calibration !== undefined || admission.lookup(runId, fingerprint)
+        ? undefined : await start.patchRefusal?.(abort.signal);
       if (refused) {
         process.stderr.write(`Review panel: no seat started. ${refused.id}: ${refused.reason}\n`);
         return 2;
       }
+      if (!settled?.unsaved || rememberPanel(runId, settled.unsaved)) break;
+    }
+    const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
+    if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
+    if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
+    else {
       const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
       if (recorded) {
         start.verifyReplay?.(recorded);

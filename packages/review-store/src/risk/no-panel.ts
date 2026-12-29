@@ -25,11 +25,12 @@ const definition = `CREATE TABLE ${table} (
 export function recordNoPanelWithin(database: DatabaseSync, nodeId: string, input: NoPanelRecord, recordedAt: string) {
   const { runId, repository, commit, targetBranch, mergeBase, scoreVersion, rulesVersion } = input;
   const held = readRiskAnswerWithin(database, { repository, commit, scoreVersion, rulesVersion });
-  const problem = held?.level !== "none" || !held.answer.reasons.includes("harmless-text") ? "the stored level is not none for text"
+  if (held === undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: ["no answer is stored"] };
+  const problem = held.level !== "none" || !held.answer.reasons.includes("harmless-text") ? "the stored level is not none for text"
     : held.answer.fromHead ? "the answer was read at another commit"
       : held.mergeBase !== mergeBase ? "the answer was read against another merge base"
         : held.pr === null ? "no pull request is known for the commit" : undefined;
-  if (problem !== undefined || held === undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: [problem ?? "no answer is stored"] };
+  if (problem !== undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: [problem] };
   if (!exactTableExists(database, table, definition, "No-panel table is incompatible")) database.exec(definition);
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     nodeId, runId, repository, held.pr, commit, targetBranch, mergeBase, held.level, JSON.stringify(held.answer.reasons), scoreVersion, rulesVersion, recordedAt);
