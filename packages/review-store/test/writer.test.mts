@@ -2118,8 +2118,10 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     ["two companies set up, one answers", counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])],
       { setUp: [reported("2026-12-28T00:00:00.000Z", "sonnet", sol)] }), "no-result"],
     ["a required company is missing", counted([both], { required: ["google"] }), "no-result"],
-    ["all Helium names count as Google", counted([countRun("r1", [[sol, "SHIP"], ...heliumNames.map(model => [model, "SHIP", { askedModel: model }] as const)])],
-      { required: ["google"] }), "passed"],
+    ["Helium variants and the legacy seat cast one Google vote", counted([countRun("r1", [
+      ["sonnet", "HOLD"], ["hydrogen-agy", "SHIP", { askedModel: "gemini-helium", observedModel: "gemini-helium-medium" }],
+      ...heliumNames.map(model => [model, "SHIP", { askedModel: model }] as const),
+    ])], { required: ["google"] }), "held"],
     ["conventions fills no need", counted([countRun("r1", [["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "no-result"],
     ["conventions breaks a tie", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "passed"],
     ["a later SHIP leaves the HOLD", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"]]), countRun("r2", [[sol, "SHIP"]])]), "held"],
