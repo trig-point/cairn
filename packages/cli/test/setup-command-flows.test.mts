@@ -328,6 +328,31 @@ await test("gateway failure ends with the next step after the Cloudflare token n
   assert.ok(lines.includes("Create a new cairn-setup token before rerunning install.sh."));
 });
 
+await test("successful setup connect reports reviewers and prints the notice", async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-connect-reviewers-"));
+  const file = join(root, "answers.json");
+  context.after(() => { documents.delete(file); return rm(root, { recursive: true, force: true }); });
+  const environment = { ...madeUpEnvironment(root), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
+  const parts = setupPartsPath(environment);
+  await mkdir(dirname(parts), { recursive: true });
+  await writeFile(parts, JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
+  documents.set(file, { answers: hostAnswers(), confirmed: true });
+  const lines: string[] = [];
+  const notice = "Reduced: only Codex reviews.";
+  const reports: number[] = [];
+  const recordSetUp: SetUpRecord = reviewers => {
+    reports.push(reviewers.length);
+    return Promise.resolve({ state: "one", line: notice });
+  };
+  assert.equal(await runSetupCommand(["connect", "--answers", file], {
+    ...OFFLINE, recordSetUp, environment, platform: "darwin", repositoryRoot: root, isTTY: false, print: line => lines.push(line),
+  }), 0, lines.join("\n"));
+  assert.ok(reports.length === 1 && reports[0]! > 0);
+  assert.ok(lines.includes(notice), lines.join("\n"));
+  assert.ok(!lines.includes("Setup complete."), lines.join("\n"));
+  assert.ok(!lines.some(line => line.startsWith("Reviews are not active")), lines.join("\n"));
+});
+
 const closingRows: { args: string[]; kinds: SetupAnswers["gatewayKinds"]; last: string; key?: string }[] = [
   { args: [], kinds: ["claude"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },
   { args: ["connect"], kinds: ["claude"], last: "Gateways ready. Add accounts in Settings: https://{browser}/settings" },

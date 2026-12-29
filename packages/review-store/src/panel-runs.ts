@@ -72,7 +72,7 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?)`),
     nodeId, run.runId, run.repository, run.commit, receivedAt, body, gzipSync(brief.text));
   if (run.setUp !== undefined && run.seats.length > 0) {
-    insertSetUp(database, nodeId, run.runId, ranAt(run.seats), receivedAt, run.setUp);
+    insertSetUp(database, nodeId, run.runId, run.setUpAt === undefined ? ranAt(run.seats) : new Date(run.setUpAt).toISOString(), receivedAt, run.setUp);
   }
   return { ok: true, status: "recorded", runId: run.runId };
 }

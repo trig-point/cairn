@@ -2601,6 +2601,33 @@ void test("a setup of a computer whose clock runs ahead replaces what its own re
   assert.equal(added.companies?.state, "several");
 });
 
+void test("a review that waited preserves the setup report made after it read settings", context => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  const reader = openReviewHistory(options);
+  try {
+    const call = (name: "review_run_record" | "review_run_read" | "review_set_up_record", arguments_: object) => {
+      const reply = dispatchReviewHistoryTool({ name, arguments: arguments_, ...(name !== "review_run_read" && { operationId: name }) } as ReviewHistoryOperation,
+        { ...reader, write: request => writer.writeWithReceipt({ callerNodeId: "one", operationId: name }, request) });
+      if (reply.outcome !== "tool-result") assert.fail(reply.outcome);
+      assert.ok(!reply.result.isError, reply.result.content[0]?.text);
+      return JSON.parse(reply.result.content[0]?.text ?? assert.fail("Missing review history result")) as { companies?: { state: string } };
+    };
+    const now = Date.now();
+    const setUpAt = new Date(now - 2_000).toISOString();
+    const added = [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }];
+    assert.equal(call("review_set_up_record", { runId: "setup-after-read", at: new Date(now - 1_000).toISOString(), setUp: added }).companies?.state, "several");
+    call("review_run_record", panelRun({
+      setUpAt, setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "not-set-up" }],
+      seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt: new Date(now).toISOString() })],
+    }));
+    assert.equal(call("review_run_read", { machine: "one", runId: "panel-run-1" }).companies?.state, "several");
+  } finally {
+    reader.close();
+  }
+});
+
 void test("a computer that could tell about no reviewer leaves the state unknown, never one company", () => {
   const at = "2026-12-28T00:00:00.000Z";
   const silent = { ...reported(at), machine: "two", reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };

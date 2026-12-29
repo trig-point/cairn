@@ -32,6 +32,7 @@ export interface PanelRunFacts {
   readonly brief: string;
   readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
+  readonly setUpAt: string;
   readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
@@ -71,7 +72,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     brief: { text: brief, bytes: Buffer.byteLength(brief), sha256: createHash("sha256").update(brief).digest("hex") },
     seats: facts.seats.map(storedSeat),
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
-    setUp: facts.setUp,
+    setUp: facts.setUp, setUpAt: facts.setUpAt,
   };
 }
 
