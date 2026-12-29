@@ -131,8 +131,8 @@ void test("a complete list leaves the connector stamped with the agent's session
 });
 
 void test("a connector with a Muse reader advertises it without action capabilities", () => {
-  const reader = new LivePermissionModeReader({ codex: undefined, readClaude: async () => ({}),
-    readMuse: async () => "bypass", onDiagnostic: () => undefined });
+  const reader = new LivePermissionModeReader({ codex: undefined, readClaude: () => Promise.resolve({}),
+    readMuse: () => Promise.resolve("bypass"), onDiagnostic: () => undefined });
   const harness = connectorWith(undefined, reader);
   try {
     const hello = helloOf(harness.sent);

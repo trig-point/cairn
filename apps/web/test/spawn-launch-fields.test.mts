@@ -98,3 +98,10 @@ void test("the hover text says from the last answer only when every value it sho
   assert.equal(launchTitleForRow({ harness: "claude", model: "claude-opus-5-5", modelSource: "live" }),
     "claude · claude-opus-5-5 · - (from the last answer)");
 });
+
+void test("the header uses the live bypass mode before the launch mode", () => {
+  const muse = { agentKind: "muse" } as const;
+  assert.equal(launchLineForRow({ ...muse, permissionMode: "bypass" }), "muse · - · - · bypass");
+  assert.equal(launchLineForRow({ ...muse, permissionMode: "bypass", livePermissionMode: "default" }), "muse · - · -");
+  assert.equal(launchLineForRow({ ...muse, livePermissionMode: "bypass" }), "muse · - · - · bypass");
+});

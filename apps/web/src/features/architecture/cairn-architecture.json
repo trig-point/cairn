@@ -646,7 +646,7 @@
       "name": "Host herdr reader",
       "technology": "@cairn/herdr-client",
       "description": "Reads the host machine's panes and agents directly, for the feed and input checks.",
-      "details": "This is the sidecar's own read-only link to the host machine's herdr. It connects to herdr's local socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. Paid-key panes are marked from the connector's files.",
+      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -821,7 +821,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands. Rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, and gateway keys outside moves. Manages lane worktrees, retracts queued sends and cancels actions. Refuses Muse bypass before calling Herdr if it cannot read the conversation.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands. Rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, and gateway keys (not during a move). Manages lane worktrees. Takes back waiting sends, cancels actions. Refuses Muse bypass before Herdr calls if it cannot read the session.",
       "parent": "connector",
       "pointers": [
         {
