@@ -15,7 +15,7 @@ const history = [
   second, `${first} ${testedHeads[1]}`, "Merge of PR 20",
   first, `${base} ${oldHead}`, "Merge of PR 19", "",
 ].join("\0");
-const endpoint = { url: "https://example.invalid/repos/owner/repo/check-runs", token: "fixture", runUrl: "https://example.invalid/run/42" };
+const endpoint = { url: "/repos/owner/repo/check-runs", token: "fixture", runUrl: "/actions/runs/42" };
 
 void test("a bundle posts checks to its tested second parents even when a PR has a newer head", async () => {
   const posted: string[] = [];
