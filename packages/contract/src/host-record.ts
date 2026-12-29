@@ -20,6 +20,8 @@ export const GATEWAY_FAULT_FILE_NAME = "gateway-fault.json";
 export const recordGuide = (role: RoleNumber["role"]) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/install/troubleshooting.md#${role === "host" ? "this-machine-stopped-as-host" : "no-move-can-start"}`;
 
 const machineSchema = z.string().min(1);
+/** SHA-256 of a public key. */
+export const keyFingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const entrySchema = z.strictObject({
   role: machineRoleSchema,
   number: recordNumberSchema,
@@ -30,6 +32,8 @@ const entrySchema = z.strictObject({
   how: z.enum(["button", "terminal", "setup"]),
   /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
   outcome: z.enum(["open", "started", "done", "went-back"]),
+  /** The key the new machine made for the current transfer. Each attempt has its own, so this names the attempt too. Only an open entry has one. */
+  receiverKey: keyFingerprintSchema.optional(),
 }).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
 export const hostRecordEntrySchema = entrySchema;
 const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
@@ -404,6 +408,12 @@ export async function recordFirstHost(nodeId: string, environment: ConfigEnviron
   if (standing.kind !== "host") throw new Error(hostStandingProblem(standing));
 }
 
+/** The entry with its new outcome. The transfer's key goes with "open": a release without that field can't read a record that has it. */
+export function withOutcome(entry: HostRecordEntry, outcome: HostRecordEntry["outcome"]): HostRecordEntry {
+  const { receiverKey, ...kept } = entry;
+  return { ...kept, outcome, ...outcome === "open" && receiverKey !== undefined && { receiverKey } };
+}
+
 const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ outcome }) => outcome === "open" || outcome === "started");
 
 /** Every entry of this machine's record, oldest first. A damaged record throws. */
@@ -455,7 +465,7 @@ export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, 
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
   if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
-  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? { ...entry, outcome } : candidate), { flushFolder: true }, operations);
+  await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? withOutcome(entry, outcome) : candidate), { flushFolder: true }, operations);
 }
 
 type Outcome = HostRecordEntry["outcome"];
@@ -472,7 +482,7 @@ export async function endRunningMove({ role, number, machine, at, outcome }: End
   const record = await readHostFile(recordPath, recordSchema);
   const running = runningMove(record?.entries ?? []);
   if (record === undefined || running === undefined || !isSameMove(running, { ...running, role, number, machine, at }) || !mayBecome(running.outcome, outcome)) return false;
-  await saveEntries(recordPath, record, record.entries.map((entry) => entry === running ? { ...entry, outcome } : entry), { flushFolder: true }, operations);
+  await saveEntries(recordPath, record, record.entries.map((entry) => entry === running ? withOutcome(entry, outcome) : entry), { flushFolder: true }, operations);
   return true;
 }
 

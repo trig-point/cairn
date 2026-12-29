@@ -37,6 +37,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { createHostMoveRoute } from "./host-move.ts";
+import { createMovePipe } from "./move-pipe.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -47,6 +48,7 @@ import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
+import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
 import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
@@ -75,6 +77,7 @@ import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
+import { apiErrorRetries, type ApiErrorRetries } from "./api-error-retries.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -178,7 +181,7 @@ import {
   MachineAuthorityRegistry,
   type AuthorityDispatcherPort,
 } from "./connector-uplink/machine-authority.ts";
-import { SessionInputHandler, type DaemonInputPort, type PaneObserver } from "./input/index.ts";
+import { SessionInputHandler, type DaemonInputPort, type InputAdmissionValidator, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
 import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
@@ -1309,6 +1312,7 @@ async function composeStartedSidecar(
         hostNumber: options.hostNumber,
         onRoleFault: (nodeId, report) => roleFaultAlerts.current?.take(nodeId, report),
         moveRecord: createMoveRecordRoute(options.stateEnvironment ?? process.env),
+        movePipe: createMovePipe(options.stateEnvironment ?? process.env, diagnostics),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,
         localNodeId: config.daemon.nodeId,
@@ -1715,6 +1719,8 @@ async function composeStartedSidecar(
       targetSessionId: message.sessionId,
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
+  // Built after the input handler, which the port under it must be able to tell of a write.
+  const retries: { current?: ApiErrorRetries } = {};
   const inputHandler = new SessionInputHandler({
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
@@ -1736,6 +1742,7 @@ async function composeStartedSidecar(
       config,
       uplink,
       machineAuthority,
+      onWrite: (write, keys) => retries.current?.onWrite(write, keys),
     })),
     observer: composedInputObserver({
       config,
@@ -1845,7 +1852,7 @@ async function composeStartedSidecar(
     gatewayStartRefusal,
     paidKeyRefusalFor,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
-    ...composeRestartLaunches(reservations, launchTarget),
+    ...composeRestartLaunches(reservations, launchTarget, launchRecords),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
       inputHandler.runInAgentOrder(nodeId, sessionId, occurrenceId, operation),
@@ -1926,7 +1933,7 @@ async function composeStartedSidecar(
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
     callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
-    geminiDeadlineMs: config.spawn.readinessTimeoutMilliseconds,
+    freshCliDeadlineMs: config.spawn.readinessTimeoutMilliseconds,
   });
   const transcripts = composedTranscriptReader({ config, consumer, uplink, machineAuthority, senderIdentity,
     // Before the record's check is composed, a departure's pane is unknown, so it stays the operator's.
@@ -2174,6 +2181,8 @@ async function composeStartedSidecar(
       ...controller.createDispositionTable(inbox),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
+      "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
+        tracked: () => trackedWork.access, fleet: readLanes, onError: error => diagnostics(error) }),
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
@@ -2511,6 +2520,14 @@ async function composeStartedSidecar(
     sendLimitMs: config.input.deliveryTimeoutMilliseconds,
     timer: options.fenceReadinessTimer, diagnostics,
   });
+  retries.current = apiErrorRetries({
+    enabled: config.sidecar.continueAfterApiError === true,
+    path: `${statePath}.api-error-retries.json`,
+    feed: consumer, authority: machineAuthority, leases, input: inputHandler,
+    isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
+    log: line => diagnostics(line),
+  });
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2541,6 +2558,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        retries.current?.close();
         agentMessages?.close();
         startupAsks.current?.close();
         reportPrompts.close();
@@ -2748,8 +2766,10 @@ function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
+  onWrite: (write: InputAdmissionValidator, keys?: readonly string[]) => void;
 }>): DaemonInputPort {
   return createRemoteInputPort({
+    onWrite: options.onWrite,
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
@@ -3028,9 +3048,13 @@ function composeLaunchRecords(reservations: LaneReservations | undefined, hostNo
   return { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches };
 }
 
-function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
-  Pick<RestartHandlerOptions, "requireLaunchSlot"> {
+function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined,
+  records: LaunchRecordStore): Pick<RestartHandlerOptions, "requireLaunchSlot" | "forgetLaunchModel"> {
   return {
+    forgetLaunchModel: (nodeId, paneId) => {
+      records.forgetModel(nodeId, paneId);
+      reservations?.forgetLaunchModel(nodeId, paneId);
+    },
     requireLaunchSlot: nodeId => {
       const target = targetFor(nodeId);
       if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");

@@ -80,6 +80,8 @@ void test("a machine left out of a move's end takes the host's word on that move
     for (const environment of [host, left]) await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
     const open = await recordOpenMove(move, host);
     await recordOpenMove({ ...move, number: 1 }, left);
+    // As an old machine has it that was given up in the middle of a transfer.
+    if (!started) await writeFile(resolveHostRecordPaths(left).recordPath, JSON.stringify({ version: 1, entries: [{ ...open, receiverKey: "c".repeat(64) }] }), { mode: 0o600 });
     assert.equal(readEndedMoveSync(open, host), undefined, "still running");
     if (started) await recordMoveOutcome(open, "started", left);
     if (outcome === "done") await recordMoveOutcome(open, "started", host);

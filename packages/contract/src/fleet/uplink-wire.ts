@@ -7,6 +7,7 @@ import {
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
+import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
@@ -48,7 +49,7 @@ import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProf
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
-  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult } from "../agent-switch.ts";
+  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
 import { parseInstallLockHolder, type InstallLockHolder } from "./install-lock-holder.ts";
@@ -3616,12 +3617,32 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
     paneId: requiredString(payload, "paneId"),
     terminalId: requiredString(payload, "terminalId"),
     sessionId: requiredString(payload, "sessionId"),
-    permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
+    ...parseSwitchAim(payload, context),
     ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.forRole === true ? { forRole: true as const } : {}),
   };
+}
+
+function parseSwitchAim(payload: Record<string, unknown>, context: string) {
+  if ((payload.permissionMode === undefined) === (payload.launch === undefined)) {
+    throw new UplinkWireError(`${context} takes a permission mode or a model`);
+  }
+  if (payload.launch === undefined) return { permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context) };
+  return { launch: { to: parseModelPair(asRecord(payload.launch, context).to) } };
+}
+
+function parseModelPair(value: unknown): ModelPair {
+  const context = "Uplink model pair";
+  const pair = asRecord(value, context);
+  return { model: requiredString(pair, "model"),
+    effort: pair.effort === null ? null : oneOf(pair, "effort", AGENT_EFFORT_LEVELS, context) };
+}
+
+function parseSwitchLaunch(value: unknown): SwitchLaunch {
+  const launch = asRecord(value, "Uplink switch launch");
+  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }) };
 }
 
 export function parseAgentSwitch(value: unknown): AgentSwitch {
@@ -3633,6 +3654,7 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+    ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
     ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }

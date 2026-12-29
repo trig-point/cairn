@@ -1,5 +1,5 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
+import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 import { readRunningInstall } from "./running-install.ts";
@@ -95,6 +95,24 @@ async function requireNoInstall(asked: readonly RecordCopy[]): Promise<void> {
   }
 }
 
+const followHost = (copy: RecordCopy, decided: Entries, reference: MoveReference) => ask(copy, async () => {
+  followRecord(await copy.read(), decided, reference);
+  await copy.save(decided, reference);
+});
+
+/**
+ * Writes the key of a new transfer attempt into the open entry of this move, on the host first and then on the old
+ * machine, which seals only to that key. It replaces the key of an earlier attempt, which ends a pipe with that one within 5 seconds.
+ */
+export async function recordReceiverKey({ copies: { host, old }, reference, entry }: Pick<RoleMoveParts, "copies" | "reference" | "entry">, receiverKey: string): Promise<void> {
+  const entries = await ask(host, host.read);
+  const own = findMove(entries, reference);
+  if (own === undefined || !isSameMove(own, await entry())) throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
+  if (own.outcome !== "open") throw new Error(`${nameOf(reference)} is ${own.outcome}, so it takes no key.`);
+  const decided = entries.map((one) => one === own ? { ...one, receiverKey } : one);
+  for (const copy of once([host, old])) await followHost(copy, decided, reference);
+}
+
 /** The steps of one move in the order the record needs; the parts say what is moved. */
 export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
@@ -106,7 +124,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     const own = findMove(entries, reference);
     if (own !== undefined) {
       if (!isSameMove(own, await entry())) throw new Error(`The host's record has another move as ${nameOf(reference)}.`);
-      return entries.map((one) => one === own ? { ...one, outcome } : one);
+      return entries.map((one) => one === own ? withOutcome(one, outcome) : one);
     }
     // The host is written first, so without its entry no copy may have one either.
     if (outcome === "went-back") return entries;
@@ -115,10 +133,7 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     if (running !== undefined) throw new Error(`Moving ${running.role} to ${running.machine} (number ${String(running.number)}).`);
     return [...entries, { ...await entry(), outcome }];
   }
-  const follow = (copy: RecordCopy, decided: Entries) => ask(copy, async () => {
-    followRecord(await copy.read(), decided, reference);
-    await copy.save(decided, reference);
-  });
+  const follow = (copy: RecordCopy, decided: Entries) => followHost(copy, decided, reference);
 
   let isAnyAhead = false;
   const openEverywhere: ProgramStep = {
