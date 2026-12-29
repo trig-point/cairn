@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import {access, mkdir, readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 
-import {agentInstructions, GUIDES} from "@cairn/contract/guides";
+import {processReleaseBuild} from "@cairn/contract/config";
+import {agentInstructions, GUIDES, guideWithVersion} from "@cairn/contract/guides";
 
 import {cairnConfig} from "../test/support.mts";
 import {connectBundle, createHostReadRelay, report, scratchPublisher} from "./smoke-support.mts";
@@ -197,9 +198,10 @@ try {
 	report("SCHEMAS", "PASS");
 
 	assert.equal(client.getInstructions(), agentInstructions());
-	for (const {name, text} of GUIDES) {
-		const guide = await client.callTool({name: "guide_read", arguments: {name}});
-		assert.deepEqual(guide.content, [{type: "text", text}], name);
+	const releaseBuild = processReleaseBuild();
+	for (const guide of GUIDES) {
+		const reply = await client.callTool({name: "guide_read", arguments: {name: guide.name}});
+		assert.deepEqual(reply.content, [{type: "text", text: guideWithVersion(guide, releaseBuild)}], guide.name);
 	}
 	report("GUIDES", "start text and guide_read passed");
 

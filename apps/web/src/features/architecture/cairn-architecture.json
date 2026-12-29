@@ -712,7 +712,7 @@
       "name": "Lane start relay",
       "technology": "TypeScript",
       "description": "Runs spawns asked for by cairn lane start, then delivers the brief.",
-      "details": "A cairn lane start request comes in over the connector uplink, not from a browser. It refuses a new managed start for a team in no connected Linear workspace. Else it runs it through the browser's spawn code and waits until the agent can receive text. It reports a login or trust prompt, typing nothing. Then it takes the input lease on the new pane and types the brief as the first prompt, with a line naming the report's parent, or none; a Windows lane also learns where its helper files go. The lane also gets its sender's name. It returns the outcome. The host's map lanes start this way too.",
+      "details": "A cairn lane start request comes over the connector uplink, not a browser. It refuses a new managed start for a team in no connected Linear workspace. Else it uses the browser's spawn code and waits until the agent can take text, reporting a login or trust prompt without typing. Then it claims the pane's input lease and types the brief as the first prompt, with its sender, the report's parent (or none), the role guide line for a fresh orchestrator, and on Windows its helper-file path. It returns the outcome. The host's map lanes start this way too.",
       "parent": "sidecar",
       "pointers": [
         {

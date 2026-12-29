@@ -3,10 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { PanelEnvelope } from "@cairn/contract/review-panel";
 import { panelRunInput } from "@cairn/contract/review-history-tools";
-import { defaultReviewPanelSeats, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
-import { buildPanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
+import { classifyCompletedReview, defaultReviewPanelSeats, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
+import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { posix, storedRunFixture } from "./support/review-panel-fixtures.mts";
@@ -218,4 +217,82 @@ void test("one verdict from three seats still exits 0 with a failed panel", posi
   const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
   assert.deepEqual([result.exitCode, envelope.verdictSeatCount, envelope.panelStatus, envelope.seats.length], [0, 1, "failed", 3]);
   assert.ok(envelope.seats.every(seat => !seat.notSetUp));
+});
+
+void test("a run whose only seat ends with an unverified exit records no count", () => {
+  const stopped = { status: "harness_error", reason: "Seat exit unverified" } as const;
+  const reviewed = classifyCompletedReview("The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP", null);
+  const unknown = { counted: stopped, unverified: true };
+  assert.deepEqual([recordedReviewCount([unknown]), recordedReviewCount([unknown, { counted: reviewed, unverified: false }]),
+    recordedReviewCount([{ counted: stopped, unverified: false }])], [undefined, 1, 0]);
+});
+
+function routeRecord(seats: readonly PanelSeatResult[]) {
+  return JSON.parse(JSON.stringify(buildPanelEnvelope(seats, {
+    targetBranch: "main", baseRef: "refs/remotes/origin/main", snapshot: null,
+    billing: { detected: "work", requested: "work", overridden: false, useGateway: true, chargedPools: [], warnings: [] },
+    selectedSeatIds: seats.map(({ seat }) => seat.id), expectedSeats: seats.length,
+  }))) as PanelEnvelope;
+}
+
+const unavailableSeat = {
+  startedAt: "2026-12-10T00:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: true,
+  outcome: { status: "unavailable", reason: "Seat route unavailable" },
+} as const satisfies Omit<PanelSeatResult, "seat">;
+
+void test("records the shared gateway endpoint for both timed-out seats", () => {
+  const baseUrl = "http://127.0.0.1:8123/v1";
+  const seats = ["qwen3.8-gw", "glm-gw"].map(id => ({
+    ...unavailableSeat, route: { kind: "gateway" as const, baseUrl },
+    seat: { id, displayName: id, model: id, metered: true, transport: "agentic-harness" as const },
+  }));
+  const record = routeRecord(seats);
+  assert.deepEqual(record.seats.map(({ id, outcome }) => ({ id, ...outcome })), [
+    { id: "qwen3.8-gw", ...unavailableSeat.outcome, verdict: null, routeKind: "gateway", endpoint: baseUrl },
+    { id: "glm-gw", ...unavailableSeat.outcome, verdict: null, routeKind: "gateway", endpoint: baseUrl },
+  ]);
+  assert.equal(adaptReviewEnvelope(record, { "qwen3.8-gw": "", "glm-gw": "" }).ok, true);
+});
+
+void test("strips endpoint userinfo before storing a seat result", () => {
+  const seat = {
+    ...unavailableSeat, route: { kind: "direct" as const, baseUrl: "https://example-user:example-password@127.0.0.1/v1beta/openai" },
+    seat: { id: "gemini", displayName: "Gemini", model: "gemini", metered: true, transport: "agentic-harness" as const },
+  };
+  assert.deepEqual(routeRecord([seat]).seats[0]?.outcome, {
+    ...unavailableSeat.outcome, verdict: null, routeKind: "direct", endpoint: "https://127.0.0.1/v1beta/openai",
+  });
+});
+
+void test("only a seat that returned a complete review with a verdict counts", () => {
+  const review = "The guard preserves the installed receipt on an invalid deployment.";
+  const outcomes = [
+    classifyCompletedReview(`${review}\nVERDICT: SHIP`, null),
+    classifyCompletedReview(`${review}\nVERDICT: HOLD`, null),
+    classifyCompletedReview(review, null),
+    classifyCompletedReview("VERDICT: SHIP", null),
+    { status: "config_error", reason: "build the committed view", usage: null },
+    { status: "no_output", reason: "Review budget expired", usage: null },
+    { status: "unavailable", reason: "CLI subscription login unavailable" },
+    { status: "harness_error", reason: "Seat could not complete" },
+  ] as const;
+  assert.equal(countCompleteReviews(outcomes.map(outcome => ({ outcome }))), 2);
+});
+
+void test("a verdict from an observer alone still exits 0", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const gateway = process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  context.after(() => {
+    if (gateway === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+    else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = gateway;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:1/v1";
+  const result = await fixture.run("observer-verdict", "--exclude", "codex-gpt-6.2-sol", "--include", "codex-gpt-6.1-terra");
+  assert.equal(result.output.length, 1, fixture.errors.join(""));
+  const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
+  assert.deepEqual(envelope.seats.map(({ id, voteWeight, outcome }) => [id, voteWeight, outcome.verdict]),
+    [["codex-gpt-6.1-terra", 0, "SHIP"]]);
+  assert.equal(envelope.verdictSeatCount, 0);
+  assert.equal(result.exitCode, 0);
+  assert.doesNotMatch(fixture.errors.join(""), /^No reviewer gave a verdict\.$/mu);
 });

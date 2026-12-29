@@ -283,7 +283,7 @@ function failure(error: unknown): ReviewRequestResult {
 }
 
 function panelResult(envelope: ReturnType<typeof buildPanelEnvelope>, otherwiseSucceeded: boolean): ReviewRequestResult {
-  const noVerdict = envelope.verdictSeatCount === 0;
+  const noVerdict = !envelope.seats.some(({ outcome }) => outcome.verdict === "SHIP" || outcome.verdict === "HOLD");
   return {
     exitCode: otherwiseSucceeded && !noVerdict ? 0 : 2,
     stdout: JSON.stringify(envelope),

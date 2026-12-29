@@ -38,13 +38,12 @@ parent, and tells the parent the command that reopens it. Later input only cance
 question or a missing report keeps it open. It needs a parent, and Muse lanes, managed lanes and orchestrators (by name) cannot be one-shot. In the web app, check **Close after its report** in the start form and choose a parent; the lane's row then shows `1×`. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
 limits the `--parent` search to one machine while resuming. `--resume` can leave out `--model` and `--effort`, and a Gemini model ID that ends in an effort needs no `--effort`. With `--ticket`, an installed lane checker can still ask for `--model` and `--effort`. `--ticket` and `--managed` tie the lane
 to a ticket; see [Managed lanes](features.md#managed-lanes). Use `--standalone` to start a top-level lane, such
-as an orchestrator, with no parent. It can stand in for `--parent` with `--ticket` and cannot be
-combined with `--parent`.
+as an orchestrator, with no parent; it works with `--ticket` too and cannot be combined with `--parent`.
 
-Run it from an orchestrator's pane and that orchestrator is the parent. Run it from a lane and Cairn
+Run it from an orchestrator's pane and that orchestrator is the parent (with or without `--ticket`). Run it from a lane and Cairn
 walks up the roster to the lane's orchestrator. `--parent <name>` names one directly: an orchestrator, a director, or one of their lanes. Cairn
 looks for it on the machine where you run the command, then on the `--machine` target. Run it
-outside herdr, or from a pane that isn't on the roster, and the lane starts with no parent.
+outside herdr, or from a pane that isn't on the roster, and a start without `--ticket` starts with no parent while a start with `--ticket` (and without `--parent` or `--standalone`) refuses with `parent-unconfirmed`.
 
 The request goes through this machine's connector to the host, and the target machine's connector
 writes the roster entry once the agent has started. When the agent reaches its prompt, the host
