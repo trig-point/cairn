@@ -1036,9 +1036,9 @@ void describe("post-merge copy cleanup", () => {
     const { base } = await fixture(context);
     await mkdir(join(base, "101"));
     await mkdir(join(base, "102"));
-    const folders = await linuxProcessFolders(running(), base, process.getuid?.() ?? 0, async path => {
-      if (path === join(base, "101", "cwd")) throw Object.assign(new Error("Denied"), { code: "EACCES" });
-      return "/held";
+    const folders = await linuxProcessFolders(running(), base, process.getuid?.() ?? 0, path => {
+      if (path === join(base, "101", "cwd")) return Promise.reject(Object.assign(new Error("Denied"), { code: "EACCES" }));
+      return Promise.resolve("/held");
     });
     assert.deepEqual(folders, ["/held"]);
   });
