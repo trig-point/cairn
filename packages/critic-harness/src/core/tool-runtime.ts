@@ -1,3 +1,4 @@
+import { corpusAvailabilityLine } from "@cairn/contract";
 import { CAIRN_TOOL_NAMES, isEvalContamination } from "./tool-schema.ts";
 
 export interface CriticToolRuntime {
@@ -55,8 +56,10 @@ async function runCairnTool(
     return output.length > fileReadCap
       ? `${output.slice(0, fileReadCap)}\n... [truncated]`
       : output || "(no such Cairn doc)";
-  } catch {
-    return `cairn ${name} unavailable (corpus read failed); proceed with code tools`;
+  } catch (error) {
+    // Any other failure can name documents, so only a refusal about availability is passed on.
+    const line = error instanceof Error ? corpusAvailabilityLine(error.message) : undefined;
+    return `cairn ${name} unavailable (${line ?? "corpus read failed"}); proceed with code tools`;
   }
 }
 
