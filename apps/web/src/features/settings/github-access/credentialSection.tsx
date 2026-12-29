@@ -31,8 +31,8 @@ export function CredentialSection({ id, title, add, children }: {
   );
 }
 
-export function HttpsOnlySection({ id, title }: { readonly id: string; readonly title: string }): React.JSX.Element {
-  return <CredentialSection id={id} title={title}><p className="m-0 text-ink-2">Open Settings over HTTPS</p></CredentialSection>;
+export function CredentialSignIn({ id, title, notice }: { readonly id: string; readonly title: string; readonly notice: string }): React.JSX.Element {
+  return <CredentialSection id={id} title={title}><p className="m-0 text-ink-2">{notice}</p></CredentialSection>;
 }
 
 /** One saved change at a time; a success replaces the listing with the reply and closes the editor and removal. */
@@ -46,7 +46,7 @@ export function useCredentialChanges<View, Editing, Removing>({ queryKey, known,
   const [notice, setNotice] = useState<string>();
 
   async function save(removal: boolean, send: () => Promise<View>): Promise<void> {
-    if (window.location.protocol !== "https:" || pending) return;
+    if (pending) return;
     setPending(true);
     setNotice(undefined);
     try {

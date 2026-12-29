@@ -45,7 +45,7 @@ import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import type { MachineFeed } from "../../shared/fleet/model.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
-import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
+import { isPersonContext, loginRedirectTarget, personNeeded, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
@@ -307,6 +307,7 @@ export function SettingsPage(): React.JSX.Element {
   const { choice: themeChoice, storageAvailable: themeStorageAvailable, setChoice: setThemeChoice } = useThemeChoice();
   const auth = useOptionalAuth();
   const accessToken = auth?.accessSession ? undefined : auth?.token;
+  const operator = isPersonContext(auth);
   const location = useLocation();
   const navigate = useNavigate();
   const fleetQuery = useFleetSnapshot();
@@ -321,11 +322,11 @@ export function SettingsPage(): React.JSX.Element {
       waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings}
       stuckStarts={<StuckStarts machines={feeds} atAddress={location.hash === STUCK_STARTS_SECTION_ID} />}
-      githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
-      githubApps={auth === null ? undefined : <GitHubAppsSection accessToken={accessToken} />}
-      linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
+      githubAccess={<GitHubAccessSection />}
+      githubApps={<GitHubAppsSection />}
+      linearAccess={<LinearAccessSection />}
       startStops={auth === null ? undefined : <StartStopsSection />}
-      providers={auth === null ? undefined : <ProviderSettingsSection accessSession={auth.accessSession === true} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
+      providers={<ProviderSettingsSection operator={operator} signInNeeded={operator ? undefined : personNeeded(auth)} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       models={auth === null ? undefined : <LaneModelSettingsSection accessToken={accessToken} feeds={feeds} />}
       versionFooter={<VersionFooter />}
       interval={interval}

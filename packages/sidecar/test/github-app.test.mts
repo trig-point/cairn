@@ -74,7 +74,7 @@ const memoryVault = () => {
   return { state, vault };
 };
 
-async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleHttp"]>[2]; vault?: ReturnType<typeof memoryVault> } = {}) {
+async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleHttp"]>[2]; ownOrigin?: string; vault?: ReturnType<typeof memoryVault> } = {}) {
   const github = fakeGitHub();
   const saved = options.vault ?? memoryVault();
   const probe = memoryVault();
@@ -103,7 +103,7 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
   const send = async (body: object | undefined, extra: { path?: string; origin?: string; signal?: AbortSignal } = {}) => {
     const response = await fetch(base + (extra.path ?? GITHUB_APPS_PATH), {
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-      headers: { ...(options.verifier === undefined ? {} : { authorization: `Bearer ${VALID_TOKEN}` }), origin: extra.origin ?? ALLOWED_ORIGIN, "content-type": "application/json" },
+      headers: { ...(options.verifier === undefined || options.ownOrigin !== undefined ? {} : { authorization: `Bearer ${VALID_TOKEN}` }), origin: extra.origin ?? options.ownOrigin ?? ALLOWED_ORIGIN, "content-type": "application/json" },
       ...(extra.signal === undefined ? {} : { signal: extra.signal }),
     });
     const text = await response.text();
@@ -147,6 +147,22 @@ void test("GitHub app begin uses a person's address and keeps the longest name w
   assert.equal(new URL(answer.body.action as string).pathname, "/settings/apps/new");
   assert.equal((answer.body.manifest as { name: string }).name.length, 34);
 }));
+
+void test("local Settings starts the checks app and refuses to start the workflow app", async () => {
+  const origin = "http://localhost:4319";
+  const verifier = {
+    localSignIn: true, ownOrigin: () => origin, ownAddress: () => origin,
+    verify: () => Promise.resolve({ kind: "identity" as const, email: TEST_OPERATOR_ACCESS.email, operatorAccess: TEST_OPERATOR_ACCESS }),
+  };
+  await using({ verifier, ownOrigin: origin }, async ({ send, github, begin, finish }) => {
+    assert.deepEqual(await send({ operation: "begin", owner: "trig-point", kind: "workflow-push" }),
+      { status: 403, body: { error: "Needs a web address" } });
+    assert.equal(github.calls.length, 0);
+    assert.equal((await finish(await begin())).status, 200);
+    const listed = await send(undefined);
+    assert.equal(githubAppListSchema.parse(listed.body).apps[0]?.kind, "checks");
+  });
+});
 
 void test("GitHub app begin without a kind is refused", () => using({}, async ({ send, github }) => {
   assert.equal((await send({ operation: "begin", owner: "trig-point" })).status, 400);

@@ -1,12 +1,13 @@
+import { isPersonContext, personNeeded, useOptionalAuth } from "../../../app/auth.ts";
 import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "@cairn/contract";
-import { ChangeNotice, CredentialSection, EditorButtons, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges } from "./credentialSection.tsx";
+import { ChangeNotice, CredentialSection, EditorButtons, CredentialSignIn, inputClass, RowActions, throwKnownRefusal, useCredentialChanges } from "./credentialSection.tsx";
 import { githubAccessKeys } from "./queries/queryKeys.ts";
 
 const saveOutcomes = { refused: "GitHub access not saved", unconfirmed: "GitHub access save unconfirmed" };
 const settingsErrors = new Set([
-  "Operator sign-in required", "GitHub settings request refused", "Another GitHub save is in progress",
+  "Operator sign-in required", "GitHub credential store unavailable", "GitHub settings request refused", "Another GitHub save is in progress",
   "Reload GitHub access", "GitHub owner already exists", "GitHub owner limit reached", saveOutcomes.refused, saveOutcomes.unconfirmed,
 ]);
 
@@ -29,33 +30,33 @@ async function readRows(response: Response): Promise<GitHubAccessView> {
   return { rows: body.rows, revision };
 }
 
-export function GitHubAccessSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  return window.location.protocol === "https:" ? <GitHubAccessEditor accessToken={accessToken} /> : <HttpsOnlySection id={GITHUB_ACCESS_SECTION_ID} title="GitHub access" />;
+export function GitHubAccessSection(): React.JSX.Element {
+  const auth = useOptionalAuth();
+  return isPersonContext(auth) ? <GitHubAccessEditor /> : <CredentialSignIn id={GITHUB_ACCESS_SECTION_ID} title="GitHub access" notice={personNeeded(auth)} />;
 }
 
-function GitHubAccessEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  const headers = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
+function GitHubAccessEditor(): React.JSX.Element {
   const queryKey = githubAccessKeys.owners();
   const access = useQuery({
     queryKey,
     queryFn: async ({ signal }) => readRows(await fetch(GITHUB_ACCESS_PATH, {
-      ...(headers === undefined ? {} : { headers }), cache: "no-store", mode: "same-origin", redirect: "error", signal,
+      cache: "no-store", mode: "same-origin", redirect: "error", signal,
     })),
     retry: false,
     gcTime: 0,
   });
   const view = access.data;
-  const rows = view?.rows;
+  const rows = access.isError ? undefined : view?.rows;
   const { editor, setEditor, removing, setRemoving, pending, locked, notice: saveNotice, save: saveChange, reloadListing } = useCredentialChanges<
     GitHubAccessView, { owner?: string; revision: string }, { owner: string; revision: string }
   >({ queryKey, known: settingsErrors, fallback: "Could not save GitHub access", reload: "Reload GitHub access", outcomes: saveOutcomes });
-  const notice = saveNotice ?? (access.isError
-    ? access.error.message === "Operator sign-in required" ? access.error.message : "Could not load GitHub access"
-    : undefined);
+  const notice = access.isError
+    ? settingsErrors.has(access.error.message) ? access.error.message : "Could not load GitHub access"
+    : saveNotice;
 
   function save(change: GitHubAccessChange, revision: string): Promise<void> {
     return saveChange(change.operation === "remove", async () => readRows(await fetch(GITHUB_ACCESS_PATH, {
-      method: "POST", headers: { ...headers, "content-type": "application/json", [GITHUB_ACCESS_REVISION_HEADER]: revision }, body: JSON.stringify(change), cache: "no-store", mode: "same-origin", redirect: "error",
+      method: "POST", headers: { "content-type": "application/json", [GITHUB_ACCESS_REVISION_HEADER]: revision }, body: JSON.stringify(change), cache: "no-store", mode: "same-origin", redirect: "error",
     })));
   }
 

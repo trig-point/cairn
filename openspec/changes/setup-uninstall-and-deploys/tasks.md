@@ -248,7 +248,7 @@ A person who has no domain uses Cairn at the computer's own address, with a sign
 - [x] 15.1 CAI-7551 Without a web address the host gives this browser a sign-in for a one-time code from `open`, and can end it (host and command)
 - [ ] 15.2 CAI-7586 The page signs in with the code from `open`, keeps the sign-in, and can sign out (depends on: 15.1)
 - [ ] 15.3 CAI-7587 Without a web address the passphrase makes a program and never the person, and the host answers only at its own name (depends on: 15.2)
-- [ ] 15.4 CAI-7554 Settings can save at the computer's own address, so a person without a web address can add a GitHub token, a Linear key or an account (depends on: 15.3, 15.1)
+- [x] 15.4 CAI-7554 Settings can save at the computer's own address, so a person without a web address can add a GitHub token, a Linear key or an account (depends on: 15.3, 15.1)
 - [ ] 15.5 CAI-7553 The corpus machine accepts the page's own sign-in for approving a document, not only Cloudflare's (depends on: 15.3, 15.1)
 - [ ] 15.10 CAI-7772 The page lists the local sign-ins, shows a new one at once on every open page, and each can be ended there (depends on: 15.2)
 - [ ] 15.6 CAI-7555 Setup works without a domain: "Only on this computer" is the first choice, and one sentence says what needs a web address (depends on: 15.3, 15.1, 15.10)

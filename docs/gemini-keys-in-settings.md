@@ -1,6 +1,6 @@
 # Gemini keys in Settings
 
-Settings, Providers, has a Gemini keys row. It adds a Google API key to the gateway and lists the keys the gateway holds. Open it signed in through Cloudflare Access, on a gateway set up with Gemini.
+Settings, Providers, has a Gemini keys row. It adds a Google API key to the gateway and lists the keys the gateway holds. Open it signed in to Cairn at its localhost or public address, on a gateway set up with Gemini.
 
 ## Sign in a Google account
 
