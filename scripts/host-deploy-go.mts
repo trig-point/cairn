@@ -806,10 +806,10 @@ ${hostReading(digest)}`;
 }
 
 /** Health as the runner reads it, and the restores that began and did not end. A read that fails is no answer. */
-const ADOPTION_READS = String.raw`try { $b=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz'); $h=$(if($b.status -ceq 'ok' -and $b.accessVerification -ceq 'on'){'ok'}else{'not ok'}) } catch { $h='unreadable: '+$_ }
+const ADOPTION_READS = String.raw`try { $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz'); $health=$(if($body.status -ceq 'ok' -and $body.accessVerification -ceq 'on'){'ok'}else{'not ok'}) } catch { $health='unreadable: '+$_ }
 $p="$root\private"; $ur=@(Get-ChildItem -LiteralPath $p -Directory -EA Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -EA Stop).Count }).Count`;
 
-export const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$h;unfinishedRestores=$ur")}`;
+export const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$ur")}`;
 
 function hostReading(digest: string, more = ""): string {
   const claimRel = literal(`${CLAIMS_DIR}\\${digest}`);
