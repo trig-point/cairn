@@ -12,6 +12,7 @@ import { CONNECTOR_PROTOCOL_VERSION, parseRawFeedEvent, serializeFrame, type Fee
 import { PaidPaneReader } from "../src/model-gateway/paid-panes.ts";
 import { paidConversationsPath } from "../src/paid-conversations.ts";
 
+import { herdrSessionSourceFor } from "@cairn/contract";
 import {
   readAgentIdentities,
   recordAgentIdentity,
@@ -1007,4 +1008,37 @@ void test("only the agent still in its launch carries the role that launch was s
   };
   assert.deepEqual(started(agent("term-1", "w1:p1", "claude", CLAUDE_SESSION)), ["lane"]);
   assert.deepEqual(started(agent("term-9", "w9:p1", "claude", CLAUDE_SESSION)), [undefined]);
+});
+
+const MUSE_SESSION = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+const MUSE_NEXT = "01a2b7ac-9104-7b20-8901-1bdac5ecd239";
+
+void test("a Muse bypass launch keeps its mark until something shows that launch is over", () => {
+  const tupleOf = (value: string) => ({ agent: "muse", source: herdrSessionSourceFor("muse"), kind: "id" as const, value });
+  const muse = (session?: string): RawAgentSnapshot => ({ terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle",
+    agent: "muse", name: "muse-lane", ...(session === undefined ? {} : { agent_session: tupleOf(session) }) });
+  const launch: AgentIdentityRecord = { cairnAgentId: CLAUDE_ID, herdrSession: "default", agentKind: "muse", tuple: tupleOf(MUSE_SESSION),
+    launchPaneId: "w1:p1", launchedAtMs: 1_000, ...BYPASS_LAUNCH };
+  const read = { ...launch, launchProcess: LAUNCH_PROCESS };
+  const other = { pid: 5151, startedAtMs: LAUNCH_PROCESS.startedAtMs };
+  const later: AgentIdentityRecord = { ...record(CODEX_ID, "codex", CODEX_THREAD), launchTerminalId: "term-1", launchedAtMs: 2_000 };
+  const mark = (row: RawAgentSnapshot, records: readonly AgentIdentityRecord[], process?: Reading["process"], museRead = true) => {
+    const stamped = stampFeedEvent({ event: "agent.list", agents: [row] }, { kind: "ok", records }, "default",
+      () => process === undefined ? undefined : { process, listedSession: MUSE_SESSION }, undefined, undefined, museRead).event;
+    return stamped.event === "agent.list" ? stamped.agents[0]?.permission_mode : "no list";
+  };
+  assert.deepEqual({
+    firstRow: mark(muse(), [launch]),
+    listed: mark(muse(MUSE_SESSION), [launch]),
+    // A reading made under the conversation before /new still proves the process.
+    afterNew: mark(muse(MUSE_NEXT), [read], LAUNCH_PROCESS),
+    notYetRead: mark(muse(MUSE_NEXT), [read]),
+  }, { firstRow: "bypass", listed: "bypass", afterNew: "bypass", notYetRead: "bypass" });
+  assert.deepEqual({
+    otherProcess: mark(muse(MUSE_SESSION), [read], other),
+    otherKind: mark({ ...muse(), agent: "claude" }, [launch]),
+    laterLaunch: mark(muse(), [launch, later]),
+    noProcessOtherConversation: mark(muse(MUSE_NEXT), [launch]),
+    notReadHere: mark(muse(), [launch], undefined, false),
+  }, { otherProcess: undefined, otherKind: undefined, laterLaunch: undefined, noProcessOtherConversation: undefined, notReadHere: undefined });
 });

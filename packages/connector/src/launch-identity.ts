@@ -94,19 +94,6 @@ export type LaunchIdentityRequest = Readonly<{
   onDiagnostic(message: string): void;
 }>;
 
-// The Bypass mark cannot show for a muse row until muse session binding lands, so a muse
-// bypass launch is refused on every platform rather than run unmarked.
-function refuseMuseBypass(
-  kind: string,
-  bypass: boolean,
-  name: string,
-  refuse: LaunchIdentityRequest["refuse"],
-): void {
-  if (kind === "muse" && bypass) {
-    throw refuse("bypass-unrecorded", `agent.start ${name} refused: muse bypass needs session binding (follow-up ticket)`);
-  }
-}
-
 function refuseUnrecordedProfile(request: LaunchIdentityRequest): void {
   if (request.journalCodexProfile !== undefined) throw request.refuse("profile-unverified", "Codex profile pin was not recorded.");
 }
@@ -158,7 +145,6 @@ function recordedLaunch(
 export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Promise<LaunchIdentity> {
   const cairnAgentId = request.cairnAgentId;
   const bypass = request.bypass !== undefined;
-  refuseMuseBypass(request.kind, bypass, request.name, request.refuse);
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     if (request.unrecordedRefusal !== undefined) throw request.unrecordedRefusal();
     if (request.githubRepo !== undefined) throw request.refuse("invalid-payload", "GitHub lane repository could not be recorded.");
@@ -423,7 +409,6 @@ async function assertMuseFree(request: ResumeIdentityRequest, live: () => Error)
  * Cairn agent ID and the record moves to this launch; any other conversation records the minted ID.
  */
 export async function prepareResumeIdentity(request: ResumeIdentityRequest): Promise<LaunchIdentity> {
-  refuseMuseBypass(request.kind, request.bypass, request.name, request.refuse);
   const tuple: ProviderTuple = {
     agent: herdrAgentKindFor(request.kind),
     source: herdrSessionSourceFor(request.kind),

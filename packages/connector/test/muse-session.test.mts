@@ -294,21 +294,6 @@ void test("a failed session create refuses the launch and records nothing, so no
   assert.deepEqual(records, []);
 });
 
-void test("a muse bypass launch is refused before any session is created", async () => {
-  let opened = false;
-  const { records, request } = identityHarness(() => {
-    opened = true;
-    return Promise.resolve({ sessionId: SESSION_ID, reap: () => Promise.resolve() });
-  });
-  const bypassLaunch: LaunchIdentityRequest = {
-    ...request,
-    bypass: { paneTerminalId: () => Promise.resolve("term-1") },
-  };
-  await assert.rejects(prepareLaunchIdentity(bypassLaunch), /muse bypass needs session binding/u);
-  assert.equal(opened, false);
-  assert.deepEqual(records, []);
-});
-
 function resumeHarness() {
   const records: AgentIdentityRecord[] = [];
   let listed = 0;
@@ -337,12 +322,6 @@ function resumeHarness() {
   };
   return { request, listedCount: () => listed };
 }
-
-void test("a muse bypass resume is refused before any launch is listed", async () => {
-  const { request, listedCount } = resumeHarness();
-  await assert.rejects(prepareResumeIdentity(request), /muse bypass needs session binding/u);
-  assert.equal(listedCount(), 0);
-});
 
 void test("an in-flight serve timeout fires on a stepped clock and a stopped child is never SIGKILLed later", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

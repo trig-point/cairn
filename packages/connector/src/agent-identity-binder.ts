@@ -164,7 +164,29 @@ function bypassMarks(
   readings: ProcessReadings,
 ): readonly boolean[] {
   const launches = bypassLaunches(records);
-  return agents.map((agent) => heldLaunches(agent, launches, readings).length > 0);
+  const others = launches.filter((record) => record.agentKind !== "muse");
+  return agents.map((agent) => heldLaunches(agent, others, readings).length > 0 || museLaunchMarks(agent, records, readings));
+}
+
+/**
+ * A Muse row lists no conversation at first and a new one after /new, so the mark of its launch stands
+ * until something shows that launch is over. The mode its conversation records replaces it on the page.
+ */
+function museLaunchMarks(agent: RawAgentSnapshot, records: readonly AgentIdentityRecord[], readings: ProcessReadings): boolean {
+  let latest: AgentIdentityRecord | undefined;
+  for (const record of records) {
+    if (record.launchTerminalId === agent.terminal_id && (latest === undefined || (record.launchedAtMs ?? 0) >= (latest.launchedAtMs ?? 0))) {
+      latest = record;
+    }
+  }
+  if (latest?.agentKind !== "muse" || latest.permissionMode !== "bypass" || supportedAgentKindFor(agent.agent) !== "muse") return false;
+  const launched = latest.launchProcess;
+  if (launched !== undefined) {
+    const process = readings(agent.terminal_id)?.process;
+    return process === undefined || process.pid === launched.pid && process.startedAtMs === launched.startedAtMs;
+  }
+  const listed = listedTuple(agent);
+  return listed === undefined || tupleKey(listed) === tupleKey(latest.tuple);
 }
 
 /** The records whose launch terminal this agent is in, while it is still that launch. */

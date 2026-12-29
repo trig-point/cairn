@@ -563,6 +563,8 @@ export type SpawnHandlerOptions = Readonly<{
   readPaidModel?: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
+  /** Whether the machine's connector reads Muse conversations, so a Muse row there can show Bypass. */
+  museReadFor?: (nodeId: string) => boolean;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
   resumeFor?: (nodeId: string) => boolean;
   /** The operator-set or Director role stored for a conversation, read when a spawn resumes it. */
@@ -809,6 +811,7 @@ export class SpawnHandler {
   /** Refusals of a paid start, by whether they speak for that machine alone or for the start. */
   readonly #paidRefusals = new WeakMap<ErrorMessage, "machine" | "start">();
   readonly #bypassFor: SpawnHandlerOptions["bypassFor"];
+  readonly #museReadFor: SpawnHandlerOptions["museReadFor"];
   readonly #resumeFor: SpawnHandlerOptions["resumeFor"];
   readonly #storedRoleFor: SpawnHandlerOptions["storedRoleFor"];
   readonly #resumeRolesFor: SpawnHandlerOptions["resumeRolesFor"];
@@ -861,6 +864,7 @@ export class SpawnHandler {
     this.#paidKeyRefusalFor = options.paidKeyRefusalFor;
     this.#readPaidModel = options.readPaidModel;
     this.#bypassFor = options.bypassFor;
+    this.#museReadFor = options.museReadFor;
     this.#resumeFor = options.resumeFor;
     this.#storedRoleFor = options.storedRoleFor;
     this.#resumeRolesFor = options.resumeRolesFor;
@@ -1149,7 +1153,9 @@ export class SpawnHandler {
       if (message.kind === "gemini" && !isKindGatewayRoute("gemini", current.route)) return "gemini-unqualified";
       if (current.leg !== reading.leg || current.daemonGeneration !== reading.daemonGeneration) return "Connector changed";
       if (current.runtime !== reading.runtime) return "Runtime changed";
-      if (message.permissionMode === "bypass" && this.#bypassFor?.(message.nodeId) !== "allowed") return "Bypass unavailable";
+      if (message.permissionMode === "bypass" && (this.#bypassFor?.(message.nodeId) !== "allowed" || this.lacksMuseMark(message))) {
+        return "Bypass unavailable";
+      }
       const resumeRefusal = this.resumeRefusal(message);
       if (resumeRefusal !== undefined) return resumeRefusal;
       const parent = this.resolveParent(message);
@@ -1787,6 +1793,13 @@ export class SpawnHandler {
         };
       }
     }
+    if (permissionMode === "bypass" && this.lacksMuseMark(message)) {
+      return {
+        kind: "error",
+        response: this.preSendError(message, "validation-failed",
+          `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`, "permissionMode"),
+      };
+    }
     const resumeRefusal = this.resumeRefusal(message);
     if (resumeRefusal !== undefined) {
       return {
@@ -1845,6 +1858,10 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private lacksMuseMark(message: AgentSpawnMessage): boolean {
+    return message.kind === "muse" && this.#museReadFor?.(message.nodeId) !== true;
   }
 
   private startRefusal(message: AgentSpawnMessage, refusal: string, thisMachine: boolean): ErrorMessage {

@@ -217,6 +217,8 @@ type PermissionReaderOptions = Readonly<{
   readClaude: (sessionId: string, processStartedAt?: number) => Promise<LiveReading>;
   readClaudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   codex: CodexPermissionModeReader | undefined;
+  /** The mode a Muse conversation's file last recorded; absent where Muse conversations are not read. */
+  readMuse?: ((sessionId: string) => Promise<LivePermissionMode | undefined>) | undefined;
   /** The daemon's `pane.process_info` for a Gemini pane; without it Gemini lanes carry no live mode. */
   readGeminiProcessInfo?: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string, error?: unknown) => void;
@@ -260,6 +262,8 @@ export class LivePermissionModeReader {
 
   public constructor(options: PermissionReaderOptions) { this.#options = options; }
 
+  public get readsMuse(): boolean { return this.#options.readMuse !== undefined; }
+
   public apply(event: RawFeedEvent): RawFeedEvent {
     // A turn can begin and end between two lists, so only this event shows it.
     if (event.event === "pane.agent_status_changed" && event.data.agent_status === "working") {
@@ -279,11 +283,15 @@ export class LivePermissionModeReader {
       if (agent.agent_switch !== undefined && agent.agent_switch.state !== "closed") return withoutReading;
       const session = agent.agent_session;
       const readGemini = this.#options.readGeminiProcessInfo;
+      const { readMuse } = this.#options;
       let key: string;
       let read: () => Promise<LiveReading>;
       if (supportedAgentKindFor(agent.agent) === "gemini" && readGemini !== undefined) {
         key = `gemini:${agent.pane_id}:${agent.terminal_id}:${session?.kind === "id" ? session.value : ""}`;
         read = async () => ({ permissionMode: await readGeminiMode(readGemini, agent.pane_id) });
+      } else if (supportedAgentKindFor(agent.agent) === "muse" && readMuse !== undefined && session?.kind === "id") {
+        key = `muse:${session.value}`;
+        read = async () => ({ permissionMode: await readMuse(session.value) });
       } else if ((agent.agent === "claude" || (agent.agent === "codex" && codex !== undefined)) && session?.kind === "id" && session.agent === agent.agent) {
         key = `${agent.agent}:${session.value}`;
         if (agent.agent === "codex") codexSessions.add(session.value);

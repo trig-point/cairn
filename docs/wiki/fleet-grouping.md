@@ -32,7 +32,7 @@ cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|code
 
 `agy` is another name for `gemini`. `--template` fills the machine, kind, folder, model and effort
 from a saved template, and flags you pass override it. `--bypass` starts the agent with
-permissions bypassed (Muse can't). A lane stays open after its report. `--one-shot` marks a lane
+permissions bypassed (Muse only on a Mac). A lane stays open after its report. `--one-shot` marks a lane
 started for one job: Cairn closes it once its turn has ended and its DONE report has reached its
 parent, and tells the parent the command that reopens it. Later input only cancels the pending close: a later DONE closes it. A
 question or a missing report keeps it open. It needs a parent, and Muse lanes, managed lanes and orchestrators (by name) cannot be one-shot. In the web app, check **Close after its report** in the start form and choose a parent; the lane's row then shows `1×`. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`

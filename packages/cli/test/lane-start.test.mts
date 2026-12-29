@@ -239,8 +239,9 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.deepEqual([requests[1]?.permissionMode, requests[1]?.parentName], [undefined, undefined]);
     await context.test("Muse starts without a profile and names launch refusals", async () => {
       const muse = args.map(value => value === "codex" ? "muse" : value);
-      assert.match((await callCli(["--bypass"], muse)).stderr, /Muse does not support bypass/u);
-      assert.equal(requests.length, 12);
+      hooks.reply = { relay: 1, outcome: "refused", code: "validation-failed", message: "Muse can't run in bypass on member yet" };
+      assert.match((await callCli(["--bypass"], muse)).stderr, /Muse can't run in bypass on member yet/u);
+      assert.equal(requests.at(-1)?.permissionMode, "bypass");
       hooks.reply = { relay: 1, outcome: "refused", code: "muse-cli-missing", message: "Muse is not installed" };
       assert.match((await callCli([], muse)).stderr, /Muse is not installed/u);
       assert.deepEqual(requests.at(-1), { relay: 1, kind: "muse", name: "worker", nodeId: "member", workingDirectory: "C:\\work",

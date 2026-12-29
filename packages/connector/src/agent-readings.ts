@@ -61,6 +61,8 @@ export function createPaneReaders(options: Readonly<{
   codexServer: CodexAppServerClient | undefined;
   readProcessInfo: (paneId: string) => Promise<unknown>;
   onDiagnostic: (message: string, error?: unknown) => void;
+  /** Whether this process reads Muse conversations: a Mac does. */
+  readMuse: boolean;
 }>): Readonly<{ launchReadback: LaunchReadback; livePermissionMode: LivePermissionModeReader; paidPanes: PaidPaneReader }> {
   const { transcript, readProcessInfo, onDiagnostic } = options;
   const claudeHome = resolveClaudeHome(transcript.claudeHome, process.env, homedir()).path;
@@ -70,6 +72,7 @@ export function createPaneReaders(options: Readonly<{
   const operatorFile = options.agentRoutes?.claude?.settingsFile;
   const codex = new CodexPermissionModeReader(options.codexServer, resolveCodexHome(transcript.codexHome, process.env, homedir()).path,
     options.openMask);
+  const readMuseMode = museSessionLaunchReader({ museHome, limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS), seeks: "mode" });
   return {
     paidPanes: new PaidPaneReader({ conversations: paidConversationsPath(options.stateRoot),
       readProcessInfo, onDiagnostic: (message) => onDiagnostic(message) }),
@@ -95,6 +98,10 @@ export function createPaneReaders(options: Readonly<{
         startedAt ?? await options.claudeProcesses?.processStartedAt(sessionId)),
       readClaudeSettingsBypass: async (argv, cwd) => await claudeSettingsBypass(argv, cwd, { claudeHome, onDiagnostic }),
       codex,
+      ...(options.readMuse ? { readMuse: async (sessionId: string) => {
+        const { mode } = await readMuseMode({ sessionId });
+        return mode === "unread" ? undefined : mode;
+      } } : {}),
       readGeminiProcessInfo: readProcessInfo,
       onDiagnostic,
     }),

@@ -590,6 +590,8 @@ export type ActionExecutorOptions = Readonly<{
   laneHiddenSkills?: LaneHiddenSkillsConfig | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
+  /** Whether this connector reads Muse conversations; absent is false, so a Muse bypass start is refused. */
+  museRead?: boolean;
 }>;
 
 export type AgentIdentityPort = Readonly<{
@@ -1344,6 +1346,7 @@ export class ActionExecutor {
   /** Panes this connector made and has started nothing in: a start there is a new one, not an agent coming back. */
   private readonly unstartedPanes = new Set<string>();
   private readonly allowBypass: boolean;
+  private readonly museRead: boolean;
   private accepting = true;
 
   public constructor(options: ActionExecutorOptions) {
@@ -1470,6 +1473,7 @@ export class ActionExecutor {
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
+    this.museRead = options.museRead === true;
     this.processTable = options.processTable;
     this.terminalReset = options.terminalReset;
     this.restoredWorkspaces = options.restoredWorkspaces;
@@ -6205,6 +6209,10 @@ export class ActionExecutor {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
+    // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
+    if (request.payload.kind === "muse" && request.payload.permissionMode === "bypass" && !this.museRead) {
+      throw new ActionRefusalError("bypass-unrecorded", `agent.start ${request.payload.name} refused: Muse can't run in bypass on this machine yet`);
+    }
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
