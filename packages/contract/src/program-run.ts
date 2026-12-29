@@ -6,10 +6,8 @@ import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-
 import type { UpdateHold } from "./machine-update.ts";
 import type { EndedMove } from "./fleet/role-number.ts";
 import { endRunningMove, movingLine, readHostFile, readRunningMove, readRunningMoveSync, removeHostFile, resolveHostRecordPaths, UnreadableHostFile, type HostRecordEntry } from "./host-record.ts";
-import { isJournalName, isRunJournal, journalSeenAt, saveRunJournal, setJournalDirection, showJournalAlive,
+import { isJournalName, isRunJournal, journalSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, saveRunJournal, setJournalDirection, showJournalAlive,
   type JournalAhead, type JournalReading, type JournalWriter, type RunJournal } from "./run-journal.ts";
-
-import { PROGRAM_RUN_SILENT_AFTER_MILLISECONDS } from "./run-journal.ts";
 
 export { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress,
   type ProgramRunProgress } from "./run-journal.ts";
