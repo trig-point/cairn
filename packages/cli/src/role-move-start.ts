@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -8,9 +8,10 @@ import { readRecordEntries, type MoveReference } from "@cairn/contract/host-reco
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
-  DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal, isRoleMoveServiceDefinition, protectInstallLock, resolveRoleMoveLockPath,
-  ROLE_MOVE_SERVICE_NAME, ROLE_MOVE_START_COMMAND, roleMoveId, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps,
-  serviceName, tryTakeRunLock, type RoleMoveStepRegistry, type ServiceManager, type ServiceResult, type ServiceTarget,
+  DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal, isRoleMoveServiceDefinition, protectInstallLock,
+  recordedProgramArguments, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, ROLE_MOVE_START_COMMAND,
+  roleMoveId, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps, serviceName, tryTakeRunLock,
+  type RoleMoveStepRegistry, type ServiceManager, type ServiceResult, type ServiceTarget,
 } from "@cairn/host-service";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { withReleaseLink, type ReleaseLinkPaths } from "./definition-root.ts";
@@ -31,6 +32,7 @@ type RoleMoveStartContext = Output & Readonly<{
   nodeProgram: string;
   cliPath: string;
   serviceName?: string;
+  launchersDirectory?: string;
   manager: Pick<ServiceManager, "inspect" | "register" | "remove">;
   steps?: RoleMoveStepRegistry;
   writeOperations?: ConfigWriteOperations;
@@ -53,13 +55,57 @@ function serviceError(result: ServiceResult): string {
   return result.outcome === "failed" || result.outcome === "refused" ? result.message : `unexpected outcome: ${result.outcome}`;
 }
 
+async function removeOptionalFile(path: string, label: string): Promise<Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false; message: string }>> {
+  try {
+    await rm(path);
+    return { ok: true, removed: true };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, removed: false };
+    return { ok: false, message: `could not remove leftover ${label} ${path}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** Clears leftover Windows move launcher or interval seed files when the task is gone or just removed. */
+async function clearWindowsMoveLeftovers(
+  target: ServiceTarget,
+  launchersDirectory: string | undefined,
+  verifyLauncher: boolean,
+): Promise<MoveJobRemoval> {
+  if (target.kind !== "windows-task" || launchersDirectory === undefined) return { ok: true, removed: false };
+  const launcherPath = /^[A-Za-z]:\\/u.test(launchersDirectory)
+    ? win32.join(launchersDirectory, `${target.taskName}.ps1`)
+    : join(launchersDirectory, `${target.taskName}.ps1`);
+  const intervalPath = `${launcherPath}.interval`;
+  let removedAny = false;
+  if (verifyLauncher) {
+    try {
+      const text = await readFile(launcherPath, "utf8");
+      const args = recordedProgramArguments([{ path: launcherPath, text }], "windows-task");
+      if (args === undefined || args.length < 3 || args[1] !== "role-move" || args[2] !== "run") {
+        return { ok: false, message: `a leftover launcher at ${launcherPath} is not Cairn's move program.` };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return { ok: false, message: `can't read leftover launcher ${launcherPath}: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    }
+  }
+  const launcher = await removeOptionalFile(launcherPath, "launcher");
+  if (!launcher.ok) return launcher;
+  removedAny ||= launcher.removed;
+  const interval = await removeOptionalFile(intervalPath, "interval seed");
+  if (!interval.ok) return interval;
+  return { ok: true, removed: removedAny || interval.removed };
+}
+
 /** Removes our own move service from outside and confirms it is absent. Foreign or unreadable jobs are refused. */
 export async function removeOwnedMoveJob(
   manager: Pick<ServiceManager, "inspect" | "remove">,
   target: ServiceTarget,
+  windowsLaunchersDirectory?: string,
 ): Promise<MoveJobRemoval> {
   const inspected = await manager.inspect(target);
-  if (inspected.status === "absent") return { ok: true, removed: false };
+  if (inspected.status === "absent") return clearWindowsMoveLeftovers(target, windowsLaunchersDirectory, true);
   if (inspected.status === "unreadable") return { ok: false, message: `can't check the move service: ${inspected.message}` };
   if (!isRoleMoveServiceDefinition(inspected.definitions, target.kind)) {
     return { ok: false, message: `a service named ${serviceName(target)} is already registered, and it is not Cairn's move program.` };
@@ -69,9 +115,11 @@ export async function removeOwnedMoveJob(
     return { ok: false, message: `could not remove the move service: ${serviceError(removed)}` };
   }
   const after = await manager.inspect(target);
-  if (after.status === "absent") return { ok: true, removed: true };
   if (after.status === "unreadable") return { ok: false, message: `can't confirm the move service is gone: ${after.message}` };
-  return { ok: false, message: `the move service ${serviceName(target)} is still present after removal.` };
+  if (after.status !== "absent") return { ok: false, message: `the move service ${serviceName(target)} is still present after removal.` };
+  const leftovers = await clearWindowsMoveLeftovers(target, windowsLaunchersDirectory, false);
+  if (!leftovers.ok) return leftovers;
+  return { ok: true, removed: true };
 }
 
 async function checkExistingRun(
@@ -173,7 +221,9 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
       return 1;
     }
 
-    const cleared = await removeOwnedMoveJob(manager, target);
+    const paths = resolveHostInstallPaths(environment, "");
+    const launchersDir = platform === "win32" ? (context.launchersDirectory ?? join(paths.cairnState, "launchers")) : undefined;
+    const cleared = await removeOwnedMoveJob(manager, target, launchersDir);
     if (!cleared.ok) {
       warn(`Can't start move: ${cleared.message}`);
       return 1;
@@ -183,7 +233,6 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
     const id = roleMoveId({ role: request.role, number });
     const parts = await factory({ role: request.role, targetMachine: request.targetMachine, number }, { environment, report: () => undefined });
     const stepNames = roleMoveSteps(parts).map(({ name }) => name);
-    const paths = resolveHostInstallPaths(environment, "");
     await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
     opened = await openProgramRun({ run: ROLE_MOVE_RUN, id, steps: stepNames }, environment, writeOperations);
 

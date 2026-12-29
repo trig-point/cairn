@@ -382,7 +382,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler, outside the sidecar, relay, connector and Herdr. Each tick takes a SQLite run lock in program-runs, reads the move journal, and continues or undoes steps through continueRoleMove using step builders registered per role. After a crash, kill or reboot it resumes on its next tick. Once the journal ends and is confirmed on disk, macOS removes its own launchd job under the lock; on Windows self-removal is not wired yet, so start, end and uninstall remove the task from outside.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler, outside the sidecar, relay, connector and Herdr. Each tick takes a SQLite run lock in program-runs, reads the move journal, and continues or undoes steps through continueRoleMove using step builders registered per role. After a crash, kill or reboot it resumes on its next tick. Once the journal ends and is confirmed on disk, both macOS and Windows remove their own job under the lock without cutting the running process off. Start, end and uninstall also remove owned jobs and leftovers from outside.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",

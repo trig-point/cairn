@@ -12,9 +12,9 @@ import type { MovePlan } from "@cairn/contract/host-move-view";
 import { recordFirstHost, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
-  createLaunchdServiceManager, createWindowsTaskServiceManager, localRecordCopy, resolveRoleMoveLockPath,
-  ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps,
-  runRoleMove, tryTakeRunLock, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
+  createLaunchdServiceManager, createWindowsTaskServiceManager, launcherArgumentsLine, localRecordCopy,
+  resolveRoleMoveLockPath, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget,
+  roleMoveSteps, runRoleMove, tryTakeRunLock, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
   type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceResult, type ServiceSpec,
   type ServiceTarget,
 } from "@cairn/host-service";
@@ -847,4 +847,72 @@ void test("status and end treat a dead lock holder left by a crashed process as 
   }), 0, warnings.join("\n"));
   assert.equal(lines.at(-1), "Ended.");
   assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
+});
+
+void test("when a Windows move task is gone but its launcher or interval file remains, end and start clear owned leftovers and refuse a foreign launcher", async (context) => {
+  const { root, environment, lines, warnings, manager, setServicePresent } = await setup(context);
+  setServicePresent(false);
+  const launchersDir = join(root, "launchers");
+  await mkdir(launchersDir, { recursive: true });
+  const launcherPath = join(launchersDir, `${ROLE_MOVE_SERVICE_NAME}.ps1`);
+  const intervalPath = `${launcherPath}.interval`;
+  const ownedText = ["$program = 'C:\\Cairn\\node.exe'", launcherArgumentsLine(["C:\\Cairn\\cli.js", "role-move", "run", "--role", "gateways", "--to", "gw-2", "--number", "1"]), ""].join("\r\n");
+
+  // end clears leftover owned launcher + interval when the scheduled task is already gone.
+  await writeFile(launcherPath, ownedText, "utf8");
+  await writeFile(intervalPath, "2027-01-15T18:30:00.000Z", "utf8");
+  assert.equal(await runRoleMoveCommand(["end"], {
+    environment, platform: "win32", launchersDirectory: launchersDir, manager,
+    print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
+  }), 0, warnings.join("\n"));
+  assert.equal(existsSync(launcherPath), false);
+  assert.equal(existsSync(intervalPath), false);
+  assert.equal(lines.at(-1), "Ended.");
+
+  // start clears leftover owned launcher + interval when the scheduled task is already gone.
+  await writeFile(launcherPath, ownedText, "utf8");
+  await writeFile(intervalPath, "2027-01-15T18:30:00.000Z", "utf8");
+  let now = 0;
+  const clock: RetryClock = {
+    now: () => now,
+    wait: async (ms) => {
+      now += ms;
+      await writeHostMove({ plan: makePlan("gateways", "gw-2"), seenAt: AT }, environment);
+    },
+  };
+  assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-2"], {
+    environment, platform: "win32", launchersDirectory: launchersDir,
+    nodeProgram: "C:\\Cairn\\node.exe", cliPath: "C:\\Cairn\\cli.js",
+    manager, steps: dummySteps(environment), clock, waitTimeoutMilliseconds: 5_000, pollIntervalMilliseconds: 100,
+    print: () => undefined, warn: (line) => { warnings.push(line); },
+  }), 0, warnings.join("\n"));
+  assert.equal(existsSync(launcherPath), false);
+  assert.equal(existsSync(intervalPath), false);
+
+  // Foreign launcher left behind -> both end and start refuse in plain words and keep it.
+  const foreignText = ["$program = 'C:\\Other\\app.exe'", launcherArgumentsLine(["C:\\Other\\script.js"]), ""].join("\r\n");
+  await writeFile(launcherPath, foreignText, "utf8");
+  await writeFile(intervalPath, "2027-01-15T18:30:00.000Z", "utf8");
+  setServicePresent(false);
+  warnings.length = 0;
+  assert.equal(await runRoleMoveCommand(["end"], {
+    environment, platform: "win32", launchersDirectory: launchersDir, manager,
+    print: () => undefined, warn: (line) => { warnings.push(line); },
+  }), 1);
+  assert.match(warnings.join("\n"), /not Cairn's move program/u);
+  assert.equal(existsSync(launcherPath), true);
+  assert.equal(existsSync(intervalPath), true);
+
+  const current = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (current.kind === "run") await saveProgramRun({ ...current.run, end: "completed" }, environment);
+  warnings.length = 0;
+  assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-2"], {
+    environment, platform: "win32", launchersDirectory: launchersDir,
+    nodeProgram: "C:\\Cairn\\node.exe", cliPath: "C:\\Cairn\\cli.js",
+    manager, steps: dummySteps(environment), clock, waitTimeoutMilliseconds: 5_000, pollIntervalMilliseconds: 100,
+    print: () => undefined, warn: (line) => { warnings.push(line); },
+  }), 1);
+  assert.match(warnings.join("\n"), /not Cairn's move program/u);
+  assert.equal(existsSync(launcherPath), true);
+  assert.equal(existsSync(intervalPath), true);
 });

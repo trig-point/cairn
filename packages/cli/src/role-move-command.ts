@@ -34,6 +34,7 @@ type Context = Output & Readonly<{
   cliPath?: string;
   serviceName?: string;
   agentsDirectory?: string;
+  launchersDirectory?: string;
   manager?: ServiceManager;
   steps?: RoleMoveStepRegistry;
   writeOperations?: ConfigWriteOperations;
@@ -147,6 +148,7 @@ async function runStart(args: readonly string[], context: Context): Promise<numb
       environment: context.environment, platform: context.platform ?? process.platform,
       nodeProgram: context.nodeProgram ?? process.execPath, cliPath: entry.cliPath,
       ...(context.serviceName === undefined ? {} : { serviceName: context.serviceName }),
+      ...(context.launchersDirectory === undefined ? {} : { launchersDirectory: context.launchersDirectory }),
       ...(entry.releaseLink === undefined ? {} : { releaseLink: entry.releaseLink }),
       manager: serviceManagerFor(context), steps,
       ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }),
@@ -413,7 +415,11 @@ async function endMove(context: Context, giveUp?: string): Promise<number> {
     }
     let removedJob = false;
     if (hasServiceManager(context)) {
-      const removal = await removeOwnedMoveJob(serviceManagerFor(context), moveTarget(context));
+      const target = moveTarget(context);
+      const launchersDir = target.kind === "windows-task"
+        ? (context.launchersDirectory ?? join(resolveHostInstallPaths(environment, "").cairnState, "launchers"))
+        : undefined;
+      const removal = await removeOwnedMoveJob(serviceManagerFor(context), target, launchersDir);
       if (!removal.ok) {
         warn(`Can't end it: ${removal.message}`);
         return 1;

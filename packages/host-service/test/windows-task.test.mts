@@ -1436,3 +1436,40 @@ void test("a Windows start asserts ownership before enabling and running, refuse
   }
   assert.doesNotMatch(script, /Disable-ScheduledTask|Stop-ScheduledTask|Unregister-ScheduledTask|Register-ScheduledTask|TerminateAndWait/u);
 });
+
+void test("Windows removeSelf runs disable, unregister, launcher, interval in order without stopping its own job and names leftovers on failure", async () => {
+  const launcher = `${WORK}\\launchers\\${TASK}.ps1`;
+  const interval = `${launcher}.interval`;
+  const target = { kind: "windows-task", taskName: TASK } as const;
+  const answers = [
+    said("remove-self", { status: "removed", step: null, errors: [], taskRemains: false, launcherRemains: false, intervalRemains: false }),
+    said("remove-self", { status: "not-registered" }),
+    said("remove-self", { status: "incomplete", step: "delete-launcher", errors: ["delete-launcher: file locked"], taskRemains: false, launcherRemains: true, intervalRemains: true }),
+    said("remove-self", { status: "incomplete", step: "disable", errors: ["disable: access denied"], taskRemains: true, launcherRemains: true, intervalRemains: true }),
+  ];
+  const tool = replay(...answers);
+  const service = manager(tool.runTool);
+  assert.deepEqual(await service.removeSelf!(target), { outcome: "removed", name: TASK, definitionPath: launcher });
+  const absent = await service.removeSelf!(target);
+  assert.equal(absent.outcome === "refused" && absent.reason, "not-registered");
+  const leftover = await service.removeSelf!(target);
+  assert.equal(leftover.outcome, "failed");
+  if (leftover.outcome !== "failed") throw new Error("expected failed");
+  assert.match(leftover.message, /the scheduled task .* is gone, but left behind/u);
+  assert.ok(leftover.message.includes(launcher), leftover.message);
+  assert.ok(leftover.message.includes(interval), leftover.message);
+  const disableFailed = await service.removeSelf!(target);
+  assert.equal(disableFailed.outcome, "failed");
+  if (disableFailed.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(disableFailed.step, "disable");
+  assert.match(disableFailed.message, /the scheduled task/u);
+
+  const script = tool.calls[0]!.script;
+  const disableAt = script.indexOf("Disable-ScheduledTask");
+  const unregisterAt = script.indexOf("Unregister-ScheduledTask");
+  const launcherAt = script.indexOf("Remove-Item -LiteralPath $launcherPath");
+  const intervalAt = script.indexOf("Remove-Item -LiteralPath $intervalPath");
+  assert.ok(disableAt > 0 && disableAt < unregisterAt && unregisterAt < launcherAt && launcherAt < intervalAt, "order must be disable, unregister, launcher, interval");
+  assert.doesNotMatch(script, /Stop-ScheduledTask|TerminateAndWait|SendStop/u, "removeSelf must not stop its own running job");
+  assert.equal(tool.remaining(), 0);
+});
