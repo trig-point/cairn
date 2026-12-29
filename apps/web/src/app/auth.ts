@@ -1,7 +1,9 @@
 import { createContext, createElement, useContext, type ReactNode } from "react";
 
+import { LOCAL_SIGN_IN_COMMAND, type SignInReading } from "@cairn/contract";
+
 import { webConfig } from "./config.ts";
-import type { SignInExpiryGuard } from "../features/transport/hello.ts";
+import type { SidecarReachability, SignInExpiryGuard } from "../features/transport/hello.ts";
 
 const AUTHENTICATION_REQUIRED_CODE = "authentication-required";
 const ACCESS_REFUSAL_STORAGE_KEY = `${webConfig.authTokenStorageKey}.access-refusal`;
@@ -18,15 +20,43 @@ export interface AuthContext {
   token?: string;
   /** The page was served through the tunnel, so Cloudflare Access authenticates the socket. */
   accessSession?: boolean;
+  /** How the host signs people in; absent while only the address tells. */
+  signInMode?: SignInReading["mode"] | "local-unavailable";
+  /** This browser's sign-in from `cairn open`. */
+  localSignIn?: string | undefined;
+  /** Asks the host whether the local sign-in still counts, and drops it if it ended. */
+  checkSignIn?: () => Promise<SidecarReachability>;
+  /** Why the sign-in page is shown. */
+  signInNotice?: string | undefined;
+  /** Resolves to why the code was refused. */
+  enterCode?: (code: string) => Promise<string | undefined>;
   signInExpiry?: SignInExpiryGuard;
   /** The Access probe confirmed the sign-in expired; an authenticated hello clears it. */
   signInExpired?: boolean;
   setToken?: (token: string) => void;
-  forgetToken?: () => void;
+  forgetToken?: (notice?: string) => void;
+  endLocalSession?: () => boolean;
+}
+
+/** The browser holds a person's sign-in, not only the passphrase. */
+export function isPersonContext(context: AuthContext | null): boolean {
+  return context?.accessSession === true || context?.localSignIn !== undefined;
+}
+
+/** The line on a page that opens only for the person. */
+export function personNeeded(context: AuthContext | null): string {
+  if (context?.signInMode === "local-unavailable") return "The host can't read its sign-ins";
+  return context?.signInMode === "local" ? `Run ${LOCAL_SIGN_IN_COMMAND} to sign in` : "Open this page at its public address";
+}
+
+export function inboxSignInRefusal(context: AuthContext | null): string {
+  if (context?.signInMode === "local-unavailable") return personNeeded(context);
+  if (context?.signInMode !== "local") return "The inbox is open only to an operator signed in through Cloudflare Access.";
+  return context.localSignIn === undefined ? `Run ${LOCAL_SIGN_IN_COMMAND} to use the inbox` : "The host refused inbox access";
 }
 
 export function isAuthenticatedContext(context: AuthContext): boolean {
-  return context.token !== undefined || context.accessSession === true;
+  return context.token !== undefined || isPersonContext(context);
 }
 
 export interface LoginSubmission {
