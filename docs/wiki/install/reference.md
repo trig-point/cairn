@@ -103,6 +103,7 @@ and the gateway member repeats `--model-gateway`.
 | Flag | Role | What it does |
 | --- | --- | --- |
 | `--role host` or `--role member` | both | Required. |
+| `--local` | host | Install on this computer only, without a domain or `cloudflared`. The page opens at `http://localhost:<port>` via `cairn open`, and no other machines can join. Cannot be combined with web-address, tunnel, Access, or gateway flags. |
 | `--node-id <id>` | both | This machine's name in the fleet. A host uses the short host name on first install and keeps its saved node ID on reruns; an explicit `--node-id` must match it. A member has to give it on its first install. |
 | `--browser-origin <https origin>` | both | The browser approval address. Required on a host's first install; optional on a member. |
 | `--print-admit-line` | member | Print the terminal `cairn admit` fallback command. |

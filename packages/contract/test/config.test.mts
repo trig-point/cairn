@@ -1584,6 +1584,7 @@ void test("sidecar.hostMode local refuses contradicting hostnames, tunnel fields
   const relayHost = `relay.${domain}`;
   const webhookHost = `hooks.${domain}`;
   const cases = [
+    [["sidecar", "bindHost"], { ...base, sidecar: { ...base.sidecar, bindHost: "0.0.0.0" } }, "0.0.0.0"],
     [["tunnel", "browserHostname"], { ...base, tunnel: { ...base.tunnel, browserHostname: browserHost } }, browserHost],
     [["tunnel", "uplinkHostname"], { ...base, tunnel: { ...base.tunnel, uplinkHostname: uplinkHost } }, uplinkHost],
     [["tunnel", "relayHostname"], { ...base, tunnel: { ...base.tunnel, relayHostname: relayHost } }, relayHost],

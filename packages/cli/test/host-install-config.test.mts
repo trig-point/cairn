@@ -461,7 +461,8 @@ void test("fresh host install requires --local or a domain, keeps local on rerun
   for (const overwrite of [false, true]) {
     const toWeb = await planRequest({ ...request(), overwrite });
     assert.equal(toWeb.planned, undefined);
-    assert.deepEqual(toWeb.problems, ["Cannot change a local host install to a web address; keep this host local or uninstall and reinstall."]);
+    assert.equal(toWeb.problems.length, 1);
+    assert.match(toWeb.problems[0]!, /^Cannot use --browser-origin, --uplink-hostname.* on a local host; uninstall first\.$/u);
   }
 
   const web = await setupPlan(context);
@@ -471,6 +472,36 @@ void test("fresh host install requires --local or a domain, keeps local on rerun
   for (const overwrite of [false, true]) {
     const toLocal = await web.planRequest({ role: "host", nodeId: "fixture", local: true, overwrite });
     assert.equal(toLocal.planned, undefined);
-    assert.deepEqual(toLocal.problems, ["Cannot change a web-address host install to local; keep its web address or uninstall and reinstall."]);
+    assert.deepEqual(toLocal.problems, ["Cannot use --local on a web-address host; uninstall first."]);
   }
+});
+
+void test("explicit web-address hostMode and absent hostMode are the same host on a rerun", async (context) => {
+  const { plan, planRequest, request, save } = await setupPlan(context);
+  const fresh = await plan();
+  assert.deepEqual(fresh.problems, []);
+  assert.equal(Object.hasOwn(fresh.planned!.config.sidecar, "hostMode"), false);
+  await save(fresh.planned!, { ...fresh.planned!.config, sidecar: { ...fresh.planned!.config.sidecar, hostMode: "web-address" } });
+  for (const overwrite of [false, true]) {
+    const rerun = await planRequest({ ...request(), overwrite });
+    assert.deepEqual(rerun.problems, []);
+    assert.equal(rerun.planned!.config.sidecar.hostMode, "web-address");
+    assert.equal(hostInstallMode(configSchema.parse(rerun.planned!.config)), "web-address");
+  }
+});
+
+void test("fresh --local install refuses when an existing install record still holds a tunnel service", async (context) => {
+  const { paths, planRequest } = await setupPlan(context);
+  await mkdir(dirname(paths.recordPath), { recursive: true });
+  await writeFile(paths.recordPath, JSON.stringify({
+    version: 1,
+    services: {
+      "cairn.tunnel": { target: { kind: "launchd", label: "cairn.tunnel" }, recorded: [{ path: join(paths.home, "cairn.tunnel.plist"), text: "tunnel" }], pending: null, adopted: false, appliedDigest: null },
+    },
+    pendingRestarts: [],
+    tunnelDigest: null,
+  }));
+  const result = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
+  assert.equal(result.planned, undefined);
+  assert.deepEqual(result.problems, ["Cannot use --local with an existing tunnel service; uninstall first."]);
 });

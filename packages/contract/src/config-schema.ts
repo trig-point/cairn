@@ -26,6 +26,7 @@ import { LINEAR_CONNECTION_NAME_MAX, LINEAR_WORKSPACE_PATTERN } from "./linear-c
 import { TRACKED_STATES } from "./tracked-work.ts";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 import { isSafeLaneSkillName } from "./lane-skills.ts";
+import { isLoopbackBind } from "./protocol.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 
@@ -1076,6 +1077,10 @@ export const configSchema = configSchemaForHome();
 
 function validateLocalHostMode(config: CairnConfig, context: zod.RefinementCtx): void {
   if (config.sidecar.hostMode !== "local") return;
+  if (!isLoopbackBind(config.sidecar.bindHost)) {
+    const rule = `sidecar.hostMode "local" requires a loopback sidecar.bindHost (${config.sidecar.bindHost})`;
+    context.addIssue({ code: "custom", path: ["sidecar", "bindHost"], message: rule, params: { rule } });
+  }
   const hostnames = [
     ["tunnel", "browserHostname", config.tunnel.browserHostname],
     ["tunnel", "uplinkHostname", config.tunnel.uplinkHostname],

@@ -16,7 +16,7 @@ import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, reso
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { endMoveByHand } from "@cairn/contract/program-run";
-import { buildHostInstallConfig, expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -33,7 +33,7 @@ import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
-import { hostServiceTarget, requiredHostServices } from "../src/host-install-services.ts";
+import { hostServiceTarget } from "../src/host-install-services.ts";
 import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
 import { plutilStyle } from "./support/plutil-layout.mts";
@@ -1564,6 +1564,7 @@ void test("a local host installs, checks, and reruns without cloudflared or a tu
   assert.equal(fixture.launchctl.loaded.has(fixture.service("tunnel")), false);
   assert.ok(fixture.output.includes("access: local only (this computer)"), fixture.output.join("\n"));
   assert.ok(fixture.output.some(line => line.includes("cairn open")), fixture.output.join("\n"));
+  assert.ok(fixture.output.some(line => line.startsWith("4. Review and research MCP host:")), fixture.output.join("\n"));
   assert.equal(fixture.output.some(line => line.includes("cloudflared") || line.includes("setup connect")), false, fixture.output.join("\n"));
 
   assert.equal((await checkSetupHost(rerun, { ...context, servicePrefix: fixture.context.host!.servicePrefix! }, new AbortController().signal)).state, "done-and-ours");
@@ -1572,37 +1573,22 @@ void test("a local host installs, checks, and reruns without cloudflared or a tu
   assert.equal(hostInstallMode(configSchema.parse(await rawConfig(fixture))), "local");
 }));
 
-void test("requiredHostServices refuses tunnel config when cloudflared is absent", async () => {
-  const root = join(tmpdir(), "cairn-required-host-services-memory");
-  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
-  const raw = buildHostInstallConfig({
-    nodeId: request.nodeId,
-    browserOrigin: request.browserOrigin!,
-    uplinkHostname: request.uplinkHostname!,
-    tunnelName: "cairn",
-    reviewResearchHostNodeId: request.reviewResearchHost!,
-    environment,
-    repositoryRoot: root,
-    nodeProgram: process.execPath,
-    connectorLabel: `${HOST_INSTALL_SERVICE_PREFIX}connector`,
-  });
-  const configText = JSON.stringify(raw);
-  const config = configSchema.parse(raw);
-  const paths = resolveHostInstallPaths(environment, request.nodeId);
-  const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
-  const problems: string[] = [];
-  const hostContext = {
-    docker: ABSENT_DOCKER,
-    environment,
-    platform: fixtureInstallPlatform as NodeJS.Platform,
-    repositoryRoot: root,
-    runningNodeVersion: "v22.23.4",
-    servicePrefix: HOST_INSTALL_SERVICE_PREFIX,
-    resolveCli: fixtureCliResolver,
-    releaseDigest: () => "fixture-sidecar-release",
-    connectorDigest: () => "fixture-connector-release",
-  };
-  const services = await requiredHostServices(config, configText, "tunnel: test\n", paths, hostContext, undefined, process.execPath, problems, record);
-  assert.deepEqual(services, []);
-  assert.deepEqual(problems, ["cannot register tunnel service without cloudflared"]);
-});
+void test("first install without --local or domain names both ways when cloudflared is missing", launchdOnly, async () => sandbox(async (fixture) => {
+  const resolveWithoutCloudflared: AgentCliResolver = (command) =>
+    command === "cloudflared" ? Promise.resolve({ found: false, command, absent: true, detail: "cloudflared not installed" }) : fixtureCliResolver(command);
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli: resolveWithoutCloudflared } };
+  const outcome = await runInstall({ role: "host", nodeId: request.nodeId, overwrite: false }, context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.reason, /Install cloudflared for a web address, or pass --local for this computer\./u);
+}));
+
+void test("a web-address host install writes no hostMode and keeps its full service list", launchdOnly, async () => sandbox(async (fixture) => {
+  const credentials = join(fixture.root, "tunnel-creds.json");
+  await writeFile(credentials, "{}\n", { mode: 0o600 });
+  const outcome = await runInstall({ ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials }, fixture.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  const raw = await rawConfig(fixture);
+  assert.equal(Object.hasOwn(raw.sidecar, "hostMode"), false);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual(Object.keys(record.services).sort(), expectedHostCompletion("web-address").requiredServices.map(fixture.service).sort());
+}));

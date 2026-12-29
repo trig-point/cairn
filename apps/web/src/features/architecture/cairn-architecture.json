@@ -55,7 +55,7 @@
       "name": "Cloudflare",
       "technology": "cloudflared tunnel, Access",
       "description": "Carries browser, connector, relay and webhook traffic to the host, and proves the operator's identity.",
-      "details": "Cloudflare runs as a cloudflared tunnel service on the host, and the install writes its config. Each hostname maps to a local port: the browser name to the sidecar, the connector name to the uplink listener, plus optional names for the model relay and the Linear webhook listener. Access sits in front of the browser name, and the sidecar checks the signed assertion against keys it fetches from Cloudflare, then the audience and operator email. Uplink and relay names use machine credentials with no Access login.",
+      "details": "When the host uses a web address, Cloudflare runs as a cloudflared tunnel service on the host, and the install writes its config. Each hostname maps to a local port: the browser name to the sidecar, the connector name to the uplink listener, plus optional names for the model relay and the Linear webhook listener. Access sits in front of the browser name, and the sidecar checks the signed assertion against keys it fetches from Cloudflare, then the audience and operator email. Uplink and relay names use machine credentials with no Access login.",
       "parent": null,
       "pointers": [
         {

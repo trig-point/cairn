@@ -28,7 +28,7 @@ for (const mode of [undefined, "client", "gateway"] as const) {
       const problems: string[] = [];
       const hostPaths = resolveHostInstallPaths(member.context.environment, memberRequest.nodeId!);
       const hostServices = await requiredHostServices(config, text, undefined, hostPaths,
-        { ...member.context, nodeProgram: fixtureNodeProgram, resolveCli: fixtureCliResolver, servicePrefix: "cairn.", releaseDigest: () => "fixture-release" }, "cloudflared", "herdr", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
+        { ...member.context, nodeProgram: fixtureNodeProgram, resolveCli: fixtureCliResolver, servicePrefix: "cairn.", releaseDigest: () => "fixture-release" }, "herdr", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
       const memberPlans = await planMemberServices(input, member.paths,
         { ...member.context, nodeProgram: fixtureNodeProgram, resolveCli: fixtureCliResolver, servicePrefix: "cairn.", manager: member.launchctl.manager }, member.launchctl.manager,
         { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null }, "/opt/herdr/herdr", false, problems);

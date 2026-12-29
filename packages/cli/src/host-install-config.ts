@@ -266,17 +266,28 @@ function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInpu
   return browserOrigin === undefined || uplinkHostname === undefined || reviewResearchHost === undefined ? undefined : { browserOrigin, uplinkHostname, reviewResearchHost };
 }
 
-function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[]): CairnConfigInput | undefined {
+async function recordHasTunnelService(recordPath: string): Promise<boolean> {
+  const recordProblems: string[] = [];
+  const record = await readInstallRecord(recordPath, recordProblems);
+  return recordProblems.length === 0 && Object.keys(record.services).some((name) => name.endsWith(".tunnel"));
+}
+
+function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean): CairnConfigInput | undefined {
   const existingMode: HostInstallMode | undefined = existing === undefined ? undefined : hostInstallMode(existing);
-  if (existingMode === "local" && webAddressFlags(request).length > 0) {
-    problems.push("Cannot change a local host install to a web address; keep this host local or uninstall and reinstall.");
+  const webFlags = webAddressFlags(request);
+  if (existingMode === "local" && webFlags.length > 0) {
+    problems.push(`Cannot use ${webFlags.join(", ")} on a local host; uninstall first.`);
     return undefined;
   }
   if (existingMode === "web-address" && request.local === true) {
-    problems.push("Cannot change a web-address host install to local; keep its web address or uninstall and reinstall.");
+    problems.push("Cannot use --local on a web-address host; uninstall first.");
     return undefined;
   }
   const mode: HostInstallMode = request.local === true ? "local" : existingMode ?? "web-address";
+  if (mode === "local" && hasTunnelRecord) {
+    problems.push("Cannot use --local with an existing tunnel service; uninstall first.");
+    return undefined;
+  }
   const sharedInputs = {
     nodeId: request.nodeId,
     environment: context.environment,
@@ -313,7 +324,8 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   try { roots = await selectSnapshotRoots(existing, publisher === undefined ? undefined : parseCorpusConfig(priorPublisherText!)!, paths, request.corpus?.authoringRoot); }
   catch (error) { problems.push(legacy !== undefined ? LEGACY_CORPUS_CHANGED : error instanceof Error ? error.message : "cannot resolve snapshot roots"); return undefined; }
   validateInheritedValues(request, paths, request.uplinkHostname ?? existing?.tunnel.uplinkHostname, request.corpusRepository ?? publisher?.remoteUrl, problems);
-  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems);
+  const hasTunnelRecord = request.local === true || existing?.sidecar.hostMode === "local" ? await recordHasTunnelService(paths.recordPath) : false;
+  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems, hasTunnelRecord);
   if (desired === undefined) return undefined;
   desired.paths.corpusRoot = roots.corpusRoot;
   desired.corpus = { ...desired.corpus, ...request.corpus,
@@ -501,7 +513,7 @@ type ConfigPath = {
 const OWNED_CONFIG_PATHS = [
   ["daemon", "session"], ["daemon", "baseUrl"], ["daemon", "stateFeedUrl"], ["fleet", "reviewResearchHostNodeId"],
   ["tunnel", "name"], ["tunnel", "browserHostname"], ["tunnel", "uplinkHostname"],
-  ["sidecar", "hostMode"], ["sidecar", "bindHost"], ["sidecar", "port"], ["sidecar", "helloTimeoutMilliseconds"], ["sidecar", "webBuildDirectory"], ["sidecar", "fleet", "uplink"],
+  ["sidecar", "bindHost"], ["sidecar", "port"], ["sidecar", "helloTimeoutMilliseconds"], ["sidecar", "webBuildDirectory"], ["sidecar", "fleet", "uplink"],
   // Own only stateRoot so overwrite preserves the operator's spawnRoot.
   ["connector", "paths", "stateRoot"], ["connector", "uplink"], ["connector", "daemon"], ["connector", "session"], ["connector", "supervisor"], ["connector", "corpusMcpHost"],
   ["paths", "sessionRoot"], ["paths", "corpusRoot"],
@@ -516,6 +528,8 @@ function mergeHostConfig(existing: CairnConfigInput | undefined, desired: CairnC
     ["connector.corpusMcpHost", unmatchedDetail(releaseDecisions, "connector.corpusMcpHost.serverPath")],
   ]);
   for (const path of OWNED_CONFIG_PATHS) setOwned(result, path, getPath(desired, path), request.overwrite, problems, details.get(path.join(".")));
+  // Compare host kind rather than the raw field so an explicit "web-address" stays intact on reruns.
+  if (hostInstallMode(desired) === "local") setPath(result, ["sidecar", "hostMode"], "local");
   if (request.tunnelId !== undefined) {
     setOwned(result, ["tunnel", "id"], request.tunnelId, request.overwrite, problems);
     setOwned(result, ["tunnel", "credentialsFile"], request.tunnelCredentialsFile, request.overwrite, problems);

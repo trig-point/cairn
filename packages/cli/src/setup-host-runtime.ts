@@ -140,7 +140,10 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
     const cloudflared = checkedCloudflaredProgram(request, context, tunnelLookup, requiresCloudflared);
     if (herdr === undefined || !cloudflared.found) return unknown();
-    const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared.program, herdr, problems, record);
+    const tunnel = plan.tunnelText !== undefined && cloudflared.program !== undefined
+      ? { text: plan.tunnelText, program: cloudflared.program }
+      : undefined;
+    const services = await requiredHostServices(parsed.data, configText, tunnel, paths, { ...context, ...context.host, resolveCli: resolver }, herdr, problems, record);
     if (problems.length > 0 || services.length === 0) {
       const pairingProblem = problems.find(problem => problem.startsWith("Antigravity:"));
       return pairingProblem === undefined ? unknown() : { state: "unknown", reason: pairingProblem };
