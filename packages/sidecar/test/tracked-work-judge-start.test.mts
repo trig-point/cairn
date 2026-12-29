@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { StartReason } from "@cairn/contract/lifted-stops";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
-import { createStartJudge, createStartReasons, linkedPullsBefore, startVerdict, START_JUDGE_LIMITS, type EarlierWork, type Judgment, type ReadStartReasons, type StartReason, type StartReasonsOptions, type StartReasons, type StartToJudge } from "../src/tracked-work-judge-start.ts";
+import { createStartJudge, createStartReasons, linkedPullsBefore, startVerdict, START_JUDGE_LIMITS, type EarlierWork, type Judgment, type ReadStartReasons, type StartReasonsOptions, type StartReasons, type StartToJudge } from "../src/tracked-work-judge-start.ts";
 import type { Worked } from "../src/start-earlier-work.ts";
 
 const HOLD: StartReason = { kind: "blocker", connectionId: "work", issueId: "uuid-9", ticket: "CAI-9", holds: true };
@@ -186,4 +187,41 @@ void test("only a pull request opened before the start counts, and one with no k
     },
   }))({ connectionId: "work", issueId: "uuid" }, Date.parse("2026-12-02T00:00:00.000Z"), new AbortController().signal);
   assert.deepEqual(await Promise.all([ask(["a#1"]), ask(["a#2"]), ask(["a#3"]), ask([])]), ["yes", "no", "unread", "no"]);
+});
+
+void test("a lifted reason no longer holds a judged start, and the start names the lift and who gave it", async () => {
+  const lift = { id: "lift-1", by: "operator@cairn.invalid", subject: { kind: "start" as const, connectionId: "work", issueId: "uuid-CAI-1" },
+    ticket: "CAI-1", why: "x", at: "2027-01-15T18:30:00.000Z", reasons: [{ reason: { kind: "blocker" as const, connectionId: "work", issueId: "uuid-CAI-9" }, text: "" }] };
+  const saved = Promise.withResolvers<Judgment>();
+  createStartJudge({
+    reasons: () => reasonsOf({ blockers: [["CAI-9", "started"]] }),
+    lifts: () => [lift],
+    earlier: {} as EarlierWork,
+    save: (_start, judgment) => saved.resolve(judgment),
+    schedule: () => () => undefined,
+    now: () => 5_000,
+    diagnostics: () => undefined,
+  })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 5_000 });
+  const { answer, wouldRefuse, reasons } = await saved.promise;
+  assert.deepEqual([answer, wouldRefuse], ["clear", false]);
+  assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9", liftId: "lift-1", liftedBy: "operator@cairn.invalid" }]);
+});
+
+void test("a judged start still waits when reading its lifts throws", async () => {
+  const saved = Promise.withResolvers<Judgment>();
+  const error = new Error("lift store unreadable");
+  const diagnostics: unknown[] = [];
+  createStartJudge({
+    reasons: () => reasonsOf({ blockers: [["CAI-9", "started"]] }),
+    lifts: () => { throw error; },
+    earlier: {} as EarlierWork,
+    save: (_start, judgment) => saved.resolve(judgment),
+    schedule: () => () => undefined,
+    now: () => 5_000,
+    diagnostics: (detail) => diagnostics.push(detail),
+  })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 5_000 });
+  const { answer, wouldRefuse, reasons } = await saved.promise;
+  assert.deepEqual([answer, wouldRefuse], ["waits", true]);
+  assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9" }]);
+  assert.deepEqual(diagnostics, [error]);
 });

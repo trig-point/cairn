@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { machineNotTested, machineReady, missingWorkflowInputs, routeMachines } from "../packages/journeys/support/install-preflight.mts";
 import { tmpdir } from "node:os";
@@ -12,10 +12,11 @@ import { draftCondition, type MainCiEvent } from "./guardrails/ci-layout.mts";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import {   selectPlatforms } from "./ci-package-selection.mts";
+import { readPackages, selectCiForm, selectPlatforms } from "./ci-package-selection.mts";
 import { checkCiResult, checkPlatformResult, QUICK_CHECKS } from "./ci-result.mts";
 import { markShardedRun, requestedParts, REST_PARTS, REST_TEST_SHARDS, turboRuns } from "./ci-test-selection.mts";
 import { parseNightlyEntries, readNightlyEntries, selectTestFiles } from "./ci-nightly-selection.mts";
+import { selectShardFiles } from "./ci-test-shard.mts";
 import {   shouldRunNightly } from "./ci-nightly-run.mts";
 import { packageTestOptions, readTestConcurrency, readTestTimeout } from "./run-package-tests.mts";
 import coreConfig from "../packages/core/vitest.config.ts";
@@ -30,6 +31,7 @@ type Step = Readonly<{
   with?: Readonly<Record<string, string | boolean>>;
 }>;
 type Job = Readonly<WorkflowJob & {
+  name?: string;
   "timeout-minutes"?: number;
   concurrency?: { group: string; "cancel-in-progress": boolean; queue?: string };
   env?: Readonly<Record<string, string>>;
@@ -263,8 +265,10 @@ void test("only a sharded test step marks its coverage folder", async (context) 
 });
 
 void test("the macOS job splits its test files into shards, names a cut-off run's files, and a platform that is required fails on a failed shard", async () => {
-  const job = (await readWorkflow("ci.yml")).workflow.jobs.macos!;
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4, 5] } });
+  const { workflow } = await readWorkflow("ci.yml");
+  const job = workflow.jobs.macos!;
+  const shards = workflow.jobs["queue-result"] ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: shards } });
   assert.equal(job["continue-on-error"], undefined);
   const tests = job.steps.find(step => step.id === "tests")!;
   assert.equal(tests.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
@@ -496,6 +500,10 @@ function assertDraftConditions(workflow: Workflow, name: string): void {
   if (!Object.hasOwn(workflow.on, "pull_request")) return;
   for (const [jobName, job] of Object.entries(workflow.jobs)) {
     if (RUNS_ON_DRAFTS.has(`${name} ${jobName}`)) continue;
+    if (name === "ci.yml" && jobName === "queue-result") {
+      assert.equal(evaluateJob(job, { github: { event_name: "pull_request", event: { pull_request: { draft: true } } } }), false);
+      continue;
+    }
     if (name === "ci.yml" && jobName === "coverage") {
       for (const [event_name, draft] of [[mainCiEvent(workflow, name), false], ["pull_request", true], ["pull_request", false]] as const) {
         assert.equal(evaluateJob(job, { github: { event_name, event: { pull_request: { draft } } }, needs: { route: { result: "success" } } }), event_name === "pull_request" && !draft);
@@ -557,7 +565,12 @@ void test("config and install guide checks run once and remain required on docs-
   assert.ok(heavySteps.filter((step) => !isSecretScan(step)).every((step) => step.if?.startsWith("needs.route.outputs.docs_only == 'false'")));
   // A document can hold a secret too, and no later run scans it.
   for (const steps of [checks.steps, (await readWorkflow("fast-ci.yml")).workflow.jobs["fast-ci"]!.steps]) {
-    assert.deepEqual(steps.filter(isSecretScan).map((step) => step.if), Array(2).fill("github.event_name == 'pull_request'"));
+    const scanners = steps.filter(isSecretScan);
+    assert.equal(scanners.length, 2);
+    for (const step of scanners) {
+      assert.equal(evaluateCondition(step.if, { github: { event_name: "pull_request" } }), true);
+      assert.equal(evaluateCondition(step.if, { github: { event_name: "workflow_dispatch" }, needs: { route: { outputs: { form: "full" } } } }), false);
+    }
   }
   assert.deepEqual(checks.steps.filter((step) => step.env?.DOCS_ONLY).map((step) => [step.env?.DOCS_ONLY, step.run]), [["${{ needs.route.outputs.docs_only }}", 'echo "$SELECTION_MODE"\ncase "$DOCS_ONLY" in\n  true|false) ;;\n  *) echo \'Docs-only selection is missing.\' >&2; exit 1 ;;\nesac\n']]);
   const names = await readdir(workflowRoot);
@@ -590,7 +603,7 @@ void test("no job but the results starts behind a red route, on a pull request a
     needs: { route: { result, outputs: Object.fromEntries(["cli_test", "sidecar_test", "build_test", "web_tests", "windows", "macos"].map((name) => [name, "true"])) } },
   }));
   for (const event of ["pull_request", "workflow_dispatch"]) assert.deepEqual(starts(event, "failure"), ["ci-result", "platform-result"], event);
-  assert.deepEqual(starts("pull_request", "success"), Object.keys(jobs).filter((name) => name !== "route"));
+  assert.deepEqual(starts("pull_request", "success"), Object.keys(jobs).filter((name) => !["route", "quick-tests", "queue-result"].includes(name)));
 });
 
 function assertNightlyRunners(workflow: Workflow): void {
@@ -942,3 +955,69 @@ void test("a workflow directory reached through a link still matches the files g
   const changed = changedTargets("workflows/install-runs.yml\n", realpathSync(join(root, "ops")));
   assert.deepEqual(lintSelection(paths, config, changed), [join(realpathSync(root), "ops", "workflows", "install-runs.yml")]);
 }));
+
+void test("a ready PR keeps the full job set when either quick switch is off", async () => {
+  const { workflow } = await readWorkflow("ci.yml");
+  const { jobs } = workflow;
+  const full = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "coverage", "ci-result", "platform-result"];
+  const paths = ["packages/cli/test/bin.test.mts", "packages/cli/test/macos-path.test.mts"];
+  const start = (form: string, event_name = "pull_request") => {
+    const github = { event_name, ref: "refs/heads/mergify/merge-queue/example", event: { pull_request: { draft: false } } };
+    const outputs = { cli_test: "true", sidecar_test: "true", build_test: "true", web_tests: "true", windows: "true", macos: "true", form };
+    const context = { github, vars: {}, needs: { route: { result: "success", outputs } } };
+    return Object.keys(jobs).filter(job => evaluateJob(jobs[job], context)).sort();
+  };
+  const event = { eventName: "pull_request" };
+  const queueSettings = JSON.parse(await readFile("ci/merge-queue.json", "utf8")) as object;
+  const settings = (enabled: boolean) => JSON.stringify({ ...queueSettings, quickPullRequests: enabled });
+  const on = settings(true);
+  for (const [variable, file] of [["off", on], ["on", settings(false)]]) {
+    assert.deepEqual(start(selectCiForm(event, variable, paths, () => file!)), full.toSorted());
+  }
+  if (jobs["queue-result"]) {
+    const quick = selectCiForm(event, "on", paths, () => on);
+    const quickJobs = ["route", "checks", "quick-tests", "ci-result", "platform-result"];
+    assert.deepEqual(start(quick), quickJobs.toSorted());
+    assert.deepEqual(start("queue", "push"), [...full.filter(job => job !== "coverage"), "queue-result"].sort());
+    const context = (form: string, event_name: string, ref: string) => ({
+      github: { event_name, ref, event: { pull_request: { draft: false } } }, needs: { route: { result: "success", outputs: { form } } },
+    });
+    assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("quick", "pull_request", "refs/pull/7/merge")), "ci-result-quick");
+    assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("full", "pull_request", "refs/pull/7/merge")), "ci-result");
+    assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("queue", "push", "refs/heads/mergify/merge-queue/bundle")), "ci-result");
+    assert.equal(evaluateExpression(jobs["queue-result"].name, context("quick", "pull_request", "refs/pull/7/merge")), "queue-result-off-queue");
+  }
+});
+
+void test("six macOS shards partition the package test files exactly once", () => {
+  const suites = readPackages(process.cwd()).filter(({ directory }) => directory.startsWith("packages/") && directory !== "packages/journeys")
+    .map(({ directory }) => globSync("{src,test,build,eval}/**/*.test.{mts,ts}", { cwd: directory }));
+  assert.ok(suites.flat().length > 100);
+  for (const files of suites) {
+    const assignment = [1, 2, 3, 4, 5, 6].flatMap(index => selectShardFiles(files, { index, total: 6 }));
+    assert.deepEqual(assignment.sort(), files.toSorted());
+  }
+});
+
+
+void test("only a ready pull request with a successful quick route gets the quick result name", async () => {
+  const { workflow } = await readWorkflow("ci.yml");
+  if (!workflow.jobs["queue-result"]) return;
+  const job = workflow.jobs["ci-result"]!;
+  for (const [label, event_name, draft, result, form, expected] of [
+    ["draft", "pull_request", true, "skipped", "", "ci-result"],
+    ["red PR route", "pull_request", false, "failure", "quick", "ci-result"],
+    ["red main route", "workflow_dispatch", false, "failure", "", "ci-result"],
+    ["cancelled route", "pull_request", false, "cancelled", "", "ci-result-cancelled"],
+    ["unknown form", "pull_request", false, "success", "unknown", "ci-result"],
+    ["quick", "pull_request", false, "success", "quick", "ci-result-quick"],
+    ["full", "pull_request", false, "success", "full", "ci-result"],
+    ["queue", "push", false, "success", "queue", "ci-result"],
+  ] as const) {
+    const github = { event_name, ref: event_name === "push" ? "refs/heads/mergify/merge-queue/example" : "refs/heads/main", event: { pull_request: { draft } } };
+    const context = { github, needs: { route: { result, outputs: { form } } } };
+    assert.equal(evaluateExpression(job.name, context), expected, label);
+    assert.equal(evaluateJob(job, context, { cancelled: true }), false, label);
+    if (result !== "cancelled") assert.equal(evaluateJob(job, context), true, label);
+  }
+});

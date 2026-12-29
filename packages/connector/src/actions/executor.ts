@@ -598,6 +598,8 @@ export type ActionExecutorOptions = Readonly<{
   laneHiddenSkills?: LaneHiddenSkillsConfig | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
+  /** Whether this connector reads Muse conversations; absent is false, so a Muse bypass start is refused. */
+  museRead?: boolean;
 }>;
 
 export type AgentIdentityPort = Readonly<{
@@ -1373,6 +1375,7 @@ export class ActionExecutor {
   /** Panes this connector made and has started nothing in: a start there is a new one, not an agent coming back. */
   private readonly unstartedPanes = new Set<string>();
   private readonly allowBypass: boolean;
+  private readonly museRead: boolean;
   private accepting = true;
 
   public constructor(options: ActionExecutorOptions) {
@@ -1503,6 +1506,7 @@ export class ActionExecutor {
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
+    this.museRead = options.museRead === true;
     this.processTable = options.processTable;
     this.terminalReset = options.terminalReset;
     this.restoredWorkspaces = options.restoredWorkspaces;
@@ -6470,11 +6474,19 @@ export class ActionExecutor {
     if (await this.readShellState(info) !== "left") throw new ActionRefusalError("busy", "Lane shell changed.");
   }
 
+  private checkMuseBypass(payload: AgentStartActionPayload): void {
+    // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
+    if (payload.kind === "muse" && payload.permissionMode === "bypass" && !this.museRead) {
+      throw new ActionRefusalError("bypass-unrecorded", `agent.start ${payload.name} refused: Muse can't run in bypass on this machine yet`);
+    }
+  }
+
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
     if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
+    this.checkMuseBypass(request.payload);
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
@@ -8537,8 +8549,12 @@ export class ActionExecutor {
           : Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
         onWritten: () => {
           sent = true;
-          onWritten(this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
-            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline));
+          const sample = this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
+            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline);
+          onWritten(sample.then(process => {
+            if (process !== undefined) this.recordCopyUse(folder);
+            return process;
+          }));
         },
       });
     } catch (error) {
@@ -8597,7 +8613,10 @@ export class ActionExecutor {
         },
       });
       if (journaled) store!.acknowledgeLaunch(requestId);
-      if (expected === "agent_started") terminal = acknowledgedTerminal(result, paneId, write.terminalId);
+      if (expected === "agent_started") {
+        terminal = acknowledgedTerminal(result, paneId, write.terminalId);
+        this.recordCopyUse(request.payload.workingDirectory);
+      }
       else if (write.receipt?.launch === undefined) terminal = write.terminalId;
       return result;
     } catch (error) {
@@ -8605,6 +8624,12 @@ export class ActionExecutor {
     } finally {
       if (journaled) finishJournaledStartWrite(store!, requestId, write.retry !== undefined, sent, terminal);
     }
+  }
+
+  private recordCopyUse(folder: string | undefined): void {
+    if (folder === undefined || this.laneCopies === undefined) return;
+    try { this.laneCopies.markUsed(folder); }
+    catch (error) { this.onDiagnostic("Could not record the lane copy's use", error); }
   }
 
   private managedWriteCheck(entry: PendingAction, verifyRoute?: () => Promise<void>) {

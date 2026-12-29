@@ -3,7 +3,7 @@ import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   CORPUS_MCP_TOOL_NAMES,
   GEMINI_HELIUM_CUSTOM_MODELS,
-  GEMINI_HELIUM_EFFORTS,
+  geminiEffortsInModelName,
   GEMINI_HELIUM_MODEL,
   INSTALLED_CORPUS_MCP_SERVER_NAMES,
   isSafeLaneSkillName,
@@ -93,22 +93,15 @@ const FLAG_SPELLINGS: Readonly<
   },
 };
 
-// agy refuses `--effort` for these models ("--effort is not supported for model neon") and lists
-// each level as its own model, like `gemini-4-neon-high`, in `agy models` (1.5.29, CAI-5851).
-const GEMINI_EFFORT_IN_MODEL_NAME = new Map<string, readonly AgentEffortLevel[]>([
-  ["gemini-4-neon", ["low", "medium", "high", "xhigh"]],
-  [GEMINI_HELIUM_MODEL, GEMINI_HELIUM_EFFORTS],
-]);
-
 /** Whether agy takes this model's effort only as part of its name. */
 export function geminiNamesEffort(base: string | undefined): boolean {
-  return base !== undefined && GEMINI_EFFORT_IN_MODEL_NAME.has(base);
+  return geminiEffortsInModelName(base) !== undefined;
 }
 
 function geminiModelWithEffort(model: string, effort: AgentEffortLevel): LaunchFlagOutcome | undefined {
   const base = parseGeminiModelAndEffort(model).model;
-  const levels = base === undefined ? undefined : GEMINI_EFFORT_IN_MODEL_NAME.get(base);
-  if (levels === undefined) return undefined;
+  const levels = geminiEffortsInModelName(base);
+  if (base === undefined || levels === undefined) return undefined;
   if (!levels.includes(effort)) {
     return { accepted: false, reason: `agy offers ${base} at ${levels.join(", ")}, not ${effort}` };
   }

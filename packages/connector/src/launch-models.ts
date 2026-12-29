@@ -11,6 +11,9 @@ import {
   type SetupAgentKind,
   type SupportedAgentKind,
   type LaunchModels,
+  type AgentEffortLevel,
+  type CodexModelEfforts,
+  isAgentEffortLevel,
 } from "@cairn/contract";
 
 import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
@@ -36,26 +39,26 @@ export const CODEX_CATALOG_TIMEOUT_REASON = `no answer within ${String(CODEX_CAT
 export const CODEX_CATALOG_KILL_GRACE_MS = 2_000;
 const CODEX_CATALOG_MAX_BYTES = 16 * 1024 * 1024;
 
-/**
- * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
- * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
- */
-export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+function catalogModels(stdout: string): readonly unknown[] | undefined {
   let catalog: unknown;
   try {
     catalog = JSON.parse(stdout.replace(/^\uFEFF/u, ""));
   } catch {
     return undefined;
   }
-  if (typeof catalog !== "object" || catalog === null || !("models" in catalog)) {
-    return undefined;
-  }
-  const models: unknown = catalog.models;
-  if (!Array.isArray(models)) {
-    return undefined;
-  }
+  const models = (catalog as { models?: unknown } | null)?.models;
+  return Array.isArray(models) ? models as readonly unknown[] : undefined;
+}
+
+/**
+ * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
+ * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
+ */
+export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+  const models = catalogModels(stdout);
+  if (models === undefined) return undefined;
   const listed: Array<{ slug: string; priority: number }> = [];
-  for (const model of models as readonly unknown[]) {
+  for (const model of models) {
     if (typeof model !== "object" || model === null) {
       return undefined;
     }
@@ -72,6 +75,20 @@ export function parseCodexCatalog(stdout: string): readonly string[] | undefined
     return undefined;
   }
   return listed.sort((left, right) => left.priority - right.priority).map((entry) => entry.slug);
+}
+
+/** Levels for every model in the catalog, hidden ones too, since a person can type such a name. */
+export function parseCodexEfforts(stdout: string): CodexModelEfforts | undefined {
+  const models = catalogModels(stdout);
+  if (models === undefined) return undefined;
+  const read = models.flatMap((model) => {
+    const { slug, supported_reasoning_levels: levels } = (model ?? {}) as Record<string, unknown>;
+    const efforts = Array.isArray(levels) ? (levels as readonly unknown[])
+      .map((level) => (level as { effort?: unknown } | null)?.effort)
+      .filter((effort): effort is AgentEffortLevel => typeof effort === "string" && isAgentEffortLevel(effort)) : [];
+    return typeof slug === "string" && slug.length > 0 && efforts.length > 0 ? [{ model: slug, efforts }] : [];
+  });
+  return read.length === 0 ? undefined : read;
 }
 
 /** Claude Code lists no models, so this is produced here rather than probed: aliases, then names. */
@@ -604,6 +621,7 @@ export class LaunchModelProbe {
   readonly #onDiagnostic: (message: string) => void;
   readonly #agyTimer: UplinkTimer;
   #codex: readonly string[] | undefined;
+  #codexEfforts: CodexModelEfforts | undefined;
   #gemini: readonly string[] | undefined;
   #geminiReadAtMs = -Infinity;
   readonly #nowMs: () => number;
@@ -640,6 +658,10 @@ export class LaunchModelProbe {
   public current(): LaunchModels {
     void this.refresh();
     return this.reading();
+  }
+
+  public codexEfforts(): CodexModelEfforts | undefined {
+    return this.#codexEfforts;
   }
 
   public reading(): LaunchModels {
@@ -729,15 +751,26 @@ export class LaunchModelProbe {
     this.#agyProblem(reason === undefined ? undefined : `agy models unavailable (${reason}); ${kept}`);
   }
 
+  #takeCodexEfforts(efforts: CodexModelEfforts | undefined): void {
+    if (efforts !== undefined) {
+      this.#codexEfforts = efforts;
+      return;
+    }
+    const kept = this.#codexEfforts === undefined ? "codex effort levels absent" : "keeping the last codex effort levels";
+    this.#onDiagnostic(`codex debug models named no effort levels; ${kept}`);
+  }
+
   async #probe(): Promise<void> {
     const run = await this.#runCodex();
     const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
     if (codex !== undefined) {
       this.#codex = codex;
+      this.#takeCodexEfforts(run.kind === "output" ? parseCodexEfforts(run.stdout) : undefined);
       return;
     }
     if (run.kind === "missing") {
       this.#codex = undefined;
+      this.#codexEfforts = undefined;
       this.#onDiagnostic(`codex not found (${run.reason}); codex launch list absent`);
       return;
     }

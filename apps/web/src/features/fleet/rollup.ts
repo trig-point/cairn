@@ -1,7 +1,7 @@
 import { agentIdentityRef, fleetParentRefKey, groupFleetAgents, realAgentName, resolveFleetParentRef, type FleetParentRef } from "@cairn/contract";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
-import { statusWord, type StatusWord } from "../../shared/fleet/statusWord.ts";
+import { isInReview, statusWord, type StatusWord } from "../../shared/fleet/statusWord.ts";
 import { displayedLiveness } from "./startingAge.ts";
 import type { AgentGroup, AgentRow } from "./types.js";
 
@@ -13,8 +13,17 @@ export function groupAgents(rows: AgentRow[], nestDirectors = false): AgentGroup
   return groupFleetAgents(rows, parentStub, { nestDirectors });
 }
 
+/** Whether the agent is drawn as the head of its own card, as the rail nests the roster. */
+export function headsCard(row: AgentRow, rows: readonly AgentRow[]): boolean {
+  return groupAgents([...rows], true)
+    .flatMap((group) => [group, ...(group.childGroups ?? [])])
+    .some((group) => group.orchestrator?.machine === row.machine && group.orchestrator.id === row.id);
+}
+
+/** "N lanes working", which stands beside the word of an orchestrator that is itself at rest. */
 export function workingLanesStatus(row: AgentRow, lanes: readonly AgentRow[]): StatusWord | null {
-  if (lanes.length === 0 || statusWord(row).word !== "idle") return null;
+  const read = statusWord(row);
+  if (lanes.length === 0 || (read.word !== "idle" && !isInReview(row))) return null;
   const identity = agentIdentityRef(row);
   const parent = { ...row, nodeId: row.machine, agentId: row.id, name: realAgentName(row) ?? "" };
   const count = lanes.filter((lane) => {

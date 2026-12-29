@@ -22,10 +22,12 @@ export function mapInputOf(detail: ProjectDetail, freeLanes?: FreeLanes): MapInp
     tasks: keel.tasks.map((task) => {
       const title = titles.get(task.section);
       const elsewhere = ticketElsewhere(task);
+      const ticket = elsewhere?.identifier ?? tickets.get(task.task) ?? null;
       return {
         task: task.task,
-        ticket: elsewhere?.identifier ?? tickets.get(task.task) ?? null,
-        name: task.title,
+        ticket,
+        // A plan row often starts with its ticket's key, which the map already shows beside the name.
+        name: ticket !== null && task.title.startsWith(`${ticket}: `) ? task.title.slice(ticket.length + 2) : task.title,
         ...(task.ticket === null ? { title: task.title } : {}),
         ...(elsewhere === null ? {} : { elsewhere: { owner: ownerName(elsewhere), state: elsewhere.where === "tracked" ? elsewhere.workflowStateName : null } }),
         dependsOn: task.dependsOn,

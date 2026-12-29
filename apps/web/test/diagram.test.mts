@@ -59,6 +59,11 @@ void test("the columns preset asks ELK for a partition per column", () => {
   assert.deepEqual(request.graph.edges?.map((edge) => [edge.sources, edge.targets]), [[["a"], ["b"]], [["a"], ["c"]]]);
 });
 
+void test("CAI-7813: a node with its own height reaches ELK with it, and one without takes the preset's", () => {
+  const request = graph.toElkGraph([{ ...node("a", 0), height: 150 }, node("b", 1)], [], model.columnsPreset);
+  assert.deepEqual(request.ok ? request.graph.children?.map((child) => child.height) : request.reason, [150, 64]);
+});
+
 void test("every declared edge reaches ELK, same-column ones included, with partitioning on and off", () => {
   const unpartitioned = { ...model.columnsPreset, needsColumns: false, elkOptions: { ...model.columnsPreset.elkOptions, "elk.partitioning.activate": "false" } };
   for (const preset of [model.columnsPreset, unpartitioned]) {

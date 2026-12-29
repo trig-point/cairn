@@ -21,7 +21,7 @@ import {
   type LaunchSeat,
   type SupportedAgentKind,
 } from "@cairn/contract";
-import type { AgentCliPresence, LaunchEnvironment, LaunchModels, LaunchRoutes } from "@cairn/contract";
+import type { AgentCliPresence, LaunchEnvironment, LaunchModels, LaunchRoutes, CodexModelEfforts } from "@cairn/contract";
 import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, OpenSwitch, UplinkActionName } from "@cairn/contract/fleet";
 import { managedStartForeground } from "@cairn/contract/fleet";
@@ -86,6 +86,7 @@ export type FeedConsumerOptions = Readonly<{
   corpusApprovalEpochFor?: (nodeId: string) => string | undefined;
   actionCapabilitiesFor?: (nodeId: string) => readonly UplinkActionName[];
   launchModelsFor?: (nodeId: string) => LaunchModels | undefined;
+  codexModelEffortsFor?: (nodeId: string) => CodexModelEfforts | undefined;
   promptAttachmentsFor?: (nodeId: string) => boolean;
   guardedStopFor?: (nodeId: string) => boolean;
   clearLineFor?: (nodeId: string) => boolean;
@@ -2476,8 +2477,16 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return reading === undefined ? {} : { corpusHelper: reading };
   }
 
+  private modelFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "launchModels" | "codexModelEfforts"> {
+    const launchModels = this.options.launchModelsFor?.(nodeId);
+    const codexModelEfforts = this.options.codexModelEffortsFor?.(nodeId);
+    return {
+      ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),
+      ...(codexModelEfforts === undefined ? {} : { codexModelEfforts: codexModelEfforts.map(({ model, efforts }) => ({ model, efforts: [...efforts] })) }),
+    };
+  }
+
   private statusMessage(machine: MachineState, harnessFor = this.options.harnessFor): AttributedAgentFeedStatusMessage {
-    const launchModels = this.options.launchModelsFor?.(machine.source.nodeId);
     const agentCliPresence = this.options.agentCliPresenceFor?.(machine.source.nodeId);
     const launchRoutes = this.options.launchRoutesFor?.(machine.source.nodeId);
     const launchEnvironment = this.options.launchEnvironmentFor?.(machine.source.nodeId);
@@ -2491,7 +2500,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
           ...(this.options.sessionCommandsFor?.(machine.source.nodeId) === true ? { sessionCommands: true } : {}),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
           ...bypassField(this.options.bypassFor?.(machine.source.nodeId)),
-          ...(launchModels === undefined ? {} : { launchModels: copiedLaunchModels(launchModels) }),
+          ...this.modelFields(machine.source.nodeId),
           ...(agentCliPresence === undefined ? {} : { agentCliPresence: { ...agentCliPresence } }),
           ...(launchRoutes === undefined ? {} : { launchRoutes }),
           ...(launchEnvironment === undefined ? {} : { launchEnvironment }),
