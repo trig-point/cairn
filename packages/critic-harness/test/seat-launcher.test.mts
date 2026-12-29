@@ -926,18 +926,18 @@ void test("a Claude seat at its account limit says so, with the reset time", () 
     { status: "unavailable", reason: "Account limit is used up, resets Jan 2, 2027, 3pm (America/New_York)" });
 });
 
-void test("Codex error events report account limits without quoting reset times", () => {
+void test("a Codex seat at its account limit gives the same reason as a Claude seat", () => {
   const codexFailed = (message: string) => {
     const capture = captureSeatOutput("codex", "gpt-6.2-sol", "");
     capture.record(JSON.stringify({ type: "error", message }));
     return capture.finish({ code: 1, diagnostic: "", droppedRow: false });
   };
   assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again at 3:05 PM."),
-    { status: "unavailable", reason: "Codex review failed (limit reached)" });
+    { status: "unavailable", reason: "Account limit is used up, resets 3:05 PM" });
   assert.deepEqual(codexFailed("You’ve hit your usage limit. To get more access now, send a request to your admin or try again at Dec 29th, 2026 9:00 AM."),
-    { status: "unavailable", reason: "Codex review failed (limit reached)" });
+    { status: "unavailable", reason: "Account limit is used up, resets Dec 29th, 2026 9:00 AM" });
   assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again later."),
-    { status: "unavailable", reason: "Codex review failed (limit reached)" });
+    { status: "unavailable", reason: "Account limit is used up" });
 });
 
 void test("a Claude seat refused with 401 reports its login as unavailable", () => {
@@ -1369,7 +1369,7 @@ void test("classifies Codex load balancer errors without persisting diagnostics"
   const capture = captureSeatOutput("codex", "gpt-6.2-sol", "");
   capture.record('{"type":"error","message":"503 from codex-lb with private request context"}');
   assert.deepEqual(capture.finish({ code: 1, diagnostic: "", droppedRow: false }), {
-    status: "harness_error", reason: "Codex review failed (other)",
+    status: "harness_error", reason: "Codex load balancer reported a failure",
   });
 });
 
