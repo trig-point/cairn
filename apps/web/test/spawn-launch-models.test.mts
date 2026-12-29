@@ -269,3 +269,53 @@ void test("a machine's reported muse models replace the built-in list", () => {
   const feed = snapshot.feeds.find((candidate) => candidate.machine === "member");
   assert.deepEqual(knownModelsForKind("muse", feed), ["muse-reported-1"]);
 });
+
+function geminiOption(machine: string, models: readonly string[]) {
+  const feed = feedOf(reduceFleetMessage(emptySnapshot(), feedStatus(machine, { gemini: models }), OBSERVED_AT), machine);
+  assert.ok(feed);
+  return { machine, disabled: false, feed: { ...feed, agentCliPresence: { gemini: "present" as const } } };
+}
+
+void test("Automatic offers gemini-helium first when any reachable Gemini machine serves it, and hides it otherwise", async () => {
+  const agyModels = ["gemini-4-neon-high", "gemini-4-neon-low", "gemini-3.8-flash-high"];
+  const gatewayOption = geminiOption("gateway-box", ["gemini-helium", ...agyModels]);
+  const plainOption = geminiOption("plain-box", agyModels);
+
+  for (const options of [[gatewayOption, plainOption], [plainOption, gatewayOption]]) {
+    const feeds = reachableFeeds("", options, "gemini");
+    assert.deepEqual(knownModelsForKind("gemini", feeds), ["gemini-helium", ...agyModels]);
+    assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium", feeds), ["minimal", "low", "medium", "high", "xhigh"]);
+    assert.deepEqual(effortOptionsForKind("gemini", "gemini-4-neon-high", feeds), []);
+  }
+
+  const plainOnlyFeeds = reachableFeeds("", [plainOption, { ...gatewayOption, disabled: true }], "gemini");
+  assert.deepEqual(knownModelsForKind("gemini", plainOnlyFeeds), agyModels);
+  assert.equal(knownModelsForKind("gemini", plainOnlyFeeds).includes("gemini-helium"), false);
+
+  const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
+    [{ ModelAndEffortFields: ComponentType<Record<string, unknown>> }];
+  const automaticFeeds = reachableFeeds("", [plainOption, gatewayOption], "gemini");
+  const heliumMarkup = renderToStaticMarkup(createElement(form.ModelAndEffortFields, {
+    kind: "gemini",
+    draft: { model: "gemini-helium", effort: "" },
+    machineFeed: undefined,
+    effortFeeds: automaticFeeds,
+    disabled: false,
+    onChange: () => undefined,
+  }));
+  assert.match(heliumMarkup, /<datalist id="spawn-model-options"><option value="gemini-helium"><\/option>/u);
+  for (const level of ["minimal", "low", "medium", "high", "xhigh"]) {
+    assert.match(heliumMarkup, new RegExp(`<option value="${level}">${level}</option>`, "u"));
+  }
+
+  const suffixedMarkup = renderToStaticMarkup(createElement(form.ModelAndEffortFields, {
+    kind: "gemini",
+    draft: { model: "gemini-4-neon-high", effort: "" },
+    machineFeed: undefined,
+    effortFeeds: automaticFeeds,
+    disabled: false,
+    onChange: () => undefined,
+  }));
+  assert.match(suffixedMarkup, /<option value="" selected="">set by model<\/option>/u);
+  assert.match(suffixedMarkup, /<select[^>]*id="spawn-effort"[^>]*disabled=""/u);
+});

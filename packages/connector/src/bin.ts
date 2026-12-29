@@ -543,6 +543,7 @@ export async function buildConnector(
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
   const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
+    geminiOffersHelium: () => fleetGateway.newGeminiStart().route === "gateway" && modelGateway?.route.report("gemini")?.route === "configured",
     readMuse: async (waitMs) => {
       const reach = await modelGateway?.probe("muse", waitMs);
       return reach?.reachable === true ? reach.models : undefined;

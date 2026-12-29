@@ -22,11 +22,15 @@ export function availableAgentKinds(
     machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
 }
 
+type LaunchModelFeed = Pick<MachineFeed, "launchModels">;
+type LaunchModelFeeds = LaunchModelFeed | readonly LaunchModelFeed[] | undefined;
 type EffortFeed = Pick<MachineFeed, "launchModels" | "codexModelEfforts">;
 /** One machine's feed, or the feeds of every machine an automatic start may reach. */
 type EffortFeeds = EffortFeed | readonly EffortFeed[] | undefined;
 
-const feedList = (feeds: EffortFeeds): readonly EffortFeed[] => feeds === undefined ? [] : [feeds].flat();
+function feedList<Feed>(feeds: Feed | readonly Feed[] | undefined): readonly Feed[] {
+  return feeds === undefined ? [] : Array.isArray(feeds) ? (feeds as readonly Feed[]) : [feeds as Feed];
+}
 
 /** The lists the chosen model is checked against. None for a resume without a model, or before any list arrived. */
 function modelCatalogs(kind: string, model: string, feeds: EffortFeeds, resuming: boolean): readonly EffortFeed[] {
@@ -41,7 +45,7 @@ export function effortOptionsForKind(
   feeds?: EffortFeeds,
   resuming = false,
 ): readonly AgentEffortLevel[] {
-  if (usesGeminiModelEffort(kind, model, feedList(feeds)[0])) return [];
+  if (usesGeminiModelEffort(kind, model, feeds)) return [];
   if (kind === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_EFFORTS;
   const agentKind = supportedKind(kind);
   const levels = agentKind === undefined ? [] : AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
@@ -61,20 +65,21 @@ export function reachableFeeds(
   options: readonly Readonly<{ machine: string; disabled: boolean; feed: MachineFeed | undefined }>[],
   kind: string,
 ): readonly MachineFeed[] {
-  if (machine === "" && kind !== "codex") return [];
+  const agentKind = supportedKind(kind);
+  if (machine === "" && agentKind === undefined) return [];
   return options.flatMap(({ machine: name, disabled, feed }) => feed !== undefined
-    && (machine === "" ? !disabled && availableAgentKinds(feed).includes("codex") : name === machine) ? [feed] : []);
+    && (machine === "" ? !disabled && agentKind !== undefined && availableAgentKinds(feed).includes(agentKind) : name === machine) ? [feed] : []);
 }
 
 export function usesGeminiModelEffort(
   kind: string,
   model: string | undefined,
-  machineFeed: Pick<MachineFeed, "launchModels"> | undefined,
+  feeds: LaunchModelFeeds,
 ): boolean {
   const suffixStart = model?.lastIndexOf("-") ?? -1;
   return kind === "gemini" && model !== undefined
     && (GEMINI_HELIUM_MODELS.some(variant => variant !== GEMINI_HELIUM_MODEL && variant === model)
-      || machineFeed?.launchModels?.gemini?.includes(model) === true)
+      || feedList(feeds).some((feed) => feed.launchModels?.gemini?.includes(model) === true))
     && suffixStart > 0 && agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 
@@ -87,16 +92,30 @@ export function withModelEffort<Draft extends Readonly<{ kind: string; model: st
   return draft.effort === "" || offered.includes(draft.effort) ? draft : { ...draft, effort: "" };
 }
 
-/** The chosen machine's reported list for that kind, falling back to the offline built-in table. */
+/** The chosen machine's reported list for that kind, or merged reachable lists on Automatic, falling back to the built-in table. */
 export function knownModelsForKind(
   kind: string,
-  machineFeed?: Pick<MachineFeed, "launchModels">,
+  feeds?: LaunchModelFeeds,
 ): readonly string[] {
   const agentKind = supportedKind(kind);
   if (agentKind === undefined) {
     return [];
   }
-  return machineFeed?.launchModels?.[agentKind] ?? BUILT_IN_LAUNCH_MODELS[agentKind];
+  if (!Array.isArray(feeds)) {
+    return (feeds as LaunchModelFeed | undefined)?.launchModels?.[agentKind] ?? BUILT_IN_LAUNCH_MODELS[agentKind];
+  }
+  const lists = (feeds as readonly LaunchModelFeed[]).flatMap((feed) => {
+    const reported = feed.launchModels?.[agentKind];
+    return reported === undefined ? [] : [reported];
+  });
+  if (lists.length === 0) {
+    return BUILT_IN_LAUNCH_MODELS[agentKind];
+  }
+  const merged = [...new Set(lists.flat())];
+  if (agentKind === "gemini" && merged.includes(GEMINI_HELIUM_MODEL)) {
+    return [GEMINI_HELIUM_MODEL, ...merged.filter((model) => model !== GEMINI_HELIUM_MODEL)];
+  }
+  return merged;
 }
 
 export function kindAcceptsEffort(kind: string, effort: string): boolean {

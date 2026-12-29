@@ -312,3 +312,10 @@ void test("a transient failed focus read keeps Undo when the next read returns t
   await controller.load();
   assert.equal(controller.getSnapshot().canUndo, false);
 });
+
+void test("providerModelChoices places gemini-helium first when any reporting Gemini machine offers it", () => {
+  const plainFeed = fakeFeed({ machine: "plain-box", launchModels: { gemini: ["gemini-4-neon-high", "gemini-4-neon-low", "gemini-3.8-flash-high"] } });
+  const gatewayFeed = fakeFeed({ machine: "gateway-box", launchModels: { gemini: ["gemini-helium", "gemini-4-neon-high", "gemini-3.8-flash-high"] } });
+  assert.deepEqual(providerModelChoices("gemini", [plainFeed, gatewayFeed]), ["gemini-helium", "gemini-4-neon", "gemini-3.8-flash-high"]);
+  assert.deepEqual(providerModelChoices("gemini", [plainFeed]), ["gemini-4-neon", "gemini-3.8-flash-high"]);
+});

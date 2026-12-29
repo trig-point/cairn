@@ -314,7 +314,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, di
   const model = draft.model.trim();
   const feeds = effortFeeds ?? machineFeed;
   const effortOptions = effortOptionsForKind(kind, model, feeds, draft.resumeSessionId !== undefined);
-  const usesModelEffort = usesGeminiModelEffort(kind, model, machineFeed);
+  const usesModelEffort = usesGeminiModelEffort(kind, model, feeds);
   const resuming = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind);
   const unsetLabel = resuming ? "Use session setting" : "the harness default";
   const effortLeftToAgent = followsModelCatalog(kind, model, feeds, draft.resumeSessionId !== undefined);
@@ -333,7 +333,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, di
           disabled={disabled}
         />
         <datalist id="spawn-model-options">
-          {knownModelsForKind(kind, machineFeed).map((modelName) => (
+          {knownModelsForKind(kind, feeds).map((modelName) => (
             <option key={modelName} value={modelName} />
           ))}
         </datalist>

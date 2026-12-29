@@ -615,3 +615,55 @@ void test("muse models are listed once the gateway serves them, and absent while
   }
   assert.equal(timer.countDelay(agyIntervalMs), 0);
 });
+
+void test("gemini-helium leads the reported Gemini catalog only when the gateway offers it and agy is present", async () => {
+  const timer = new ManualTimer();
+  const capture = readFileSync(new URL("./fixtures/agy-models.tsv", import.meta.url), "utf8");
+  const expectedAgyCatalog = [
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+    "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
+    "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+    "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low",
+    "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
+    "gemini-3.7-flash-high", "gemini-3.7-flash-medium", "gemini-3.7-flash-low",
+    "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
+    "gemini-3.1-pro-high", "gemini-3.1-pro-low",
+  ];
+  let offersHelium = true;
+  const responses = [
+    { kind: "exited", code: 0, stdout: capture },
+    { kind: "exited", code: 0, stdout: `${capture}\ngemini-helium\tGemini Helium\n` },
+    { kind: "spawn-error", code: "ENOENT", message: "spawn agy ENOENT" },
+  ] as const;
+  const pending = [...responses];
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    agy: {
+      platform: "linux",
+      run: () => Promise.resolve(pending.shift() ?? responses[2]),
+    },
+    geminiOffersHelium: () => offersHelium,
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, ["gemini-helium", ...expectedAgyCatalog]);
+    assert.deepEqual(await probe.freshGeminiModels(), expectedAgyCatalog);
+
+    offersHelium = false;
+    assert.deepEqual(probe.reading().gemini, expectedAgyCatalog);
+    assert.equal(probe.reading().gemini?.includes("gemini-helium"), false);
+
+    offersHelium = true;
+    timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, ["gemini-helium", ...expectedAgyCatalog]);
+
+    timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.equal(probe.reading().gemini, undefined);
+  } finally {
+    probe.stop();
+  }
+});

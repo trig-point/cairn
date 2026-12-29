@@ -5,6 +5,7 @@ import type { Readable } from "node:stream";
 import {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  GEMINI_HELIUM_MODEL,
   agentCliExecutableFor,
   type AgentCliPresence,
   type LaunchRoute,
@@ -631,6 +632,7 @@ export class LaunchModelProbe {
   readonly #agyProblem: (problem: string | undefined) => void;
   readonly #museProblem: (problem: string | undefined) => void;
   readonly #readMuse: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
+  readonly #geminiOffersHelium: (() => boolean) | undefined;
   #muse: readonly string[] | undefined;
   #museInFlight: Promise<void> | undefined;
   #museTimeout: unknown;
@@ -643,6 +645,8 @@ export class LaunchModelProbe {
     nowMs?: () => number;
     /** The gateway's Muse models; undefined while this machine's gateway serves none. */
     readMuse?: (waitMs: number) => Promise<readonly string[] | undefined>;
+    /** Whether new Gemini starts use the gateway, which is required for Helium. */
+    geminiOffersHelium?: () => boolean;
     onDiagnostic: (message: string) => void;
   }) {
     this.#onDiagnostic = options.onDiagnostic;
@@ -653,6 +657,7 @@ export class LaunchModelProbe {
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
     this.#readMuse = options.readMuse;
+    this.#geminiOffersHelium = options.geminiOffersHelium;
   }
 
   public current(): LaunchModels {
@@ -667,10 +672,14 @@ export class LaunchModelProbe {
   public reading(): LaunchModels {
     // Asked from here, not at startup: the gateway opens after the connector is built.
     void this.#refreshMuse();
+    const gemini = this.#gemini === undefined ? undefined
+      : this.#geminiOffersHelium?.() === true
+        ? [GEMINI_HELIUM_MODEL, ...this.#gemini.filter((model) => model !== GEMINI_HELIUM_MODEL)]
+        : this.#gemini;
     return {
       claude: claudeLaunchModels(),
       ...(this.#codex === undefined ? {} : { codex: this.#codex }),
-      ...(this.#gemini === undefined ? {} : { gemini: this.#gemini }),
+      ...(gemini === undefined ? {} : { gemini }),
       ...(this.#muse === undefined ? {} : { muse: this.#muse }),
     };
   }
