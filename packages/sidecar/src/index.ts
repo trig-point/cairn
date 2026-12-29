@@ -47,7 +47,8 @@ export {
 } from "./handshake/hello.ts";
 export * from "./lease/index.ts";
 export * from "./router/index.ts";
-export { localPersonCaller, requirePersonFor, type PersonCheckProof } from "./person-check.ts";
+export { localPersonCaller, requirePersonFor } from "./person-check-http.ts";
+export type { PersonCheckProof } from "./person-check.ts";
 export { savePersonSetupPermit } from "./person-check-store.ts";
 export {
   SIDECAR_VERSION,

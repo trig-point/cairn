@@ -9,7 +9,7 @@ import { writeOwnerOnlyFile } from "./credential-vault.ts";
 export const PERSON_CHECK_WAIT_MS = 24 * 60 * 60_000;
 const NOTICE_MS = 7 * PERSON_CHECK_WAIT_MS;
 
-export type PersonKey = { id: string; rpId: string; publicKey: string; counter: number };
+type PersonKey = { id: string; rpId: string; publicKey: string; counter: number };
 type Pending = { key: PersonKey; activatesAt: number };
 type Event = { kind: "registered" | "recovery" | "cancelled" | "activated"; at: number };
 type Setup = { hash: string; expiresAt: number };
@@ -52,15 +52,24 @@ function valid(value: unknown): value is PersonState {
       && timestamp(value.setup.expiresAt) && !value.everActive));
 }
 
+export class DamagedPersonCheckFile extends Error {}
+
 async function readState(path: string): Promise<PersonState> {
+  let text: string;
   try {
-    const state: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (!valid(state)) throw new Error("Invalid person check file");
-    return state;
+    text = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
     throw error;
   }
+  let state: unknown;
+  try {
+    state = JSON.parse(text);
+  } catch (cause) {
+    throw new DamagedPersonCheckFile("Invalid person check file", { cause });
+  }
+  if (!valid(state)) throw new DamagedPersonCheckFile("Invalid person check file");
+  return state;
 }
 
 export async function savePersonSetupPermit(path: string, now: number, operations: ConfigWriteOperations = nodeConfigWriteOperations): Promise<string> {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,7 +7,8 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { PERSON_CHECK_FILE_NAME } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
-import { openPersonChecks, requirePersonFor } from "../src/person-check.ts";
+import { openPersonChecks } from "../src/person-check.ts";
+import { requirePersonFor } from "../src/person-check-http.ts";
 import { savePersonSetupPermit, type PersonState } from "../src/person-check-store.ts";
 
 const HOUR = 60 * 60_000;
@@ -51,9 +52,36 @@ void test("a damaged check file refuses writes and names the file", async contex
   for (const contents of ["", "{}", '{"version":1,"everActive":false,"keys":[null],"events":[]}']) {
     await writeFile(host.path, contents);
     assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, assert.fail), {
-      outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_FILE_NAME}, then try again.`,
+      outcome: "damaged", message: `Restore the latest valid copy of ${PERSON_CHECK_FILE_NAME}.`,
     });
   }
+});
+
+void test("an unreadable check file asks to restore access", async context => {
+  const host = await fixture(context);
+  await mkdir(host.path);
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), {
+    outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_FILE_NAME}, then try again.`,
+  });
+});
+
+void test("a live sign-in can cancel a pending replacement without ending recovery", async context => {
+  const host = await fixture(context);
+  const recoveryAt = host.time.value;
+  await host.seed({
+    everActive: true, keys: [key], recoveryAt, pending: { key: { ...key, id: "replacement" }, activatesAt: recoveryAt + 24 * HOUR },
+    events: [{ kind: "recovery", at: recoveryAt }, { kind: "registered", at: recoveryAt }],
+  });
+  const other = { ...host.caller, signIn: "other-browser" };
+  const checks = host.open();
+  assert.deepEqual(await checks.cancel(other), { outcome: "verified" });
+  host.time.value += 24 * HOUR;
+  const status = await checks.status(other);
+  assert.ok("notices" in status);
+  assert.equal(status.recoveryAt, recoveryAt);
+  assert.equal(status.activatesAt, undefined);
+  assert.equal(status.notices.at(-1)?.kind, "cancelled");
+  assert.deepEqual(await checks.write(other, ACTION, CONTENT, undefined, assert.fail), { outcome: "closed" });
 });
 
 void test("pending first key keeps no-key until its saved deadline even after a restart and a clock setback", async context => {

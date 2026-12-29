@@ -3,10 +3,8 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { PERSON_CHECK_REPAIR } from "@cairn/contract";
-import type { IncomingMessage } from "node:http";
-import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
-import { openPersonCheckStore, personCheckStatus, personDigest, PERSON_CHECK_WAIT_MS, type PersonState } from "./person-check-store.ts";
+import { PERSON_CHECK_DAMAGED, PERSON_CHECK_REPAIR } from "@cairn/contract";
+import { DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PERSON_CHECK_WAIT_MS, type PersonState } from "./person-check-store.ts";
 
 const CHALLENGE_MS = 2 * 60_000;
 const MAX_CHALLENGES = 128;
@@ -16,12 +14,14 @@ const CLOSED = { outcome: "closed" } as const;
 const NO_KEY = { outcome: "no-key" } as const;
 const VERIFIED = { outcome: "verified" } as const;
 const REQUIRED = { outcome: "required" } as const;
+// Restoring a valid copy uses the keys recorded in that copy.
+const DAMAGED = { outcome: "damaged", message: PERSON_CHECK_DAMAGED } as const;
 const UNAVAILABLE = { outcome: "unavailable", message: PERSON_CHECK_REPAIR } as const;
 
 type Proof<Response> = Readonly<{ id: string; response: Response }>;
 export type PersonCheckProof = Proof<AuthenticationResponseJSON>;
 type Intent = Readonly<{ kind: "write" | "enroll" | "cancel-recovery"; action: string; content: string }>;
-type LocalCaller = Readonly<{ origin: string; signIn: string; live: () => boolean }>;
+export type LocalCaller = Readonly<{ origin: string; signIn: string; live: () => boolean }>;
 type Challenge = LocalCaller & { challenge: string; expiresAt: number; binding: string; generation: number; approved?: boolean };
 const registration = "registration";
 const enrollmentIntent = (id: string): Intent => ({ kind: "enroll", action: "add-key", content: id });
@@ -39,7 +39,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     return withState(operation).catch((error: unknown) => {
       if (error instanceof PersonWriteError) throw error;
       report(error);
-      return UNAVAILABLE;
+      return error instanceof DamagedPersonCheckFile ? DAMAGED : UNAVAILABLE;
     });
   }
   function remember(caller: LocalCaller, binding: string, challenge: string): string | undefined {
@@ -194,12 +194,12 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       const answer = authentication(proof);
       return run(async (state, save) => {
         if (!caller.live() || (state.recoveryAt === undefined && state.pending === undefined)) return REFUSED;
-        if (state.recoveryAt !== undefined) {
+        if (state.recoveryAt !== undefined && (answer !== undefined || state.pending === undefined)) {
           const result = await verify(state, caller, cancellationIntent, answer);
           if (result.outcome !== "verified") return result;
+          delete state.recoveryAt;
         }
         delete state.pending;
-        delete state.recoveryAt;
         state.events.push({ kind: "cancelled", at: now() });
         await save();
         generation += 1;
@@ -211,30 +211,3 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
 }
 
 export type PersonChecks = ReturnType<typeof openPersonChecks>;
-
-export async function localPersonCaller(request: IncomingMessage, verifier: AccessAssertionVerifier | undefined): Promise<LocalCaller | undefined> {
-  const origin = request.headers.origin;
-  if (request.headers.authorization !== undefined || origin === undefined || verifier?.ownOrigin?.() !== origin) return undefined;
-  const identity = await verifier.verify(request.headers);
-  const access = identity.kind === "identity" ? identity.operatorAccess : undefined;
-  if (access?.localOwnerId === undefined || !isLiveOperator({ operatorAccess: access })) return undefined;
-  return { origin, signIn: access.localOwnerId, live: () => verifier.ownOrigin?.() === origin && isLiveOperator({ operatorAccess: access }) };
-}
-
-/** Run the guarded write under the caller's domain lock, using the same validated content as the question. */
-export async function requirePersonFor(
-  request: IncomingMessage, verifier: AccessAssertionVerifier | undefined, action: string, content: string,
-  proof: PersonCheckProof | undefined, write: () => Promise<void>,
-) {
-  if (verifier === undefined || request.headers.authorization !== undefined) return REFUSED;
-  if (verifier.localSignIn !== true) {
-    const identity = await verifier.verify(request.headers);
-    if (identity.kind !== "identity" || identity.operatorAccess?.assertion === undefined ||
-      !isLiveOperator({ operatorAccess: identity.operatorAccess })) return REFUSED;
-    await write();
-    return VERIFIED;
-  }
-  const caller = await localPersonCaller(request, verifier);
-  if (caller === undefined || verifier.personChecks === undefined) return REFUSED;
-  return verifier.personChecks.write(caller, action, content, proof, write);
-}

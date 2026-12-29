@@ -39,13 +39,16 @@ void test("a virtual authenticator proves one exact write and cancels recovery",
       options: { protocol: "ctap2", transport: "usb", hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
     });
     const permit = await savePersonSetupPermit(path, now);
-    const registration = await host.registration(caller);
-    assert.equal(registration.outcome, "challenge");
-    const credential = await page.evaluate(async options => {
-      const registered = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
-      return (registered as PublicKeyCredential).toJSON() as RegistrationResponseJSON;
-    }, registration.options);
-    assert.deepEqual(await host.register(caller, { id: registration.id, response: credential }, permit), { outcome: "verified" });
+    const register = async (browserPage: typeof page, permit?: string) => {
+      const registration = await host.registration(caller);
+      assert.equal(registration.outcome, "challenge");
+      const credential = await browserPage.evaluate(async options => {
+        const registered = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
+        return (registered as PublicKeyCredential).toJSON() as RegistrationResponseJSON;
+      }, registration.options);
+      assert.deepEqual(await host.register(caller, { id: registration.id, response: credential }, permit), { outcome: "verified" });
+    };
+    await register(page, permit);
 
     const action = "save-key";
     const content = '{"slot":"one"}';
@@ -79,10 +82,23 @@ void test("a virtual authenticator proves one exact write and cancels recovery",
       assert.deepEqual(await host.write(caller, action, content, proof, perform), { outcome: "refused" });
     }
     assert.deepEqual(await host.recover(other), { outcome: "verified" });
+    const replacement = await browser.newPage();
+    await replacement.goto(origin);
+    const replacementCdp = await replacement.context().newCDPSession(replacement);
+    await replacementCdp.send("WebAuthn.enable");
+    await replacementCdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "usb", hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
+    });
+    await register(replacement);
+    const pending = await host.status(other);
+    assert.ok("activatesAt" in pending && pending.activatesAt !== undefined);
     assert.deepEqual(await host.write(caller, action, content, undefined, perform), { outcome: "closed" });
     assert.deepEqual(await host.cancel(other, await assertion(host.cancellationQuestion(other))), { outcome: "verified" });
     const status = await host.status(other);
     assert.ok("notices" in status);
+    assert.equal(status.recoveryAt, undefined);
+    assert.equal(status.activatesAt, undefined);
+    assert.equal(status.keyCount, 1);
     assert.ok(status.notices.some(event => event.kind === "recovery"));
   } finally {
     await browser.close();
