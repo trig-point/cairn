@@ -102,12 +102,17 @@ The host SHALL read which checks a repository's target branch requires, from the
 
 ### Requirement: Each required check is judged by name
 
-The host SHALL judge each required check on its newest run for the exact commit and from the required app: passed, failed, running, missing or not read. It SHALL read both kinds GitHub has, check runs and commit statuses; when one name has both, each SHALL be passed. It SHALL leave out the ledger's own check, by name and app together: a check named `Tidewaiter readiness` or `Tidewaiter readiness (trial)` from the app whose number the host has stored. The same name from another app is a check like any other. A skipped or neutral run, a conflict with the target branch, a merge queue and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed.
+The host SHALL judge each required check on the newest workflow run for the exact commit, not the newest check, and from the required app: passed, failed, running, missing or not read. While the newest run of a workflow and event is going and holds no result of that name, the check SHALL read "running"; when that run has ended without it, "missing". An older pass SHALL NOT fill in. The one exception is a rerun of an older run of the same workflow and event: any check of that run made after the newest run's check of the name SHALL count too, the worse answer winning, and while the rerun has not ended the answer SHALL be running. It SHALL read both kinds GitHub has, check runs and commit statuses; when one name has both, each SHALL be passed. It SHALL leave out the ledger's own check, by name and app together: a check named `Harborwall readiness` or `Harborwall readiness (trial)` from the app whose number the host has stored. The same name from another app is a check like any other. A skipped or neutral run, a conflict with the target branch and an unread list of required checks SHALL each have their own answer, and none of them SHALL read as passed. Being in a merge queue SHALL stand as a fact beside the checks; a required check that only the queue brings SHALL read "from-queue" and wait; while GitHub has not worked out the mergeable state after three tries, passed and missing checks SHALL read "running". Whoever uses "passed" as evidence SHALL read the branch's list of required checks again right before.
 
 #### Scenario: A required check never started
 
 - **WHEN** a required check has no run on the commit
 - **THEN** the answer names that check as missing
+
+#### Scenario: The merge queue brings a required check
+
+- **WHEN** a required check has no run on the commit, the commit's other runs have ended, and the pull request can go through a merge queue
+- **THEN** the answer says that the check comes from the queue, and whether the pull request is in it now
 
 #### Scenario: A failed run was replaced
 
@@ -130,7 +135,7 @@ When asked, the host SHALL read one pull request now, without waiting behind its
 
 ### Requirement: The host asks whether a ticket may start
 
-The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait in the plan or at the start of the ticket's description, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
+The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait in the plan or at the start of the ticket's description, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at for any open ticket; earlier work SHALL count only when the ticket is In Progress and an agent has worked on it before, or when a resumed conversation has worked on it before under its current or an earlier key. When lifts cannot be looked up for a held ticket, the answer SHALL be recorded as not read with lifts among the causes and SHALL refuse nothing. An answer about another project's plan SHALL NOT hold a ticket. The switch for starts SHALL be off by default and changeable only by the operator's own signed-in session; while it is off or unreadable, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. Settings SHALL show the switch, its last change, the condition for using it and what it covers, and Stops SHALL show whether waiting starts are refused now and each row's own outcome. With the switch on, a start SHALL wait at most 11 seconds for its own attempt's judgment and end the wait at once when no answer can come, the sender disconnects or the switch is turned off; right before refusing, the host SHALL recheck the connection, the switch and any lift given meanwhile, and a refusal SHALL name every holding reason, record the refusal with outcome `not-sent`, and leave no copy, pane or held slot. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
 
 #### Scenario: A held ticket is started while the ledger only watches
 
@@ -147,10 +152,29 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 - **WHEN** a ticket is In Progress with an open blocker, an agent has worked on it before, and another start names it
 - **THEN** the ledger would not have refused
 
+#### Scenario: A resumed agent continues a held ticket in Todo
+
+- **WHEN** a resumed conversation starts on a held ticket in Todo and that conversation worked on the ticket before
+- **THEN** the record says that the ticket waits and the ledger would not have refused
+
+#### Scenario: Lifts cannot be looked up for a held ticket
+
+- **WHEN** a start names a held ticket and the lifted stops cannot be read or the ticket's issue ID is missing
+- **THEN** the answer is recorded as not read with lifts among the causes, and the ledger refuses nothing
+
 #### Scenario: A held ticket is started with the stops on
 
 - **WHEN** the operator has switched the stops on and a start names a ticket that waits
-- **THEN** the host refuses the start and names what the ticket waits for
+- **THEN** the host refuses the start with `ticket-waits`, names every reason that still holds and where the operator can lift them, records the refusal with `not-sent`, and opens no copy or pane
+
+### Requirement: The host watches the open pull requests of its repositories
+
+Every two minutes, on its own GitHub points share outside the board's share, the host SHALL read the open pull requests targeting each watched repository's default branch and store each pull request's number, branch, head commit, base branch, mergeable conflict state, head checks and statuses (with app, run, attempt, and result), check counts by state, whether all checks were read completely, whether it is a merge-queue bundle, and the host time of its last change. A new pull request, a new head or base, a conflict coming or going, a first known conflict state after none was known, a check that is new, gone, run again, or has a new result, or differing check counts by state while a pull request's checks are not complete SHALL count as a change; an unknown mergeable state SHALL preserve the last known conflict state and SHALL NOT count as a change, and the ledger's own checks from its own app SHALL NOT count. Closed or merged pull requests SHALL leave the list only after all pages succeed; a failed read SHALL leave stored rows intact and record the last good read time, when failures began, and the reason.
+
+#### Scenario: A second page fails during a read
+
+- **WHEN** the first page of a repository's open pull requests succeeds and the second page fails
+- **THEN** no pull request leaves the stored list, and the repository records when it started failing and why
 
 ### Requirement: One answer says whether a commit may merge
 
@@ -187,7 +211,7 @@ The ledger SHALL take the review level of the commit (none, quick, full) from th
 
 ### Requirement: Cairn's own app sets the answer as a check
 
-Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. The check SHALL be named `Tidewaiter readiness`. While the ledger only watches, it SHALL be named `Tidewaiter readiness (trial)`, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
+Cairn's own GitHub app SHALL set the answer as one check on the exact commit, for every open pull request of a branch the ledger covers, with or without a ticket. When several open pull requests share a commit, the check SHALL be green only if each of them may merge. Once the check is required, it SHALL stay open while another required check runs, and "waits" and "could not be read" SHALL otherwise be sent as a failure, never as skipped or neutral. No app SHALL merge anything or lift a stop. The check SHALL be named `Harborwall readiness`. While the ledger only watches, it SHALL be named `Harborwall readiness (trial)`, SHALL say what it would have stopped and SHALL NOT be required. The host SHALL use the real name as soon as the branch's rule requires it from Cairn's app. The board SHALL NOT count the ledger's check, under either name, as one of the commit's own. Once the check is required, the board's step to merge SHALL follow the ledger's answer.
 
 #### Scenario: A pull request has no ticket
 
@@ -220,7 +244,7 @@ When the ledger cannot be read, a repository with the required check SHALL NOT g
 
 ### Requirement: Only the operator lifts a stop
 
-Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end it. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
+Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or the starts of one ticket, and SHALL need a reason. The operator SHALL be able to take a lift of a ticket's starts back, and its reasons then count again. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end one for a commit. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
 
 #### Scenario: A director tries to lift a stop
 
@@ -283,7 +307,7 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 
 After setup on one computer with one login, Claude, Codex or Gemini, and without a second company, Linear, a web address, a second machine or a gateway beyond what setup installs, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
 
-While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and link to the setting. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
+While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and the step that adds it. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
 
 #### Scenario: The first pull request after setup
 

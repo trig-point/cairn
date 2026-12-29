@@ -16,7 +16,7 @@ const repo = (schema: typeof text) => schema.refine((value) => value !== "__lega
   message: 'repo "__legacy__" is reserved for legacy disposition migration',
 });
 
-const usage = z.strictObject({
+const usageFields = z.strictObject({
   inputTokens: count.nullable(),
   outputTokens: count.nullable(),
   cachedInputTokens: count.nullable(),
@@ -26,7 +26,8 @@ const usage = z.strictObject({
   costUsd: price.nullable().default(null),
   rateCardId: text.nullable().default(null),
   costUnavailable: text.nullable().default(null),
-}).refine((value) => value.pool !== "dollars" ||
+});
+const usage = usageFields.refine((value) => value.pool !== "dollars" ||
   (value.inputTokens !== null && value.outputTokens !== null && value.cachedInputTokens !== null),
 { message: "dollars usage requires inputTokens, outputTokens and cachedInputTokens" })
   .refine((value) => (value.costUsd === null) === (value.rateCardId === null),
@@ -117,6 +118,20 @@ export const riskReadInput = z.strictObject({
   baseCommit: z.string().regex(/^[0-9a-f]{40}$/iu).optional(),
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
+
+const riskLevel = z.enum(["none", "quick", "full"]);
+/** What review_risk_read answers, as `--panel auto` reads it. A level or state it doesn't know fails the parse. */
+export const riskReadReply = z.object({
+  state: z.enum(["calculating", "could-not-decide", "answered"]),
+  /** The host's switch; false means the full panel, whatever the level. */
+  picksPanel: z.boolean(),
+  level: riskLevel.optional(), reasons: z.array(text).optional(), mergeBase: text.nullable().optional(),
+  /** Judged at the pull request's present head, not at the asked commit. */
+  fromHead: z.literal(true).optional(),
+  pr: z.number().int().positive().nullable().optional(),
+  quickSeats: z.array(text).min(1).optional(), scoreVersion: count.optional(), rulesVersion: count.optional(),
+});
+export type RiskReadReply = z.output<typeof riskReadReply>;
 
 /** The operator's word that a risk decision was wrong, or taking it back. */
 export const riskWrongInput = z.strictObject({
@@ -220,11 +235,29 @@ export type PanelStopCode = (typeof panelStopCodes)[number];
 
 /** Not strict, so a verdict sent along is dropped: the only verdict kept is the one read from the text. */
 const storedSeat = z.object({
-  seatId, askedModel: text, observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
+  seatId, askedModel: text, askedEffort: trimmedText.optional(), observedModel: text.optional(), cannotRunHere: z.boolean(), votes: z.boolean(),
   status: text, text: z.string(), startedAt: dateTime, durationMs: count,
+  /** Runs stored by an older Cairn have none of these. The billing rules of a round's usage are left out: they must not cost the run. */
+  reason: text.optional(), durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
+  usage: usageFields.optional(),
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
+/** Who worked on the reviewed pull request when the round was asked for. */
+export const pullRequestAgentRecord = z.strictObject({
+  commit: z.string(), askedAt: z.string(),
+  state: z.enum(["worker", "orchestrator", "not-open", "not-known"]),
+  repository: z.string().optional(), number: z.number().int().positive().optional(),
+  agent: z.string().optional(), machine: z.string().optional(),
+  // The ticket through which the agent was found; without it the agent was named.
+  ticket: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
+
+const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+
 export const panelRunInput = z.strictObject({
+  pullRequestAgent: pullRequestAgentRecord.optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
@@ -234,11 +267,51 @@ export const panelRunInput = z.strictObject({
   seats: z.array(storedSeat).min(1).max(40)
     .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
-  setUp: z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100).optional(),
+  setUp: setUpReviewers.optional(),
+  setUpAt: dateTime.optional(),
+  /** What the risk level said and which panel ran for it: code whose level was "none" gets the quick panel. */
+  panelChoice: z.strictObject({ panel: z.enum(["quick", "full"]), level: riskLevel, reasons: z.array(text),
+    scoreVersion: count, rulesVersion: count }).optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+/** Asks the host to store that a commit needs no panel. The level and its reasons come from the host's own answer, never from here. */
+export const noPanelInput = z.strictObject({ runId: storedRunId, repository: repositoryName, commit: commitId, targetBranch: text,
+  mergeBase: commitId, scoreVersion: count, rulesVersion: count });
+export type NoPanelRecord = z.output<typeof noPanelInput>;
+
+/** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
+export const companiesNowSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("one"), line: z.string() }),
+  z.strictObject({ state: z.enum(["none", "several", "unknown", "not-read"]) }),
+]);
+export type CompaniesNow = z.output<typeof companiesNowSchema>;
+
+/** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
+export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
+
+const decidedFinding = {
+  summary: trimmedText, severity: z.enum(["high", "medium", "low"]), locations: z.array(text).default([]),
+  foundBy: text.describe("The reviewer's name or seat ID, or me for your own finding."), corroboratedBy: z.array(text).default([]),
+};
+const touches = z.array(z.enum(REVIEW_TOUCHES));
+/** What an agent decided about one stored run: the whole list, so what it leaves out is gone. */
+export const runDecisionsInput = z.strictObject({
+  findings: z.array(z.discriminatedUnion("assessment", [
+    z.strictObject({ assessment: z.literal("accepted"), ...decidedFinding, critical: z.boolean(), touches }),
+    z.strictObject({ assessment: z.enum(["false_positive", "hallucination"]), ...decidedFinding, reason: trimmedText,
+      critical: z.boolean().exactOptional(), touches: touches.exactOptional() }),
+  ])).max(500),
+  declinedHolds: z.array(z.strictObject({ reviewer: text, reason: trimmedText })).max(40).default([]),
+  pr: z.number().int().positive().exactOptional().describe("The pull request; left out, the recorded one stays."),
+});
+export const findingsRecordInput = runDecisionsInput.extend({
+  runId: storedRunId, machine: text.exactOptional().describe("The computer that ran it; this one by default."),
+});
+export type FindingsRecord = z.output<typeof findingsRecordInput>;
 
 export const panelRunReadInput = z.union([
   // Stored names and commits are lower case, so a caller's capitals are folded on the way in.
@@ -253,12 +326,59 @@ export const panelRunReadToolInput = z.strictObject({
 });
 export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
+/** A stored round's findings in the form the repair check reads. */
+export const storedRepairFindings = z.array(roundInput.shape.findings.element
+  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true }).strip());
+
+const repairQuestion = {
+  repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
+  /** Every model that wrote part of the repair by its full name, or "person". */
+  authors: z.array(trimmedText).min(1).max(20),
+  /** Findings intentionally left out of the repair, each with the ticket tracking it. */
+  moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText })).max(200),
+};
+export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });
+export type RepairStart = z.output<typeof repairStartInput>;
+/** What an agent gives the tool that runs `cairn review-repair`. */
+export const repairToolInput = z.strictObject({
+  repo: z.string().describe("Absolute path of a checkout of the repository."), repository: z.string().describe("owner/name"),
+  pr: z.number().int().positive(), head: z.string().describe("Full commit ID of the pull request's head."),
+  authors: z.array(z.string()).min(1).describe('Every model that wrote part of the repair by its full name, or "person".'),
+  moved: z.array(z.string()).optional().describe("<finding ID>=<ticket> for each finding a ticket has now."),
+  requestId: z.string().describe("8 to 128 lowercase letters or digits. The same ID returns the same run's answer."),
+});
+export type RepairToolInput = z.output<typeof repairToolInput>;
+export const repairRecordInput = z.strictObject({
+  ...repairQuestion, reviewed: commitId, reviewDigest: text, askedModel: text, observedModel: text.optional(),
+  text: z.string().min(1).max(256 * 1024),
+});
+export type RepairRecord = z.output<typeof repairRecordInput>;
+export type RepairFinding = Readonly<{ id: string; severity: string; places: readonly string[]; summary: string; state: "open" | "optional" | "closed" }>;
+/** What the host gives a command that may start the check. */
+export type RepairReady = Readonly<{ result: "ready"; reviewed: string; mergeBase: string; targetBranch: string;
+  findings: readonly RepairFinding[]; reviewDigest: string; models: readonly string[] }>;
+export type RepairReceipt = RepairRecord & Readonly<{ targetBranch: string; result: "pass" | "fail"; machine: string; receivedAt: string }>;
+export type RepairAnswer = Readonly<{ result: "pass" | "fail"; receipt: RepairReceipt }> | Readonly<{ result: "not-needed" }>
+  | Readonly<{ result: "not-checked"; cause: string; receipt?: RepairReceipt }> | Readonly<{ result: "not-read"; cause: string }>;
+
+/** The one closing line of a repair check, which must be its last; an answer with two of them decides nothing. */
+export function repairClosing(answer: string) {
+  const lines = answer.trim().split(/\r?\n/u).map((line) => line.trim());
+  const last = lines.at(-1)!;
+  if (lines.filter((line) => line.startsWith("REPAIR:")).length !== 1) return undefined;
+  if (last === "REPAIR: PASS") return { result: "pass" as const, line: last };
+  const [, reason, subject = ""] = /^REPAIR: FAIL (not-fixed|new-fault|unrelated) (\S.*)$/u.exec(last) ?? [];
+  if (reason === "not-fixed") return { result: "fail" as const, line: last, finding: subject };
+  const file = reason === "new-fault" ? /^(.+):\d+$/u.exec(subject)?.[1] : reason && subject;
+  return file ? { result: "fail" as const, line: last, reason, file } : undefined;
+}
+
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
 export const MAX_REVIEWS_TICKETS = 1_000;
 const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });
 /** The host's own read. The sizes of `pullRequests` and `tickets` are checked where they are answered, so a list that is too long gets a named reason. */
 export const reviewsInput = z.strictObject({
-  /** With a `head`, the answer is the count of that commit's stored reviews; no host sends one yet. */
+  /** With a `head`, the answer is the count of that commit's stored reviews. */
   pullRequests: z.array(reviewedPullRequest.extend({ head: commitId.exactOptional(), targetBranch: trimmedText.exactOptional(),
     mergeBase: commitId.exactOptional() })),
   tickets: z.array(trimmedText),

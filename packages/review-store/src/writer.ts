@@ -1,12 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
+import { recordRepairWithin } from "./repair-checks.ts";
 import { numberRoundWithin, recordRiskAnswerWithin, recordWrongCallWithin, type StoredRiskAnswer } from "./risk/answers.ts";
+import { recordNoPanelWithin } from "./risk/no-panel.ts";
 import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameFile, translateHistoryBusy } from "./history-path.ts";
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
-import { recordPanelRunWithin, roundRunProblems } from "./panel-runs.ts";
+import { recordPanelRunWithin, recordPanelSetUpWithin, roundRunProblems } from "./panel-runs.ts";
 import { commitOf } from "./report-rounds.ts";
 import { AmbiguousRepoError, repoLinkOf, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import type { RepoLinks } from "./repo-key.ts";
@@ -14,7 +16,8 @@ import { changeRepositoryLinkWithin, readRepoLinks } from "./repository-links.ts
 import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 import { projectValidatedReviewRound, validateReviewRound, validateReviewRoundInput } from "./round/projection.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
-import { roundKey } from "./round/payload.ts";
+import { roundKey, unstamped, unstampedPayload, type StampedHold } from "./round/payload.ts";
+import { recordRunFindingsWithin, runFindingsAnswer } from "./run-findings.ts";
 import { isISO8601DateTime } from "@cairn/contract/review-panel";
 import { judgeWriteRequest } from "@cairn/contract/judge-history";
 import type { ReviewRecordResult } from "./types.ts";
@@ -132,9 +135,6 @@ function keptNeonVotes(database: DatabaseSync, round: ReviewRoundInput): ReviewR
   return neonVotes === undefined ? round : { ...round, neonVotes };
 }
 
-type StampedHold = NonNullable<ReviewRoundInput["declinedHolds"]>[number] & { recordedBy?: string; recordedAt?: string };
-const unstamped = ({ machine, runId, reviewer, reason }: StampedHold) => ({ machine, runId, reviewer, reason });
-
 /** A correction that leaves the stored runs or the declined HOLDs out keeps what the round it replaces had. */
 function keptRuns(database: DatabaseSync, round: ReviewRoundInput): { round: ReviewRoundInput; before: readonly StampedHold[] } {
   const stored = round.supersedesRoundKey === undefined ? undefined
@@ -153,11 +153,6 @@ function stampedPayload(payloadJson: string, before: readonly StampedHold[], sen
     const kept = before.find((old) => JSON.stringify(unstamped(old)) === JSON.stringify(hold));
     return { ...hold, recordedBy: kept?.recordedBy ?? sender, recordedAt: kept?.recordedAt ?? timestamp };
   }) });
-}
-
-function unstampedPayload(payloadJson: string): string {
-  const payload = JSON.parse(payloadJson) as { declinedHolds?: StampedHold[] };
-  return payload.declinedHolds ? JSON.stringify({ ...payload, declinedHolds: payload.declinedHolds.map(unstamped) }) : payloadJson;
 }
 
 /** The stored rounds with this label and target under any name of a linked repository. */
@@ -245,7 +240,7 @@ function numberRound(database: DatabaseSync, repo: string, round: ReviewRoundInp
 }
 
 function writeReceipted(
-  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation,
+  database: DatabaseSync, identity: ReviewOperationIdentity, request: ReceiptedReviewOperation, required: JudgeHistoryOptions["requiredCompanies"],
 ): ReceiptedReviewResult {
   const { operation, timestamp } = request;
   switch (operation) {
@@ -280,12 +275,32 @@ function writeReceipted(
     case "panel-run":
       verifyWriterSchema(database);
       return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
+    case "set-up":
+      verifyWriterSchema(database);
+      return recordPanelSetUpWithin(database, identity.callerNodeId, request.input, timestamp);
+    case "repair-check":
+      verifyWriterSchema(database);
+      return recordRepairWithin(database, identity.callerNodeId, request.input, timestamp, required);
+    case "run-findings": {
+      const { input } = request;
+      const caller = identity.callerNodeId;
+      verifyWriterSchema(database);
+      const receipt = recordReviewReceipt(database, identity, operation, input, () => recordRunFindingsWithin(database, input, caller, required,
+        (round) => recordWithin(database, round, timestamp, caller)));
+      // The count is made anew for a repeated call too, so the receipt never holds it.
+      return receipt.ok ? { ...receipt, ...runFindingsAnswer(database, input, caller, required) } : receipt;
+    }
     case "legacy-reactivate": {
       const { targetBatchId } = request;
       if (!validLegacyBatchId(targetBatchId)) return invalidLegacyReactivation();
       verifyWriterSchema(database, "legacy");
       return recordReviewReceipt(database, identity, operation, targetBatchId,
         () => reactivateLegacyWithin(database, targetBatchId, timestamp));
+    }
+    case "no-panel": {
+      const { input } = request;
+      verifyWriterSchema(database);
+      return recordReviewReceipt(database, identity, operation, input, () => recordNoPanelWithin(database, identity.callerNodeId, input, timestamp));
     }
     case "risk-wrong": {
       const { input } = request;
@@ -393,7 +408,7 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
       verifyWriterSchema(database);
       return changeRepositoryLinkWithin(database, change);
     }),
-    writeWithReceipt: (identity, request) => withWriteLock(database, checkIdentity, () => writeReceipted(database, identity, request)),
+    writeWithReceipt: (identity, request) => withWriteLock(database, checkIdentity, () => writeReceipted(database, identity, request, options.requiredCompanies)),
     writeJudge(callerNodeId, request) {
       if (options.judgeWrites !== true) return judgeRefusal("JUDGE_WRITES_DISABLED", "Judge writes are disabled");
       const parsed = judgeWriteRequest.safeParse(request);

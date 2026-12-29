@@ -20,6 +20,8 @@ export interface ReviewFinding {
   readonly assessment?: FindingAssessment | undefined;
   readonly critical?: boolean | undefined;
   readonly touches?: readonly ReviewTouch[] | undefined;
+  /** Why it was rejected. */
+  readonly reason?: string | undefined;
 }
 export interface SeatCensus {
   readonly seatId: string;

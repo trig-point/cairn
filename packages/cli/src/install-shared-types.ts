@@ -1,7 +1,7 @@
 import type { SetupAgent } from "./setup-agent-types.ts";
 import type { ConfigPublicationError, ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { MachineCredential, MemberQualification } from "@cairn/contract/fleet";
-import type { CairnConfig, ModelBalancerId } from "@cairn/contract/config";
+import type { CairnConfig, ModelBalancerId, ReleaseDigests } from "@cairn/contract/config";
 import type { AgentCliResolver, DarwinHerdrVerificationTools, KeyDescriptorReading, NativeFileReading, ServiceManager, ServiceDefinition, ServiceTarget, ToolRunner, UserEnvironmentAnswer, UserEnvironmentChange, VerifiedAntigravityPaths } from "@cairn/host-service";
 import type { HostReadiness } from "./host-install-readiness.ts";
 import type { AdmissionClock, AdmissionProbeInputs, AdmissionResult, AdmissionSocketFactory } from "./admission-probe.ts";
@@ -95,6 +95,10 @@ export type HostInstallRequest = Readonly<{
   sidecarPort?: number;
   uplinkPort?: number;
   relayPort?: number;
+  /** Owner-only file written by `--check`; install compares live host inputs against it before writing. */
+  expectHostStateFile?: string;
+  /** Owner-only file written by `--check` when asked to record the host input snapshot. */
+  writeHostStateFile?: string;
 }>;
 
 type HostInstallOptions = Readonly<{
@@ -114,6 +118,8 @@ type HostInstallOptions = Readonly<{
   servicePrefix?: string;
   nodeProgram?: string;
   releaseDigest?: (repositoryRoot: string) => string;
+  /** What this run's single read of the release found. */
+  release?: ReleaseDigests;
   /** The model relay's runtime digest; a test injects one so it needs no built relay. */
   modelRelayDigest?: (repositoryRoot: string) => string;
   /** The connector's runtime digest; a test injects one so it needs no built connector. */
@@ -187,12 +193,12 @@ export type InstallReasonCode = Readonly<{ code: typeof HERDR_CONSENT_CODE; caus
 
 export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted" | "rerun" | "restarting"; paneId: string; name: string; reason: string }>;
 
-export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
+export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true; keepRunning?: readonly string[] }>;
 
 export type InstallOutcome = (
-  | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly ("claude" | "codex")[]; modelRegistry?: "installed" | "skipped" }>
+  | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly SetupAgent[]; modelRegistry?: "installed" | "skipped" }>
   | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending";
-      reasonCode?: InstallReasonCode; publicationOutcome?: ConfigPublicationError["outcome"] }>
+      reasonCode?: InstallReasonCode; hostStateChanged?: readonly string[]; hostStateUnverified?: true; publicationOutcome?: ConfigPublicationError["outcome"] }>
 ) & Readonly<{
   notificationRetry?: Readonly<{ operation: "application" | "retirement"; recordPath: string }>;
   herdrResume?: readonly HerdrResumeIssue[];

@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { before, type TestContext } from "node:test";
+import {
+  LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
+  liftedStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema, type StartReason,
+} from "@cairn/contract/lifted-stops";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
+import { stopText } from "../src/tracked-work-judge-start.ts";
+import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "../src/lifted-stops-route.ts";
+import type { StartReasons } from "../src/tracked-work-judge-start.ts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+
+const OPERATOR = "operator@cairn.invalid";
+const blocker = (issueId: string): StartReason => ({ kind: "blocker", connectionId: "work", issueId: `uuid-${issueId}`, ticket: issueId, holds: true });
+const [A, B] = [blocker("CAI-8"), blocker("CAI-9")];
+
+let keySet: JWTVerifyGetKey;
+let signIn: (expiresInSeconds?: number) => Promise<string>;
+before(async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
+  keySet = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), kid: "test", alg: "RS256", use: "sig" }] });
+  signIn = (expiresInSeconds = 3_600) => {
+    const seconds = Math.floor(Date.now() / 1_000);
+    return new SignJWT({ type: "app", email: OPERATOR }).setProtectedHeader({ alg: "RS256", kid: "test" }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`)
+      .setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt(seconds - 7_200).setExpirationTime(seconds + expiresInSeconds).sign(privateKey);
+  };
+});
+
+type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean; whileReading?: () => Promise<void> | void; blockFile?: true };
+
+async function host(context: TestContext, world: World) {
+  const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
+  const filePath = join(root, "lifts.sqlite");
+  if (world.blockFile) await mkdir(filePath);
+  const diagnostics: string[] = [];
+  const timers: (() => void)[] = [];
+  const store = new LiftedStopStore(filePath, Date.now, {
+    onDiagnostic: (message) => diagnostics.push(message), schedule: (callback) => { timers.push(callback); return () => undefined; },
+  });
+  const read = async (ticket: string): Promise<StartReasons> => {
+    const reasons = world.reasons[ticket] ?? [];
+    await world.whileReading?.();
+    return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }] };
+  };
+  const startsStub = { waitingTickets: () => ({ state: "read" as const, rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started" as const, holding: world.holding, unread: world.judgmentUnread === true, refused: false, workBegan: world.workBegan === true }] }), liftsStarted: () => new Map<string, true | null>() };
+  const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
+  const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read, starts: startsStub, onDiagnostic: (message) => diagnostics.push(message) });
+  const disposition = liftedStopsDisposition({ store, starts: startsStub, mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
+  const sidecar = await startHandshakeTestSidecar(
+    { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
+    { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
+      request.headers["x-passphrase-host"] === undefined ? verifier : { verify: (headers) => verifier!.verify(headers), acceptsPassphrase: true }) },
+  );
+  context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
+  const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
+  const send = async (path: string, body?: object, headers?: Record<string, string>) => {
+    const sent = headers ?? { "cf-access-jwt-assertion": await signIn() };
+    const response = await fetch(base + path, body === undefined ? { headers: sent }
+      : { method: "POST", headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", ...sent }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() as unknown };
+  };
+  const look = async (ticket: string) => ticketStopsSchema.parse((await send(`${LIFT_TICKET_API_PATH}?key=${ticket}`)).body);
+  const lift = async (ticket: string, why = "the blocker is wrong", headers?: Record<string, string>) => {
+    const { subject, digest } = await look(ticket);
+    return send(LIFT_STOP_API_PATH, { ticket, subject, digest, why }, headers);
+  };
+  const readViaMcp = async () => {
+    const replies: unknown[] = [];
+    if (disposition.kind === "handler") await disposition.handle({ type: "tracked-work.lifted-stops.get", requestId: "req-1", paneId: "pane-1" }, { send: (message) => replies.push(message) } as Parameters<typeof disposition.handle>[1]);
+    return liftedStopsSchema.parse(JSON.parse((replies[0] as { result: { kind: "list"; json: string } }).result.json));
+  };
+  const list = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).lifts;
+  const waitingLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting;
+  const waiting = async () => (await waitingLines()).map(({ liftedSince }) => liftedSince);
+  return { filePath, store, diagnostics, timers, send, look, lift, list, waiting, waitingLines, readViaMcp };
+}
+
+void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
+  const machine = await host(context, { reasons: { "CAI-1": [A] } });
+  assert.equal((await machine.lift("CAI-1")).status, 200);
+  const id = (await machine.list())[0]!.id;
+  const operator = await signIn();
+  const rows: readonly (readonly [string, Record<string, string>])[] = [
+    ["a lane's credential", { authorization: "Bearer lane-" + "credential", "cf-access-jwt-assertion": operator }],
+    ["the host's own token", { authorization: `Bearer ${VALID_TOKEN}` }],
+    ["the host's own token beside a sign-in", { authorization: `Bearer ${VALID_TOKEN}`, "cf-access-jwt-assertion": operator }],
+    ["an ended session", { "cf-access-jwt-assertion": await signIn(-60) }],
+    ["another page", { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": operator }],
+    ["a computer without a web address", { "x-passphrase-host": "1", "cf-access-jwt-assertion": operator }],
+  ];
+  const { subject, digest } = await machine.look("CAI-1");
+  for (const [name, headers] of rows) {
+    assert.equal((await machine.send(LIFT_STOP_API_PATH, { ticket: "CAI-1", subject, digest, why: "x" }, headers)).status, 403, `${name}: lift`);
+    assert.equal((await machine.send(TAKE_BACK_LIFT_API_PATH, { id }, headers)).status, 403, `${name}: take back`);
+  }
+  assert.deepEqual((await machine.list()).map(({ takenBack }) => takenBack), [undefined]);
+});
+
+void test("a session that ends while the ticket is read lifts nothing", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  const { subject, digest } = await machine.look("CAI-1");
+  world.whileReading = () => { context.mock.method(Date, "now", () => 8_000_000_000_000); };
+  const answer = await machine.send(LIFT_STOP_API_PATH, { ticket: "CAI-1", subject, digest, why: "x" });
+  context.mock.restoreAll();
+  assert.equal(answer.status, 403);
+  assert.deepEqual(machine.store.list(), []);
+});
+
+void test("an empty reason and another ticket's digest with the same blocker lift nothing", async (context) => {
+  const machine = await host(context, { reasons: { "CAI-1": [A], "CAI-2": [A] } });
+  assert.equal((await machine.lift("CAI-1", "   ")).status, 400);
+  const [first, other] = [await machine.look("CAI-1"), await machine.look("CAI-2")];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { ticket: "CAI-1", subject: first.subject, digest: other.digest, why: "x" })).status, 409);
+  assert.deepEqual(machine.store.list(), []);
+});
+
+void test("two clicks at once give one lift, and a later click answers it", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  const { subject, digest } = await machine.look("CAI-1");
+  const both = Promise.withResolvers<void>();
+  let reading = 0;
+  world.whileReading = () => { if (++reading === 2) both.resolve(); return both.promise; };
+  const click = () => machine.send(LIFT_STOP_API_PATH, { ticket: "CAI-1", subject, digest, why: "x" });
+  const answers = await Promise.all([click(), click()]);
+  delete world.whileReading;
+  const later = await click();
+  assert.deepEqual([...answers, later].map(({ status }) => status), [200, 200, 200]);
+  assert.equal(new Set([...answers, later].map(({ body }) => (body as { lift: { id: string } }).lift.id)).size, 1);
+  assert.equal(machine.store.list().length, 1);
+});
+
+void test("A lifted, then B, then A taken back: A holds again and B doesn't, and the list shows both", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  await machine.lift("CAI-1", "first");
+  world.reasons["CAI-1"] = [A, B];
+  assert.deepEqual((await machine.look("CAI-1")).holds.map(({ text }) => text), ["Blocked by CAI-9"]);
+  await machine.lift("CAI-1", "second");
+  const [second, first] = await machine.list();
+  assert.deepEqual([second!.reasons.length, first!.reasons.length], [1, 1], "a row holds only what still held");
+  const taken = await machine.send(TAKE_BACK_LIFT_API_PATH, { id: first!.id });
+  assert.deepEqual(await machine.send(TAKE_BACK_LIFT_API_PATH, { id: first!.id }), taken);
+  assert.deepEqual((await machine.look("CAI-1")).holds.map(({ text }) => text), ["Blocked by CAI-8"]);
+  assert.deepEqual((await machine.list()).map(({ why, by, takenBack }) => [why, by, takenBack?.by]), [["second", OPERATOR, undefined], ["first", OPERATOR, OPERATOR]]);
+});
+
+void test("an unread source is named, only what was read is lifted, and nothing read is never nothing to lift", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] }, unread: "plan" };
+  const machine = await host(context, world);
+  assert.deepEqual((await machine.look("CAI-1")).unread, ["The plan could not be read"]);
+  assert.equal((await machine.lift("CAI-1")).status, 200);
+  assert.deepEqual(machine.store.list()[0]!.reasons.map(({ text }) => text), ["Blocked by CAI-8"]);
+  const none = await machine.lift("CAI-2");
+  assert.equal(none.status, 409);
+  assert.deepEqual((none.body as { view: { unread: string[] } }).view.unread, ["The plan could not be read"]);
+});
+
+void test("only the director and an orchestrator, from their own pane, read the lifts", () => {
+  const agent = (paneId: string, role: "orchestrator" | "lane") => ({ nodeId: "node", message: { paneId, role } });
+  const ports = {
+    feed: { getRoster: () => [agent("o", "orchestrator"), agent("l", "lane"), agent("d", "lane")] },
+    identities: { resolvePaneIdentity: (_node: string, paneId: string) => ({ ref: { node: "node", kind: "session", value: paneId }, matches: ({ value }: { value: string }) => value === paneId }) },
+    asks: { readDirectorDesignation: () => ({ ref: { node: "node", kind: "session", value: "d" }, label: "director" }) },
+  } as unknown as Parameters<typeof mayReadLiftedStops>[2];
+  const caller = { laneNodeId: "node", laneAskOwner: "a", revoked: new AbortController().signal, laneCredentialCurrent: () => true } as unknown as Parameters<typeof mayReadLiftedStops>[0];
+  assert.deepEqual(["o", "d", "l"].map((pane) => mayReadLiftedStops(caller, pane, ports)), [true, true, false]);
+  assert.equal(mayReadLiftedStops({ ...caller, laneNodeId: undefined }, "d", ports), false, "a browser or the host's token is no agent");
+});
+
+void test("a waiting line says when the lifts in force cover every reason of its start", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] }, holding: [A] };
+  const machine = await host(context, world);
+  assert.deepEqual(await machine.waiting(), [false]);
+  await machine.lift("CAI-1");
+  assert.deepEqual(await machine.waiting(), [true]);
+  world.holding = [A, B];
+  assert.deepEqual(await machine.waiting(), [false], "one of its two reasons is not lifted");
+  world.holding = [A];
+  await machine.send(TAKE_BACK_LIFT_API_PATH, { id: (await machine.list())[0]!.id });
+  assert.deepEqual(await machine.waiting(), [false]);
+});
+
+void test("a click after the shown reason went away lifts nothing, though an older lift covers another", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  await machine.lift("CAI-1");
+  world.reasons["CAI-1"] = [A, B];
+  const { subject, digest } = await machine.look("CAI-1");
+  world.reasons["CAI-1"] = [A];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { ticket: "CAI-1", subject, digest, why: "x" })).status, 409);
+  assert.equal(machine.store.list().length, 1);
+});
+
+void test("A lifted, a start waits for B, B lifted, A taken back: the line doesn't say lifted", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  await machine.lift("CAI-1");
+  world.reasons["CAI-1"] = [A, B];
+  world.holding = [A, B];
+  await machine.lift("CAI-1");
+  await machine.send(TAKE_BACK_LIFT_API_PATH, { id: (await machine.list())[1]!.id });
+  assert.deepEqual((await machine.waitingLines()).map(({ liftedSince, reasons }) => ({ liftedSince, reasons })),
+    [{ liftedSince: false, reasons: [stopText(A)] }]);
+});
+
+void test("a waiting start with an unread source is never shown as lifted", async (context) => {
+  const machine = await host(context, { reasons: { "CAI-1": [A] }, holding: [A], judgmentUnread: true });
+  assert.equal((await machine.lift("CAI-1")).status, 200);
+  assert.deepEqual(await machine.waiting(), [false]);
+});
+
+void test("the start switch retries an unreadable file, updates on operator change, rejects agent sessions, and shows when lifts fail", async (context) => {
+  const { filePath, store, diagnostics, timers, send, readViaMcp } = await host(context, { reasons: {}, blockFile: true });
+  assert.deepEqual([store.startStops().state, diagnostics.length], ["not-read", 1]);
+  const unreadHttp = liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body);
+  assert.deepEqual([unreadHttp.startStops.state, unreadHttp.liftsState, (await readViaMcp()).startStops.state], ["not-read", "not-read", "not-read"]);
+
+  await rm(filePath, { recursive: true });
+  timers.pop()!();
+  assert.deepEqual(store.startStops(), { state: "off", by: null, at: null });
+
+  const operator = await signIn();
+  for (const [label, headers] of [
+    ["lane credential", { authorization: "Bearer lane-token", "cf-access-jwt-assertion": operator }],
+    ["host token", { authorization: `Bearer ${VALID_TOKEN}` }],
+    ["expired session", { "cf-access-jwt-assertion": await signIn(-60) }],
+    ["wrong origin", { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": operator }],
+    ["passphrase host", { "x-passphrase-host": "1", "cf-access-jwt-assertion": operator }],
+  ] as const) assert.equal((await send(START_STOPS_SWITCH_API_PATH, { enabled: true }, headers)).status, 403, label);
+
+  const turnedOn = await send(START_STOPS_SWITCH_API_PATH, { enabled: true });
+  const onState = startStopsSwitchSchema.parse((turnedOn.body as { startStops: unknown }).startStops);
+  assert.deepEqual([turnedOn.status, onState.state, onState.by, (await readViaMcp()).startStops.state], [200, "on", OPERATOR, "on"]);
+  const reopened = new LiftedStopStore(filePath);
+  assert.equal(reopened.startStops().state, "on");
+  reopened.close();
+
+  const legacyPath = join(dirname(filePath), "legacy-lifts.sqlite");
+  const legacyLift = {
+    id: "legacy-lift-1", subject: { kind: "start" as const, connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1",
+    reasons: [{ reason: { kind: "blocker" as const, connectionId: "work", issueId: "uuid-CAI-8" }, text: "Blocked by CAI-8" }],
+    why: "before switch", by: OPERATOR, at: "2027-01-15T18:30:00.000Z",
+  };
+  const legacyDb = new DatabaseSync(legacyPath);
+  try {
+    legacyDb.exec("CREATE TABLE lifts (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT; CREATE INDEX lifts_subject ON lifts (subject);");
+    legacyDb.prepare("INSERT INTO lifts VALUES (?, ?, ?)").run(legacyLift.id, stopSubjectKey(legacyLift.subject), JSON.stringify(legacyLift));
+  } finally { legacyDb.close(); }
+  const migrated = new LiftedStopStore(legacyPath);
+  try {
+    assert.deepEqual([migrated.startStops().state, migrated.setStartStops(true, OPERATOR).state, migrated.list(legacyLift.subject).map(({ id }) => id)],
+      ["off", "on", [legacyLift.id]]);
+  } finally { migrated.close(); }
+
+  const tamper = new DatabaseSync(filePath);
+  tamper.exec("DROP TABLE lifts");
+  tamper.close();
+  const brokenHttp = liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body);
+  const brokenMcp = await readViaMcp();
+  assert.deepEqual([brokenHttp.liftsState, brokenHttp.lifts, brokenHttp.startStops.state], ["not-read", [], "on"]);
+  assert.deepEqual([brokenMcp.liftsState, brokenMcp.lifts, brokenMcp.startStops.state], ["not-read", [], "on"]);
+});
+
+void test("waiting lines carry workBegan over HTTP and MCP", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] }, holding: [A], workBegan: false };
+  const machine = await host(context, world);
+  for (const workBegan of [false, true]) {
+    world.workBegan = workBegan;
+    assert.deepEqual(
+      [(await machine.waitingLines())[0]?.workBegan, (await machine.readViaMcp()).waiting[0]?.workBegan],
+      [workBegan, workBegan],
+      `workBegan=${String(workBegan)}`,
+    );
+  }
+});

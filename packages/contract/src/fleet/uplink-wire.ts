@@ -7,6 +7,7 @@ import {
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
+import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
@@ -19,6 +20,8 @@ import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
 import { MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsReplyFrameSchema, laneAttemptsRequestFrameSchema, type LaneAttemptsReplyFrame, type LaneAttemptsRequestFrame } from "./lane-attempts.ts";
+import { mergedPullRequestsReplyFrameSchema, mergedPullRequestsRequestFrameSchema, type MergedPullRequestsReplyFrame,
+  type MergedPullRequestsRequestFrame } from "../merged-pull-requests.ts";
 import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
@@ -48,7 +51,7 @@ import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProf
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
-  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult } from "../agent-switch.ts";
+  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
 import { parseInstallLockHolder, type InstallLockHolder } from "./install-lock-holder.ts";
@@ -63,7 +66,7 @@ export type { FleetDefaults, FleetSettings } from "./model-settings.ts";
  * The connector leg is not the browser wire. Observation frames carry the five frame facts plus
  * the reason an epoch opened, while the control leg carries typed actions and authority fences.
  */
-import { isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
+import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel, type CodexModelEfforts } from "../agent-effort.ts";
 import {
   SUPPORTED_AGENT_KINDS,
   herdrAgentKindFor,
@@ -112,7 +115,7 @@ import {
   type GatewayKeysReconcileActionPayload,
   type GatewayKeysReconcileActionResult,
 } from "./gateway-keys.ts";
-import { roleNumberOf, roleReportsOf, type RoleNumber, type RoleReport } from "./role-number.ts";
+import { endedMoveOf, openMoveOf, roleNumberOf, roleReportsOf, type EndedMove, type RoleNumber, type RoleReport } from "./role-number.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
 import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
@@ -284,6 +287,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.settings.read",
   "agent.paid-model.read",
   "agent.command.proof",
+  "agent.compact.proof",
   "gateway.key.issue",
   "gateway.key.store",
   "gateway.keys.reconcile",
@@ -479,6 +483,7 @@ export const UPLINK_REFUSAL_CODES = [
   "claude-home-folder",
   // A Codex start whose pane runs a different Codex than the release requires, refused before the launch write.
   "codex-version-mismatch",
+  "gemini-model-mismatch",
   // A resume of a conversation already running in a pane, refused before any daemon call.
   "session-live",
   // A resume of a conversation this machine does not hold; only Claude's may be filed under another folder.
@@ -492,6 +497,16 @@ export const UPLINK_REFUSAL_CODES = [
   "stop-menu-open",
   "prompt-draft-present",
   "prompt-messages-queued",
+  // A guarded /compact refused before typing: the reply that would confirm this press has not ended (pending),
+  // it ended without the line (unconfirmed),
+  "handoff-pending",
+  "handoff-unconfirmed",
+  // something came after the line,
+  "handoff-outdated",
+  // the conversation was compacted since the press,
+  "handoff-compacted",
+  // or the conversation file cannot be read to its end.
+  "handoff-unreadable",
   "prompt-delivery-not-proven",
   "prompt-delivery-setting-changed",
   // no ready Claude composer could be recognised on it,
@@ -621,7 +636,13 @@ export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
   resume: "Could not check whether that Muse conversation is running",
 } as const);
 
+export const LANE_COPY_REFUSALS = Object.freeze({
+  removing: "Its copy is being removed after the merge.",
+  removed: "Its copy was removed after the merge.",
+} as const);
+
 const START_REFUSAL_CAUSES = Object.freeze([
+  ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
@@ -683,12 +704,13 @@ export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnTy
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
-type FieldRefusalCode = "node-version-unavailable" | "codex-version-mismatch";
+type FieldRefusalCode = "node-version-unavailable" | "codex-version-mismatch" | "gemini-model-mismatch";
 
 export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
   | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
+  | Readonly<{ code: "gemini-model-mismatch"; requestedModel: string; actualModel: string; agentEnded: boolean }>
   /** The rows in the input line, sent only to a sender that set inputLineCheck. */
   | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
@@ -742,7 +764,8 @@ export type StartLaunchProof = ManagedStartForeground & Readonly<{
 /** A ready start reports whether its proven process still leads the pane or has provably exited. */
 export type ManagedStartSettlement = Readonly<{ attemptId: string; kind: "fenced" | "no-write" }>
   | Readonly<{ attemptId: string; kind: "ready"; process: "exited" }>
-  | Readonly<{ attemptId: string; kind: "ready"; process: "running"; sequence: number; name: string | null }>;
+  | Readonly<{ attemptId: string; kind: "ready"; process: "running"; sequence: number; name: string | null }>
+  | Readonly<{ attemptId: string; kind: "model-mismatch"; requestedModel: string; actualModel: string; agentEnded: boolean }>;
 
 export function managedStartForeground(agent: RawAgentSnapshot): ManagedStartForeground | undefined {
   const kind = supportedAgentKindFor(agent.agent);
@@ -995,6 +1018,9 @@ export const MAX_CORPUS_RELAY_REQUEST_BYTES = 2 * 1024 * 1024;
 
 /** How long the connector waits for its link to be ready before refusing a relayed write as unsent. */
 export const CORPUS_RELAY_READINESS_WAIT_MS = 10_000;
+
+/** How long the canonical connector waits for its corpus reader to start before refusing a read. */
+export const CORPUS_READER_WAIT_MS = 20_000;
 
 /** How long a member waits for one corpus read before the sidecar answers for the host.
  * Well over the slowest measured read (a 3.3 s cold search on Windows). */
@@ -1252,7 +1278,14 @@ export type PromptInputActionPayload = Readonly<{
   /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
   inputLineCheck?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
-  requireIdleEmpty?: Readonly<{ claudeSessionId: string; sessionCommand?: true }>;
+  requireIdleEmpty?: Readonly<{
+    claudeSessionId: string;
+    sessionCommand?: true;
+    /** A plain prompt under a session command's guard; the reply carries `transcriptMark`. */
+    handoffAsk?: true;
+    /** A guarded `/compact`. Without `confirmed` no confirmation is asked for. The reply carries `transcriptMark`. */
+    compact?: Readonly<{ confirmed?: Readonly<{ pressId: string; from: number }> }>;
+  }>;
   /**
    * Type only while this Claude or Codex session still shows this failed turn as its last, idle, over an empty
    * input line. A `refused` reply means nothing was typed; `unknown` means it may have been.
@@ -1354,6 +1387,26 @@ type AgentCommandProofActionPayload = Readonly<{ claudeSessionId: string; comman
 /** `reason` is the command's own first line, or why no single answer could be read. */
 export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
   | Readonly<{ state: "not-confirmed"; entryId?: string; reason?: string }>;
+
+/** Reads a Claude transcript after byte `from`. Without `pressId` only a compaction is looked for. */
+type AgentCompactProofActionPayload = Readonly<{ claudeSessionId: string; from: number; pressId?: string }>;
+
+const COMPACT_PROOF_STATES = [
+  "confirmed",
+  // The line came, and something came after it.
+  "outdated",
+  "queued",
+  // The newest reply ended without the line.
+  "no-line",
+  "pending",
+  "compacted",
+  // A line is half written or unreadable, or the file is shorter than `from`: ask again.
+  "unreadable",
+] as const;
+export type AgentCompactProof = Readonly<{ state: (typeof COMPACT_PROOF_STATES)[number] }>;
+
+/** The whole last line by which an agent confirms that its handoff is up to date for one press. */
+export const handoffConfirmationLine = (pressId: string): string => `Handoff current ${pressId}`;
 
 type AgentSessionsListActionPayload = Readonly<{
   kind: SessionListKind;
@@ -1482,6 +1535,8 @@ type TranscriptToolItem = TranscriptItemBase & Readonly<{
   abandoned: boolean;
   /** The reader of this conversation serves no full output. */
   noFullOutput?: true;
+  /** The agent's own record says that the call failed, or was refused or canceled. */
+  failed?: true;
 }>;
 
 type TranscriptDividerItem = TranscriptItemBase & Readonly<{
@@ -1570,7 +1625,8 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.switch"; payload: AgentSwitchActionPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
   | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
-  | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>;
+  | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>
+  | Readonly<{ action: "agent.compact.proof"; payload: AgentCompactProofActionPayload }>;
 
 type UplinkActionRequestBase = Readonly<{
   type: "connector.action.request";
@@ -1605,6 +1661,8 @@ export type AgentStartActionResult = Readonly<{
   effort?: AgentEffortLevel;
   /** The lane's repository as lowercase `owner/repo`; absent from a connector that does not report it. */
   repository?: string;
+  /** Set when a Gemini start's screen could not be read to verify its model. */
+  modelUnchecked?: true;
   /** Present exactly when the payload carried a Cairn agent ID. */
   identity?: AgentIdentityRecordOutcome;
   /** Present exactly when identity is unrecorded. */
@@ -2036,6 +2094,11 @@ type UplinkSuccessfulActionReply =
       action: "agent.command.proof";
       outcome: "ok";
       result: AgentCommandProof;
+    }>)
+  | (UplinkActionReplyBase & Readonly<{
+      action: "agent.compact.proof";
+      outcome: "ok";
+      result: AgentCompactProof;
     }>);
 
 type UplinkRefusedActionReply = UplinkActionReplyBase & Readonly<{
@@ -2095,6 +2158,7 @@ export type ConnectorHelloFrame = Readonly<{
   grouping?: "qualified";
   /** The models this machine offers per agent kind; a kind it could not list is absent. */
   launchModels?: LaunchModels;
+  codexModelEfforts?: CodexModelEfforts;
   /** Protocol 26 reports installed Claude/Codex kinds only; no report means an installed lookup is unreadable. */
   agentCliPresence?: AgentCliPresence;
   /** Each agent CLI's launch route on this machine. Advisory: a bad entry is dropped, never refused. */
@@ -2107,6 +2171,8 @@ export type ConnectorHelloFrame = Readonly<{
   guardedStop?: true;
   /** Present when pane.keys reads a Claude input line and clears it on request. */
   clearLine?: true;
+  /** Present when this connector reads Muse conversations; absent refuses a Muse bypass start. */
+  museRead?: true;
   conditionalPaneClose?: true;
   /** Present when pane.close lists the pane's processes before closing; absent means the sidecar reads them itself. */
   capturesProcessesOnClose?: true;
@@ -2181,7 +2247,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   startOnlyRelay?: true;
   type: "connector.hello.ack";
   /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
-  gatewaysMoving?: true;
+  gatewaysMoving?: true | "move-unknown";
   geminiKind?: true;
   directorRole?: true;
   startLaunchProof?: true;
@@ -2237,6 +2303,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   type: "connector.heartbeat";
   /** The machine has the host's flag and runs no gateway start of its own. */
   gatewaysMovingHeard?: true;
+  /** This machine's record has this move running, so it asks the host whether that move ended. */
+  openMove?: RoleNumber;
   nonce: string;
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
@@ -2281,7 +2349,9 @@ export type HeartbeatCorpusPublication =
 type ConnectorHeartbeatAckFrame = Readonly<{
   type: "connector.heartbeat.ack";
   /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
-  gatewaysMoving?: true;
+  gatewaysMoving?: true | "move-unknown";
+  /** The answer to `openMove`, once that move ended. */
+  endedMove?: EndedMove;
   nonce: string;
   fleetDefaults?: FleetDefaults;
   laneCalibrationSupported?: true;
@@ -2385,6 +2455,7 @@ export type ConnectorToSidecarFrame =
   | ConnectorCorpusServeReplyFrame
   | ConnectorRevokeSelfRequestFrame
   | GitHubTokenRequestFrame
+  | MergedPullRequestsRequestFrame
   | LaneAttemptsRequestFrame
   | AgentProfileRequestFrame;
 
@@ -2403,6 +2474,7 @@ export type SidecarToConnectorFrame =
   | ConnectorCorpusServeFrame
   | ConnectorRevokeSelfReplyFrame
   | GitHubTokenReplyFrame
+  | MergedPullRequestsReplyFrame
   | LaneAttemptsReplyFrame
   | AgentProfileReplyFrame;
 
@@ -2960,6 +3032,27 @@ function optionalLaunchModelsOf(
   return Object.keys(launchModels).length === 0 ? undefined : launchModels;
 }
 
+/** Advisory like launchModels: an unreadable entry is dropped and reported, so its model counts as unknown. */
+function optionalCodexModelEffortsOf(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): CodexModelEfforts | undefined {
+  const value = record.codexModelEfforts;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    onDropped?.(["codexModelEfforts: not a list"]);
+    return undefined;
+  }
+  const entries = (value as readonly unknown[]).flatMap((entry) => {
+    const { model, efforts } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    const levels = Array.isArray(efforts)
+      ? efforts.filter((level): level is Parameters<typeof isAgentEffortLevel>[0] => typeof level === "string").filter(isAgentEffortLevel) : [];
+    return typeof model === "string" && model.length > 0 && levels.length > 0 ? [{ model, efforts: levels }] : [];
+  });
+  if (entries.length < value.length) onDropped?.(["codexModelEfforts: unreadable entry"]);
+  return entries.length === 0 ? undefined : entries;
+}
+
 const WIRE_REASON_CODE_PATTERN = /^[a-z][a-z-]{0,63}$/u;
 
 // The label is re-checked here because the sidecar forwards it towards the browser.
@@ -3171,10 +3264,22 @@ function parseStartLaunchProof(value: unknown, pane: WorkspaceCreateActionResult
   }
 }
 
+function isBoundedModelLabel(value: string): boolean {
+  return value.length >= 1 && value.length <= 160 && !/\p{Cc}/u.test(value);
+}
+
 function parseManagedStartSettlement(value: unknown): ManagedStartSettlement {
   const settlement = asRecord(value, "Managed start settlement");
-  const kind = requiredMember(settlement, "kind", ["fenced", "no-write", "ready"], "Managed start settlement");
+  const kind = requiredMember(settlement, "kind", ["fenced", "no-write", "ready", "model-mismatch"], "Managed start settlement");
   const attemptId = requiredString(settlement, "attemptId");
+  if (kind === "model-mismatch") {
+    const requestedModel = requiredString(settlement, "requestedModel");
+    const actualModel = requiredString(settlement, "actualModel");
+    if (!isBoundedModelLabel(requestedModel) || !isBoundedModelLabel(actualModel) || typeof settlement.agentEnded !== "boolean") {
+      throw new UplinkWireError("Managed start model-mismatch settlement must carry bounded model labels and agentEnded");
+    }
+    return { kind, attemptId, requestedModel, actualModel, agentEnded: settlement.agentEnded };
+  }
   if (kind !== "ready") return { kind, attemptId };
   const process = requiredMember(settlement, "process", ["running", "exited"], "Managed start settlement");
   if (process === "exited") return { kind, attemptId, process };
@@ -3226,12 +3331,21 @@ function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartAc
   };
 }
 
+function parseAgentStartSettings(payload: Record<string, unknown>, kind: string): ReturnType<typeof parseStartSettings> {
+  const settings = parseStartSettings(payload);
+  if (settings.effort === "minimal" && !agentKindAcceptsEffort(kind, settings.effort)) {
+    throw new UplinkWireError("Invalid start effort for agent kind");
+  }
+  return settings;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
   const handoff = payload.profileHandoff === undefined ? undefined : asRecord(payload.profileHandoff, "Profile handoff");
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
+  const kind = requiredString(payload, "kind");
   return {
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
@@ -3241,7 +3355,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
     name: requiredString(payload, "name"),
-    kind: requiredString(payload, "kind"),
+    kind,
     args: requiredStringArray(payload, "args"),
     ...(payload.workingDirectory === undefined
       ? {}
@@ -3252,7 +3366,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...parseStartSettings(payload),
+    ...parseAgentStartSettings(payload, kind),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...parseResume(payload),
@@ -3404,6 +3518,14 @@ function parseTextInputPayload(value: unknown): TextInputActionPayload {
   };
 }
 
+function parseCompactRequirement(value: unknown): Readonly<{ confirmed?: Readonly<{ pressId: string; from: number }> }> {
+  const context = "Uplink agent.prompt compact";
+  const compact = asRecord(value, context);
+  if (compact.confirmed === undefined) return {};
+  const confirmed = asRecord(compact.confirmed, context);
+  return { confirmed: { pressId: requiredString(confirmed, "pressId"), from: requiredNonNegativeInteger(confirmed, "from") } };
+}
+
 function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   const payload = asRecord(value, "Uplink agent.prompt payload");
   if (payload.composerGuard !== undefined && payload.composerGuard !== true) {
@@ -3427,6 +3549,8 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ...(idleEmpty === undefined ? {} : { requireIdleEmpty: {
       claudeSessionId: requiredString(idleEmpty, "claudeSessionId"),
       ...offeredFlag(idleEmpty, "sessionCommand"),
+      ...offeredFlag(idleEmpty, "handoffAsk"),
+      ...(idleEmpty.compact === undefined ? {} : { compact: parseCompactRequirement(idleEmpty.compact) }),
     } }),
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(delivery === undefined ? {} : { delivery }),
@@ -3573,6 +3697,16 @@ function parseAgentSessionsTokensResult(value: unknown): AgentSessionsTokensActi
   }) };
 }
 
+function parseAgentCompactProofPayload(value: unknown): AgentCompactProofActionPayload {
+  const context = "Uplink agent.compact.proof payload";
+  const payload = asRecord(value, context);
+  return {
+    claudeSessionId: requiredString(payload, "claudeSessionId"),
+    from: requiredNonNegativeInteger(payload, "from"),
+    ...(payload.pressId === undefined ? {} : { pressId: requiredString(payload, "pressId") }),
+  };
+}
+
 function parseAgentCommandProofPayload(value: unknown): AgentCommandProofActionPayload {
   const context = "Uplink agent.command.proof payload";
   const payload = asRecord(value, context);
@@ -3612,10 +3746,32 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
     paneId: requiredString(payload, "paneId"),
     terminalId: requiredString(payload, "terminalId"),
     sessionId: requiredString(payload, "sessionId"),
-    permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
+    ...parseSwitchAim(payload, context),
     ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.forRole === true ? { forRole: true as const } : {}),
   };
+}
+
+function parseSwitchAim(payload: Record<string, unknown>, context: string) {
+  if ((payload.permissionMode === undefined) === (payload.launch === undefined)) {
+    throw new UplinkWireError(`${context} takes a permission mode or a model`);
+  }
+  if (payload.launch === undefined) return { permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context) };
+  return { launch: { to: parseModelPair(asRecord(payload.launch, context).to) } };
+}
+
+function parseModelPair(value: unknown): ModelPair {
+  const context = "Uplink model pair";
+  const pair = asRecord(value, context);
+  return { model: requiredString(pair, "model"),
+    effort: pair.effort === null ? null : oneOf(pair, "effort", AGENT_EFFORT_LEVELS, context) };
+}
+
+function parseSwitchLaunch(value: unknown): SwitchLaunch {
+  const launch = asRecord(value, "Uplink switch launch");
+  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }) };
 }
 
 export function parseAgentSwitch(value: unknown): AgentSwitch {
@@ -3627,6 +3783,8 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+    ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
+    ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }
 
@@ -3991,6 +4149,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         clip,
         abandoned: requiredBoolean(item, "abandoned"),
         ...(item.noFullOutput === true ? { noFullOutput: true as const } : {}),
+        ...(item.failed === true ? { failed: true as const } : {}),
       };
     }
     case "divider":
@@ -4178,6 +4337,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentPaidModelReadPayload(record.payload) };
     case "agent.command.proof":
       return { ...base, action, payload: parseAgentCommandProofPayload(record.payload) };
+    case "agent.compact.proof":
+      return { ...base, action, payload: parseAgentCompactProofPayload(record.payload) };
     case "gateway.key.issue": {
       const payload = asRecord(record.payload, "Uplink gateway.key.issue payload");
       if (payload.inUseFingerprint !== undefined && !isGatewayKeyFingerprint(payload.inUseFingerprint)) throw new UplinkWireError("Uplink gateway.key.issue in-use fingerprint is invalid");
@@ -4367,7 +4528,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
-    ...gatewaysMoveField(record, "gatewaysMoving"),
+    ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -4537,6 +4698,14 @@ function parseStartLaunch(result: Readonly<Record<string, unknown>>): Pick<Agent
     ...(result.effort === undefined ? {} : { effort: requiredAgentEffort(result, "effort") }) };
 }
 
+function parseModelUnchecked(result: Record<string, unknown>): Pick<AgentStartActionResult, "modelUnchecked"> {
+  if (result.modelUnchecked === undefined) return {};
+  if (result.modelUnchecked !== true) {
+    throw new UplinkWireError("Uplink agent.start result field modelUnchecked must be true");
+  }
+  return { modelUnchecked: true };
+}
+
 function parseAgentStartResult(value: unknown): AgentStartActionResult {
   const result = asRecord(value, "Uplink agent.start result");
   const sessionId = result.sessionId;
@@ -4584,6 +4753,7 @@ function parseAgentStartResult(value: unknown): AgentStartActionResult {
     ...(trustSeeded === undefined ? {} : { trustSeeded: trustSeeded as TrustSeedOutcome }),
     ...parseStartRepository(result),
     ...parseStartLaunch(result),
+    ...parseModelUnchecked(result),
     ...(identity === undefined ? {} : { identity: identity as AgentIdentityRecordOutcome }),
     ...(keptId === undefined ? {} : { cairnAgentId: keptId }),
     ...(identityReason === undefined ? {} : { identityReason: identityReason as AgentIdentityUnrecordedReason }),
@@ -5417,23 +5587,7 @@ function replyOutcomeOf(record: Record<string, unknown>): UplinkReplyOutcome {
   return outcome as UplinkReplyOutcome;
 }
 
-function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionName): UplinkRefusalReason {
-  const reason = asRecord(record.reason, "Uplink refusal reason");
-  const reasonFields = Object.keys(reason);
-  const code = requiredString(reason, "code");
-  if (reasonFields.some((fieldName) => fieldName !== "code"
-    && !((action === "agent.start" || action === "agent.switch" || action === "agent.forget") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
-    && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
-    && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
-    && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
-    && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {
-    throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
-  }
-  for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
-    if (fieldName in record) {
-      throw new UplinkWireError(`Uplink refusal must not carry ${fieldName}`);
-    }
-  }
+function parseStructuredRefusalReason(code: string, reason: Record<string, unknown>): UplinkRefusalReason | undefined {
   if (code === "node-version-unavailable") {
     const requiredNodeVersion = requiredString(reason, "requiredNodeVersion");
     if (/^(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})$/u.exec(requiredNodeVersion)?.[0] !== requiredNodeVersion
@@ -5451,7 +5605,47 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
     }
     return { code, requiredVersion, found };
   }
+  if (code === "gemini-model-mismatch") {
+    const requestedModel = requiredString(reason, "requestedModel");
+    const actualModel = requiredString(reason, "actualModel");
+    if (!isBoundedModelLabel(requestedModel) || !isBoundedModelLabel(actualModel) || typeof reason.agentEnded !== "boolean") {
+      throw new UplinkWireError("Uplink Gemini model mismatch refusal must carry bounded model labels and agentEnded");
+    }
+    return { code, requestedModel, actualModel, agentEnded: reason.agentEnded };
+  }
   if (code === "prompt-draft-present") return "inputLine" in reason ? { code, inputLine: parseInputLine(reason.inputLine) } : { code };
+  return undefined;
+}
+
+function isAllowedRefusalField(fieldName: string, action: UplinkActionName, code: string, outcome: unknown): boolean {
+  if (fieldName === "code") return true;
+  if (fieldName === "cause") {
+    return (action === "agent.start" || action === "agent.switch" || action === "agent.forget")
+      && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && code !== "gemini-model-mismatch";
+  }
+  if (code === "node-version-unavailable") return fieldName === "requiredNodeVersion";
+  if (code === "prompt-draft-present") return action === "agent.prompt" && fieldName === "inputLine";
+  if (code === "codex-version-mismatch") return fieldName === "requiredVersion" || fieldName === "found";
+  if (code === "gemini-model-mismatch") return fieldName === "requestedModel" || fieldName === "actualModel" || fieldName === "agentEnded";
+  return code === "session-not-found" && action === "agent.start" && outcome === "refused" && fieldName === "lastFolder";
+}
+
+function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionName): UplinkRefusalReason {
+  const reason = asRecord(record.reason, "Uplink refusal reason");
+  const code = requiredString(reason, "code");
+  const copyRefusal = code === "source-held" && (action === "directory.resolve" || action === "workspace.create")
+    && Object.values(LANE_COPY_REFUSALS).some(line => line === reason.cause);
+  if (Object.keys(reason).some((fieldName) => !(copyRefusal && fieldName === "cause")
+    && !isAllowedRefusalField(fieldName, action, code, record.outcome))) {
+    throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
+  }
+  for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
+    if (fieldName in record) {
+      throw new UplinkWireError(`Uplink refusal must not carry ${fieldName}`);
+    }
+  }
+  const structured = parseStructuredRefusalReason(code, reason);
+  if (structured !== undefined) return structured;
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
   const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
   if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");
@@ -5821,6 +6015,15 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentCommandProofResult(record.result),
         ...replyTiming,
       };
+    case "agent.compact.proof":
+      return {
+        type: "connector.action.reply",
+        requestId,
+        action,
+        outcome,
+        result: { state: oneOf(asRecord(record.result, "Uplink agent.compact.proof result"), "state", COMPACT_PROOF_STATES, "Uplink agent.compact.proof result") },
+        ...replyTiming,
+      };
     case "gateway.key.issue":
       return {
         type: "connector.action.reply",
@@ -5916,8 +6119,9 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "museRead"> {
   return {
+    ...(record.museRead === true ? { museRead: true as const } : {}),
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
     ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
     ...(record.clearLine === true ? { clearLine: true as const } : {}),
@@ -6038,6 +6242,7 @@ function parseHelloFrame(
   const claudeSessionStatus = optionalClaudeSessionStatusOf(record);
   const gatewayCa = droppableGatewayCaOf(record, options.onLaunchStatusDropped);
   const launchModels = optionalLaunchModelsOf(record, options.onLaunchModelsDropped);
+  const codexModelEfforts = optionalCodexModelEffortsOf(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
   const launchEnvironment = optionalLaunchEnvironmentOf(record, options.onLaunchStatusDropped);
@@ -6077,6 +6282,7 @@ function parseHelloFrame(
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
+    ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
     ...managedRouteStatus(record, options.onLaunchStatusDropped),
@@ -6217,6 +6423,8 @@ function parseHeartbeatFrame(
   if (record.laneCalibration !== undefined && laneCalibration === undefined) options.onLaunchStatusDropped?.(["laneCalibration: invalid evidence sample"]);
   const machineLoad = parseMachineLoad(record.machineLoad);
   if (record.machineLoad !== undefined && machineLoad === undefined) options.onLaunchStatusDropped?.(["machineLoad: invalid sample position"]);
+  const openMove = openMoveOf(record.openMove);
+  if (record.openMove !== undefined && openMove === undefined) options.onLaunchStatusDropped?.(["openMove: invalid move reference"]);
   const nonce = requiredString(record, "nonce");
   const heartbeat = {
     type: "connector.heartbeat",
@@ -6243,6 +6451,7 @@ function parseHeartbeatFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...gatewaysMoveField(record, "gatewaysMovingHeard"),
+    ...(openMove === undefined ? {} : { openMove }),
     ...corpusToolsField(record),
   } as const;
   if (record.corpusPublication === undefined) {
@@ -6274,6 +6483,18 @@ function parseNegotiatedAgentReport(text: string, record: unknown, version?: num
     throw new UplinkWireError("Agent report requires negotiated protocol support");
   }
   return parseAgentReport(text, record);
+}
+
+function parseMergedPullRequestsRequest(record: unknown): MergedPullRequestsRequestFrame {
+  const parsed = mergedPullRequestsRequestFrameSchema.safeParse(record);
+  if (!parsed.success) throw new UplinkWireError(`Invalid merged pull requests field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
+  return parsed.data;
+}
+
+function parseMergedPullRequestsReply(record: unknown): MergedPullRequestsReplyFrame {
+  const parsed = mergedPullRequestsReplyFrameSchema.safeParse(record);
+  if (!parsed.success) throw new UplinkWireError(`Invalid merged pull requests reply field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
+  return parsed.data;
 }
 
 function parseGitHubTokenRequest(record: unknown): GitHubTokenRequestFrame {
@@ -6367,6 +6588,8 @@ export function parseConnectorFrame(
       return parseRevokeSelfRequest(record);
     case "connector.github-token.request":
       return parseGitHubTokenRequest(record);
+    case "connector.merged-pulls.request":
+      return parseMergedPullRequestsRequest(record);
     case "connector.lane-attempts.read":
       return parseLaneAttemptsRequest(record);
   }
@@ -6401,10 +6624,13 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   const validReviewNonce = isReviewCapacityNonce(nonce);
   const reviewReceipt = validReviewNonce ? parseReviewCapacityReceipt(record.reviewCapacityReceipt) : undefined;
   const providerUsage = parseProviderUsageEcho(record.providerUsage);
+  const endedMove = endedMoveOf(record.endedMove);
+  if (record.endedMove !== undefined && endedMove === undefined) onDropped?.(["endedMove: invalid move outcome"]);
   return {
     type: "connector.heartbeat.ack",
+    ...(endedMove === undefined ? {} : { endedMove }),
     nonce,
-    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
+    ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
     ...(record.laneCalibrationSupported === true ? { laneCalibrationSupported: true } : {}),
     ...heartbeatSignInPairReply(record),
@@ -6441,6 +6667,8 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
       if (!reply.success) throw new UplinkWireError(`Invalid GitHub token reply field ${reply.error.issues[0]?.path.join(".") || "frame"}`);
       return reply.data;
     }
+    case "connector.merged-pulls.reply":
+      return parseMergedPullRequestsReply(record);
     case "connector.lane-attempts.reply": {
       if (Buffer.byteLength(text) > MAX_LANE_ATTEMPTS_REPLY_BYTES) throw new UplinkWireError("Lane attempts reply too large");
       const reply = laneAttemptsReplyFrameSchema.safeParse(record);

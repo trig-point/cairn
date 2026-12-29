@@ -1,3 +1,4 @@
+import { gatewayConnectionBroke, gatewayConnectionReason } from "./core/rate-limit-retry.ts";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -8,7 +9,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
+import { isGatewayRefusal, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -56,6 +57,7 @@ export interface ReviewSeatLaunch {
   readonly unverifiedDrain?: (words: string) => void;
   readonly gitCommand?: string;
   readonly exclusion?: PatchExclusion;
+  readonly withCommitMessages?: boolean;
 }
 
 interface SeatArtifacts {
@@ -190,7 +192,7 @@ const gatewayAnswered = "Gateway answered HTTP ";
 /** Whether a seat ended on a provider or gateway error; a rejected request (config_error) is not one. */
 export function isSeatProviderError(status: string, reason: string): boolean {
   return reason === routeUnavailableReason || reason === providerErrorReason || reason === notSentReason ||
-    (status === "unavailable" && reason.startsWith(gatewayAnswered));
+    (status === "unavailable" && (reason.startsWith(gatewayAnswered) || reason.startsWith(gatewayConnectionReason)));
 }
 
 function mapResult(input: ReviewSeatLaunch, result: TerminalResult, usage: UsageRecord | null): ReviewSeatResult {
@@ -265,14 +267,14 @@ async function reportingRouteRefusal(
     notSent = false;
     const response = await fetchProvider(url, init).catch((error: unknown) => {
       if (error instanceof SeatListenerUnconfirmed) listener = error.message;
-      else if (error instanceof SeatRequestNotSent) notSent = true;
+      else if (error instanceof SeatRequestNotSent && !(gatewayConnectionBroke in error)) notSent = true;
       else if (error instanceof SeatReceiptLost) lost = true;
       if (error instanceof SeatGatewayRejected) gateway = answered(error.status, error.code);
       throw error;
     });
     if (gatewayModel !== undefined && !response.ok) {
       const body = await response.clone().text();
-      gateway = answered(response.status, gatewayRefusalCodes.has(body) ? body : undefined);
+      gateway = answered(response.status, isGatewayRefusal(body) ? body : undefined);
     }
     return response;
   });
@@ -294,6 +296,7 @@ async function runHarness(
   toolDiscovery: ReturnType<typeof discoverSeatTools>,
   scratchRoot: string,
   toolActivity: () => void,
+  providerActivity: () => void,
   gitCommand?: string,
 ): Promise<ReviewSeatResult> {
   let scratch: string | undefined;
@@ -319,10 +322,14 @@ async function runHarness(
       ...(preparation && { preparation }),
       ...(baseCommit === undefined ? {} : { baseCommit }),
       ...(input.exclusion && { exclusion: input.exclusion }),
+      ...(input.withCommitMessages && { withCommitMessages: true }),
     });
     const result = await main({
       ...dependencies,
       toolActivity,
+      providerRetryDeadlineAt: deadlineAt,
+      providerRetrySignal: signal,
+      providerRetryActivity: providerActivity,
       argv: seatArgs(input, repo, timeoutMs, promptFile),
       cwd: repo,
       env: { CRITIC_USAGE_FILE: "usage", CRITIC_PROGRESS_FILE: "progress" },
@@ -416,7 +423,7 @@ export async function launchReviewSeat(input: ReviewSeatLaunch): Promise<ReviewS
         guarded, attemptSignal, toolDiscovery, scratchRoot, () => {
           attemptSignal.throwIfAborted();
           activity("tool");
-        }, windowsTransport?.gitCommand));
+        }, () => activity("provider"), windowsTransport?.gitCommand));
     const { unavailableTools } = toolDiscovery;
     return { ...result, ...(unavailableTools.length ? { unavailableTools } : {}),
       ...(drainVerified ? {} : { unverifiedDrain: true }) };

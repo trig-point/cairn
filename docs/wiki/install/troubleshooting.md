@@ -191,6 +191,17 @@ from the member. Keep the reusable credential out of messages and shared files. 
 
 Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnames work. On `/healthz`, `"accessVerification":"local"` means this host signs browsers in itself, with `cairn open`; on a Cloudflare install it means the Access settings are missing. `"off"` means the sidecar isn't checking the browser's Access sign-in. A redirect or an authentication response means you need to sign in through the browser. If verification stays off or local, check the team domain and audience tag again, and check the exact-email policy in the dashboard.
 
+## Signing in without Cloudflare
+
+| The page says | What to do |
+| --- | --- |
+| Code used or expired. Run cairn open. | A code works once and for 60 seconds. Run `cairn open` again. |
+| No answer. Run cairn open. | The host didn't answer. Check that the Cairn host service runs, then run `cairn open` again. |
+| No answer from the host. Check that Cairn is running. | Start the Cairn host service if it has stopped. The page keeps trying. |
+| This browser can't keep the sign-in | Allow the page to store data, or leave the private window. |
+| Host unavailable. Sign-out finishes when it’s back. | This browser has signed out. Leave the page open or reopen it after the host recovers so it can finish signing out. |
+| The host can't read its sign-ins | Use your passphrase to continue. The host log names the reason. |
+
 ## Fleet and service checks
 
 On macOS, inspect the services on the machine with the problem. Members have no sidecar
@@ -300,7 +311,7 @@ machine's tunnel your connector address uses. This is your decision, so make the
 - **This machine is right.**
   1. Stop Cairn on the other machine and point the address back at this machine's tunnel.
   2. On this machine, open `host-record.json`. If the last `host` entry has the `outcome` `open` or `started`, change it
-     to `went-back`.
+     to `went-back` and remove `receiverKey` from that entry.
   3. Add an entry at the end of `entries`. For its `number`, take the highest number for this role, from the message or
      from the file, and add one. `at` is the current UTC time. `machine` and `previousMachine` are node IDs: each
      machine's is `daemon.nodeId` in its Cairn config.
@@ -339,6 +350,20 @@ host.
 If the record can't be read when the connector starts, nothing of the gateways opens until it can.
 After you repair the file, the gateways open within five minutes, without a restart.
 
+## An install says something is moving
+
+`Gateways are moving to <machine>.` or `Host is moving to <machine>.` means this machine's record has that move open.
+Until it is over, nothing is installed, updated or set up here.
+
+- **The move is running.** Wait for it. `cairn role-move status` on the host names the step it is at.
+- **The move is over, but this machine was off when it ended.** Connect the machine to the host. It then takes the
+  outcome from the host by itself.
+- **The host is gone.** Open `host-record.json` in Cairn's state folder and find the entry with the `outcome` `open` or
+  `started`. Change it to `done` if the new machine took over, or to `went-back` if it didn't. Remove `receiverKey` from that entry.
+
+If the Update line on the page says `Can't tell whether a move is running`, the host can't read its record. The sidecar log
+names the file.
+
 ## No move can start
 
 The sidecar log has a line such as:
@@ -359,7 +384,7 @@ clears the stopped move away.
    Otherwise two machines use the same accounts.
 3. On the host, open `host-record.json` in Cairn's state folder (the `cairn` folder in `.local/state` under `~`, or
    `XDG_STATE_HOME/cairn` if set). If the last `gateways` entry has the `outcome` `open` or `started`, change it to
-   `went-back`.
+   `went-back` and remove `receiverKey` from that entry.
 4. Add an entry at the end of `entries`. For its `number`, take the highest number for this role, from the message or
    from the file, and add one. `at` is the current UTC time. `machine` is the node ID of the machine from step 1.
    `previousMachine` is the machine that the message names for this host's record, or `null` if it says `has no entry`.

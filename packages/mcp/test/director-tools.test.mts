@@ -6,13 +6,13 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
 import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
 import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
-import {withNativeFileHelper} from "@cairn/host-service";
+import {runWindowsServiceTool, withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -22,7 +22,9 @@ import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
 import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
+import {readLaneModelSettings} from "../src/lane-model-settings.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
+import {bundlePath} from "../scripts/smoke-support.mts";
 
 const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
@@ -41,10 +43,13 @@ const DIRECTOR_TOOLS = [
 	"gateway_endpoints_read",
 	"gateway_keys_read",
 	"lane_copies_read",
+	"lane_model_settings_write",
+	"lifted_stops",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",
+	"review_repair",
 	"review_report_read",
 	"review_risk_read",
 	"review_risk_wrong",
@@ -54,12 +59,13 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_board_setting_change",
 	"tracked_work_board_setting_read",
 	"tracked_work_may_start",
+	"tracked_work_pull_request_read",
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent"];
+const EVERY_AGENT_TOOLS = ["agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -74,6 +80,7 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
+const PULL_READ = {name: "tracked_work_pull_request_read", arguments: {repository: "Acme/App", number: 42}};
 const notBack = (machine?: string) => ({name: "agents_not_back_read", arguments: machine === undefined ? {} : {machine}});
 const DISMISS = {name: "agents_not_back_dismiss", arguments: {machine: "alpha", agentId: "agent-1"}};
 const LISTED = {nodeId: "alpha", state: "listed", since: "2026-12-24T10:00:00.000Z",
@@ -106,7 +113,7 @@ type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
 async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined),
-	stateRoot?: string) {
+	stateRoot?: string, timeoutSignal?: (milliseconds: number) => AbortSignal) {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
@@ -123,14 +130,14 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	const server = new McpServer({name: "director-tools-test", version: "1"});
 	let time = 0;
 	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
-	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane};
+	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane, ...(timeoutSignal === undefined ? {} : {timeoutSignal})};
 	registerDirectorTools(createToolRegistrar(server, environment), options);
 	const client = new Client({name: "director-tools-test", version: "1"});
 	const [near, far] = InMemoryTransport.createLinkedPair();
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, string>}) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, unknown>}) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -143,6 +150,79 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 	return sidecar;
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
+const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
+
+void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
+	const document = DEFAULT_LANE_MODEL_SETTINGS;
+	const readAt = "2026-12-28T20:00:00.000Z";
+	const copy = {status: "fresh", document, revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "Operator"};
+	const answer = {...copy, notOffered: [{provider: "gemini", model: "gemini-helium"}]};
+	let replyJson = JSON.stringify(answer);
+	let refusing = false;
+	let closing = false;
+	const sidecar = await fakeSidecar((_frame, socket) => {
+		if (closing) {
+			socket.close(1000, "uplink server closing");
+			return undefined;
+		}
+		if (refusing) return {type: "error", code: "unauthorized", message: "Read refused"};
+		return modelSettingsReply(replyJson);
+	});
+	const stateHome = await makePrivateFixtureDirectory("lane-settings-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	try {
+		const {call, options} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "lane", XDG_STATE_HOME: stateHome});
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), answer);
+		const reply = await call({name: "lane_model_settings_read", arguments: {}});
+		assert.equal(reply.isError, false);
+		assert.deepEqual(JSON.parse(reply.text), answer);
+		assert.deepEqual(sidecar.connections[0]?.frames.at(-1)?.operation, {op: "read"});
+		replyJson = "{broken";
+		assert.equal((await readLaneModelSettings(options.environment, undefined, options.clock)).status, "unreadable");
+		await context.test("an orderly close uses the saved copy and an explicit refusal does not", async () => {
+			refusing = true;
+			assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock),
+				{status: "unreadable", error: "Host refused model settings request"});
+			closing = true;
+			assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
+		});
+		await sidecar.close();
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
+	} finally {
+		await sidecar.close();
+	}
+});
+
+void test("the built settings command returns JSON and exits before building the tool server", async context => {
+	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
+	let response: object = answer;
+	const sidecar = await host(context, () => modelSettingsReply(JSON.stringify(response)));
+	const stateHome = await makePrivateFixtureDirectory("lane-settings-command-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome, HOME: stateHome, USERPROFILE: stateHome});
+	const preload = "process.env = new Proxy(process.env, { get(target, key) { if (key === 'CAIRN_PUBLISHER_LIFETIME_FD') throw new Error('Tool server constructed'); return Reflect.get(target, key); } });";
+	const run = () => runWindowsServiceTool(process.execPath, [
+		`--import=data:text/javascript,${encodeURIComponent(preload)}`, bundlePath, "--read-lane-model-settings",
+	], options.environment);
+	const good = await run();
+	assert.equal(good.exitCode, 0, good.stderr);
+	assert.equal(good.stdout, JSON.stringify(answer) + "\n");
+	response = {status: "unreadable", error: "Saved model settings are invalid"};
+	const unreadable = await run();
+	assert.equal(unreadable.exitCode, 1);
+	assert.equal(unreadable.stdout, JSON.stringify(response) + "\n");
+});
+
+void test("lane model settings write sends the pane and change and reports an unconfirmed save", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "Write outcome unknown"}));
+	const {call} = await machine(context, sidecar.port);
+	const change = {revision: "a".repeat(64), document: null};
+	const response = await call({name: "lane_model_settings_write", arguments: change});
+	assert.deepEqual(response, {isError: true, text: JSON.stringify({status: "unreadable", error: "Model settings save unconfirmed"})});
+	assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {
+		type: "lane-model-settings.request", operation: {op: "write", paneId: PANE, change: JSON.stringify(change)},
+	});
+});
 
 void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {
 	for (const [request, operation, reply, text] of [
@@ -207,6 +287,13 @@ void test("a lost reply says that a change may have been made only after a chang
 	assert.equal(misspelled.isError, true);
 	assert.match(misspelled.text, /projcts/u);
 	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("an internal host error reading lifted stops says the host did not answer", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({name: "lifted_stops", arguments: {}}),
+		{text: "[no-answer] The host did not answer the request.", isError: true});
 });
 
 void test("a machines or paid-key read that fails says nothing about a change", async context => {
@@ -297,8 +384,69 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
 	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
+});
+
+void test("account_usage_read waits on one connection while Gemini limits are being read, retries connecting, and returns the last good answer at 20 seconds", async context => {
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	let polls = 0;
+	const settling = await host(context, () => usageReply(JSON.stringify(++polls < 3 ? reading : SNAPSHOT)), {startingConnections: 2});
+	const caller = await machine(context, settling.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const settled = await caller.call(USAGE);
+	assert.equal(settled.isError, false);
+	assert.equal(settling.connections.length, 3, "two retried connect attempts plus one open connection");
+	assert.equal(settling.connections.filter(connection => connection.frames.some(frame => frame.type === "usage.get")).length, 1, "one connection across the polling loop");
+	assert.equal(polls, 3);
+	assert.deepEqual(JSON.parse(settled.text.split("\n").at(-1)!), SNAPSHOT);
+
+	let capPolls = 0;
+	const capped = await host(context, () => { capPolls += 1; return usageReply(JSON.stringify(reading)); });
+	const capCaller = await machine(context, capped.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const timedOut = await capCaller.call(USAGE);
+	assert.equal(timedOut.isError, false);
+	assert.equal(capped.connections.length, 1);
+	assert.equal(capPolls, 20);
+	assert.match(timedOut.text, /Gemini: limits are being read/u);
+	assert.deepEqual(JSON.parse(timedOut.text.split("\n").at(-1)!), reading);
+});
+
+void test("account_usage_read returns the last good snapshot when its outer timeout ends, even after a slow connection, and no-answer when none arrived", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+	for (const [label, startingConnections] of [["fast connection", 0], ["slow connection", 2]] as const) {
+		const outer = new AbortController();
+		const budgets: number[] = [];
+		let polls = 0;
+		const sidecar = await host(context, () => {
+			polls += 1;
+			if (polls === 2) {
+				outer.abort(timeoutReason());
+				return undefined;
+			}
+			return usageReply(JSON.stringify(reading));
+		}, {startingConnections});
+		const caller = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, milliseconds => {
+			budgets.push(milliseconds);
+			return outer.signal;
+		});
+		const answer = await caller.call(USAGE);
+		assert.deepEqual(budgets, [CONNECT_RETRY_BUDGET_MILLISECONDS + USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS], label);
+		assert.equal(answer.isError, false, label);
+		assert.deepEqual(JSON.parse(answer.text.split("\n").at(-1)!), reading, label);
+	}
+
+	const silentOuter = new AbortController();
+	const silent = await host(context, () => {
+		silentOuter.abort(timeoutReason());
+		return undefined;
+	});
+	const silentCaller = await machine(context, silent.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, () => silentOuter.signal);
+	const none = await silentCaller.call(USAGE);
+	assert.equal(none.isError, true);
+	assert.match(none.text, /^\[no-answer\] [^\n]+\.$/u);
 });
 
 void test("a usage read with no readable snapshot fails by name and never says a change was made", async context => {
@@ -310,6 +458,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		["usage-version-mismatch", {}, {type: "error", code: "unknown-message-type", message: "Usage version unsupported"}],
 		["usage-version-mismatch", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}],
 		["refused", {}, {type: "error", code: "not-implemented", message: "Usage unavailable"}],
+		["usage-too-large", {}, {type: "error", code: "reply-over-cap", message: "Usage reply too large"}],
 		["usage-unreadable", {}, {type: "error", code: "internal", message: "detail"}],
 		["no-answer", {closeOnRequest: 1011}, {}],
 	] as [string, FakeOptions, Record<string, unknown>][]) {
@@ -318,6 +467,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		const answer = await call(USAGE);
 		assert.equal(answer.isError, true, code);
 		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+		if (code === "usage-too-large") assert.equal(answer.text, "[usage-too-large] Usage reply too large.");
 		assert.doesNotMatch(answer.text, /may have been made/u);
 	}
 });
@@ -358,6 +508,89 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.may-start.get");
 		assert.deepEqual(frames.map(({version, key}) => [version, key]), Array.from({length: asked}, () => ["1", "CAI-1"]));
 	}
+});
+
+void test("tracked_work_pull_request_read returns the same fresh reading as pr-read, names a missing review branch, handles quota limits, connection failures and caller abort", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const stamp = "2026-12-28T00:01:00.000Z";
+	const head = "a".repeat(40);
+	const other = "b".repeat(40);
+	const reading = {
+		kind: "reading" as const,
+		commit: head,
+		branch: "main",
+		headReadAt: stamp,
+		verifiedAt: stamp,
+		required: {kind: "read" as const, value: [{name: "ci-result", app: null, sources: ["rule" as const]}], readAt: stamp},
+		checks: {kind: "read" as const, value: {answer: "passed" as const, checks: [{name: "ci-result", app: null, answer: "passed" as const}]}, readAt: stamp},
+		review: {kind: "read" as const, value: {kind: "round" as const, round: {number: 1, result: "SHIP" as const, commit: head, at: stamp, worst: "none" as const, touches: [], targetBranch: null}}, readAt: stamp},
+		ticket: {kind: "not-read" as const, reason: "Membership of board was not read"},
+	};
+	const changed = {kind: "changed" as const, firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "main"};
+	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
+	for (const [replies, options, asked, expected] of [
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {}, 1, pullRequestReadPayload("acme/app", 42, reading)],
+		[[{type: "tracked-work.pull-request.result", answer: changed}], {}, 1, pullRequestReadPayload("acme/app", 42, changed)],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "points-budget"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "rate-limited"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "rate-limited-sent"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "request-budget"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[tooSoon, {type: "tracked-work.pull-request.result", answer: reading}], {}, 2, pullRequestReadPayload("acme/app", 42, reading)],
+		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: "Update Cairn on the host"})],
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {closeOnRequest: 1011}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("host-unreachable")})],
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {startingConnections: Number.POSITIVE_INFINITY}, 0, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("host-unreachable")})],
+	] as [Record<string, unknown>[], FakeOptions, number, object][]) {
+		const sidecar = await host(context, () => replies.shift(), options);
+		const {call} = await machine(context, sidecar.port, {});
+		const result = await call(PULL_READ);
+		assert.deepEqual(result, {text: JSON.stringify(expected), isError: false});
+		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
+		assert.deepEqual(frames.map(({version, repository, number}) => [version, repository, number]), Array.from({length: asked}, () => ["1", "acme/app", 42]));
+	}
+	// Shared connection failure reasons: not-configured and refused match the CLI.
+	const refusedSidecar = await host(context, () => undefined, {helloAnswer: {type: "error", code: "unauthorized", message: "refused"}});
+	const refusedMachine = await machine(context, refusedSidecar.port, {});
+	assert.deepEqual(await refusedMachine.call(PULL_READ), {text: JSON.stringify(pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("refused")})), isError: false});
+	await writeFile(refusedMachine.credentialPath, "not-json", {mode: 0o600});
+	assert.deepEqual(await refusedMachine.call(PULL_READ), {text: JSON.stringify(pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("not-configured")})), isError: false});
+
+	// Caller abort during the 4s too-soon pause stops any second request from being sent.
+	const pauseSidecar = await host(context, () => tooSoon);
+	const pauseHome = await machine(context, pauseSidecar.port, {});
+	let markWaitStarted: () => void = () => undefined;
+	const waitStarted = new Promise<void>(resolve => { markWaitStarted = resolve; });
+	const abortServer = new McpServer({name: "abort-test", version: "1"});
+	registerDirectorTools(createToolRegistrar(abortServer, {}), {
+		environment: pauseHome.options.environment,
+		clock: {
+			now: () => 0,
+			wait: (_milliseconds, signal) => {
+				markWaitStarted();
+				return new Promise(resolve => {
+					if (signal?.aborted === true) { resolve(); return; }
+					signal?.addEventListener("abort", () => resolve(), {once: true});
+				});
+			},
+		},
+	});
+	const abortClient = new Client({name: "abort-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await abortServer.connect(far);
+	await abortClient.connect(near);
+	context.after(() => abortClient.close());
+	const abortController = new AbortController();
+	const pending = abortClient.callTool(PULL_READ, undefined, {signal: abortController.signal}).catch(error => error as Error);
+	await waitStarted;
+	abortController.abort();
+	await pending;
+	await new Promise<void>(resolve => setImmediate(resolve));
+	const pauseFrames = pauseSidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
+	assert.equal(pauseFrames.length, 1);
+
+	assert.equal(pullRequestReadPayload("acme/app", 42, reading).notice, PULL_REQUEST_READ_NOTICE);
+	assert.equal(pullRequestReadPayload("acme/app", 42, changed).message, PULL_REQUEST_READ_CHANGED);
+	const parsed = pullRequestReadPayload("acme/app", 42, reading);
+	assert.equal(parsed.kind === "reading" && parsed.review.kind === "read" && parsed.review.value.kind === "round" ? parsed.review.value.round.note : undefined, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH);
 });
 
 void test("the start-up asks read sends the pane ID, returns the list and says in words when it is empty", async context => {
@@ -642,7 +875,8 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
+		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
+		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
 	}
 });
 
@@ -682,7 +916,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
-		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool.*5-hour and weekly windows.*30 minutes/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
@@ -711,12 +945,18 @@ void test("the daily review report arrives as Markdown with figures on request, 
 	let answer: StoreResult;
 	const figures = {date: "2026-12-22", day: {rounds: 3}};
 	answer = stored({...figures, markdown: "# Review report\n\n3 rounds."});
-	const member = await reviewMachine(context, () => answer);
+	let later: StoreResult | undefined;
+	const member = await reviewMachine(context, () => {
+		const now = answer;
+		answer = later ?? answer;
+		later = undefined;
+		return now;
+	});
 	const {call, asked, listener, configPath} = member;
 	assert.deepEqual(await call(report("2026-12-22")), {text: "# Review report\n\n3 rounds.", isError: false});
 	assert.deepEqual(await call(report("2026-12-22", true)), {text: `# Review report\n\n3 rounds.\n${JSON.stringify(figures)}`, isError: false});
 	assert.deepEqual(asked, Array(2).fill({name: "review_report", arguments: {date: "2026-12-22"}}));
-	await storedRunsCase(context, member, next => { answer = next; });
+	await storedRunsCase(context, member, (next, then) => { answer = next; later = then; });
 
 	answer = {outcome: "unavailable", reason: "data-host-unavailable"};
 	const refused = async (date: string, reason: RegExp) => {
@@ -964,7 +1204,7 @@ void test("director_crew_set reports a refusal as an error with its reason, and 
 });
 
 // Runs inside the daily report's case: a second helper scope would start another powershell.exe on Windows.
-async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult) => void) {
+async function storedRunsCase(context: TestContext, {call, asked}: Awaited<ReturnType<typeof reviewMachine>>, answerWith: (next: StoreResult, then?: StoreResult) => void) {
 	await context.test("stored review runs are asked for by commit or by run, and the store's words come back", async () => {
 		const runs = {page: 1, more: false, runs: []};
 		answerWith(stored(runs));
@@ -975,10 +1215,48 @@ async function storedRunsCase(context: TestContext, {call, asked}: Awaited<Retur
 		const incomplete = await call({name: "review_run_read", arguments: {repository: "owner/repo"}});
 		assert.equal(incomplete.isError, true);
 		assert.equal(asked.length, before + 1);
+		// The session has no role, and a lost answer is asked for again under the same ID.
+		const decided = {runId: "panel-run-1", findings: [], declinedHolds: []};
+		answerWith({outcome: "delivery-unconfirmed"});
+		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u);
+		const [first, second, ...rest] = asked.slice(before + 1) as {name: string; arguments: object; operationId: string}[];
+		assert.deepEqual([first, rest], [second, []]);
+		assert.deepEqual([first.name, first.arguments, first.operationId.length], ["review_findings_record", decided, 36]);
+		answerWith({outcome: "delivery-unconfirmed"}, {outcome: "unavailable", reason: "data-host-unavailable"});
+		assert.match((await call({name: "review_findings_record", arguments: decided})).text, /^\[delivery-unconfirmed\]/u, "the first call may have been recorded");
+		const refusal = {code: "RUN_NOT_STORED", message: "If it waits on member, run there: cairn review-panel record panel-run-1 --file <path>"};
+		answerWith(stored(refusal, true));
+		assert.deepEqual(await call({name: "review_findings_record", arguments: decided}), {text: JSON.stringify(refusal), isError: true});
 		answerWith({outcome: "unavailable", reason: "data-host-unavailable"});
 		assert.match((await call({name: "review_run_read", arguments: at})).text, /^\[data-host-unavailable\] Could not reach/u);
 	});
 }
+
+void test("review_repair runs the command with the named authors and gives its answer back, a fail included", async context => {
+	const server = new McpServer({name: "repair-test", version: "1"});
+	const ran: (readonly string[])[] = [];
+	let answer = '{"result":"fail"}\n';
+	registerDirectorTools(createToolRegistrar(server, {}), {environment: {}, checkPane: () => Promise.resolve(undefined),
+		runCairn: args => { ran.push(args); return answer === "" ? Promise.reject(new Error("killed")) : Promise.resolve(answer); }});
+	const client = new Client({name: "repair-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await server.connect(far);
+	await client.connect(near);
+	context.after(() => client.close());
+	const asked = {repo: "/work/repo", repository: "owner/repo", pr: 7, head: "a".repeat(40), authors: ["gpt-6.2-sol", "person"], moved: ["F1=ABC-1"], requestId: "repair-one"};
+	const call = (more: object = {}) => client.callTool({name: "review_repair", arguments: {...asked, ...more}});
+	assert.deepEqual((await call()).content, [{type: "text", text: '{"result":"fail"}'}]);
+	answer = '{"result":"not-checked","cause":"\\"REPAIR: PASS\\" was not stored: the host refused"}\n';
+	assert.deepEqual((await call()).content, [{type: "text", text: answer.trim()}]);
+	ran.pop();
+	assert.deepEqual(ran, [["review-repair", "--repo=/work/repo", "--pr-repo=owner/repo", "--pr=7", `--head=${asked.head}`, "--author=gpt-6.2-sol", "--author=person", "--moved=F1=ABC-1", "--request-id=repair-one"]]);
+	assert.equal((await call({authors: []})).isError, true);
+	assert.equal((await call({repo: "repo"})).isError, true);
+	assert.equal(ran.length, 1);
+	context.mock.method(console, "error", () => undefined);
+	answer = "";
+	assert.equal((await call()).isError, true);
+});
 
 void test("repository_renamed and repository_forget send the names to the host without a pane and give its words back", async context => {
 	const sent: unknown[] = [];
@@ -990,4 +1268,135 @@ void test("repository_renamed and repository_forget send the names to the host w
 	assert.deepEqual(await call({name: "repository_renamed", arguments: {from: "owner/old", to: "owner/new"}}), {text: "host words", isError: false});
 	assert.deepEqual(await call({name: "repository_forget", arguments: {name: "owner/old"}}), {text: "host words", isError: true});
 	assert.deepEqual(sent, [{action: "renamed", from: "owner/old", to: "owner/new"}, {action: "forget", name: "owner/old"}]);
+});
+
+const SEND_TARGET = {name: "lane-one", machine: "alpha"};
+const MESSAGE_RESULT = ["agent", "message", "result"].join(".");
+
+void test("agent_send answers delivered, pending, refused and not confirmed with the message ID and tool follow-up", async context => {
+	const sendPlane = (reply: Record<string, unknown>) => (frame: Record<string, unknown>) => ({
+		type: MESSAGE_RESULT,
+		requestId: frame.requestId,
+		unsearched: [],
+		...reply,
+	});
+	for (const [args, reply, expected, isError] of [
+		[{agent: "lane-one", text: "hello"}, {outcome: "delivered", target: SEND_TARGET}, "delivered to lane-one on alpha", false],
+		[{parent: true, question: true, text: "ready?"}, {outcome: "delivered"}, "delivered to your parent", false],
+		[{agent: "lane-one", text: "hello", id: "id-pending"}, {outcome: "pending", target: SEND_TARGET, unsearched: ["beta"]},
+			"pending for lane-one on alpha; not searched: beta. The host has it and delivers it; don't send it again. To check where it stands, call agent_send with the same text, options and id.", false],
+		[{agent: "lane-one", text: "hello"}, {outcome: "refused", reason: "lane-one was not found; not searched: beta", unsearched: ["beta"]},
+			"refused, nothing typed to lane-one: lane-one was not found; not searched: beta", true],
+		[{agent: "lane-one", text: "hello", id: "id-lost"}, {outcome: "not-confirmed", reason: "it may or may not have been typed", target: SEND_TARGET},
+			"not confirmed for lane-one on alpha: it may or may not have been typed. Repeat only with the same text, options and id.", true],
+		[{agent: "lane-one", text: "hello", id: "id-conflict"}, {outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT},
+			`not confirmed for lane-one: ${AGENT_MESSAGE_ID_CONFLICT}`, true],
+	] as const) {
+		const sidecar = await host(context, sendPlane(reply));
+		const {call} = await machine(context, sidecar.port);
+		const answered = await call({name: "agent_send", arguments: args});
+		const sent = sidecar.connections.at(-1)?.frames.at(-1);
+		const messageId = String(sent?.requestId);
+		assert.ok(messageId.length > 0);
+		assert.deepEqual(answered, {text: `${expected} (message ID ${messageId})`, isError});
+		assert.equal(answered.text.includes("cairn agent send"), false);
+		assert.partialDeepStrictEqual(sent, {
+			type: "agent.message.request",
+			question: "question" in args ? args.question : false,
+			...("parent" in args ? {parent: true} : {agent: args.agent}),
+			text: args.text,
+			senderRef: {kind: "pane", value: PANE},
+		});
+	}
+});
+
+void test("agent_send refuses invalid target arguments and text over the byte limit before connecting, and treats pre-send failures with an id as not confirmed", async context => {
+	const logged = context.mock.method(console, "error", () => undefined);
+	const sidecar = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, outcome: "delivered", unsearched: []}));
+	const {call} = await machine(context, sidecar.port);
+	for (const bad of [
+		{agent: "lane-one", parent: true, text: "hello"},
+		{text: "hello"},
+		{parent: true, machine: "alpha", text: "hello"},
+	]) {
+		const answered = await call({name: "agent_send", arguments: bad});
+		assert.equal(answered.isError, true);
+		assert.match(answered.text, /^\[invalid\] .+\(message ID [^)]+\)$/u);
+	}
+	const secret = "secret-over-limit-";
+	const tooLong = `${secret}${"a".repeat(AGENT_MESSAGE_MAX_BYTES)}`;
+	const overLimit = await call({name: "agent_send", arguments: {agent: "lane-one", text: tooLong}});
+	assert.equal(overLimit.isError, true);
+	assert.match(overLimit.text, /^refused, nothing typed to lane-one: the text is over 80,000 bytes \(message ID [^)]+\)$/u);
+	assert.equal(`${overLimit.text}${JSON.stringify(logged.mock.calls.map(({arguments: entry}) => entry))}`.includes(secret), false);
+	const overLimitRepeat = await call({name: "agent_send", arguments: {agent: "lane-one", text: tooLong, id: "id-over"}});
+	assert.equal(overLimitRepeat.isError, true);
+	assert.match(overLimitRepeat.text, /^not confirmed for lane-one: the text is over 80,000 bytes\. Repeat only with the same text, options and id\. \(message ID id-over\)$/u);
+	assert.equal(sidecar.connections.length, 0);
+
+	const offline = await host(context, () => ({}), {startingConnections: Number.POSITIVE_INFINITY});
+	const offlineMachine = await machine(context, offline.port);
+	const offlineRepeat = await offlineMachine.call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-off"}});
+	assert.equal(offlineRepeat.isError, true);
+	assert.match(offlineRepeat.text, /^not confirmed for lane-one: Could not reach the host\.\. Repeat only with the same text, options and id\. \(message ID id-off\)$|^not confirmed for lane-one: Could not reach the host\. Repeat only with the same text, options and id\. \(message ID id-off\)$/u);
+	assert.equal(offlineRepeat.text.includes("so nothing changed"), false);
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const lostMachine = await machine(context, lost.port);
+	const lostAnswer = await lostMachine.call({name: "agent_send", arguments: {agent: "lane-one", text: "hello"}});
+	assert.equal(lostAnswer.isError, true);
+	assert.match(lostAnswer.text, /^not confirmed for lane-one: .+\(message ID [^)]+\)$/u);
+});
+
+void test("agent_send handles host error replies with and without an id, blank values, and repeats with the same id", async context => {
+	context.mock.method(console, "error", () => undefined);
+	for (const [code, withoutId, withId] of [
+		["unknown-message-type", /^refused, nothing typed to lane-one: update Cairn on the host \(message ID [^)]+\)$/u, "not confirmed for lane-one: update Cairn on the host. Repeat only with the same text, options and id. (message ID  id-err )"],
+		["unauthorized", /^refused, nothing typed to lane-one: unauthorized: denied \(message ID [^)]+\)$/u, "not confirmed for lane-one: unauthorized: denied. Repeat only with the same text, options and id. (message ID  id-err )"],
+		["internal", /^not confirmed for lane-one: internal: denied\. Repeat only with the same text, options and id\. \(message ID [^)]+\)$/u, "not confirmed for lane-one: internal: denied. Repeat only with the same text, options and id. (message ID  id-err )"],
+	] as const) {
+		const sidecar = await host(context, frame => ({type: "error", requestId: frame.requestId, code, message: "denied"}));
+		const {call} = await machine(context, sidecar.port);
+		const first = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello"}});
+		assert.equal(first.isError, true, code);
+		assert.match(first.text, withoutId, code);
+		const repeated = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: " id-err "}});
+		assert.equal(repeated.isError, true, code);
+		assert.equal(repeated.text, withId, code);
+		assert.equal(sidecar.connections.at(-1)?.frames.at(-1)?.requestId, " id-err ");
+	}
+	const replies = [{outcome: "pending", target: SEND_TARGET}, {outcome: "delivered", target: SEND_TARGET}];
+	const repeatHost = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, unsearched: [], ...replies.shift()}));
+	const {call} = await machine(context, repeatHost.port);
+	for (const blank of [{agent: " ", text: "hello"}, {agent: "lane-one", machine: " ", text: "hello"}, {agent: "lane-one", id: " ", text: "hello"}]) {
+		const refused = await call({name: "agent_send", arguments: blank});
+		assert.equal(refused.isError, true);
+		assert.match(refused.text, /^\[invalid\] /u);
+	}
+	assert.equal(repeatHost.connections.length, 0);
+	const firstTry = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-repeat"}});
+	const secondTry = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-repeat"}});
+	assert.equal(firstTry.isError, false);
+	assert.match(firstTry.text, /^pending for lane-one on alpha\. .* \(message ID id-repeat\)$/u);
+	assert.deepEqual(secondTry, {text: "delivered to lane-one on alpha (message ID id-repeat)", isError: false});
+	assert.deepEqual(repeatHost.connections.map(connection => connection.frames.at(-1)?.requestId), ["id-repeat", "id-repeat"]);
+});
+
+void test("agent_send behind a Mac host's shared process names the CLI command without the text and connects nowhere", async context => {
+	const sidecar = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, outcome: "delivered", unsearched: []}));
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	const secret = "do-not-print-this-body";
+	const named = await call({name: "agent_send", arguments: {agent: "-lane's name", machine: "-alpha node", question: true, id: "id's 1", text: secret}});
+	assert.deepEqual(named, {
+		text: "[pane-proof-needed] Put the message text in a file first, then run `cairn agent send '--file=PATH_TO_TEXT_FILE' '--machine=-alpha node' --question '--id=id'\\''s 1' -- '-lane'\\''s name'`. (message ID id's 1)",
+		isError: true,
+	});
+	assert.equal(named.text.includes(secret), false);
+	const toParent = await call({name: "agent_send", arguments: {parent: true, text: secret}});
+	assert.deepEqual(toParent, {
+		text: "[pane-proof-needed] Put the message text in a file first, then run `cairn agent send --parent '--file=PATH_TO_TEXT_FILE'`.",
+		isError: true,
+	});
+	assert.equal(toParent.text.includes("message ID"), false);
+	assert.equal(toParent.text.includes(secret), false);
+	assert.equal(sidecar.connections.length, 0);
 });

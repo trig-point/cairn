@@ -107,6 +107,16 @@ async def listing(api, session):
     return entries
 
 
+# Only a take-over asks: the names of the rows that are not Cairn's, and whether keys are checked at all.
+async def others(api, session):
+    if not INPUT.get("others"):
+        return {}
+    settings = await api["settings"](session).get_or_create()
+    left = [row.name for row in await api["repository"](session).list_all() if not certified(row)]
+    names = [name for name in left if isinstance(name, str) and name]
+    return {"others": names, "unnamed": len(left) - len(names), "keyless": not getattr(settings, "api_key_auth_enabled", False)}
+
+
 async def run():
     api = load()
     if api is None:
@@ -114,7 +124,7 @@ async def run():
     try:
         async with api["session"]() as session:
             if INPUT["op"] == "list":
-                return {"entries": await listing(api, session)}
+                return {"entries": await listing(api, session), **await others(api, session)}
             if INPUT["op"] == "add":
                 refusal = await add(api, session)
                 if refusal is not None:

@@ -28,6 +28,7 @@ export const BOARD_PASS_MISSED_AFTER_MS = 2 * BOARD_PASS_INTERVAL_MS;
 export const BOARD_STOP_COUNTS_AFTER_MS = 5 * BOARD_PASS_INTERVAL_MS;
 /** How often a repository with an open pull request is asked what its target branches require. */
 export const REQUIRED_CHECKS_INTERVAL_MS = 60 * 60_000;
+/** From one pull-request status poll to the next; the same interval also holds for the ledger's list of open pull requests. */
 export const PR_STATUS_INTERVAL_MS = 120_000;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */
@@ -39,13 +40,31 @@ export const STATUS_POINTS_SHARE = 0.2;
 export const MAP_POINTS_SHARE = 0.2;
 /** The operator's single lookups; no other read may use this part. With the status and the map share spent too, merge and keel reads still have 50 percent. */
 export const LOOKUP_POINTS_SHARE = 0.1;
+/** Readiness reads' own share of a token's hourly limit, outside the board's share; background polls leave one percent for asked reads. */
+export const READINESS_POINTS_PERCENT = 5;
+export const READINESS_BACKGROUND_POINTS_PERCENT = 4;
 
 export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interval: number): boolean {
   return lastTickAt === undefined || tickAt - lastTickAt >= interval;
 }
 export const RATE_LIMIT_FALLBACK_MS = 15 * 60_000;
+export const GITHUB_HOUR_MS = 60 * 60_000;
+
+export function githubLimitEnd(now: number, until: number | null): number {
+  return until !== null && Number.isFinite(until) && until > now ? Math.min(until, now + GITHUB_HOUR_MS) : now + RATE_LIMIT_FALLBACK_MS;
+}
 /** GitHub can report a rate limit by its message alone, on a status a missing right also gets. */
 export const namesRateLimit = (message: unknown): boolean => /rate limit/iu.test(String(message));
+
+export async function readGitHubBody(response: Response): Promise<{ body: unknown } | { text: string; parseError: unknown } | { error: unknown }> {
+  const result = await response.text().then((text) => ({ text }), (error: unknown) => ({ error }));
+  if ("error" in result) return result;
+  try {
+    return { body: JSON.parse(result.text) as unknown };
+  } catch (parseError) {
+    return { text: result.text, parseError };
+  }
+}
 
 /** GitHub's minimum wait after a secondary rate limit: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api */
 export const SECONDARY_LIMIT_MINIMUM_MS = 60_000;
@@ -75,11 +94,11 @@ export class SendGate {
     read.refusal ??= reason;
   }
 
-  /** Latches the read and waits until `until`, or for the fallback when the source gave no time or a time already past. */
+  /** Latches the read and keeps the later cooldown, with new resets capped at one hour. */
   coolDown(read: GatedRead, until: number | null): void {
     this.latch(read, "rate-limited");
     const now = this.#now().getTime();
-    this.#retryAt = until !== null && until > now ? until : now + RATE_LIMIT_FALLBACK_MS;
+    this.#retryAt = Math.max(this.#retryAt, githubLimitEnd(now, until));
   }
 }
 /** The sweep ticks this many times an interval, so a due poll or link read starts at most one tick late. */

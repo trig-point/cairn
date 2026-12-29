@@ -12,6 +12,8 @@ import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
+import { createReadPullNow } from "./tracked-work-read-pull.ts";
+import type { LiftedStopStore } from "./lifted-stops.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
@@ -814,10 +816,17 @@ export class TrackedWorkRefresher {
   /** Whether each named ticket's links were requested since `since`. A link Linear answered with an error counts, since the link sweeps retry it. */
   #coversNamed(projectRef: ExternalRef, named: ReadonlySet<string>, since: number): boolean {
     const asked = (row: Observation<"links" | "open-links">) => "latest" in row && Date.parse(row.latest.startedAt) >= since && !OPEN_LINKS_REFUSALS.has(row.latest.failure ?? "");
-    const completed = [...this.#completedMembers(projectRef).values()].filter(({ issueRef }) => named.has(issueRef.externalId));
-    const open = this.#merges === undefined ? [] : this.#ticketsToRead(projectRef).filter(({ externalId }) => named.has(externalId));
-    return completed.every(({ issueRef, completion }) => asked(this.#store.readObservation(issueRef, { role: "links", completion })))
-      && open.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
+    return this.linkScopesToRead(projectRef).filter(({ issueRef }) => named.has(issueRef.externalId))
+      .every(({ issueRef, scope }) => asked(this.#store.readObservation(issueRef, scope)));
+  }
+
+  linkScopesToRead(projectRef: ExternalRef): { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[] {
+    return [
+      ...[...this.#completedMembers(projectRef).values()].map(({ issueRef, completion }) =>
+        ({ issueRef, scope: { role: "links" as const, completion } })),
+      ...(this.#merges === undefined ? [] : this.#ticketsToRead(projectRef)).map((issueRef) =>
+        ({ issueRef, scope: { role: "open-links" as const } })),
+    ];
   }
 
   async #read(item: TrackedItem, signal: AbortSignal): Promise<void> {
@@ -1785,6 +1794,7 @@ const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
  * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
  */
 export async function startTrackedWork(options: Readonly<{
+  lifts?: Pick<LiftedStopStore, "list"> | undefined;
   config: CairnConfig;
   statePath: string;
   diagnostics: (message: unknown) => void;
@@ -1851,7 +1861,7 @@ export async function startTrackedWork(options: Readonly<{
     logged = next.diagnostics.join("\n");
     webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
-    return Promise.all(gone.map(async (name) => { await Promise.all([mayStarts.forget(name), refresher?.passConnection(name)]); }));
+    return Promise.all(gone.map(async (name) => { await Promise.all([mayStarts.forget(name), freshTicketReads.forget(name), refresher?.passConnection(name)]); }));
   };
   const discover = () => {
     if (settled || discovering !== undefined || !open || vault === undefined) return;
@@ -1883,6 +1893,7 @@ export async function startTrackedWork(options: Readonly<{
   const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
+  const freshTicketReads = new KeptReads<TicketRead>(0);
   const lookups = new AbortController();
   const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
@@ -1911,7 +1922,7 @@ export async function startTrackedWork(options: Readonly<{
       const generations = new Map(prior.map((row) => [row.name, row.generation]));
       const replaced = next.filter((row) => kept.has(row.name) && !Object.hasOwn(connections, row.name) && generations.has(row.name) && generations.get(row.name) !== row.generation).map((row) => row.name);
       const retiring = [...removed, ...replaced];
-      for (const name of retiring) await Promise.all([refresher?.hold(name), mayStarts.forget(name)]);
+      for (const name of retiring) await Promise.all([refresher?.hold(name), mayStarts.forget(name), freshTicketReads.forget(name)]);
       try {
         await write();
       } catch (error) {
@@ -1958,13 +1969,16 @@ export async function startTrackedWork(options: Readonly<{
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
+      readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
+        linkScopesToRead: (project) => refresher?.linkScopesToRead(project) ?? [], ticketReads: freshTicketReads,
+        choose, schedule, shutdown: lookups.signal, diagnostics }),
       readRepositoryNames: () => refresher?.readRepositoryNames(),
       linearUpdatesPaused: () => webhooks?.paused() ?? [],
       // A removed connection reads no team; while the vault has not answered, a connection may still arrive.
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
-      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
+      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
         shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
         startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics }),
         startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {

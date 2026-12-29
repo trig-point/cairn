@@ -5,21 +5,16 @@ import { configureDurability, readLaneAttemptPage, syncDirectory } from "@cairn/
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage } from "@cairn/contract";
-import { isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
+import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
+import { geminiModelMismatchLine, isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
-
-export type ClosedLaneCandidate = Readonly<{
-  name: string; machine: string; kind: string; phase: string; order: number;
-  workingDirectory?: string | undefined; endedAt?: string | undefined;
-  startedAt?: string | undefined; occurrenceId?: string | undefined;
-  sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
-}>;
+import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
+import { settlementProvesAgentGone } from "./start-refusal-codes.ts";
 
 export type ReservationPolicy = Readonly<{
   ceilings: Readonly<Record<string, number>>;
@@ -31,6 +26,7 @@ export type ReservationPolicy = Readonly<{
 
 const UNKNOWN_LANES: FreeLanes = { kind: "unknown" };
 type OccupancyNodes = ReturnType<typeof readFleetOccupancy>["nodes"];
+const MACHINE_AT_CAPACITY = "Machine at lane capacity";
 type Room = Readonly<{ kind: "spare"; lanes: number }> | Readonly<{ kind: "load" }> | Readonly<{ kind: "unavailable"; refusal: string }>;
 
 type Request = Readonly<{ requestId: string; nodeId: string; name: string; kind: string }>;
@@ -90,6 +86,8 @@ type Row = {
   cause?: string;
   /** The bound pane was proved gone before the start was confirmed. */
   paneGone?: { at: string };
+  /** The started agent was proved exited before a sighting was recorded. */
+  exited?: { at: string };
   fenced?: true;
   operatorRelease?: { by: string; at: string; legacyCleanup?: true };
   createdAt?: string;
@@ -133,6 +131,22 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
 /** Only such an attempt proves a start, knows its conversation and lends its ticket; asking to resume one proves nothing. */
 const answeredOrSeen = (row: Pick<Row, "reply" | "live">) =>
   row.reply !== undefined || (row.live?.confirmed === true && row.live.answerOutstanding !== true);
+
+/** True when the row holds proof that no agent got to work: never sent, or closed on proof that nothing was launched. */
+function neverWorked(row: Pick<Row, "phase" | "reply" | "live" | "start" | "operatorRelease" | "fenced" | "exited" | "paneGone">): boolean {
+  if (row.reply !== undefined || row.live !== undefined) return false;
+  if (row.exited !== undefined || row.paneGone !== undefined) return false;
+  return row.start === undefined || (row.phase === "done" && row.operatorRelease === undefined && row.fenced !== true);
+}
+
+function settlementOutcomeFields(row: Pick<Row, "placement">, failure: StartFailure | undefined): Partial<Pick<Row, "exited" | "paneGone" | "failure">> {
+  if (failure === undefined) return {};
+  if (failure.kind === "pane-gone") return { paneGone: { at: new Date().toISOString() } };
+  return {
+    ...(failure.kind === "exited" ? { exited: { at: new Date().toISOString() } } : {}),
+    ...(row.placement === undefined ? {} : { failure }),
+  };
+}
 
 export type AttemptProof = "started" | "failed" | "not-sent";
 /** "no-write" proves the agent start never reached the pane. */
@@ -344,8 +358,13 @@ export class LaneReservations {
     return undefined;
   }
 
-  public readSavedAttempts(after: number) {
-    return readLaneAttemptPage(this.database, after);
+  /** The roster's record shares this store's file, so one file answers what has ended. */
+  public openSeenAgents(onError: (error: Error) => void, now?: () => number): SeenAgents {
+    return new SeenAgents(this.database, onError, now);
+  }
+
+  public readSavedAttempts(after: number, onSeenError?: (error: Error) => void) {
+    return readLaneAttemptPage(this.database, after, onSeenError);
   }
 
   public invalidatePolicy(): void {
@@ -389,6 +408,10 @@ export class LaneReservations {
 
   public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
     this.withLaunchStore(false, launches => launches.describe(nodeId, paneId, record));
+  }
+
+  public forgetLaunchModel(nodeId: string, paneId: string): void {
+    this.withLaunchStore(false, launches => launches.forgetModel(nodeId, paneId));
   }
 
   public requireLaunchSlot(target: LaunchTarget): void {
@@ -437,8 +460,8 @@ export class LaneReservations {
     if (!managed || existing === undefined) this.requireStorage();
     if (!managed && this.policy === undefined && existing === undefined) {
       this.checkUnmanagedStartWithoutPolicy(request.nodeId);
-      // A Gemini start is confirmed and read back through its reservation; one needs a caller identity.
-      if (requester.ticket === undefined && requester.oneShot !== true && (kind !== "gemini" || requester.admissionOwner === undefined)) return undefined;
+      // A direct start gets its name and is read back through its reservation; one needs a caller identity.
+      if (requester.ticket === undefined && requester.oneShot !== true && (!isDirectStartKind(kind) || requester.admissionOwner === undefined)) return undefined;
     }
     if (existing !== undefined) {
       this.checkIdentity(existing, requester, request);
@@ -787,13 +810,22 @@ export class LaneReservations {
       this.requireStorage();
       return;
     }
-    if (this.headroom(nodeId) < extra) throw new ReservationRefused("Machine at lane capacity");
+    if (this.headroom(nodeId) < extra) throw new ReservationRefused(MACHINE_AT_CAPACITY);
+  }
+
+  public capacityRefusal(nodeId: string): string {
+    const room = this.roomIn(this.occupancy().nodes, nodeId);
+    return room.kind === "spare" ? MACHINE_AT_CAPACITY : this.roomRefusal(room);
+  }
+
+  private roomRefusal(room: Exclude<Room, { kind: "spare" }>): string {
+    return room.kind === "load" ? "Machine load too high" : room.refusal;
   }
 
   private headroom(nodeId: string): number {
     const room = this.roomIn(this.occupancy().nodes, nodeId);
     if (room.kind === "spare") return room.lanes;
-    throw new ReservationRefused(room.kind === "load" ? "Machine load too high" : room.refusal);
+    throw new ReservationRefused(this.roomRefusal(room));
   }
 
   /** Signed headroom, so admission keeps refusing a machine already over its limit. Takes the caller's occupancy read and writes nothing. */
@@ -859,19 +891,56 @@ export class LaneReservations {
     return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
   }
 
-  /** Whether an attempt got an agent working on these tickets before a start. One never confirmed can't tell. */
+  /** When an attempt's agent was up; the first line that fits decides. */
+  #attemptWorked(row: Row, beforeMs: number): Worked {
+    if (row.liveAt !== undefined) return Date.parse(row.liveAt) < beforeMs ? "yes" : "no";
+    if (row.exited !== undefined && Date.parse(row.exited.at) < beforeMs) return "yes";
+    if (row.exited === undefined && row.paneGone === undefined) {
+      if (neverWorked(row) || this.#active.has(keyOf(row))) return "no";
+    }
+    return Date.parse(row.createdAt ?? "") >= beforeMs ? "no" : "unread";
+  }
+
+  #sessionRowWorked(row: Row, keys: readonly string[], beforeMs: number): Worked | "skip" {
+    const ticket = row.namedTicket ?? row.ticket;
+    if (typeof ticket === "string" && keys.includes(ticket)) {
+      const worked = this.#attemptWorked(row, beforeMs);
+      if (worked === "yes" || worked === "unread") return worked;
+    }
+    if (!answeredOrSeen(row)) return "skip";
+    if (Date.parse(row.createdAt ?? "") >= beforeMs) return "skip";
+    // Only a fresh start without a ticket proves there is none; a resume without one says nothing.
+    if (typeof ticket !== "string" && row.start?.resumeSessionId !== undefined) return "skip";
+    return typeof ticket !== "string" && row.namedTicket !== null ? "unread" : "no";
+  }
+
+  /** Whether an earlier attempt for this conversation worked on these tickets. Undefined when no other attempt knows it. */
+  public sessionWorkedOn(sessionId: string, { keys, beforeMs, attemptId }: EarlierStart): Worked | undefined {
+    this.requireStorage();
+    let known = false;
+    let unread = false;
+    for (const row of this.#rows.values()) {
+      if (row.id === attemptId || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
+      const answer = this.#sessionRowWorked(row, keys, beforeMs);
+      if (answer === "skip") continue;
+      if (answer === "yes") return "yes";
+      known = true;
+      unread ||= answer === "unread";
+    }
+    if (unread) return "unread";
+    return known ? "no" : undefined;
+  }
+
+  /** Whether an attempt got an agent working on these tickets before a start. One still active here isn't up yet. */
   public workedOn({ keys, beforeMs, attemptId }: EarlierStart): Worked {
     this.requireStorage();
     let unread = false;
     for (const row of this.#rows.values()) {
       const ticket = row.namedTicket ?? row.ticket;
       if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
-      if (row.liveAt !== undefined) {
-        if (Date.parse(row.liveAt) < beforeMs) return "yes";
-        continue;
-      }
-      // A reply without a time it went live, or a start never answered, may or may not have been up by then.
-      unread ||= (row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row)) && Date.parse(row.createdAt ?? "") < beforeMs;
+      const answer = this.#attemptWorked(row, beforeMs);
+      if (answer === "yes") return "yes";
+      unread ||= answer === "unread";
     }
     return unread ? "unread" : "no";
   }
@@ -1458,6 +1527,32 @@ export class LaneReservations {
     }
   }
 
+  private terminalSettlementProof(
+    row: Row,
+    proof: RecoveredAttempt,
+    outcome: Extract<StartAttemptActionResult, { kind: "bound" }>,
+    settlement: ManagedStartSettlement | undefined,
+  ): ReplayProof | undefined {
+    if (settlement?.kind === "model-mismatch") {
+      if (settlementProvesAgentGone(settlement, row.id)) {
+        return outcome.start !== "consumed" ? { kind: "conflict" }
+          : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, true) },
+            ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+      }
+      if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed" && sameBinding(row.binding, outcome.pane)) {
+        return { kind: "terminal", failure: { kind: "pane-gone", reason: PANE_GONE_REASON } };
+      }
+      // Still running: never fall through to positiveStartProof, and hold the reservation until gone.
+      return { kind: "conflict" };
+    }
+    if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
+      return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
+        : { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" },
+          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+    }
+    return undefined;
+  }
+
   private settlementProof(row: Row, proof: RecoveredAttempt): ReplayProof | undefined {
     const { outcome } = proof;
     if (proof.isCurrent?.() !== true) return unversionedRelease(row, proof);
@@ -1468,11 +1563,8 @@ export class LaneReservations {
     }
     if (outcome.kind !== "bound" || row.binding !== undefined && !sameBinding(row.binding, outcome.pane)) return undefined;
     const settlement = ownSettlement(row, outcome);
-    if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
-      return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
-        : { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" },
-          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
-    }
+    const terminal = this.terminalSettlementProof(row, proof, outcome, settlement);
+    if (terminal !== undefined) return terminal;
     if (settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true) {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
     }
@@ -1514,11 +1606,24 @@ export class LaneReservations {
     this.reconcileOccurrence(row, updated, binding, observed, settlement, outcome.foreground, isCurrent, onRecovered);
   }
 
+  private recordUnendedMismatchCause(row: Row, outcome: StartAttemptActionResult): void {
+    if (outcome.kind !== "bound") return;
+    const settlement = ownSettlement(row, outcome);
+    if (settlement?.kind !== "model-mismatch" || settlementProvesAgentGone(settlement, row.id)) return;
+    const line = geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, false, outcome.pane.paneId);
+    if (row.cause !== line || row.binding === undefined) {
+      this.store({ ...row, binding: row.binding ?? outcome.pane, cause: line });
+    }
+  }
+
   private reconcileSettlement(row: Row, outcome: StartAttemptActionResult, proof: ReplayProof,
     onFailure?: (failure: StartFailure) => void): void {
     const decision = decideStartReplay(row, this.replayFleet(row), proof);
     const failure = decision.kind === "replay" && "failure" in decision ? decision.failure : undefined;
-    if (failure === undefined && decision.kind !== "released") return;
+    if (failure === undefined && decision.kind !== "released") {
+      this.recordUnendedMismatchCause(row, outcome);
+      return;
+    }
     if (failure !== undefined) onFailure?.(failure);
     const refusal = reportedRefusal(outcome);
     const launch = this.readLaunch(row.id);
@@ -1530,8 +1635,7 @@ export class LaneReservations {
       ...(decision.kind === "released" && decision.cause === "fence" ? { fenced: true } : {}),
       ...(outcome.kind === "bound" ? { binding: row.binding ?? outcome.pane } : {}),
       ...(refusal === undefined ? {} : { refusal }),
-      ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
-        : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
+      ...settlementOutcomeFields(row, failure) }, endLaunch);
     // Said here and not read back from the row: only a managed attempt saves its failure.
     this.proveFailure(row.id, failure);
   }
@@ -1567,7 +1671,7 @@ export class LaneReservations {
       const live = this.decideOccurrence(row, updated, ready, "ready");
       return live === undefined ? undefined : { ...live, occurrence: { ...live.occurrence, inputReady: true } };
     }
-    if (settlement?.kind === "ready" || updated.start.acknowledged !== true) return undefined;
+    if (settlement?.kind === "ready" || settlement?.kind === "model-mismatch" || updated.start.acknowledged !== true) return undefined;
     const matches = observed.agents.filter(agent => launchMatches(agent, updated, observed));
     return this.decideOccurrence(row, updated, matches.length === 1 ? matches[0] : undefined, "receipt");
   }
@@ -1617,12 +1721,13 @@ function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage
   const failure = browser && reply === undefined ? knownFailure(row) ?? verified : undefined;
   // The CLI reads a refusal as settled and offers a new lane name, so an unconfirmed start carries only its reason.
   const refusal = reason !== undefined ? undefined
-    : paneGoneText(row) ?? row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
+    : paneGoneText(row) ?? row.refusal ?? row.failure?.reason ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
+  const ended = paneGoneText(row) !== undefined || row.failure?.kind === "exited";
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
     ...(failure === undefined ? {} : { failure }), ...(reason === undefined ? {} : { reason }),
-    ...(paneGoneText(row) === undefined ? {} : { ended: true as const }) };
+    ...(ended ? { ended: true as const } : {}) };
 }
 
 function positiveStartProof(row: Row, outcome: Extract<StartAttemptActionResult, { kind: "bound" }>): ReplayProof | undefined {
@@ -1826,6 +1931,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     groupingReason: result.groupingReason, trustSeeded: result.trustSeeded, route: result.route,
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
+    ...(result.modelUnchecked === true ? { modelUnchecked: true } : {}),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),
     cairnAgentIdReason: result.identityReason,
   }).data;
@@ -1833,5 +1939,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
 
 /** Opens the store once, which brings its tables to this build's shape. */
 export function upgradeLaneAttempts(path: string): void {
-  LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); }).close();
+  const reservations = LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); });
+  try { reservations.openSeenAgents((error) => { throw error; }); }
+  finally { reservations.close(); }
 }

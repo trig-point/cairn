@@ -124,7 +124,7 @@ class RetryableToolResult extends Error {}
 
 async function loggedCapture(context: SetupToolContext, program: string, argumentsList: readonly string[], environment: NodeJS.ProcessEnv, options: ToolProcessOptions, rejectNonzero: boolean): Promise<ToolProcessResult> {
   const tool = (context.platform === "win32" ? win32.basename(program) : program.split("/").at(-1))!;
-  const result = await runOutsideCommand(context, { tool, arguments: argumentsList, identity: options.identity, kind: options.kind ?? "local", clock: options.clock, stderr: options.stderr, limitMs: options.limitMs,
+  const result = await runOutsideCommand(context, { tool, arguments: argumentsList, identity: options.identity, kind: options.kind ?? "local", clock: options.clock, stderr: options.stderr, limitMs: options.limitMs, log: options.log,
     retry: cause => cause instanceof RetryableToolResult, ...(context.downloadDelay === undefined ? {} : { wait: context.downloadDelay }) }, async (signal, record, clock) => {
     const captured = await captureToolProcess({ ...context, signal }, program, argumentsList, environment,
       { maxOutputBytes: 8 * 1024 * 1024, killGraceMs: 0, ...options, clock, outsideLimit: true,

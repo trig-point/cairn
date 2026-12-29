@@ -12,9 +12,10 @@ import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/con
 import { SETUP_CLOUDFLARE_API, SETUP_CLOUDFLARE_TUNNEL_SUFFIX } from "@cairn/contract/config";
 import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import type { Browser, BrowserContext, Page } from "playwright";
-import { helperFailureLine, isSafeAccessCode, safeDiagnosticLine } from "./install-helper-diagnostic.mts";
+import { helperFailureLine, isSafeAccessCode, safeDiagnosticLine, redactKnownText, tokenShapedText } from "./install-helper-diagnostic.mts";
 import { captureTargets, saveCapture, startReadinessCapture } from "./install-failure-evidence.mts";
 import { browserAgents, HERDR_CAPTURE_CEILING_MS, installedHerdr, paneName, panePath, type BrowserAgent } from "../../../ci/install-screens.mts";
+import { redactCredentials } from "./client.mts";
 import { captured as captureHerdrCommand } from "./install-run-files.mts";
 import { inspectJourneyOutput } from "./journey-sign-in-evidence.mts";
 import { HANG_CEILING_MS } from "./processes.mts";
@@ -792,6 +793,28 @@ function installedBrowserDiagnostic(output: string, secrets: readonly string[]):
 export function laneRowLines(output: string, secrets: readonly string[]): string[] {
   return stripVTControlCharacters(output).split(/\r?\n/u).filter(line => line.startsWith("INSTALLED_LANE_ROWS "))
     .map(line => safeDiagnosticLine(line, secrets)?.slice(0, 8000) ?? "INSTALLED_LANE_ROWS [withheld]");
+}
+
+const JOURNEY_WORDS_LIMIT = 1_500;
+/**
+ * What a failed command-line journey said, safe for the run's evidence: its last step, then each error's own lines, or the
+ * last lines when it printed no error. safeDiagnosticLine would cut "unauthorized", so a line with a credential word is blanked instead.
+ */
+export function journeyWords(output: string, secrets: readonly string[]): string {
+  const lines = stripVTControlCharacters(output).split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const errors: string[] = [];
+  let open = false;
+  for (const line of lines) {
+    if (/^(?:\w*Error: |Test timeout of )/u.test(line)) open = true;
+    else if (/^(?:at |>? ?\d+ \||\d+\) )/u.test(line)) open = false;
+    if (open) errors.push(line);
+  }
+  const step = lines.findLast(line => line.startsWith("INSTALLED step="));
+  const chosen = errors.length > 0 ? [...(step === undefined ? [] : [step]), ...errors] : lines.slice(-10);
+  return [...new Set(chosen)].map(line => {
+    const known = redactKnownText(line, secrets);
+    return tokenShapedText.test(known) ? "[line withheld]" : secrets.reduce(redactCredentials, known);
+  }).join("\n").slice(0, JOURNEY_WORDS_LIMIT);
 }
 
 export function browserEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

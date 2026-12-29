@@ -11,6 +11,9 @@ import {
   type SetupAgentKind,
   type SupportedAgentKind,
   type LaunchModels,
+  type AgentEffortLevel,
+  type CodexModelEfforts,
+  isAgentEffortLevel,
 } from "@cairn/contract";
 
 import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
@@ -36,26 +39,26 @@ export const CODEX_CATALOG_TIMEOUT_REASON = `no answer within ${String(CODEX_CAT
 export const CODEX_CATALOG_KILL_GRACE_MS = 2_000;
 const CODEX_CATALOG_MAX_BYTES = 16 * 1024 * 1024;
 
-/**
- * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
- * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
- */
-export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+function catalogModels(stdout: string): readonly unknown[] | undefined {
   let catalog: unknown;
   try {
     catalog = JSON.parse(stdout.replace(/^\uFEFF/u, ""));
   } catch {
     return undefined;
   }
-  if (typeof catalog !== "object" || catalog === null || !("models" in catalog)) {
-    return undefined;
-  }
-  const models: unknown = catalog.models;
-  if (!Array.isArray(models)) {
-    return undefined;
-  }
+  const models = (catalog as { models?: unknown } | null)?.models;
+  return Array.isArray(models) ? models as readonly unknown[] : undefined;
+}
+
+/**
+ * The slugs codex shows in its own picker, in its order. `debug models` is a debug subcommand with
+ * no stability promise, so any shape it was not seen to have yields undefined, never an empty list.
+ */
+export function parseCodexCatalog(stdout: string): readonly string[] | undefined {
+  const models = catalogModels(stdout);
+  if (models === undefined) return undefined;
   const listed: Array<{ slug: string; priority: number }> = [];
-  for (const model of models as readonly unknown[]) {
+  for (const model of models) {
     if (typeof model !== "object" || model === null) {
       return undefined;
     }
@@ -72,6 +75,20 @@ export function parseCodexCatalog(stdout: string): readonly string[] | undefined
     return undefined;
   }
   return listed.sort((left, right) => left.priority - right.priority).map((entry) => entry.slug);
+}
+
+/** Levels for every model in the catalog, hidden ones too, since a person can type such a name. */
+export function parseCodexEfforts(stdout: string): CodexModelEfforts | undefined {
+  const models = catalogModels(stdout);
+  if (models === undefined) return undefined;
+  const read = models.flatMap((model) => {
+    const { slug, supported_reasoning_levels: levels } = (model ?? {}) as Record<string, unknown>;
+    const efforts = Array.isArray(levels) ? (levels as readonly unknown[])
+      .map((level) => (level as { effort?: unknown } | null)?.effort)
+      .filter((effort): effort is AgentEffortLevel => typeof effort === "string" && isAgentEffortLevel(effort)) : [];
+    return typeof slug === "string" && slug.length > 0 && efforts.length > 0 ? [{ model: slug, efforts }] : [];
+  });
+  return read.length === 0 ? undefined : read;
 }
 
 /** Claude Code lists no models, so this is produced here rather than probed: aliases, then names. */
@@ -582,35 +599,60 @@ export class AgentCliPresenceProbe {
 }
 
 const AGY_REFRESH_MS = 10 * 60_000;
+const MUSE_RETRY_MS = 60_000;
 const agyRefreshTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
   clearTimeout: systemTimer.clearTimeout,
 };
 
-/** Codex refreshes at startup and hello. Gemini refreshes at most once per interval. */
+/** Writes a problem's line when it begins or changes, not at every read while it lasts. */
+function oncePerProblem(write: (line: string) => void): (problem: string | undefined) => void {
+  let last: string | undefined;
+  return (problem) => {
+    if (problem !== undefined && problem !== last) write(problem);
+    last = problem;
+  };
+}
+
+/** Codex refreshes at startup and hello. Gemini and Muse refresh at most once per interval. */
 export class LaunchModelProbe {
   readonly #runCodex: RunCodexCatalog;
   readonly #runAgy: RunCodexCatalog | undefined;
   readonly #onDiagnostic: (message: string) => void;
   readonly #agyTimer: UplinkTimer;
   #codex: readonly string[] | undefined;
+  #codexEfforts: CodexModelEfforts | undefined;
   #gemini: readonly string[] | undefined;
+  #geminiReadAtMs = -Infinity;
+  readonly #nowMs: () => number;
   #inFlight: Promise<void> | undefined;
   #agyInFlight: Promise<void> | undefined;
   #agyTimeout: unknown;
-  #agyUnavailableReason: string | undefined;
+  readonly #agyProblem: (problem: string | undefined) => void;
+  readonly #museProblem: (problem: string | undefined) => void;
+  readonly #readMuse: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
+  #muse: readonly string[] | undefined;
+  #museInFlight: Promise<void> | undefined;
+  #museTimeout: unknown;
   #stopped = false;
 
   public constructor(options: {
     runCodex?: RunCodexCatalog;
     agy?: CodexCatalogRunnerOptions;
     agyRefreshTimer?: UplinkTimer;
+    nowMs?: () => number;
+    /** The gateway's Muse models; undefined while this machine's gateway serves none. */
+    readMuse?: (waitMs: number) => Promise<readonly string[] | undefined>;
     onDiagnostic: (message: string) => void;
   }) {
     this.#onDiagnostic = options.onDiagnostic;
+    this.#agyProblem = oncePerProblem(options.onDiagnostic);
+    this.#museProblem = oncePerProblem(options.onDiagnostic);
     this.#agyTimer = options.agyRefreshTimer ?? agyRefreshTimer;
+    this.#nowMs = options.nowMs ?? (() => performance.now());
     this.#runCodex = options.runCodex ?? codexCatalogRunner({ onDiagnostic: options.onDiagnostic });
     this.#runAgy = options.agy === undefined ? undefined : agyCatalogRunner({ ...options.agy, onDiagnostic: options.onDiagnostic });
+    this.#readMuse = options.readMuse;
   }
 
   public current(): LaunchModels {
@@ -618,12 +660,32 @@ export class LaunchModelProbe {
     return this.reading();
   }
 
+  public codexEfforts(): CodexModelEfforts | undefined {
+    return this.#codexEfforts;
+  }
+
   public reading(): LaunchModels {
+    // Asked from here, not at startup: the gateway opens after the connector is built.
+    void this.#refreshMuse();
     return {
       claude: claudeLaunchModels(),
       ...(this.#codex === undefined ? {} : { codex: this.#codex }),
       ...(this.#gemini === undefined ? {} : { gemini: this.#gemini }),
+      ...(this.#muse === undefined ? {} : { muse: this.#muse }),
     };
+  }
+
+  /**
+   * agy's list as read in the last ten minutes, reading once where it is missing or older. Undefined where that
+   * read gave none; the run has the catalog's own deadline.
+   */
+  public async freshGeminiModels(): Promise<readonly string[] | undefined> {
+    const runAgy = this.#runAgy;
+    const fresh = () => this.#nowMs() - this.#geminiReadAtMs <= AGY_REFRESH_MS ? this.#gemini : undefined;
+    if (fresh() !== undefined || runAgy === undefined || this.#stopped) return fresh();
+    this.#agyInFlight ??= this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
+    await this.#agyInFlight;
+    return fresh();
   }
 
   public async refresh(): Promise<void> {
@@ -637,30 +699,65 @@ export class LaunchModelProbe {
   public stop(): void {
     this.#stopped = true;
     if (this.#agyTimeout !== undefined) this.#agyTimer.clearTimeout(this.#agyTimeout);
+    if (this.#museTimeout !== undefined) this.#agyTimer.clearTimeout(this.#museTimeout);
+  }
+
+  #refreshMuse(): Promise<void> | undefined {
+    const readMuse = this.#readMuse;
+    if (this.#stopped || readMuse === undefined || this.#museTimeout !== undefined || this.#museInFlight !== undefined) {
+      return this.#museInFlight;
+    }
+    let problem: string | undefined;
+    this.#museInFlight = readMuse(CODEX_CATALOG_DEADLINE_MS)
+      .catch((error: unknown) => {
+        problem = `Muse models unavailable (${error instanceof Error ? error.message : String(error)}); Muse launch list absent`;
+        return undefined;
+      })
+      .then((models) => {
+        this.#museInFlight = undefined;
+        if (this.#stopped) return;
+        this.#museProblem(problem);
+        this.#muse = models;
+        this.#museTimeout = this.#agyTimer.setTimeout(() => { this.#museTimeout = undefined; },
+          models === undefined ? MUSE_RETRY_MS : AGY_REFRESH_MS);
+      });
+    return this.#museInFlight;
   }
 
   #refreshAgy(): Promise<void> | undefined {
     const runAgy = this.#runAgy;
-    if (this.#stopped || runAgy === undefined || this.#agyTimeout !== undefined || this.#agyInFlight !== undefined) {
-      return this.#agyInFlight;
-    }
+    if (this.#stopped || runAgy === undefined || this.#agyTimeout !== undefined) return this.#agyInFlight;
     this.#agyTimeout = this.#agyTimer.setTimeout(() => {
       this.#agyTimeout = undefined;
       void this.#refreshAgy();
     }, AGY_REFRESH_MS);
-    this.#agyInFlight = this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
+    // A switch may be reading now; the next read is timed all the same.
+    this.#agyInFlight ??= this.#probeAgy(runAgy).finally(() => { this.#agyInFlight = undefined; });
     return this.#agyInFlight;
   }
 
   async #probeAgy(runAgy: RunCodexCatalog): Promise<void> {
     const run = await runAgy();
     if (this.#stopped) return;
-    this.#gemini = run.kind === "output" ? parseAgyCatalog(run.stdout) : undefined;
-    const reason = this.#gemini !== undefined ? undefined : run.kind === "output" ? "unrecognised catalog" : run.reason;
-    if (reason !== undefined && reason !== this.#agyUnavailableReason) {
-      this.#onDiagnostic(`agy models unavailable (${reason}); Gemini launch list absent`);
+    const listed = run.kind === "output" ? parseAgyCatalog(run.stdout) : undefined;
+    // Without agy there is no list. A failed read keeps the last one; its age says whether a switch may still go by it.
+    if (run.kind === "missing") this.#gemini = undefined;
+    if (listed !== undefined) {
+      this.#gemini = listed;
+      this.#geminiReadAtMs = this.#nowMs();
     }
-    this.#agyUnavailableReason = reason;
+    const reason = listed !== undefined ? undefined : run.kind === "output" ? "unrecognised catalog" : run.reason;
+    const kept = this.#gemini === undefined ? "Gemini launch list absent" : "keeping the last Gemini launch list";
+    this.#agyProblem(reason === undefined ? undefined : `agy models unavailable (${reason}); ${kept}`);
+  }
+
+  #takeCodexEfforts(efforts: CodexModelEfforts | undefined): void {
+    if (efforts !== undefined) {
+      this.#codexEfforts = efforts;
+      return;
+    }
+    const kept = this.#codexEfforts === undefined ? "codex effort levels absent" : "keeping the last codex effort levels";
+    this.#onDiagnostic(`codex debug models named no effort levels; ${kept}`);
   }
 
   async #probe(): Promise<void> {
@@ -668,10 +765,12 @@ export class LaunchModelProbe {
     const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
     if (codex !== undefined) {
       this.#codex = codex;
+      this.#takeCodexEfforts(run.kind === "output" ? parseCodexEfforts(run.stdout) : undefined);
       return;
     }
     if (run.kind === "missing") {
       this.#codex = undefined;
+      this.#codexEfforts = undefined;
       this.#onDiagnostic(`codex not found (${run.reason}); codex launch list absent`);
       return;
     }

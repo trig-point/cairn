@@ -658,7 +658,7 @@ function reduceFeedStatus(
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
-    ...(message.launchModels === undefined ? {} : { launchModels: launchModelsOf(message.launchModels) }),
+    ...modelFields(message),
     ...agentPresenceField(message.agentCliPresence),
     ...(message.launchRoutes === undefined ? {} : { launchRoutes: message.launchRoutes }),
     ...(message.launchEnvironment === undefined ? {} : { launchEnvironment: message.launchEnvironment }),
@@ -713,6 +713,13 @@ function requireMachineId(nodeId: string | undefined): string {
   return nodeId;
 }
 
+function modelFields({ launchModels, codexModelEfforts }: AgentFeedStatusMessage): Pick<MachineFeed, "launchModels" | "codexModelEfforts"> {
+  return {
+    ...(launchModels === undefined ? {} : { launchModels: launchModelsOf(launchModels) }),
+    ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
+  };
+}
+
 function launchModelsOf(
   launchModels: NonNullable<AgentFeedStatusMessage["launchModels"]>,
 ): LaunchModels {
@@ -720,5 +727,6 @@ function launchModelsOf(
     ...(launchModels.claude === undefined ? {} : { claude: [...launchModels.claude] }),
     ...(launchModels.codex === undefined ? {} : { codex: [...launchModels.codex] }),
     ...(launchModels.gemini === undefined ? {} : { gemini: [...launchModels.gemini] }),
+    ...(launchModels.muse === undefined ? {} : { muse: [...launchModels.muse] }),
   };
 }

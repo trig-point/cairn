@@ -14,6 +14,8 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "agent.feed.subscribe",
   "agent.kill",
   "agent.command.request",
+  // Who may write to whom is decided from the pane and the fleet (CAI-7657).
+  "agent.message.request",
   // Gated like the web's picker: a current machine credential and the child's lease (CAI-5905).
   "agent.parent.set",
   // The not-back list and a dismiss, for whoever may release a stuck start.
@@ -46,12 +48,15 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   // Anybody may ask; it only reads.
   "receipt-check.request",
   // Anybody may read; the host works out from the pane who may name whom.
+  "pull-request-agent.find",
   "pull-request-agent.request",
   // Their handlers accept only the director named on the Operator asks page.
   "director.startup-asks.request",
+  "tracked-work.lifted-stops.get",
   "tracked-work.director.request",
   // A change is the named director's only; the list holds no key and names no pane.
   "director.gateway.request",
+  "lane-model-settings.request",
   // The gateway move program's question: a state and fixed words.
   "gateway.pause.request",
   // The gateway move's lists: who is busy, and who a person has to look at afterwards.
@@ -67,6 +72,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "tracked-work.summary.get",
   "tracked-work.slice.get",
   "tracked-work.may-start.get",
+  "tracked-work.pull-request.get",
 ]);
 
 /** The suffix the plane adds to a lane's prompt, so the target sees which machine sent it. */

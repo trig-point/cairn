@@ -1,0 +1,139 @@
+/** Judges each required check of one commit by name. No reads: the facts come in. */
+import { READINESS_CHECK_NAMES, REQUIRED_CHECK_ANSWERS, type JudgedCheck, type ReadinessChecks, type RequiredCheckAnswer } from "@cairn/contract";
+import { newestRunIds } from "./github-check-runs.ts";
+import type { BranchChecks, RequiredCheck } from "./tracked-work-store.ts";
+
+export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: number; event: string }>;
+/**
+ * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
+ * among the latest jobs of its run.
+ */
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; run?: WorkflowRunRef; superseded?: boolean }>;
+export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
+
+export type CommitFacts = Readonly<{
+  runs: readonly CommitCheckRun[];
+  statuses: readonly CommitStatus[];
+  /** Every workflow run of the head commit, or why they were not read. */
+  workflowRuns: readonly (WorkflowRunRef & Readonly<{ ended: boolean }>)[] | Readonly<{ failure: string }>;
+  /** What GitHub's test merge commit reports, and whether that is all of it. */
+  mergeCommit: Readonly<{ runs: readonly CommitCheckRun[]; statuses: readonly CommitStatus[]; complete: boolean }>;
+  conflict: "none" | "conflict" | "unknown";
+  queue: boolean;
+  inQueue: boolean;
+}>;
+
+/** Why the commit's checks as a whole were not read, such as GitHub refusing a private repository's. */
+export type UnreadCommit = Readonly<{ failure: string }>;
+
+type RunAnswer = Readonly<{ answer: RequiredCheckAnswer; checkRun?: number; workflowRun?: number }>;
+
+const worst = (answers: readonly JudgedCheck[]): RequiredCheckAnswer =>
+  REQUIRED_CHECK_ANSWERS.find((answer) => answers.some((check) => check.answer === answer))!;
+
+const groupOf = ({ app, run }: CommitCheckRun): string => JSON.stringify([app, run?.workflow, run?.event]);
+
+/** The newest run of each workflow and event, by the key of the two. */
+const workflowKey = ({ workflow, event }: WorkflowRunRef): string => JSON.stringify([workflow, event]);
+
+const answerOfRun = (check: CommitCheckRun): RunAnswer => ({
+  answer: check.answer,
+  checkRun: check.id,
+  ...(check.run === undefined ? {} : { workflowRun: check.run.id }),
+});
+
+/** An app's own check runs of one name: GitHub's "latest" keeps the newest, which is the highest id. */
+const newestOwnRun = (group: readonly CommitCheckRun[]): RunAnswer[] =>
+  [answerOfRun(group.reduce((newest, run) => run.id > newest.id ? run : newest))];
+
+/** One answer for each group of the head's runs of one name: an app's, or one workflow and event of it. */
+function headAnswers(runs: readonly CommitCheckRun[], commit: CommitFacts, listed: Extract<CommitFacts["workflowRuns"], readonly unknown[]>): RunAnswer[] {
+  // Taken from everything seen, so a run the list does not hold yet still replaces an older one.
+  const seen = [...listed, ...commit.runs.flatMap(({ run }) => run ?? [])];
+  const newest = newestRunIds(seen.map((run) => ({ workflow: workflowKey(run), id: run.id })));
+  return [...Map.groupBy(runs, groupOf).values()].flatMap((group) => {
+    const known = group[0]!.run;
+    if (known === undefined) return newestOwnRun(group);
+    const id = seen.find((run) => workflowKey(run) === workflowKey(known) && newest.has(run.id))!.id;
+    const current = group.filter(({ run, superseded }) => run!.id === id && superseded !== true);
+    // A rerun of an older run keeps its run id, so only its newer check run ids and its attempt show it.
+    const latest = Math.max(...current.map((check) => check.id));
+    const rerun = current.length === 0 ? [] : group.filter(({ run, superseded, id: check }) => run!.id !== id && superseded !== true && check > latest);
+    const going = listed.some((run) => run.id !== id && workflowKey(run) === workflowKey(known) && run.attempt > 1 && !run.ended);
+    const results: RunAnswer[] = [...current, ...rerun].sort((left, right) => right.id - left.id).map(answerOfRun);
+    if (results.length === 0) results.push({ answer: listed.find((run) => run.id === id)?.ended === true ? "missing" : "running" });
+    return going ? [...results, { answer: "running" }] : results;
+  });
+}
+
+/** The same for the test merge commit, whose runs the head's run list does not hold. */
+function mergeAnswers(runs: readonly CommitCheckRun[]): RunAnswer[] {
+  return [...Map.groupBy(runs, groupOf).values()].flatMap((group) => {
+    if (group[0]!.run === undefined) return newestOwnRun(group);
+    const id = Math.max(...group.map(({ run }) => run!.id));
+    return group.filter(({ run }) => run!.id === id).sort((left, right) => right.id - left.id).map(answerOfRun);
+  });
+}
+
+/** One required check on the head and the test merge commit; undefined if neither reports the name. */
+function judgeCheck({ name, app }: RequiredCheck, commit: CommitFacts, listed: Extract<CommitFacts["workflowRuns"], readonly unknown[]>): JudgedCheck | undefined {
+  const named = (runs: readonly CommitCheckRun[]) => runs.filter((run) => run.name === name && (app === null || run.app === app));
+  // A status names no app, so under a rule that names one nobody can say who wrote it.
+  const ofStatus = (status: CommitStatus): JudgedCheck =>
+    app === null ? { name, app, answer: status.answer } : { name, app, answer: "not-read", reason: "status-writer-unknown" };
+  const reported = (answers: readonly RunAnswer[], statuses: readonly CommitStatus[]): JudgedCheck[] =>
+    [...answers.map((entry) => ({ name, app, ...entry })), ...statuses.filter((status) => status.name === name).map(ofStatus)];
+  const head = reported(headAnswers(named(commit.runs), commit, listed), commit.statuses);
+  const merge = reported(mergeAnswers(named(commit.mergeCommit.runs)), commit.mergeCommit.statuses);
+  if (head.length === 0) {
+    if (merge.length > 0) return { name, app, answer: "not-read", reason: "only-on-merge-commit" };
+    return commit.mergeCommit.complete ? undefined : { name, app, answer: "not-read", reason: "merge-commit-incomplete" };
+  }
+  const found = [...head, ...merge];
+  if (!commit.mergeCommit.complete) found.push({ name, app, answer: "not-read", reason: "merge-commit-incomplete" });
+  return found.find((check) => check.answer === worst(found))!;
+}
+
+/** Leaves out what the ledger's own app wrote under the ledger's names. */
+function withoutOwn(commit: CommitFacts, own: (name: string) => boolean, ownApp: number | null): CommitFacts {
+  const others = (runs: readonly CommitCheckRun[]) => runs.filter(({ name, app }) => !(own(name) && app === ownApp));
+  return { ...commit, runs: others(commit.runs), mergeCommit: { ...commit.mergeCommit, runs: others(commit.mergeCommit.runs) } };
+}
+
+const markUnknown = (check: JudgedCheck, conflict: CommitFacts["conflict"]): JudgedCheck =>
+  conflict === "unknown" && (check.answer === "passed" || check.answer === "missing" || check.answer === "from-queue")
+    ? { ...check, answer: "running", reason: "mergeable-unknown" }
+    : check;
+
+const queueMark = (inQueue: boolean): Readonly<{ inQueue?: true }> => (inQueue ? { inQueue: true } : {});
+
+const absentAnswerOf = (going: boolean, queue: boolean): RequiredCheckAnswer =>
+  going ? "running" : queue ? "from-queue" : "missing";
+
+/**
+ * `ownApp` is the number of the ledger's own GitHub app, null when there is none. Its two checks are left out by
+ * name and app together, so the same name from another app counts like any other.
+ */
+export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts | UnreadCommit, ownApp: number | null): ReadinessChecks {
+  if (!("failure" in commit) && commit.conflict === "conflict") return { answer: "conflict" };
+  if ("failure" in required) return { answer: "list-not-read", reason: required.failure };
+  const own = (name: string): boolean => ownApp !== null && (READINESS_CHECK_NAMES as readonly string[]).includes(name);
+  const wanted = required.checks.filter(({ name, app }) => !(own(name) && (app === null || app === ownApp)));
+  // An unread commit may have left the branch the list was read for, so an empty list says nothing about it.
+  if (wanted.length === 0) {
+    return "failure" in commit ? { answer: "list-not-read", reason: commit.failure } : { answer: "nothing-required", ...queueMark(commit.inQueue) };
+  }
+  const unread = (reason: string, inQueue = false): ReadinessChecks => ({
+    answer: "not-read",
+    checks: wanted.map(({ name, app }) => ({ name, app, answer: "not-read", reason })),
+    ...queueMark(inQueue),
+  });
+  if ("failure" in commit) return unread(commit.failure);
+  const { workflowRuns } = commit;
+  if ("failure" in workflowRuns) return unread(workflowRuns.failure, commit.inQueue);
+  const others = withoutOwn(commit, own, ownApp);
+  const absentAnswer = absentAnswerOf(workflowRuns.some(({ ended }) => !ended), commit.queue);
+  const checks = wanted.map((check) =>
+    markUnknown(judgeCheck(check, others, workflowRuns) ?? { name: check.name, app: check.app, answer: absentAnswer }, commit.conflict));
+  return { answer: worst(checks), checks, ...queueMark(commit.inQueue) };
+}

@@ -13,7 +13,7 @@ export function keepsSize(state: PaneSizeState): boolean {
   return state === "kept" || state === "setting" || state === "cannot-keep";
 }
 
-/** The line beside the switch. A press that was not saved belongs to the agent it was made for. */
+/** A press that was not saved belongs to the agent it was made for. */
 export function fixedSizeNotice(state: PaneSizeState, notSavedFor: string | undefined, agent: string): string | undefined {
   if (notSavedFor === agent) return "Not saved";
   if (state === "unavailable") return "Not available on the host";

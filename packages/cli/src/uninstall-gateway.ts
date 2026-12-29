@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
 import { GATEWAY_MOVE_LABEL, mergedResources, previousGatewayName, type GatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { DockerCommandResult, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -9,6 +9,7 @@ import { CODEX_LB_VOLUME, codexLoginPaths } from "./codex-lb-logins.ts";
 import type { KeptPath } from "./uninstall-state.ts";
 import { GEMINI_VOLUME, geminiVolumeEndpointLine } from "./uninstall-gateway-warnings.ts";
 import { entryAt } from "./uninstall-files.ts";
+import { staying, type Keeping } from "./kept-gateways.ts";
 
 /** A gateway this machine handed over, with the adapter for its own Docker address. */
 export type KeptGateway = Readonly<{ gateway: ModelGatewayInstallRecord; docker: ModelGatewayDockerAdapter }>;
@@ -47,7 +48,7 @@ export async function heldCodexLogins(cairnState: string, adapters: readonly Mod
 // The fixed names install gives the balancers (model-gateway-install.ts). A container counts only when it runs an image
 // from the pinned repository, at any tag, so a balancer from an older build is found too.
 const BALANCERS = [
-  { image: MODEL_GATEWAY_IMAGES.claude.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.claude, `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`], volume: "teamclaude-data" },
+  { image: MODEL_GATEWAY_IMAGES.claude.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.claude, `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`], volume: MODEL_GATEWAY_VOLUME_NAMES.claude },
   { image: MODEL_GATEWAY_IMAGES.codex.reference, containers: [MODEL_GATEWAY_CONTAINER_NAMES.codex], volume: CODEX_LB_VOLUME },
 ] as const;
 
@@ -81,7 +82,7 @@ async function discoverContainer(adapter: ModelGatewayDockerAdapter, name: strin
  * each Cairn balancer volume and image no container uses, until they are gone.
  */
 export async function discoverGateway(cairnState: string, adapter: ModelGatewayDockerAdapter, left: string[], problems: string[], remaining: string[],
-  dockerInstalled: boolean): Promise<ModelGatewayInstallRecord | undefined> {
+  dockerInstalled: boolean, keeping?: Keeping): Promise<ModelGatewayInstallRecord | undefined> {
   const evidence = [teamClaudeCaPath(cairnState), join(cairnState, "connector", "gateway-keys")];
   const found = (await Promise.all(evidence.map((path) => entryAt(path)))).some((entry) => entry !== undefined);
   if (!await dockerAvailable(adapter)) {
@@ -99,7 +100,7 @@ export async function discoverGateway(cairnState: string, adapter: ModelGatewayD
     else if (volumes.stdout.trim() === balancer.volume && containers.some((container) => container?.mounts.includes(balancer.volume))) resources.push({ kind: "volume", name: balancer.volume, created: true });
   }
   const gateway = resources.length === 0 ? undefined : { resources, publicCaPath: teamClaudeCaPath(cairnState) };
-  await unusedBalancerLeftovers(adapter, gateway, remaining);
+  await unusedBalancerLeftovers(adapter, gateway, remaining, keeping);
   return gateway;
 }
 
@@ -109,7 +110,7 @@ async function unused(adapter: ModelGatewayDockerAdapter, filter: string): Promi
 }
 
 /** Name every balancer volume left behind, including volumes mounted without local install evidence. */
-async function unusedBalancerLeftovers(adapter: ModelGatewayDockerAdapter, gateway: ModelGatewayInstallRecord | undefined, remaining: string[]): Promise<void> {
+async function unusedBalancerLeftovers(adapter: ModelGatewayDockerAdapter, gateway: ModelGatewayInstallRecord | undefined, remaining: string[], keeping: Keeping | undefined): Promise<void> {
   const removing = new Set([...gateway?.resources.map((resource) => resource.name) ?? [], ...gateway === undefined ? [] : createdImages(gateway)]);
   let listingFailed = false;
   for (const balancer of BALANCERS) {
@@ -121,10 +122,10 @@ async function unusedBalancerLeftovers(adapter: ModelGatewayDockerAdapter, gatew
       listingFailed = true;
       continue;
     }
-    if (volumes.stdout.trim() === balancer.volume && !removing.has(balancer.volume)) {
+    if (volumes.stdout.trim() === balancer.volume && !removing.has(balancer.volume) && !staying(keeping, "volume", balancer.volume)) {
       await nameVolumeLeftover(adapter, balancer.volume, remaining);
     }
-    for (const image of images.stdout.split(/\r?\n/u).filter((line) => line !== "" && !line.endsWith(":<none>") && !removing.has(line))) {
+    for (const image of images.stdout.split(/\r?\n/u).filter((line) => line !== "" && !line.endsWith(":<none>") && !removing.has(line) && !staying(keeping, "image", line))) {
       const idle = await unused(adapter, `ancestor=${image}`);
       if (idle === undefined) remaining.push(`Docker could not list the containers using ${image}; check them with: ${dockerCommand(adapter)} container ls --all --filter ancestor=${image}`);
       else if (idle) remaining.push(`Left Docker image ${image}: no container uses it. Remove it with: ${dockerCommand(adapter)} image rm ${image}`);

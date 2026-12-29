@@ -87,6 +87,28 @@ void test("Gemini's model catalog distinguishes acceptance, 401 and another fail
   }
 });
 
+void test("catalog probes send no request while transport debugging is enabled", options, async context => {
+  const before = process.env.NODE_DEBUG;
+  context.after(() => { if (before === undefined) delete process.env.NODE_DEBUG; else process.env.NODE_DEBUG = before; });
+  process.env.NODE_DEBUG = "http";
+  let requests = 0;
+  const server = createHttpServer((_request, response) => {
+    requests++;
+    response.writeHead(401).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  try {
+    assert.equal(await codexLbVerdict(port, KEY), "unknown");
+    assert.equal(await systemKeyVerdictProbes.gemini(port, KEY, options.timeout), "unknown");
+    assert.equal(requests, 0);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
 void test("a probe of a port nothing listens on is unknown, never accepted or rejected", options, async () => {
   const server = createServer();
   server.listen(0, "127.0.0.1");

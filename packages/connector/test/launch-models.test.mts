@@ -18,7 +18,7 @@ import {
   AgentCliPresenceProbe,
   LaunchModelProbe,
   claudeLaunchModels,
-  parseCodexCatalog,
+  parseCodexCatalog, parseCodexEfforts,
   codexCatalogRunner,
   readAgentSignIn,
   readAgentVersion,
@@ -32,7 +32,7 @@ import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
 
 // Projections of real `codex debug models` captures, produced by fixtures/codex-debug-models/project.mts.
-function capturedCatalog(machine: "mac" | "windows"): string {
+function capturedCatalog(machine: "mac" | "mac-efforts" | "windows"): string {
   return readFileSync(new URL(`./fixtures/codex-debug-models/${machine}.json`, import.meta.url), "utf8");
 }
 
@@ -62,6 +62,83 @@ void test("agy refresh runs at most once per interval and stops with the probe",
     probe.stop();
   }
   assert.equal(timer.countDelay(agyIntervalMs), 0);
+});
+
+void test("a switch reads agy's list again once it is ten minutes old, and gets none where that read fails", async () => {
+  let now = 0;
+  let calls = 0;
+  const probe = new LaunchModelProbe({
+    nowMs: () => now,
+    agy: { platform: "linux", run: () => {
+      calls++;
+      return Promise.resolve(calls === 1 ? { kind: "exited", code: 0, stdout: "gemini-4-neon-low\tNeon (Low)" }
+        : { kind: "exited", code: 1, stdout: "" });
+    } },
+    agyRefreshTimer: new ManualTimer(),
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  try {
+    assert.deepEqual(await probe.freshGeminiModels(), ["gemini-4-neon-low"]);
+    now = agyIntervalMs;
+    assert.deepEqual([await probe.freshGeminiModels(), calls], [["gemini-4-neon-low"], 1]);
+    now = agyIntervalMs + 1;
+    assert.deepEqual([await probe.freshGeminiModels(), calls], [undefined, 2]);
+    assert.deepEqual(probe.reading().gemini, ["gemini-4-neon-low"]);
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("the ten-minute read stays timed when it falls due during a switch's read", async () => {
+  let now = 0;
+  const reads: (() => void)[] = [];
+  const timer = new ManualTimer();
+  const probe = new LaunchModelProbe({
+    nowMs: () => now,
+    agy: { platform: "linux", run: () => new Promise((resolve) => {
+      reads.push(() => resolve({ kind: "exited", code: 0, stdout: "gemini-4-neon-low\tNeon (Low)" }));
+    }) },
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  try {
+    const first = probe.refresh();
+    reads.shift()!();
+    await first;
+    now = agyIntervalMs + 1;
+    const switching = probe.freshGeminiModels();
+    timer.runDelay(agyIntervalMs);
+    assert.equal(timer.countDelay(agyIntervalMs), 1);
+    reads.shift()!();
+    await switching;
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("the list goes when agy is no longer installed", async () => {
+  let installed = true;
+  const timer = new ManualTimer();
+  const probe = new LaunchModelProbe({
+    agy: { platform: "linux", run: () => Promise.resolve(installed
+      ? { kind: "exited", code: 0, stdout: "gemini-4-neon-low\tNeon (Low)" }
+      : { kind: "spawn-error", code: "ENOENT", message: "spawn agy ENOENT" }) },
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, ["gemini-4-neon-low"]);
+    installed = false;
+    timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.equal(probe.reading().gemini, undefined);
+  } finally {
+    probe.stop();
+  }
 });
 
 void test("unchanged agy unavailability emits one diagnostic across refreshes", async () => {
@@ -189,11 +266,13 @@ void test("agy catalog refresh publishes valid model IDs and clears them on unre
     "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
     "gemini-3.1-pro-high", "gemini-3.1-pro-low",
   ]);
+  const listed = probe.reading().gemini?.length;
   for (const reason of ["exited with code 1", "no answer within", "not installed", "unrecognised catalog"]) {
     timer.runDelay(agyIntervalMs);
     await probe.refresh();
     assert.ok(diagnostics.some((message) => message.includes("agy models") && message.includes(reason)), reason);
-    assert.equal(probe.reading().gemini, undefined, reason);
+    // Test contract corrected because: CAI-7663 keeps the last agy list over a failed read; its age refuses a switch.
+    assert.equal(probe.reading().gemini?.length, listed, reason);
   }
   probe.stop();
   assert.deepEqual(calls.slice(0, results.length), results.map(() => [executable, ["models"], false]));
@@ -216,8 +295,10 @@ void test("each refresh replaces the codex list with the catalog codex printed l
 
 void test("a failed or unrecognised refresh keeps the last good codex list", async () => {
   const diagnostics: string[] = [];
+  const listed = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"];
   const runs: CodexCatalogRun[] = [
-    { kind: "output", stdout: capturedCatalog("mac") },
+    { kind: "output", stdout: capturedCatalog("mac-efforts") },
     { kind: "failed", reason: "no answer within 10000 ms" },
     { kind: "output", stdout: "not json" },
   ];
@@ -227,9 +308,9 @@ void test("a failed or unrecognised refresh keeps the last good codex list", asy
   });
   await probe.refresh();
   await probe.refresh();
-  assert.deepEqual(probe.current().codex, expectedListedCodexModels);
+  assert.deepEqual(probe.current().codex, listed);
   await probe.refresh();
-  assert.deepEqual(probe.current().codex, expectedListedCodexModels);
+  assert.deepEqual(probe.current().codex, listed);
   assert.deepEqual(diagnostics, [
     "codex debug models failed (no answer within 10000 ms); keeping the last codex launch list",
     "codex debug models printed an unrecognised catalog; keeping the last codex launch list",
@@ -473,3 +554,64 @@ void test("connector probes run Codex from the login shell PATH", { skip: proces
   }
 });
 
+void test("the captured catalog yields each model's effort levels, hidden models too", () => {
+  const stdout = capturedCatalog("mac-efforts");
+  const efforts = new Map(parseCodexEfforts(stdout)?.map((entry) => [entry.model, entry.efforts]));
+  assert.deepEqual(efforts.get("gpt-6-astra"), ["low", "medium", "high", "xhigh", "max", "ultra"]);
+  assert.deepEqual(efforts.get("gpt-6-luna"), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(efforts.get("gpt-5.5"), ["low", "medium", "high", "xhigh"]);
+  const catalog = JSON.parse(stdout) as { models: Array<{ slug: string; supported_reasoning_levels?: unknown }> };
+  delete catalog.models.find((model) => model.slug === "gpt-6-luna")?.supported_reasoning_levels;
+  const without = parseCodexEfforts(JSON.stringify(catalog))?.map((entry) => entry.model);
+  assert.ok(without?.includes("gpt-6-astra") === true && !without.includes("gpt-6-luna"));
+});
+
+void test("a catalog with names but no effort levels keeps the last levels and says so", async () => {
+  const listed = { slug: "gpt-6-luna", visibility: "list", priority: 1 };
+  const outputs = [{ ...listed, supported_reasoning_levels: [{ effort: "low" }] }, listed];
+  const diagnostics: string[] = [];
+  const probe = new LaunchModelProbe({
+    runCodex: () => Promise.resolve({ kind: "output", stdout: JSON.stringify({ models: [outputs.shift()] }) }),
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  await probe.refresh();
+  await probe.refresh();
+  assert.deepEqual(probe.codexEfforts(), [{ model: "gpt-6-luna", efforts: ["low"] }]);
+  assert.deepEqual(diagnostics, ["codex debug models named no effort levels; keeping the last codex effort levels"]);
+});
+
+void test("muse models are listed once the gateway serves them, and absent while it does not", async () => {
+  const timer = new ManualTimer();
+  const answers = [undefined, new Error("closed"), new Error("closed"), ["muse-spark-1.3"]];
+  const diagnostics: string[] = [];
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: timer,
+    readMuse: () => {
+      const answer = answers.shift();
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+    },
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  try {
+    assert.equal(probe.reading().muse, undefined);
+    await setImmediate();
+    assert.equal(probe.reading().muse, undefined);
+    assert.equal(answers.length, 3);
+    for (const left of [2, 1]) {
+      timer.runDelay(60_000);
+      probe.reading();
+      await setImmediate();
+      assert.equal(answers.length, left);
+    }
+    assert.deepEqual(diagnostics, ["Muse models unavailable (closed); Muse launch list absent"]);
+    timer.runDelay(60_000);
+    probe.reading();
+    await setImmediate();
+    assert.deepEqual(probe.reading().muse, ["muse-spark-1.3"]);
+    assert.equal(timer.countDelay(agyIntervalMs), 1);
+  } finally {
+    probe.stop();
+  }
+  assert.equal(timer.countDelay(agyIntervalMs), 0);
+});

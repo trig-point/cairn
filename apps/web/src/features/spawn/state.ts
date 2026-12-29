@@ -16,6 +16,7 @@ import {
   type RecentClosedLane,
   type RecentLaneHistory,
   type SavedLaneTemplate,
+  orchestratorStartRefusal,
   type ServerMessage,
 } from "@cairn/contract";
 
@@ -269,6 +270,8 @@ export interface SpawnDraft {
   readonly bypass?: boolean;
   /** Close the lane after its report. Never stored, so a reload always starts unchecked. */
   readonly oneShot?: boolean;
+  /** Start as an orchestrator; the parent chosen for a lane is kept beside it. */
+  readonly orchestrator?: boolean;
   /** A saved setup's start, whose taken name the host numbers. A typed name is never numbered. */
   readonly numberTakenName?: boolean;
   /** The past conversation chosen to resume. Never stored; it belongs to one machine, type and folder. */
@@ -354,7 +357,7 @@ export function draftFromRecentLane(lane: RecentClosedLane): SpawnDraft {
     ...emptySpawnDraft,
     machine: lane.machine, name: lane.name, kind: lane.kind,
     workingDirectory: lane.workingDirectory ?? "", model: lane.model ?? "", effort,
-    ...(lane.kind !== "muse" && lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
+    ...(lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
     ...(lane.sessionId !== null && resumesAtSessionSettings(lane.kind) ? { model: "", effort: "" } : {}),
   };
 }
@@ -374,6 +377,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
     machine: template.machine ?? "", name: name || "lane", kind,
     workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
     ...(template.bypass === true ? { bypass: true } : {}),
+    ...(template.orchestrator === true ? { orchestrator: true } : {}),
   };
 }
 
@@ -384,6 +388,7 @@ export function templateFromDraft(id: string, draft: SpawnDraft): SavedLaneTempl
     id: optional(id), kind: optional(draft.kind), folder: optional(draft.workingDirectory),
     machine: optional(draft.machine), model: optional(draft.model), effort: optional(draft.effort),
     bypass: draft.bypass === true ? true : undefined,
+    orchestrator: draft.orchestrator === true ? true : undefined,
   };
   if (fields.id === undefined || fields.kind === undefined || fields.folder === undefined) return undefined;
   const parsed = savedLaneTemplateSchema.safeParse(Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)));
@@ -409,6 +414,16 @@ export function isPaidKeyKind(kind: string): kind is PaidKeyKind {
   return kind === "claude" || kind === "codex";
 }
 
+function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
+  // A level the new harness does not accept would be refused at the connector, so it is
+  // dropped here rather than left in a picker that no longer offers it.
+  const keepsEffort = currentDraft.effort === ""
+    || kindAcceptsEffort(nextKind, currentDraft.effort);
+  // A model belongs to the kind it was picked for.
+  const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
+  return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
+}
+
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
   fieldName: SpawnDraftField,
@@ -428,16 +443,8 @@ export function updateSpawnDraft(
     }
     case "name":
       return { ...currentDraft, name: fieldValue ?? "", ...(currentDraft.numberTakenName === true ? { numberTakenName: false } : {}) };
-    case "kind": {
-      const nextKind = fieldValue ?? "";
-      // A level the new harness does not accept would be refused at the connector, so it is
-      // dropped here rather than left in a picker that no longer offers it.
-      const keepsEffort = currentDraft.effort === ""
-        || kindAcceptsEffort(nextKind, currentDraft.effort);
-      // A model belongs to the kind it was picked for.
-      const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
-    }
+    case "kind":
+      return draftForKind(currentDraft, fieldValue ?? "");
     case "ticket":
       return { ...currentDraft, ticket: fieldValue ?? "" };
     case "model":
@@ -500,6 +507,7 @@ export function readStoredSpawnDraft(
       ...(typeof parsedDraft.parentNodeId === "string" || parsedDraft.parentNodeId === null
         ? { parentNodeId: parsedDraft.parentNodeId }
         : {}),
+      ...(parsedDraft.orchestrator === true ? { orchestrator: true } : {}),
     };
   } catch {
     return {};
@@ -530,7 +538,7 @@ export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: 
   return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
-function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
+export function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
   return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
@@ -545,10 +553,18 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
     parentNodeId: draft.parentNodeId,
     model: draft.model,
     effort: draft.effort,
+    ...(draft.orchestrator === true ? { orchestrator: true } : {}),
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
   };
 }
+
+/** Why the form's start cannot be an orchestrator. */
+export const orchestratorRefusal = (draft: SpawnDraft): string | undefined =>
+  orchestratorStartRefusal({ resumed: draft.resumeSessionId !== undefined, oneShot: draft.oneShot === true });
+
+/** Whether this start is sent as an orchestrator; where it cannot be, the choice is off and the start is a lane. */
+export const startsOrchestrator = (draft: SpawnDraft): boolean => draft.orchestrator === true && orchestratorRefusal(draft) === undefined;
 
 export function agentSpawnMessage(
   draft: SpawnDraft,
@@ -556,13 +572,15 @@ export function agentSpawnMessage(
   startId: string = crypto.randomUUID(),
   confirmation?: SpawnRouteOffer,
 ): AgentSpawnMessage | AgentSpawnManagedMessage {
+  const orchestrator = startsOrchestrator(draft);
   const shared = {
     requestId,
     name: draft.name,
     kind: draft.kind,
     workingDirectory: draft.workingDirectory,
-    parentAgentId: draft.parentAgentId,
-    ...(draft.parentNodeId === null ? {} : { parentNodeId: draft.parentNodeId }),
+    parentAgentId: orchestrator ? null : draft.parentAgentId,
+    ...(orchestrator || draft.parentNodeId === null ? {} : { parentNodeId: draft.parentNodeId }),
+    ...(orchestrator ? { orchestrator: true as const } : {}),
     // Empty means the harness default, so the field is dropped rather than sent blank.
     ...(draft.model === "" ? {} : { model: draft.model }),
     ...(draft.effort === "" ? {} : { effort: draft.effort as AgentSpawnManagedMessage["effort"] }),
@@ -573,7 +591,7 @@ export function agentSpawnMessage(
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
     ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
-  if (draft.kind === "gemini" && draft.machine !== "") {
+  if ((draft.kind === "gemini" || draft.kind === "muse") && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
   }
   const placement = { version: "1", startId, ...(confirmation === undefined ? {} : { confirmation }) } as const;
@@ -607,6 +625,8 @@ export interface SpawnRecord extends SpawnDraft {
   readonly startWaitedMs?: number;
   readonly errorCode?: ErrorMessage["code"];
   readonly errorMessage?: string;
+  /** The started agent's Orchestrator role could not be saved. */
+  readonly roleNotSet?: true;
   readonly errorFieldPath?: string;
   readonly unknownReason?: string;
   readonly departedReason?: string;
@@ -643,6 +663,12 @@ export class SpawnStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while the latest spawn request is in flight or dropped without a reply. */
+  public hasPending(): boolean {
+    const status = this.latest === null ? undefined : this.records.get(this.latest)?.status;
+    return status === "pending" || status === "unknown";
+  }
+
   public get activeRequestId(): string | null {
     const record = this.latest === null ? undefined : this.get(this.latest);
     if (record === undefined || record.status === "acknowledged" || record.status === "failed") return null;
@@ -657,7 +683,10 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const chosen = continuing ?? draft;
+    // Confirmation and a reusable request can drop an unsupported effort before dispatch.
+    const chosen = (continuing?.status === "confirm" || continuing?.status === "reusable") && continuing.kind === "codex" && draft.effort === ""
+      ? { ...continuing, effort: "" }
+      : continuing ?? draft;
     // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
     const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;
@@ -732,6 +761,7 @@ export class SpawnStateStore {
       this.records.set(message.requestId, {
         ...currentRecord,
         ...hostGivenName(currentRecord, message.name),
+        ...(message.orchestratorRole === "not-set" ? { roleNotSet: true as const } : {}),
         targetNodeId: message.nodeId,
         status: "start-unconfirmed",
         stage: advanceActionStage(currentRecord.stage, "delivered"),
@@ -766,7 +796,8 @@ export class SpawnStateStore {
       && (automaticReplay || replayNode === result.nodeId)
       && (record.numberTakenName === true || result.name === record.name)
       && message.message === undefined) {
-      return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result });
+      return acknowledgedSpawn(record, { type: "agent.spawned", requestId: message.requestId, ...result,
+        ...(message.orchestratorRole === undefined ? {} : { orchestratorRole: message.orchestratorRole }) });
     }
     if (offer === undefined && result === undefined && (expectedNode === undefined || nodeId === undefined || nodeId === expectedNode)) {
       if (status === "reusable" && message.message !== undefined) return { ...record, status, errorMessage: message.message };
@@ -847,6 +878,7 @@ function hostGivenName(record: SpawnRecord, name: string): Pick<SpawnRecord, "gi
 function acknowledgedSpawn(record: SpawnRecord, message: AgentSpawnedMessage): SpawnRecord {
   return {
     ...record,
+    ...(message.orchestratorRole === "not-set" ? { roleNotSet: true as const } : {}),
     status: "acknowledged",
     stage: advanceActionStage(record.stage, "started"),
     ...(message.startedState === undefined ? {} : { startedState: message.startedState }),

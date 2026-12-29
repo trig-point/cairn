@@ -125,11 +125,11 @@ await test("setup on a machine the record closes ends before any check or step, 
 
 // The probe prints lane-start's own sign-in refusal; check adds no second sign-in test.
 const REFUSAL = "spawn not started on host: Codex is not signed in on host; run codex login", SIGNED_OUT = `host codex start: ${REFUSAL}`;
-function probe(ok: boolean, nodeId = "host") {
+function probe(ok: boolean, nodeId = "host", kind: SetupPlaneReport["results"][number]["kind"] = "codex", tools: SetupPlaneReport["results"][number]["tools"] = "answered") {
   let runs = 0;
   const asked: (string | undefined)[] = [], expected: unknown[] = [];
-  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId, kinds: ["codex"] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
-    results: [{ machine: nodeId, kind: "codex", ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? {} : { reason: SIGNED_OUT }) }] };
+  const report: SetupPlaneReport = { version: 1, ok, machines: [{ nodeId, kinds: [kind] }], ...(ok ? {} : { failure: { machine: "host", kind: "codex", stage: "start", reason: REFUSAL } }),
+    results: [{ machine: nodeId, kind, ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? { tools } : { reason: SIGNED_OUT }) }] };
   return { runs: () => runs, asked, expected, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string, expect?: unknown) => { runs += 1; asked.push(only); expected.push(expect); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
 }
 
@@ -221,6 +221,15 @@ await test("CAI-6740 unattended checks on a host that setup never set up take bo
   assert.deepEqual(await run(["check", "--machine", "host"]), [0, ["host"], "check: host passed (codex)."], setup.lines.join("\n"));
   assert.deepEqual(await run(["check", "--machine-only"]), [0, [undefined], "Check output: /evidence.json"], setup.lines.join("\n"));
   assert.deepEqual(await setup.tree(), before);
+}));
+
+await test("a named check says on its pass line when Gemini tools were skipped", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install", "agents"), true);
+  for (const [tools, text] of [["none-reported-yet", "tools not tried"], ["disabled", "tools not tried (switched off)"]] as const) {
+    const fake = probe(true, "member", "gemini", tools);
+    assert.equal(await setup.run(["check", "--machine", "member"], undefined, undefined, { finalCheck: fake.finalCheck }), 0);
+    assert.equal(setup.lines.at(-1), `check: member passed (gemini: ${text}).`);
+  }
 }));
 
 await test("a named check is unattended, names the machine and saves no confirmation", options, async context => withWindowsFixturePowerShell(async () => {

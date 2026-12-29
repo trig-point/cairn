@@ -8,6 +8,7 @@ import type { FeedConsumer } from "../src/feed/index.ts";
 import {
   SessionInputHandler,
   type InputOrigin,
+  type PromptSenderRecorder,
   OCCUPIED_LINE_RETRY_MS,
 } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
@@ -39,7 +40,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
       dispatch: (_nodeId, _caller, action, payload) => {
         payloads.push(payload);
         const settled = settlement.outcome === "ok"
-          ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: { accepted: true, submission: settlement.submission } }
+          ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: { accepted: true, submission: settlement.submission, transcriptMark: 41 } }
           : settlement.outcome === "refused"
             ? { requestId: "uplink-1", action, outcome: "refused" as const, cause: "reply", reason: { code: settlement.code } }
             : { requestId: "uplink-1", action, outcome: "unknown" as const, cause: "reply-timeout" };
@@ -50,6 +51,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
       },
     },
     capabilitiesFor: () => capabilities,
+    sessionCommandsFor: () => true,
     callDeadlineMs: 2_000,
     clock: () => 1_000,
   });
@@ -64,7 +66,7 @@ type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: stri
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
  */
 function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["state"], screen = "", onRead?: () => void,
-  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void, pane?: Pane): SessionInputHandler {
+  report?: { leases: LeaseRegistry; questionOpen: boolean }, onFollowUpWritten?: () => void, pane?: Pane, promptSender?: PromptSenderRecorder): SessionInputHandler {
   const leases = report?.leases ?? new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   if (report === undefined) {
     assert.equal(leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, "claim-1").type, "lease.granted");
@@ -72,6 +74,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
   const workingListeners: Array<(working: boolean) => void> = [];
   return new SessionInputHandler({
     leases,
+    promptSender,
     ...(onFollowUpWritten === undefined ? {} : { onFollowUpWritten }),
     locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
@@ -373,10 +376,38 @@ void test("a command for another agent is typed under the strict check, with no 
   const handler = handlerOver(remote, "unknown", "", () => { reads += 1; }, undefined, () => { followUps += 1; });
   const reply = await handler.handleClientMessage({ ...promptMessage("occurrence-a"), prompt: "/mcp reconnect cairn-corpus" }, OWNER_ID,
     undefined, undefined, undefined, "automation", undefined, undefined, undefined,
-    { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, onMark: () => undefined } });
+    { receiptOnly: true, sender: { kind: "automation" }, idleEmpty: { claudeSessionId: SESSION_ID, onMark: () => undefined } });
   assert.equal(reply.type, "prompt.delivered", JSON.stringify(reply));
   assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: SESSION_ID } }]);
   assert.deepEqual([reads, followUps], [0, 0]);
+});
+
+void test("the handoff question and a guarded compact are sent under the strict guard, and a refusal says why", hang, async () => {
+  let mark: number | undefined;
+  const drafts: Parameters<PromptSenderRecorder["recordDelivery"]>[0][] = [];
+  const promptSender: PromptSenderRecorder = {
+    mintDeliveryId: () => "abcdef123456",
+    recordDelivery: (record) => { drafts.push(record); return "recorded"; },
+    recordImages: () => true,
+    deleteDelivery: () => undefined,
+  };
+  const send = async (settlement: Settlement, prompt: string, guard: Readonly<Record<string, unknown>>) => {
+    const { remote, payloads } = remotePort(settlement, [...REMOTE_CAPABILITIES, "agent.command.proof"]);
+    const reply = await handlerOver(remote, "unknown", "", () => undefined, undefined, undefined, undefined, promptSender).handleClientMessage({ ...promptMessage("occurrence-a"), prompt },
+      OWNER_ID, undefined, undefined, undefined, "operator", undefined, undefined, undefined,
+      { receiptOnly: true, idleEmpty: { claudeSessionId: SESSION_ID, onMark: (at: number) => { mark = at; }, ...guard } });
+    return { reply, sent: (payloads as { requireIdleEmpty?: unknown }[]).map((payload) => payload.requireIdleEmpty) };
+  };
+  const asked = await send({ outcome: "ok" }, "Bring the handoff up to date", { handoffAsk: true });
+  assert.equal(asked.reply.type, "prompt.delivered", JSON.stringify(asked.reply));
+  assert.deepEqual(asked.sent, [{ claudeSessionId: SESSION_ID, handoffAsk: true }]);
+  assert.equal(mark, 41);
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0]?.operatorText, undefined);
+  const compact = { sessionCommand: true, compact: { confirmed: { pressId: "press-1", from: 41 } } };
+  const refused = await send({ outcome: "refused", code: "handoff-outdated" }, "/compact", compact);
+  assert.deepEqual(refused.sent, [{ claudeSessionId: SESSION_ID, ...compact }]);
+  assert.equal(refused.reply.type === "error" ? refused.reply.message : "", "Handoff out of date");
 });
 
 const CLAUDE_EMPTY = readPromptFixture("claude-2.1.355-mac-compact-next-idle-ansi.txt");

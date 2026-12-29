@@ -7,6 +7,7 @@ import { CorpusHomePolicyError, preflightCorpusHome } from "@cairn/contract/corp
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { CONFIG_FILE_MODE } from "@cairn/contract/config-writer";
 import { dockerAvailable } from "./model-gateway-install.ts";
+import { keptGatewaysRefusal } from "./kept-gateways.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { runHostInstall } from "./install-host.ts";
 import type { CheckedHostInstall } from "./install-shared-types.ts";
@@ -22,7 +23,7 @@ import type { HostInstallRequest, InstallRequest, ParsedInstallRequest, InstallC
 import { narrowedFoldersRecords, printNarrowedSince, recordNames } from "./narrowed-folders.ts";
 export type { InstallRequest, ParsedInstallRequest, InstallContext, InstallOutcome } from "./install-types.ts";
 
-export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check  Plan without writing or stopping services.";
+export const HOST_INSTALL_CHECK_USAGE = "  cairn install --role host --check [--write-host-state <absolute path>]  Plan without writing or stopping services.";
 
 /** Installs the selected role and observes its supervised application. */
 export async function runInstall(parsed: ParsedInstallRequest, context: InstallContext): Promise<InstallOutcome> {
@@ -47,6 +48,8 @@ async function installPreflight(parsed: ParsedInstallRequest, context: InstallCo
     try { await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected); }
     catch (error) { return refused(error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED); }
   }
+  const kept = await keptGatewaysRefusal(context.environment);
+  if (kept !== undefined) return refused(kept);
   try { await preflightCorpusHome(context.environment, context.platform); }
   catch (error) {
     if (error instanceof CorpusHomePolicyError) return { status: "refused", reason: error.message };

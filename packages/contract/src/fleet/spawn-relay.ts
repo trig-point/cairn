@@ -122,6 +122,7 @@ const promptRelaySchema = schema.union([
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
 const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded, route: agentSpawnedSchema.shape.route,
   ownCopy: agentSpawnedSchema.shape.ownCopy, ownCopyLine: agentSpawnedSchema.shape.ownCopyLine,
+  modelUnchecked: agentSpawnedSchema.shape.modelUnchecked,
   groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
   model: identifier.optional(), effort: identifier.optional(), orchestratorRole: schema.enum(["set", "not-set"]).optional() }).strict();
 const replySchema = schema.union([
@@ -134,7 +135,9 @@ const replySchema = schema.union([
   }).refine(result => result.ok
     ? result.closed && result.paneId !== undefined && result.occurrenceId !== undefined && result.code === undefined
     : result.code !== undefined),
-  agentSpawnPlacementSchema.omit({ type: true, requestId: true }).extend({
+  // Only the page's start sets this field; the relay reports a director's orchestrator in its own reply.
+  // Keeping it here would also break how TypeScript tells this union apart.
+  agentSpawnPlacementSchema.omit({ type: true, requestId: true, orchestratorRole: true }).extend({
     relay: schema.literal(1), outcome: schema.literal("placement"),
     resumeOfferProof: resumeOfferProof.optional(),
   }).strict().refine(reply => (reply.offer === undefined || matchesRoute(reply.offer.kind, reply.offer))
@@ -143,7 +146,7 @@ const replySchema = schema.union([
   startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("started-not-delivered"), reasonCode: schema.enum(STARTUP_REASON_CODES).optional() }).strict(),
   startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"),
     reasonCode: schema.enum([...STARTUP_REASON_CODES, ...DELIVERY_REASON_CODES]).optional() }).strict(),
-  schema.object({ relay: schema.literal(1), outcome: schema.literal("refused"), code: identifier, message: schema.string().min(1).max(4096).optional() }).strict(),
+  schema.object({ relay: schema.literal(1), outcome: schema.literal("refused"), code: identifier, message: schema.string().min(1).max(4096).optional(), ticket: schema.string().refine(isLaneTicketKey).optional() }).strict(),
   schema.object({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"), nodeId: identifier.optional(), paneId: identifier.optional(),
     code: identifier.optional(), message: schema.string().min(1).max(4096).optional() }).strict(),
 ]);

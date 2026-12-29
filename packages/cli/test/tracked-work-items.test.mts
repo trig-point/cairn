@@ -6,7 +6,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
+import { PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { decodeTrackedWorkSummary, encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
@@ -161,6 +161,7 @@ const answered = (answer: object) => ({ type: "tracked-work.may-start.result", a
 void test("tracked-work may-start prints each answer in words and as JSON, and only not-read exits with its own code", SOCKET, async context => {
   for (const [answer, words] of [
     [{ kind: "ready" }, "ready"], [{ kind: "ready", first: { ticket: "CAI-7", title: "Store it" } }, "ready, but CAI-7 comes first (Store it)"],
+    [{ kind: "ready", lifted: { id: "lift-1", by: "operator@cairn.invalid" } }, "ready, lifted by operator@cairn.invalid (lift lift-1)"],
     [{ kind: "already-started" }, "already started"], [{ kind: "finished" }, "finished"],
     [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
     [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],
@@ -209,6 +210,160 @@ void test("tracked-work may-start reaches a real host over the lane uplink, and 
   const asked = await cairn("may-start", "CAI-1", "--json");
   assert.deepEqual([asked.code, asked.out], [MAY_START_NOT_READ_EXIT, ['{"key":"CAI-1","kind":"not-read","reason":"Linear teams are not read yet"}']], asked.err.join("\n"));
   assert.equal((await cairn("may-start", "not a key")).code, 64);
+});
+
+/** Runs pr-read against a fake host that gives these replies in turn, on a clock the test owns. */
+async function pullRequestRead(context: TestContext, replies: readonly object[], args: readonly string[] = [], progress?: InstallProgress) {
+  const secret = randomBytes(32).toString("base64url");
+  const left = [...replies];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
+    trackedWorkReplies: (message: ClientMessage) => {
+      const reply = left.shift();
+      return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage];
+    } });
+  context.after(plane.close);
+  const { environment } = await member(context, plane.endpoint.url, secret);
+  const out: string[] = [];
+  const waits: number[] = [];
+  const code = await runTrackedWorkItems(["pr-read", "Acme/App#42", ...args], { environment, progress, print: line => out.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); } });
+  const asked = plane.received.flatMap(message => (message.type === "tracked-work.pull-request.get" ? [[message.repository, message.number]] : []));
+  return { code, out, waits, asked };
+}
+const pullAnswered = (answer: PullRequestReadAnswer) => ({ type: "tracked-work.pull-request.result", answer });
+
+void test("tracked-work pr-read prints the fresh reading, unread reasons, missing review branch, changed notice and JSON matching the tool", SOCKET, async context => {
+  const stamp = "2026-12-28T00:01:00.000Z";
+  const head = "a".repeat(40);
+  const other = "b".repeat(40);
+  const reading: PullRequestReadAnswer = {
+    kind: "reading",
+    commit: head,
+    branch: "main",
+    headReadAt: stamp,
+    verifiedAt: stamp,
+    required: { kind: "read", value: [{ name: "ci-result", app: null, sources: ["rule"] }], readAt: stamp },
+    checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: null, answer: "failed", reason: "job failed" }] }, readAt: stamp },
+    review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: null } }, readAt: stamp },
+    ticket: { kind: "not-read", reason: "Membership of board was not read" },
+  };
+  const plain = await pullRequestRead(context, [pullAnswered(reading)]);
+  assert.equal(plain.code, 0);
+  assert.deepEqual(plain.asked, [["acme/app", 42]]);
+  const text = plain.out.join("\n");
+  assert.match(text, /acme\/app#42 {2}commit a{40} -> main/u);
+  assert.match(text, /ci-result: failed \(job failed\)/u);
+  assert.ok(text.includes(PULL_REQUEST_REVIEW_NO_TARGET_BRANCH), text);
+  assert.match(text, /Ticket: not read \(Membership of board was not read\)/u);
+  assert.equal(plain.out.at(-1), PULL_REQUEST_READ_NOTICE);
+  const json = await pullRequestRead(context, [pullAnswered(reading)], ["--json"]);
+  assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [0, pullRequestReadPayload("acme/app", 42, reading)]);
+  const movedTicket: PullRequestReadAnswer = {
+    ...reading,
+    ticket: {
+      kind: "read",
+      readAt: stamp,
+      value: {
+        kind: "linked",
+        link: { key: "OLD-1", readAt: stamp },
+        state: { kind: "read", readAt: stamp, value: { key: "CAI-1", title: "Moved ticket", status: { name: "In Progress", category: "started" }, project: null, updatedAt: stamp } },
+      },
+    },
+  };
+  const movedTicketPlain = await pullRequestRead(context, [pullAnswered(movedTicket)]);
+  assert.equal(movedTicketPlain.code, 0);
+  assert.match(movedTicketPlain.out.join("\n"), /Ticket: CAI-1 \(linked as OLD-1\) In Progress \(started\), Moved ticket/u);
+  const changed: PullRequestReadAnswer = { kind: "changed", firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "release" };
+  const movedPlain = await pullRequestRead(context, [pullAnswered(changed)]);
+  assert.equal(movedPlain.code, MAY_START_NOT_READ_EXIT);
+  assert.match(movedPlain.out[0]!, /Changed, ask again: head commit moved from aaaaaaa to bbbbbbb and target branch moved from main to release\./u);
+  assert.equal(movedPlain.out.at(-1), PULL_REQUEST_READ_NOTICE);
+  const movedJson = await pullRequestRead(context, [pullAnswered(changed)], ["--json"]);
+  assert.deepEqual([movedJson.code, JSON.parse(movedJson.out[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, changed)]);
+  assert.equal((JSON.parse(movedJson.out[0]!) as { message: string }).message, PULL_REQUEST_READ_CHANGED);
+
+  type CheckValue = Extract<Extract<PullRequestReadAnswer, { kind: "reading" }>["checks"], { kind: "read" }>["value"];
+  const kinds: readonly (readonly [string, CheckValue, RegExp, RegExp?])[] = [
+    ["conflict", { answer: "conflict" }, /Required checks: merge conflict \(/u],
+    ["nothing-required", { answer: "nothing-required" }, /Required checks: none required \(/u],
+    ["nothing-required in queue", { answer: "nothing-required", inQueue: true }, /Required checks: none required, in the merge queue \(/u],
+    ["passed in queue", { answer: "passed", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "passed", checkRun: 12, workflowRun: 3 }] },
+      /Required checks: passed, in the merge queue \(/u, / {2}ci-result: passed \(app 15368\)/u],
+    ["from-queue", { answer: "from-queue", checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }] },
+      /Required checks: comes from the merge queue \(/u, / {2}ci-result: comes from the merge queue \(app 15368\)/u],
+    ["from-queue in queue", { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }] },
+      /Required checks: comes from the merge queue, in the merge queue \(/u],
+    ["running unknown", { answer: "running", checks: [{ name: "ci-result", app: 15368, answer: "running", reason: "mergeable-unknown", checkRun: 12, workflowRun: 3 }] },
+      /Required checks: running \(/u, / {2}ci-result: running \(app 15368\) \(mergeable-unknown\)/u],
+    ["missing", { answer: "missing", checks: [{ name: "ci-result", app: 15368, answer: "missing" }] },
+      /Required checks: missing \(/u, / {2}ci-result: missing \(app 15368\)/u],
+    ["not-read", { answer: "not-read", checks: [{ name: "ci-result", app: 15368, answer: "not-read", reason: "only-on-merge-commit" }] },
+      /Required checks: not-read \(/u, / {2}ci-result: not-read \(app 15368\) \(only-on-merge-commit\)/u],
+    ["skipped", { answer: "skipped", checks: [{ name: "ci-result", app: 15368, answer: "skipped" }] },
+      /Required checks: skipped \(/u, / {2}ci-result: skipped \(app 15368\)/u],
+    ["neutral", { answer: "neutral", checks: [{ name: "ci-result", app: 15368, answer: "neutral" }] },
+      /Required checks: neutral \(/u, / {2}ci-result: neutral \(app 15368\)/u],
+  ];
+  for (const [label, checksValue, firstLine, checkLine] of kinds) {
+    const sample: PullRequestReadAnswer = { ...reading, checks: { kind: "read", value: checksValue, readAt: stamp } };
+    const printed = await pullRequestRead(context, [pullAnswered(sample)]);
+    assert.equal(printed.code, 0, label);
+    assert.match(printed.out[1]!, firstLine, label);
+    if (checkLine !== undefined) assert.match(printed.out[2]!, checkLine, label);
+  }
+});
+
+void test("tracked-work pr-read translates quota limits without retrying, stops on abort during retry pause, reports connection failures and reaches a real host", SOCKET, async context => {
+  const steps: string[] = [];
+  const budget = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: "points-budget" })], [],
+    { isTerminal: false, write: text => { steps.push(text); } });
+  assert.deepEqual([budget.code, budget.asked.length, budget.waits.length], [MAY_START_NOT_READ_EXIT, 1, 0]);
+  assert.equal(budget.out[0], `acme/app#42  not read: ${PULL_REQUEST_POINTS_BUDGET_TEXT}`);
+  assert.equal(budget.out.at(-1), PULL_REQUEST_READ_NOTICE);
+  assert.equal(steps[0], "cairn: Reading the pull request (0s)\n");
+  for (const code of ["rate-limited", "rate-limited-sent", "request-budget"] as const) {
+    const limited = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: code })], ["--json"]);
+    assert.deepEqual([limited.code, limited.asked.length, limited.waits.length], [MAY_START_NOT_READ_EXIT, 1, 0], code);
+    assert.deepEqual(JSON.parse(limited.out[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }), code);
+  }
+  // Abort during the 4s pause after too-soon sends no second request.
+  const secret = randomBytes(32).toString("base64url");
+  const pausePlane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "error", requestId: message.requestId, code: "too-soon", message: "Busy" }] });
+  context.after(pausePlane.close);
+  const pauseMember = await member(context, pausePlane.endpoint.url, secret);
+  const pauseOut: string[] = [];
+  const abortController = new AbortController();
+  const pauseCode = await runTrackedWorkItems(["pr-read", "acme/app#42", "--json"], { environment: pauseMember.environment, progress: undefined, print: line => pauseOut.push(line), warn: () => undefined },
+    { deadline: () => abortController.signal, wait: () => { abortController.abort(); return Promise.resolve(); } });
+  assert.equal(pauseCode, MAY_START_NOT_READ_EXIT);
+  assert.deepEqual(JSON.parse(pauseOut[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: "No answer in time" }));
+  assert.equal(pausePlane.received.filter(message => message.type === "tracked-work.pull-request.get").length, 1);
+
+  // Connection failures match the MCP tool: not-configured, refused, unreachable.
+  const broken = await member(context, "ws://127.0.0.1:1", "unused");
+  const brokenConfig = JSON.parse(await readFile(resolveConfigFilePath(broken.environment), "utf8")) as { connector: { uplink: { credentialPath: string } } };
+  await writeFile(brokenConfig.connector.uplink.credentialPath, "not-json", { mode: 0o600 });
+  const notConfigured = await broken("pr-read", "acme/app#42", "--json");
+  assert.deepEqual([notConfigured.code, JSON.parse(notConfigured.out[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: pullRequestConnectReason("not-configured") })]);
+  const refusedPlane = await startFakePlane({ statuses: [], protocols: machineSubprotocols("e".repeat(43)), path: "/lane", unauthorized: () => true });
+  context.after(refusedPlane.close);
+  const refusedMember = await member(context, refusedPlane.endpoint.url, "w".repeat(43));
+  const refusedOut: string[] = [];
+  const refusedCode = await runTrackedWorkItems(["pr-read", "acme/app#42", "--json"], { environment: refusedMember.environment, progress: undefined, print: line => refusedOut.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: () => Promise.resolve() });
+  assert.deepEqual([refusedCode, JSON.parse(refusedOut[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: pullRequestConnectReason("refused") })]);
+  const unreachableMember = await member(context, "ws://127.0.0.1:1", "w".repeat(43));
+  const unreachableOut: string[] = [];
+  const unreachableCode = await runTrackedWorkItems(["pr-read", "acme/app#42", "--json"], { environment: unreachableMember.environment, progress: undefined, print: line => unreachableOut.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: () => Promise.resolve() });
+  assert.deepEqual([unreachableCode, JSON.parse(unreachableOut[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: pullRequestConnectReason("host-unreachable") })]);
+
+  const { cairn } = await hostWithItem(context);
+  const live = await cairn("pr-read", "acme/app#42", "--json");
+  assert.equal(live.code, MAY_START_NOT_READ_EXIT, live.err.join("\n"));
+  assert.deepEqual(JSON.parse(live.out[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED }));
+  assert.equal((await cairn("pr-read", "not-a-pr")).code, 64);
 });
 
 const HOSTILE = "\u001b[2J\u009b31m\u202e\u{e0041}\u2028end";
@@ -568,12 +723,12 @@ void test("tracked-work show says that a listed project is over the limit, and t
 void test("tracked-work starts prints what holds a start and the time of its facts", SOCKET, async context => {
   const row = { startId: "start-1", requestId: null, startedAt: "2026-12-25T18:06:00.000Z", endedAt: null, via: "web", requesterNode: null, requesterName: null, nodeId: "box", agentName: "lane",
     agentKind: "claude", resumed: false, ticket: "CAI-1", ticketFrom: "named", outcome: "started", answer: "waits", wouldRefuse: true, unreadCauses: [{ kind: "plan" }], factsAt: "2026-12-25T18:07:00.000Z",
-    reasons: [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "CAI-9" }, { kind: "wait", words: "a key", where: "description" }, { kind: "blocker", connectionId: "work", ticket: "CAI-8" }] };
+    reasons: [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "CAI-9" }, { kind: "wait", words: "a key", where: "description" }, { kind: "blocker", connectionId: "work", ticket: "CAI-8" }, { kind: "blocker", connectionId: "work", ticket: "CAI-7", liftId: "lift-1", liftedBy: "operator" }] };
   const list = { readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [row], leftOut: 0, lost: 0, waiting: 0, recordingSince: [] };
   const secret = randomBytes(32).toString("base64url");
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
     trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.slice.snapshot", requestId: message.requestId, slice: JSON.stringify(list) }] });
   context.after(plane.close);
   const { out } = await (await member(context, plane.endpoint.url, secret))("starts");
-  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits (not read: plan)  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  facts Dec 25, 1:07 PM ET  by web"]);
+  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits (not read: plan)  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  blocked by CAI-7, lifted by operator (lift lift-1)  facts Dec 25, 1:07 PM ET  by web"]);
 });

@@ -1,7 +1,10 @@
-import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
+import type { LaneCopy } from "./lane-copies/store.ts";
+import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
+import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
+import type { CorpusReadToolName, CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
-import type { LaneCopies } from "./lane-copies/lane-copies.ts";
+import { LANE_COPY_SWEEP_INTERVAL_MS, type LaneCopies } from "./lane-copies/lane-copies.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { PaidCodexPaneSessions } from "./paid-conversations.ts";
@@ -14,7 +17,7 @@ import { join } from "node:path";
 import { herdrAgentKindFor, herdrSessionSourceFor } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readHeldConversations, readLockHeld } from "./gemini-lock.ts";
-import { readMuseConversationHeld, readPaneRunsMuse } from "./muse-proof.ts";
+import { readPaneRunsMuse } from "./muse-proof.ts";
 import { readGeminiGatewayMark } from "./gemini-launch-env.ts";
 import { geminiFolderStamp, geminiSummariesStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations } from "./gemini-session-sync.ts";
 import { agentProcessId, harnessArgv, programName } from "./launch-readback.ts";
@@ -26,7 +29,7 @@ import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
 import { SignInPairReader } from "./uplink/sign-in-pair.ts";
 import type { CurrentSignInPair } from "@cairn/contract/fleet";
-import { githubOwnerSchema, type GitHubTokenResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { githubOwnerSchema, type GitHubTokenResult, type MergedPullRequestsReplyFrame, type MergedPullRequestsResult, type LaneAttemptsReplyFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import { isSingleUseObservationId, reportedOs } from "@cairn/contract/fleet";
 import type { AccessTokenVerifier } from "@cairn/host-service/access-assertion";
 import type { LaneCredentialReadings } from "./lane-credentials.ts";
@@ -66,9 +69,9 @@ import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
-import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
+import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CodexModelEfforts, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import { refusingSignIn } from "./uplink/google-accounts.ts";
-import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
+import { CORPUS_RELAY_LOCAL_VERSION, type AgentParentLink, type ConnectorCorpusServeFrame, type ConnectorCorpusWriteReplyFrame, type CorpusReadLocalRequest, type CorpusReadLocalReply, type CorpusReadResult, type CorpusRelayLocalReply, type CorpusRelayLocalRequest, type DaemonFeedSource, type FeedUnsubscribe, type RawFeedEvent } from "@cairn/contract/fleet";
 import {
   DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
   DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS,
@@ -77,7 +80,7 @@ import {
   DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES,
   MAX_TRANSCRIPT_REPLY_FRAME_BYTES,
 } from "@cairn/contract/config";
-import { Deadline, HerdrDaemonResponseError, monotonicNowMs, parseHerdrAgentListResponse, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
+import { Deadline, HerdrDaemonResponseError, isInsideRoot, monotonicNowMs, parseHerdrAgentListResponse, parseHerdrListedPanes, type ListedPane, type MonotonicClock } from "@cairn/herdr-client";
 import type { AppliedPaneGeometry, DirectoryListingPort, DirectoryResolverPort } from "@cairn/herdr-client";
 import type { ObserverGeometry } from "./daemon/client-protocol.ts";
 import type { ObservationSocketFactory } from "./daemon/observation.ts";
@@ -89,7 +92,7 @@ import {
   type ResizeSocketFactory,
 } from "./daemon/resize.ts";
 import type { CorpusPublisherPort } from "./corpus/publisher.ts";
-import type { CorpusReaderPort } from "./corpus/reader.ts";
+import { corpusReaderRestarting, type CorpusReaderPort } from "./corpus/reader.ts";
 import type { RoutedWriteResults } from "./corpus/operation-records.ts";
 import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
 import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
@@ -117,6 +120,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { createMuseSessionSync, museConversations, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
@@ -169,6 +173,8 @@ import {
   type ConnectorFenceAckFrame,
   type ConnectorFenceFrame,
   type ConnectorHelloAckFrame,
+  type EndedMove,
+  type RoleNumber,
   type RoleReport,
   type ConnectorHelloFrame,
   type ConnectorToSidecarFrame,
@@ -407,6 +413,7 @@ export type FleetConnectorOptions = Readonly<{
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
   /** Starts catalog refresh at hello without delaying the handshake. */
   launchModels?: () => LaunchModels;
+  codexModelEfforts?: () => CodexModelEfforts | undefined;
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
   stopLaunchModels?: () => void;
@@ -435,6 +442,8 @@ export type FleetConnectorOptions = Readonly<{
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   switchGatewayReady?: ActionExecutorOptions["switchGatewayReady"];
+  geminiModels?: ActionExecutorOptions["geminiModels"];
+  geminiAnswer?: ActionExecutorOptions["geminiAnswer"];
   newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
@@ -452,10 +461,14 @@ export type FleetConnectorOptions = Readonly<{
   /** The fleet's gateway choice from each hello acknowledgment, absent when the host did not say. */
   onFleetModelGateway?: (fleet: ConnectorHelloAckFrame["modelGateway"]) => void;
   /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
-  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "moveHeard" | "starting">;
+  gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "hostSaysMoving" | "moveHeard" | "starting">;
+  /** The move that this machine's record has running, asked at every heartbeat, and the host's word on how it ended. */
+  recordedMove?: Readonly<{ open: () => RoleNumber | undefined; ended: (move: EndedMove) => void }>;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
+  /** Present where Muse conversations are read; the daemon client and feed answer from the same map. */
+  museSessions?: MuseSessions;
   /** Windows only: the access list reads a Gemini launch is proven with, and where agy is. */
   windowsPrivacy?: StarterRecordPrivacy;
   resolveWindowsAgy?: WindowsAgyResolver | undefined;
@@ -545,11 +558,18 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 }
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
-  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string) => await reader.claude(sessionId), failedTurns: reader };
+  return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
+    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader,
+    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
-function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
+function museReadHello(options: FleetConnectorOptions): { museRead?: true } {
+  return options.livePermissionMode?.readsMuse === true ? { museRead: true } : {};
+}
+
+function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "museRead" | "laneHiddenSkills"> {
   return {
+    museRead: options.livePermissionMode?.readsMuse === true,
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
     ...(options.laneHiddenSkills === undefined ? {} : { laneHiddenSkills: options.laneHiddenSkills }),
   };
@@ -663,6 +683,7 @@ export class FleetConnector {
   private receiptAdmittedLink: OwnedSocket | undefined;
   private readonly spawnRelay: SpawnRelayRequester;
   private readonly startAttempts: StartAttempts | undefined;
+  private readonly mergedPullRequestsRequests = new Map<string, { link: OwnedSocket; resolve(result: MergedPullRequestsResult): void }>();
   private readonly githubTokenRequests = new Map<string, { link: OwnedSocket; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
   private readonly laneAttemptsRequests = new Map<string, { link: OwnedSocket; resolve(result: LaneAttemptsResult): void }>();
   private readonly corpusRelay: CorpusRelayRequester | undefined;
@@ -684,6 +705,9 @@ export class FleetConnector {
   private daemonGeneration: number | undefined;
   private readonly restoredWorkspaces: RestoredWorkspaces | undefined;
   private readonly restartSweep: RestartSweep | undefined;
+  private nextCopyObservation = 0;
+  private readonly nextCopyDiagnostic = new Map<string, number>();
+  private copySweep: AbortController | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
   private goneCounts: GoneCounts = { since: new Map() };
@@ -693,6 +717,7 @@ export class FleetConnector {
   private freshLists = 0;
   private readonly unroutedGemini: UnroutedGemini | undefined;
   private readonly geminiSessions: GeminiSessionSync | undefined;
+  private readonly museSync: GeminiSessionSync | undefined;
   private slashCommandsUnsubscribe: FeedUnsubscribe | undefined;
   private reconnectTimer: unknown;
   /** The plane version last logged as refusing this connector, so a redial on backoff logs once. */
@@ -732,6 +757,7 @@ export class FleetConnector {
       return !this.stopped && link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
     });
     this.corpusRelay = options.corpusRelay === undefined ? undefined : new CorpusRelayRequester({
+      nodeId: options.credential.nodeId,
       readyLink: () => {
         const link = this.controlLink;
         return link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
@@ -829,10 +855,12 @@ export class FleetConnector {
     this.startAttempts = starts.startAttempts;
     this.unroutedGemini = this.createGeminiDetector(starts.startAttempts, daemonClient);
     this.geminiSessions = this.createGeminiSessionSync(daemonClient);
+    this.museSync = this.createMuseSync(daemonClient);
     this.restoredWorkspaces = this.createRestoredWorkspaces(daemonClient);
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
+          codexSkills: options.slashCommands?.codexSkillNames.bind(options.slashCommands),
           ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,
@@ -859,6 +887,8 @@ export class FleetConnector {
           switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
           switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
           switchGatewayReady: options.switchGatewayReady,
+          geminiModels: options.geminiModels,
+          geminiAnswer: options.geminiAnswer,
           switchGeminiRoute: () => options.managedRoutes?.().gemini,
           agyProcesses: async () => await this.agyProcesses(),
           switchGeminiConversation: async (pid: number) => {
@@ -1070,6 +1100,7 @@ export class FleetConnector {
     budget.attempt(() => { if (control !== undefined) this.spawnRelay.linkGone(control); });
     for (const request of this.githubTokenRequests.values()) request.resolve({ kind: "unavailable" }, "stopped");
     for (const request of this.laneAttemptsRequests.values()) request.resolve({ kind: "sidecar-unreachable" });
+    for (const request of this.mergedPullRequestsRequests.values()) request.resolve({ kind: "unread" });
     const release = (judgeDrained: boolean) => {
       budget.attempt(() => control?.release("connector stopping"));
       budget.attempt(() => this.closeEveryLeg("connector stopping"));
@@ -1174,8 +1205,16 @@ export class FleetConnector {
       },
       readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
         (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+      listedAgent: async (paneId: string) => {
+        const agent = (await daemonClient.request(nodeId, "agent.get", { target: paneId }, "agent_info")).agent as
+          Readonly<{ name?: unknown; agent_session?: Readonly<{ value?: unknown }> }> | undefined;
+        const name = agent?.name, sessionId = agent?.agent_session?.value;
+        return { ...(typeof name === "string" && name !== "" ? { name } : {}), ...(typeof sessionId === "string" ? { sessionId } : {}) };
+      },
+      rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
+      readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
@@ -1284,12 +1323,22 @@ export class FleetConnector {
     return await this.restartSweep?.lastAnswer() ?? { state: "off" };
   }
 
-  private moveHeardField(currentControl: boolean): { gatewaysMovingHeard?: true } {
-    return currentControl && this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {};
+  private moveFields(currentControl: boolean): { gatewaysMovingHeard?: true; openMove?: RoleNumber } {
+    if (!currentControl) return {};
+    const openMove = this.options.recordedMove?.open();
+    return { ...(this.options.gatewayMove?.moveHeard() === true ? { gatewaysMovingHeard: true } : {}), ...(openMove === undefined ? {} : { openMove }) };
   }
 
   public gatewaysMoving(): boolean {
     return this.options.gatewayMove?.gatewaysMoving() === true;
+  }
+
+  /** Only while the host is connected: what it said before the connection broke must not block a repair of this machine. */
+  private hostMoveUnknown = false;
+
+  public hostSaysMoving(): boolean | "move-unknown" {
+    if (this.receiptAdmittedLink === undefined || this.receiptAdmittedLink !== this.controlLink) return false;
+    return this.hostMoveUnknown ? "move-unknown" : this.options.gatewayMove?.hostSaysMoving() === true;
   }
 
   public resumeReady(): boolean {
@@ -1398,6 +1447,36 @@ export class FleetConnector {
       try {
         if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId }))) finish(unavailable, "not-sent");
       } catch { finish(unavailable, "not-sent"); }
+    }
+    return promise;
+  }
+
+  private receiveMergedPullRequestsReply(frame: MergedPullRequestsReplyFrame, link: OwnedSocket): void {
+    const request = this.mergedPullRequestsRequests.get(frame.requestId);
+    if (request?.link === link && link === this.receiptAdmittedLink) request.resolve(frame.result);
+  }
+
+  public requestMergedPullRequests(repository: string, branches: readonly string[], signal: AbortSignal): Promise<MergedPullRequestsResult> {
+    const requestId = randomUUID();
+    const { promise, resolve } = Promise.withResolvers<MergedPullRequestsResult>();
+    const finish = (result: MergedPullRequestsResult): void => {
+      signal.removeEventListener("abort", abort);
+      this.mergedPullRequestsRequests.delete(requestId);
+      resolve(result);
+    };
+    const unread = { kind: "unread" } as const;
+    const abort = () => finish(unread);
+    const link = this.controlLink;
+    if (signal.aborted || link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link) finish(unread);
+    else {
+      signal.addEventListener("abort", abort, { once: true });
+      this.mergedPullRequestsRequests.set(requestId, { link, resolve: finish });
+      try {
+        if (!link.sendChecked(serializeFrame({ type: "connector.merged-pulls.request", requestId, repository, branches: [...branches] }))) finish(unread);
+      } catch (error) {
+        this.onDiagnostic("Merged pull requests could not be asked for.", error);
+        finish(unread);
+      }
     }
     return promise;
   }
@@ -1608,6 +1687,16 @@ export class FleetConnector {
   }
 
   public async relayCorpusRead(request: CorpusReadLocalRequest, signal?: AbortSignal): Promise<CorpusReadLocalReply> {
+    // On the canonical host, local reads go straight to this connector's reader so a stopped sidecar never blocks them.
+    if (request.canonicalNodeId === this.options.credential.nodeId) {
+      const result = await this.readFromLocalReader(request.requestId, request.tool, request.arguments, true, signal);
+      return {
+        relay: CORPUS_RELAY_LOCAL_VERSION,
+        type: "connector.corpus.read.reply",
+        requestId: request.requestId,
+        result,
+      };
+    }
     if (this.corpusRelay === undefined) throw new Error("This connector was built without a corpus relay");
     return await this.corpusRelay.relayRead(request, signal);
   }
@@ -1717,7 +1806,7 @@ export class FleetConnector {
           ...this.launchStatusFields(currentControl && this.peerKnowsGemini(),
             currentControl && this.museRelayLink !== undefined && this.museRelayLink === this.controlLink,
             currentControl && this.geminiRelayLink !== undefined && this.geminiRelayLink === this.controlLink),
-          ...this.geminiLaunchModels(currentControl),
+          ...this.lateLaunchModels(currentControl),
           ...(gatewayHealth === undefined ? {} : { gatewayHealth }),
           ...this.laneCredentialField(currentControl),
           ...this.reviewCredentialField(currentControl),
@@ -1725,7 +1814,7 @@ export class FleetConnector {
             ? { corpusHelper: this.options.corpusReader.current() } : {}),
           ...(this.options.gatewayKeys === undefined ? {} : { gatewayKey: this.options.gatewayKeys.keyReport() }),
           ...this.rolesField(true),
-          ...this.moveHeardField(currentControl),
+          ...this.moveFields(currentControl),
           ...(this.options.fleetSettings === undefined ? {} : { fleetSettings: this.options.fleetSettings.sample() }),
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
@@ -1804,7 +1893,9 @@ export class FleetConnector {
         const frame = parseSidecarFrame(text, { onFieldDropped: fields => this.onDiagnostic(fields.join(", ")) });
         if (frame.type !== "connector.heartbeat.ack") return;
         // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
+        this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
         this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
+        if (frame.endedMove !== undefined) this.options.recordedMove?.ended(frame.endedMove);
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
         if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
@@ -1866,6 +1957,9 @@ export class FleetConnector {
       this.selfRevoke.linkGone(link); this.spawnRelay.linkGone(link);
       for (const request of this.githubTokenRequests.values()) {
         if (request.link === link) request.resolve({ kind: "unavailable" }, "link-closed");
+      }
+      for (const request of this.mergedPullRequestsRequests.values()) {
+        if (request.link === link) request.resolve({ kind: "unread" });
       }
       for (const request of this.laneAttemptsRequests.values()) {
         if (request.link === link) request.resolve({ kind: "sidecar-unreachable" });
@@ -1982,13 +2076,27 @@ export class FleetConnector {
 
   private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
     if (process.platform !== "darwin") return {};
-    const options = { onDiagnostic: this.onDiagnostic };
+    const held = { conversations: museConversations(), onDiagnostic: this.onDiagnostic };
+    const running = { onDiagnostic: this.onDiagnostic };
     return { museProof: {
-      held: async (conversation) => await readMuseConversationHeld(conversation, options),
+      held: async (conversation) => await readLockHeld(conversation, held),
       paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
         ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
-        : await this.readPosixPaneTable(this.options.processTable), options),
+        : await this.readPosixPaneTable(this.options.processTable), running),
     } };
+  }
+
+  private createMuseSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
+    const muse = this.options.museSessions;
+    if (muse === undefined || daemon === undefined) return undefined;
+    return createMuseSessionSync(muse, {
+      read: async (method, params, expected) => await daemon.request(this.options.credential.nodeId, method, params, expected, {
+        ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
+        deadline: Deadline.after(5_000, this.options.actionClock ?? monotonicNowMs) }),
+      startedAt: async (pid) => (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs,
+      refresh: () => this.options.feedSource.refresh?.(),
+      onDiagnostic: this.onDiagnostic,
+    });
   }
 
   private createGeminiSessionSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
@@ -2037,10 +2145,20 @@ export class FleetConnector {
   }
 
   private checkGeminiSessions(event: RawFeedEvent): void {
+    this.checkMuseSessions(event);
     if (event.event === "pane.agent_status_changed") this.geminiSessions?.statusChanged(event.data.pane_id);
     if (event.event !== "agent.list") return;
     void this.geminiSessions?.observe(event.agents.filter((agent) => agent.agent === "agy").map((agent) => ({
       paneId: agent.pane_id, terminalId: agent.terminal_id, session: geminiSessionOf(agent.agent_session) })));
+  }
+
+  private checkMuseSessions(event: RawFeedEvent): void {
+    if (event.event === "pane.agent_status_changed") this.museSync?.statusChanged(event.data.pane_id);
+    if (event.event !== "agent.list") return;
+    const muses = event.agents.filter((agent) => agent.agent === "muse");
+    this.options.museSessions?.listed(new Set(muses.map((agent) => agent.terminal_id)));
+    void this.museSync?.observe(muses.map((agent) => ({
+      paneId: agent.pane_id, terminalId: agent.terminal_id, session: agent.agent_session?.value })));
   }
 
   private createGeminiDetector(attempts: StartAttempts | undefined, daemon: FleetConnectorOptions["daemonClient"]): UnroutedGemini | undefined {
@@ -2089,7 +2207,10 @@ export class FleetConnector {
       this.restartSweep?.reset();
       this.unroutedGemini?.generationChanged();
       this.geminiSessions?.reset();
+      this.museSync?.reset();
     }
+    // A gap in the connection changes the generation too; only another socket is another Herdr.
+    if (generation !== undefined) this.options.museSessions?.herdr(this.options.daemonClient?.readSocketIdentity?.());
     this.options.laneCredentials?.bind(this.receiptAdmittedLink, generation);
     this.fence.daemonGenerationChanged(generation);
     this.options.environmentProbe?.generationChanged(generation);
@@ -2142,10 +2263,15 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
-  private geminiLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
-    if (!currentControl || !this.peerKnowsGemini()) return {};
-    const gemini = this.options.readLaunchModels?.().gemini;
-    return gemini === undefined ? {} : { launchModels: { gemini } };
+  /** The lists read after the hello, which only a heartbeat can carry. */
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
+    if (!currentControl) return {};
+    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+    const late = {
+      ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
+      ...(muse === undefined ? {} : { muse }),
+    };
+    return Object.keys(late).length === 0 ? {} : { launchModels: late };
   }
 
   private sentSlashRevision: string | undefined;
@@ -2204,9 +2330,10 @@ export class FleetConnector {
     }
   }
 
-  private helloLaunchModels(): { launchModels?: LaunchModels } {
+  private helloLaunchModels(): { launchModels?: LaunchModels; codexModelEfforts?: CodexModelEfforts } {
     const legacy = agentKindReportForPeer(this.options.launchModels?.(), false);
-    return legacy === undefined ? {} : { launchModels: legacy };
+    const codexModelEfforts = this.options.codexModelEfforts?.();
+    return { ...(legacy === undefined ? {} : { launchModels: legacy }), ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }) };
   }
 
   private advertisedGeminiHello(control: boolean): { geminiKind?: true } {
@@ -2251,6 +2378,7 @@ export class FleetConnector {
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
       ...this.updateNeedsPasswordHello(),
+      ...museReadHello(this.options),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
@@ -2382,6 +2510,7 @@ export class FleetConnector {
     this.listedPanes = undefined;
     this.goneCounts = { since: new Map() };
     this.restartSweep?.linkLost();
+    this.copySweep?.abort();
     this.slashCommandsUnsubscribe = undefined;
     this.options.agentIdentities?.processes?.reader.resetFeed();
     try {
@@ -2458,7 +2587,8 @@ export class FleetConnector {
     await parentLinks.set(target, parent, check);
     // Publish the committed parent before returning success, preserving any roster observed during the write.
     if (this.controlLink !== undefined) {
-      const decorated = this.decorateFeedEvent(this.latestAgentList ?? event);
+      // Before the first list of the feed, this one of the client's becomes the host's, so by the feed's rule.
+      const decorated = this.decorateFeedEvent(this.latestAgentList ?? this.options.museSessions?.shown(event) ?? event);
       this.sendFeedFrame(this.controlLink, { type: "connector.feed", event: decorated.event === "agent.list" ? { ...decorated, fresh: false } : decorated });
     }
     this.options.feedSource.refresh();
@@ -2520,7 +2650,7 @@ export class FleetConnector {
     }
     const store = identities.cache.current();
     const processes = identities.processes;
-    processes?.reader.observe(event, store, identities.port.herdrSession);
+    processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined);
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
@@ -2535,6 +2665,7 @@ export class FleetConnector {
       panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
         ...(this.geminiSessions === undefined ? {} : { geminiHeld: this.geminiSessions.heldNow() }) },
       (terminalId, session) => this.geminiSessions?.proven(terminalId, session) ?? true,
+      this.options.museSessions !== undefined,
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
@@ -2573,6 +2704,83 @@ export class FleetConnector {
       () => !this.stopped && this.controlLink === link && this.daemonGeneration === generation);
   }
 
+  private cleanMergedCopies(link: OwnedSocket): Promise<void> | undefined {
+    const { laneCopies, daemonClient, agentIdentities } = this.options;
+    const attempts = this.startAttempts;
+    const generation = this.daemonGeneration;
+    if (laneCopies === undefined || daemonClient === undefined || agentIdentities === undefined || attempts === undefined
+      || generation === undefined || !this.herdrRun.decided(generation) || this.copySweep !== undefined) return;
+    const now = Date.now();
+    if (now < this.nextCopyObservation) return;
+    this.nextCopyObservation = now + 60_000;
+    const controller = new AbortController();
+    this.copySweep = controller;
+    const { signal } = controller;
+    const current = () => !signal.aborted && this.controlLink === link && this.daemonGeneration === generation;
+    const unread = (reason: string, error?: unknown) => {
+      const at = Date.now();
+      if (at >= (this.nextCopyDiagnostic.get(reason) ?? 0)) {
+        this.nextCopyDiagnostic.set(reason, at + LANE_COPY_SWEEP_INTERVAL_MS);
+        this.onDiagnostic(`Lane copy cleanup held: ${reason}`, error);
+      }
+      return reason;
+    };
+    const unresolvedStart = (copy: LaneCopy) =>
+      attempts.unconfirmedStartInCopy(copy.root) || this.actionExecutor?.hasStartInCopy(copy.root) === true;
+    const read = async () => {
+      await agentIdentities.hintWriter.idle();
+      const identities = await agentIdentities.port.read();
+      const panes = this.listedPanes;
+      const agents = this.latestAgentList?.agents;
+      if (!current()) return "The connection changed during the check.";
+      if (identities.kind !== "ok") return unread("Agent identities could not be read.");
+      if (panes === undefined || agents === undefined) return unread("The terminal or agent list could not be read.");
+      if (panes.some(pane => pane.restoreError !== undefined)) return unread("A terminal did not restore.");
+      if (agents.some(agent => !agent.cwd && !agent.foreground_cwd)) return unread("An agent's folder is unknown.");
+      const open = identities.records.filter(record => record.herdrSession === agentIdentities.port.herdrSession).flatMap(record => {
+        const home = record.switch?.state === "closed" ? undefined : record.switch?.home;
+        const missing = this.herdrRun.missing?.has(record.cairnAgentId) === true ? record.attached : undefined;
+        return [home?.cwd, home?.agentFolder, missing?.cwd, missing?.agentFolder];
+      }).filter((folder): folder is string => folder !== undefined);
+      const active = agents.flatMap(agent => [agent.cwd, agent.foreground_cwd])
+        .filter((folder): folder is string => typeof folder === "string" && folder !== "");
+      return { active, open };
+    };
+    return (async () => {
+      const observed = await read();
+      const within = (root: string, folders: readonly string[]) => folders.some(folder => isInsideRoot(root, folder));
+      laneCopies.recordAgentEnds(typeof observed === "string" ? [] : observed.active, now, copy => {
+        if (typeof observed === "string") return observed;
+        if (unresolvedStart(copy)) return "A start has not been confirmed.";
+        return within(copy.root, observed.open) ? "An agent has not returned or has an open permission switch." : undefined;
+      });
+      if (!laneCopies.claimSweep(now)) return;
+      await laneCopies.sweepAfterMerge({
+        move: moveCopy,
+        log: line => this.onDiagnostic(line),
+        inUse: async (copy, folder, check) => {
+          check.throwIfAborted();
+          const latest = await read();
+          if (typeof latest === "string") return latest;
+          if (unresolvedStart(copy)) return "A start has not been confirmed.";
+          if (within(copy.root, latest.open)) return "An agent has not returned or has an open permission switch.";
+          if (within(folder, latest.active)) return "An agent is still running there.";
+          const result = await daemonClient.request(this.options.credential.nodeId, "pane.list", {}, "pane_list",
+            { expectedGeneration: generation }).catch((error: unknown) => ({ panes: undefined, error }));
+          if (!Array.isArray(result.panes)) return unread("The connector could not read the terminals.", result.error);
+          const hold = await terminalInCopy(folder, result.panes, check);
+          if (hold !== undefined) return hold.kind === "unread" ? unread(hold.reason, hold.error) : hold.reason;
+          const outside = await outsideTerminal(folder, check).catch((error: unknown) => ({ error }));
+          if (typeof outside !== "boolean") return unread("External process folders could not be read.", outside.error);
+          if (outside) return "A process is still open there.";
+          if (unresolvedStart(copy)) return "A start has not been confirmed.";
+          return current() ? undefined : "The connection changed during the check.";
+        },
+      }, now, signal);
+    })().catch((error: unknown) => this.onDiagnostic("Could not check merged lane copies", error))
+      .finally(() => { this.copySweep = undefined; });
+  }
+
   private subscribeToFeedOrThrow(link: OwnedSocket): void {
     this.slashCommandsUnsubscribe = this.options.slashCommands?.subscribe((republished) => {
       if (this.controlLink === link) {
@@ -2605,7 +2813,10 @@ export class FleetConnector {
           if (event.event === "agent.list" && this.listedPanes !== undefined && this.daemonGeneration !== undefined) {
             this.restartSweep?.listed({ generation: this.daemonGeneration, panes: this.listedPanes, agents: event.agents });
           }
-          if (event.event === "agent.list") this.cleanupRestoredWorkspaces(link);
+          if (event.event === "agent.list") {
+            this.cleanupRestoredWorkspaces(link);
+            void this.cleanMergedCopies(link);
+          }
           this.sendFeedFrame(link, {
             type: "connector.feed",
             event: decorated.event === "agent.list" ? { ...decorated, fresh: true } : decorated,
@@ -2814,6 +3025,7 @@ export class FleetConnector {
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
+      this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
       this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
@@ -2860,6 +3072,9 @@ export class FleetConnector {
         if (request?.link === originatingLink && originatingLink === this.receiptAdmittedLink) request.resolve(frame.result, frame.result.kind);
         return;
       }
+      case "connector.merged-pulls.reply":
+        this.receiveMergedPullRequestsReply(frame, originatingLink);
+        return;
       case "connector.agent-profile.reply":
         this.receiveAgentProfileReply(frame, originatingLink);
         return;
@@ -2886,26 +3101,40 @@ export class FleetConnector {
     if (request?.link === link && this.controlLink === link) request.resolve(frame.result);
   }
 
+  private async readFromLocalReader(
+    requestId: string,
+    tool: CorpusReadToolName,
+    arguments_: Readonly<Record<string, unknown>>,
+    forSelf: boolean,
+    signal?: AbortSignal,
+  ): Promise<CorpusReadResult> {
+    const reader = this.options.corpusReader;
+    if (reader === undefined) {
+      const message = forSelf
+        ? corpusHostConnectorNeedsRestartMessage(this.options.credential.nodeId)
+        : notCorpusHostMessage(this.options.credential.nodeId);
+      return { outcome: "refused", refusal: "not-canonical-host", message };
+    }
+    try {
+      return await reader.call(tool, arguments_, signal);
+    } catch (error: unknown) {
+      if (signal?.aborted) throw error;
+      this.onDiagnostic(`corpus read ${requestId} failed in the reader`, error);
+      return corpusReaderRestarting(this.options.credential.nodeId);
+    }
+  }
+
   /** The reply goes back on the link that asked; the sidecar settles only a reply from that leg. */
   private serveCorpusRead(frame: ConnectorCorpusServeFrame, link: OwnedSocket): void {
     if (this.controlLink !== link) {
       this.onDiagnostic(`ignoring corpus read ${frame.requestId} from a retired control link`);
       return;
     }
-    const reply = (result: CorpusReadResult): void => {
+    void this.readFromLocalReader(frame.requestId, frame.tool, frame.arguments, false).then((result) => {
       if (!link.sendChecked(serializeFrame({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result }))) {
         this.onDiagnostic(`corpus read ${frame.requestId}: its link closed before the reply`);
       }
-    };
-    const reader = this.options.corpusReader;
-    if (reader === undefined) {
-      reply({ outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
-      return;
-    }
-    void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
-      this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
-      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" };
-    }).then(reply);
+    });
   }
 
   private receiveAgentProfileReply(frame: AgentProfileReplyFrame, link: OwnedSocket): void {

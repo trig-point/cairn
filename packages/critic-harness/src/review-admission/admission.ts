@@ -8,7 +8,7 @@ import { reviewCapacitySampleForWire, type ReviewActivity, type ReviewCalibratio
 import { reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
 import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
-import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform } from "./platform.ts";
+import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform, type ProcessEvidence } from "./platform.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
 import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses,
   retryIncompleteCensus, signalCalibrationProcess, stopRecordedReviewer,
@@ -18,6 +18,21 @@ import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type 
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 import { apiStageBudgetMs, reviewReservationMarginMs, reviewSlotWaitMs } from "../review-time-limits.ts";
+
+export function cacheOwnDarwinBirth(inspect: typeof platform.inspect): typeof platform.inspect {
+  let ownBirth: ProcessEvidence | undefined;
+  return (pid, remainingMs) => {
+    if (process.platform !== "darwin" || pid !== process.pid) return inspect(pid, remainingMs);
+    if (remainingMs !== undefined && !(Math.floor(remainingMs) >= 1)) return "unknown";
+    // This process keeps the same birth for as long as the cache can be read.
+    if (ownBirth !== undefined) return ownBirth;
+    const observed = inspect(pid, remainingMs);
+    if (observed.startsWith("darwin:")) ownBirth = observed;
+    return observed;
+  };
+}
+
+const inspectAdmissionProcess = cacheOwnDarwinBirth(platform.inspect);
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -30,6 +45,7 @@ const paidReceiptBusyMs = 50;
 const unmeasuredStartSpacingMs = 30_000;
 const selectedCapacityKey = "@review-capacity";
 const approvalKey = (profile: string) => `@approval:${profile}`;
+const noPanelProfile = "@no-panel";
 
 export type ReviewAdmissionService = Readonly<{ directory: string; uid: number; nodeId: string; profile?: ReviewProfileInput }>;
 export type ReviewCapacitySnapshot = Readonly<{ activity: ReviewActivity | null; calibration: ReviewCalibration | null }>;
@@ -281,7 +297,7 @@ export class ReviewAdmission {
         throw new Error(unknownOwnership);
       }
       if (node !== undefined && install.node !== node) throw new AdmissionRefusal(`Review authority belongs to node ${install.node}, not ${node}`);
-      const evidence = host ?? { boot: platform.boot(), now: monotonicMs, wall: Date.now, inspect: platform.inspect,
+      const evidence = host ?? { boot: platform.boot(), now: monotonicMs, wall: Date.now, inspect: inspectAdmissionProcess,
         launchIdentity: inspectCalibrationLaunch, observeLaunches: observeCalibrationProcesses };
       const { DatabaseSync } = await import("node:sqlite");
       const database = new DatabaseSync(path, { readOnly });
@@ -314,6 +330,17 @@ export class ReviewAdmission {
     if (version() === 2 && mode !== "read") this.locked(() => migrateReservations(database));
     if (version() !== 3 && !(mode === "read" && version() === 2)) throw new Error(unknownOwnership);
     database.prepare("SELECT * FROM requests LIMIT 0").all();
+    // No version step: an older build keeps opening a database that has this table.
+    if (mode === "normal") database.exec("CREATE TABLE IF NOT EXISTS request_notes (id TEXT NOT NULL, fingerprint TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (id, fingerprint)) STRICT");
+  }
+
+  /** What the first caller of a request learned before it queued; it outlives that caller. */
+  note(id: string, fingerprint: string): string | undefined {
+    return (this.database.prepare("SELECT note FROM request_notes WHERE id=? AND fingerprint=?").get(id, fingerprint) as { note: string } | undefined)?.note;
+  }
+
+  keepNote(id: string, fingerprint: string, note: string): void {
+    this.database.prepare("INSERT OR IGNORE INTO request_notes VALUES (?, ?, ?)").run(id, fingerprint, note);
   }
 
   static async runPaid<TResult>(service: ReviewAdmissionService, id: string, profile: string, window: PaidReviewWindow,
@@ -511,9 +538,15 @@ export class ReviewAdmission {
       this.authority();
       const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
       const gone = panel?.lock !== lock.name || this.expired(panel);
-      if (!gone && result && this.database.prepare(`UPDATE requests SET state='finished', exit_code=?, stdout=?, stderr=?,
-        finished_at=? WHERE id=? AND state='accepted'`).run(result.exitCode, result.stdout, result.stderr, this.host.wall(), id).changes !== 1)
-        throw new Error("Review result could not be recorded");
+      if (!gone && result) {
+        const values = [result.exitCode, result.stdout, result.stderr, this.host.wall()] as const;
+        const saved = panel.profile === noPanelProfile
+          ? this.database.prepare(`INSERT INTO requests (id,fingerprint,boot,pid,birth,state,exit_code,stdout,stderr,finished_at)
+            VALUES (?,?,?,?,?,'finished',?,?,?,?)`).run(id, panel.fingerprint, panel.boot, panel.pid, panel.birth, ...values)
+          : this.database.prepare(`UPDATE requests SET state='finished', exit_code=?, stdout=?, stderr=?,
+            finished_at=? WHERE id=? AND state='accepted'`).run(...values, id);
+        if (saved.changes !== 1) throw new Error("Review result could not be recorded");
+      }
       if (panel?.lock === lock.name) this.remove(id);
       return gone;
     });
@@ -729,7 +762,7 @@ export class ReviewAdmission {
     const unresolved = others.filter(other => other.phase === "unresolved");
     if (unresolved.length > 0) throw new Error(unknownOwnership);
     if (judgeRow(panel)) return !others.some(other => judgeRow(other) && (other.phase === "reserved" || other.phase === "running"));
-    const panels = others.filter(other => !judgeRow(other));
+    const panels = others.filter(other => !judgeRow(other) && other.profile !== noPanelProfile);
     if (panels.some(other => other.phase === "reserved" || other.phase === "burst" ||
       other.phase === "queued" && other.seq < panel.seq && other.step === panel.step)) return false;
     const active = panels.filter(other => other.phase === "running");
@@ -755,7 +788,7 @@ export class ReviewAdmission {
   wall(): number { return this.host.wall(); }
 
   async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe, waitMs = reviewSlotWaitMs,
-    budgetMs = apiStageBudgetMs): Promise<void> {
+    budgetMs = apiStageBudgetMs, beforeAccept?: () => Promise<void>): Promise<void> {
     const began = this.host.now();
     const deadline = this.host.wall() + waitMs;
     let update = began;
@@ -770,14 +803,17 @@ export class ReviewAdmission {
           if (!this.eligible(panel)) return false;
           this.setPhase(id, "reserved");
           if (!stepRow(panel)) this.database.prepare("UPDATE panels SET ends=? WHERE id=?").run(this.endsAfter(budgetMs), id);
-          if (panel.fingerprint !== null) {
-            if (this.database.prepare("SELECT 1 FROM requests WHERE id=?").get(id)) throw new ReviewRequestTaken();
-            this.database.prepare("INSERT INTO requests (id,fingerprint,boot,pid,birth,state) VALUES (?,?,?,?,?,'accepted')")
-              .run(id, panel.fingerprint, panel.boot, panel.pid, panel.birth);
-          }
+          if (!beforeAccept) this.accept(panel);
           return true;
         });
-        if (granted) return;
+        if (granted) {
+          if (beforeAccept) {
+            await beforeAccept();
+            signal.throwIfAborted();
+            this.reconcile(() => this.accept(this.panel(id)));
+          }
+          return;
+        }
         if (sampleHost) recovery = await this.reclaimStoppedCalibration(id, sampleHost, signal, recovery);
         if (this.host.now() - update >= 2_000) {
           const holder = platform.windows ? this.waitingHolder(id) : undefined;
@@ -790,9 +826,16 @@ export class ReviewAdmission {
     } catch (error) { await this.finish(id, true); throw error; }
   }
 
+  private accept(panel: Panel): void {
+    if (panel.fingerprint === null) return;
+    if (this.database.prepare("SELECT 1 FROM requests WHERE id=?").get(panel.id)) throw new ReviewRequestTaken();
+    this.database.prepare("INSERT INTO requests (id,fingerprint,boot,pid,birth,state) VALUES (?,?,?,?,?,'accepted')")
+      .run(panel.id, panel.fingerprint, panel.boot, panel.pid, panel.birth);
+  }
+
   private waitingHolder(id: string): number | undefined {
     const waiting = this.panel(id);
-    const others = this.panels().filter(other => other.id !== id && !other.settled && !judgeRow(other));
+    const others = this.panels().filter(other => other.id !== id && !other.settled && !judgeRow(other) && other.profile !== noPanelProfile);
     const ahead = others.find(other => other.phase === "reserved" || other.phase === "burst" ||
       other.phase === "queued" && other.seq < waiting.seq && other.step === waiting.step);
     if (ahead) return ahead.pid;
@@ -806,7 +849,7 @@ export class ReviewAdmission {
     if (step?.phase !== "stopped" || !step.boot || !this.host.boot) return undefined;
     const sameBoot = step.boot === this.host.boot;
     if (sameBoot && (step.drained === null || !natural(step.drained) || step.drained > this.host.now())) return undefined;
-    const first = this.database.prepare("SELECT id FROM panels WHERE phase='queued' AND step IS NULL ORDER BY seq LIMIT 1").get();
+    const first = this.database.prepare("SELECT id FROM panels WHERE phase='queued' AND step IS NULL AND profile != ? ORDER BY seq LIMIT 1").get(noPanelProfile);
     if (first?.id !== id) return undefined;
     const panels = this.panels().filter(panel => panel.step === step.id);
     if (panels.some(panel => sameBoot ? !panel.settled || panel.boot !== step.boot : panel.boot === this.host.boot))
@@ -899,13 +942,14 @@ export class ReviewAdmission {
     });
   }
 
-  admit(id: string, profile: string, fingerprint: string): ReviewRequestState {
-    if (profile.startsWith("@")) throw new Error("Invalid review profile");
+  /** A null profile holds the ID while the host records a skip, without waiting for panel capacity. */
+  admit(id: string, profile: string | null, fingerprint: string): ReviewRequestState {
+    if (profile?.startsWith("@")) throw new Error("Invalid review profile");
     let queued = false;
     return this.withNewLock(id, lock => this.reconcile((): ReviewRequestState => {
       const known = this.requestState(id, fingerprint);
       if (known) return known;
-      this.insertHeld(id, profile, lock, reviewSlotWaitMs, fingerprint);
+      this.insertHeld(id, profile ?? noPanelProfile, lock, reviewSlotWaitMs, fingerprint);
       queued = true;
       return { kind: "queued" };
     }), () => queued);
@@ -1105,7 +1149,7 @@ export class ReviewAdmission {
           if (unknown) throw new Error(unknownOwnership);
           const step = this.step();
           if (step?.id !== id || step.phase !== "pending" || this.host.wall() >= step.wall_expires) throw new Error("Review calibration stopped");
-          if (this.panels().some(panel => panel.seq <= step.cutoff)) return false;
+          if (this.panels().some(panel => panel.seq <= step.cutoff && panel.profile !== noPanelProfile)) return false;
           this.database.prepare("UPDATE steps SET phase='active', lease=? WHERE id=?").run(this.host.now() + leaseMs, step.id);
           return true;
         })) {

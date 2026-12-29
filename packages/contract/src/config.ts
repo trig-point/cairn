@@ -13,11 +13,12 @@ import {
 import { machineNameSchema } from "./fleet/join.ts";
 import { GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN, HERDR_SIGNING_DIRECTORY_NAME, HERDR_SIGNING_ROLLBACK_RECORD_PREFIX } from "./config-values.ts";
 import { LANE_TEMPLATES_FILE_NAME } from "./lane-templates.ts";
+import { isLoopbackBind } from "./protocol.ts";
 
 export { absentPathIdentity, reviewRoundTokenDirectoryAllowed, reviewRoundTokenHome, validLocalDirectoryPath } from "./review-round-token-directory.ts";
 
 export { ownReleasePath, runningRelease } from "./own-release.ts";
-export { readConnectorRuntimeDigest, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, readNotificationRuntimeDigest, readModelRelayRuntimeDigest } from "./runtime-release.ts";
+export { readConnectorRuntimeDigest, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, readReleaseDigests, readNotificationRuntimeDigest, readModelRelayRuntimeDigest, type ReleaseDigests } from "./runtime-release.ts";
 
 export {
   configSchema,
@@ -260,6 +261,17 @@ export function configuredPublicBrowserOrigin(allowedOrigins: readonly string[],
   const origins = new Set(allowedOrigins.map(canonicalBrowserOrigin).filter(origin =>
     origin?.startsWith("https:") === true && new URL(origin).hostname === host));
   return origins.size === 1 ? origins.values().next().value : undefined;
+}
+
+export function configuredPageOrigin(
+  sidecar: Pick<CairnConfig["sidecar"], "access" | "allowedOrigins" | "bindHost" | "port">,
+  hostname?: string,
+): string | undefined {
+  if (sidecar.access !== undefined || hostname !== undefined) {
+    return configuredPublicBrowserOrigin(sidecar.allowedOrigins, hostname);
+  }
+  if (!isLoopbackBind(sidecar.bindHost) || sidecar.port === 0) return undefined;
+  return new URL(`http://localhost:${sidecar.port}`).origin;
 }
 
 export function machineNameConfigPath(environment: ConfigEnvironment): string {

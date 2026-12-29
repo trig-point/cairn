@@ -8,6 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
+import { ReadinessStartStore } from "../src/readiness-start-store.ts";
+import { createStartJudge, type StartReasons } from "../src/tracked-work-judge-start.ts";
 import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
@@ -117,13 +120,88 @@ void test("an orchestrator start is refused before anything starts unless it is 
     [{ ...asked, senderPane: "lane-pane" }, /not the director/u],
     [{ ...asked, resumeSessionId: "session" }, /resume/u],
     [{ ...asked, oneShot: true }, /one-shot/u],
-    [{ ...asked, kind: "muse" as const, profile: null }, /Muse/u],
   ] as const) {
     const reply = await relay.relay("source", request, new AbortController().signal);
     assert.ok("outcome" in reply && reply.outcome === "refused");
     assert.match(reply.message ?? "", message);
   }
   assert.deepEqual(calls, []);
+  const museReply = await relay.relay("source", { ...asked, kind: "muse", profile: null }, new AbortController().signal);
+  assert.partialDeepStrictEqual(museReply, { outcome: "started", orchestratorRole: "set" });
+});
+
+void test("a relayed Muse orchestrator start succeeds on a machine that reads Muse and is refused before a pane on one that does not", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const createdPanes: string[] = [];
+  const recorded: string[] = [];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const pool = LaneReservations.open(":memory:", { ceilings: { "unread-box": 2, "reading-mac": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "unread-box": { slotOccupancy: 0, launchCredits: [] }, "reading-mac": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const spawnHandler = new SpawnHandler({
+    accountRefusalFor: () => undefined,
+    machines: { isConnected: () => true },
+    reservations: pool,
+    directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
+    museReadFor: (nodeId) => nodeId === "reading-mac",
+    placement: { nodes: () => ["unread-box", "reading-mac"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    port: {
+      createPane: (nodeId) => {
+        createdPanes.push(nodeId);
+        return Promise.resolve({ workspaceId: "w1", paneId: "pane", terminalId: "agent" });
+      },
+      isPaneReady: () => Promise.resolve({ kind: "ready" as const }),
+      startAgent: (_nodeId, _pane, options) => Promise.resolve({
+        agentId: "agent", agentKind: "muse", role: "orchestrator", startedState: "interactive_ready",
+        sessionId: "session", paneId: "pane", occurrenceId: "new",
+        cairnAgentId: options.cairnAgentId, cairnAgentIdStatus: "recorded",
+      }),
+      getPaneOccupancy: () => Promise.resolve({ status: "empty" as const }),
+      closePane: () => Promise.resolve(),
+    },
+  });
+  const { options } = harness();
+  const baseSubscribe = options.feed.subscribe;
+  const relay = new SpawnRelay({
+    ...options,
+    spawn: spawnHandler,
+    director: {
+      check: (_nodeId, paneId) => paneId === "director-pane" ? { ref: { kind: "cairn", node: "source", value: "maple" }, name: "maple" } : { refused: "not the director" },
+      record: (spawnedAgent, _director, orchestrator) => { recorded.push(spawnedAgent.nodeId); return orchestrator ? "set" : undefined; },
+    },
+    feed: {
+      ...options.feed,
+      subscribe(listener, subscribeOptions) {
+        return baseSubscribe((event) => {
+          listener({ ...event, nodeId: "unread-box" });
+          listener({ ...event, nodeId: "reading-mac" });
+        }, subscribeOptions);
+      },
+    },
+  });
+  try {
+    const refused = await relay.relay("source", { ...frame, requestId: "req-unread", nodeId: "unread-box", name: "boss-muse", kind: "muse", profile: null, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+    assert.partialDeepStrictEqual(refused, {
+      outcome: "refused",
+      message: "Muse can't be an orchestrator on unread-box yet. (not dispatched)",
+    });
+    const managedRefused = await relay.relay("source", {
+      type: "connector.agent.spawn", requestId: "req-managed-unread", name: "boss-muse", kind: "muse",
+      workingDirectory: "/work", oneShot: false, firstPrompt: "PRIVATE-CANARY", profile: null,
+      orchestrator: true, senderPane: "director-pane",
+      placement: { mode: "explicit", nodeId: "unread-box", version: "1", startId: "64a3b319-dded-49aa-b61e-47eca196ffce" },
+    }, new AbortController().signal);
+    assert.partialDeepStrictEqual(managedRefused, {
+      outcome: "placement",
+      status: "reusable",
+      message: "Muse can't be an orchestrator on unread-box yet.",
+    });
+    assert.deepEqual([createdPanes, recorded], [[], []]);
+    const started = await relay.relay("source", { ...frame, requestId: "req-reading", nodeId: "reading-mac", name: "boss-muse", kind: "muse", profile: null, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
+    assert.partialDeepStrictEqual(started, { outcome: "started", orchestratorRole: "set", nodeId: "reading-mac" });
+    assert.deepEqual([createdPanes, recorded], [["reading-mac"], ["reading-mac"]]);
+  } finally {
+    pool.close();
+  }
 });
 
 void test("a director's fresh start is recorded before its brief and a resume is not recorded", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
@@ -439,16 +517,20 @@ void test("the relay prefers the source parent, falls back to the target and nam
     startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
     placement: { nodes: () => [nodeId], read: (_nodeId, kind) => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0",
-      route: kind === "muse" ? { ...route, label: "Muse gateway" } : route }) } });
+      route: kind === "muse" ? { ...route, label: "Muse gateway" } : kind === "gemini" ? { ...route, label: "Gemini gateway" } : route }) } });
   const managed = new SpawnRelay({ ...options, spawn });
   const placement = { mode: "explicit", version: "1", nodeId, startId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" } as const;
   assert.partialDeepStrictEqual(await managed.relay("source", { ...launch, placement, parentName: "parent" }, new AbortController().signal),
     { outcome: "placement", status: "confirm", offer: { nodeId } });
-  await context.test("unqualified Muse placement refuses by name", async () => {
-    const muse = { ...launch, kind: "muse", profile: null, placement, parentName: "parent" } as const;
-    assert.deepEqual(await managed.relay("source", muse, new AbortController().signal),
-      { relay: 1, outcome: "placement", status: "reusable", message: "muse-unqualified" });
-  });
+  for (const [kind, label, startId] of [["gemini", "Gemini gateway", "1d64dda8-17ab-4b62-85d7-726fb7ad7261"],
+    ["muse", "Muse gateway", "3d64dda8-17ab-4b62-85d7-726fb7ad7261"]] as const) {
+    await context.test(`a managed ${kind} start is offered its gateway`, async () => {
+      const request = { ...launch, kind, profile: null, name: `${kind}-worker`, parentName: "parent" };
+      const preview = await managed.relay("source", { ...request, placement: { ...placement, startId } }, new AbortController().signal);
+      assert.ok(preview.outcome === "placement" && preview.status === "confirm" && preview.offer !== undefined, JSON.stringify(preview));
+      assert.equal(preview.offer.route.label, label);
+    });
+  }
   assert.deepEqual(await managed.relay("source", { ...launch, placement, parentName: "gone" }, new AbortController().signal),
     { relay: 1, outcome: "refused", code: "parent-not-found", message: "Searched machines source and target (not dispatched)" });
   options.feed.getRoster = () => [{ nodeId: "source", message: { ...state("unnamed", "waiting"), name: "unnamed agent (pane)" } }];
@@ -692,6 +774,72 @@ void test("managed relay returns an unreadable MCP list, another Codex version o
   }
 });
 
+void test("managed relay sends no brief on a Gemini model mismatch, marks unproved runs non-reusable with their pane, and keeps the refusal after a connector restart", {
+  timeout: TEST_HANG_CEILING_MILLISECONDS,
+}, async (context) => {
+  const nodeId = "target";
+  const route = { label: "Gemini gateway", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const geminiRequest = {
+    ...frame, kind: "gemini" as const, model: "gemini-3.1-flash-lite-preview", workingDirectory: ".",
+    profile: { identity },
+    placement: { version: "1" as const, mode: "explicit" as const, nodeId, startId, confirmation: { nodeId, startId, kind: "gemini" as const, route } },
+  };
+  for (const scenario of [
+    { name: "ended", start: { outcome: "refused" as const, reason: { code: "gemini-model-mismatch" as const, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true } }, withAttempt: true, expectedOutcome: "refused" as const },
+    { name: "unproved", start: { outcome: "refused" as const, reason: { code: "gemini-model-mismatch" as const, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false } }, withAttempt: false, expectedOutcome: "placement" as const },
+    { name: "restarted", start: { outcome: "unknown" as const, cause: "connector restarted" }, withAttempt: true, expectedOutcome: "refused" as const },
+  ]) {
+    const world = spawnHarness(nodeId, {
+      managedRouteFor: () => route,
+      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }),
+      protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+    });
+    for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+    world.dispatcher.queue("workspace.create", { outcome: "ok", result: {
+      paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: identity.epoch,
+    } });
+    world.dispatcher.queue("agent.start", scenario.start);
+    world.dispatcher.onDispatch = (action) => {
+      if (action === "agent.start.attempt" && scenario.withAttempt) {
+        const attemptId = (world.dispatcher.payloads.at(-1) as Readonly<{ attemptId: string }>).attemptId;
+        world.dispatcher.queue("agent.start.attempt", {
+          outcome: "ok",
+          result: {
+            kind: "bound", start: "consumed",
+            pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+            receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+            settlement: {
+              kind: "model-mismatch", attemptId,
+              requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+            },
+          },
+        });
+      }
+    };
+    const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+    context.after(() => reservations.close());
+    const spawn = new SpawnHandler({
+      accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
+      readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) },
+      placement: { nodes: () => [nodeId], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    });
+    const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity) });
+    const reply = await relay.relay("source", geminiRequest, new AbortController().signal);
+    assert.equal(reply.outcome, scenario.expectedOutcome, `${scenario.name}: ${JSON.stringify(reply)}`);
+    assert.match("message" in reply ? reply.message ?? "" : "", /Gemini 4 Neon \(High\)/u, scenario.name);
+    assert.match("message" in reply ? reply.message ?? "" : "", /gemini-3\.1-flash-lite-preview/u, scenario.name);
+    if (scenario.name === "unproved") {
+      assert.equal("message" in reply ? reply.message : "", "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane. (request=spawn-request-3)");
+    }
+    assert.equal(world.dispatcher.actions.includes("agent.prompt"), false, scenario.name);
+    assert.equal(world.dispatcher.actions.includes("pane.send_input"), false, scenario.name);
+  }
+});
+
 void test("a relay cannot take over another owner's lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { relay, leases, calls } = harness();
   leases.claim({ nodeId: "target", sessionId: "session" }, "other-owner", "other-request");
@@ -911,7 +1059,7 @@ void test("a new managed start for a team no workspace has is refused by name be
 void test("a Muse relay start carrying a route other than its gateway's refuses before creating a workspace", async () => {
   const muse = { ...frame, kind: "muse", profile: null } as const;
   const { reply, actions } = await refusedStart(false, { code: "muse-cli-missing" }, muse, { kind: "muse", route: { label: "Own login", revision: "a".repeat(64), native: "muse" } });
-  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "muse-unqualified (not dispatched)" });
+  assert.deepEqual(reply, { relay: 1, outcome: "refused", code: "spawn-failed", message: "This machine offers no Muse gateway now (not dispatched)" });
   assert.deepEqual(actions, []);
 });
 
@@ -1698,4 +1846,69 @@ void test("the fleet list judges the host and each member by its connector and g
     nameFor: nodeId => nodeId === "node-host" ? "Amber" : undefined, isConnected: nodeId => connected.includes(nodeId) });
   assert.deepEqual(list(["node-member"]), [{ nodeId: "node-host", name: "Amber", connected: false }, { nodeId: "node-member", name: "node-member", connected: true }]);
   assert.deepEqual(list(["node-host"]), [{ nodeId: "node-host", name: "Amber", connected: true }, { nodeId: "node-member", name: "node-member", connected: false }]);
+});
+
+void test("relay forwards ticket-waits with ticket and not dispatched for managed and targeted starts after a 9.9s judgment", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-relay-switch-"));
+  const timers = steppedTimers();
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"), timers.clock);
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), now: timers.clock, schedule: (drain) => { setImmediate(drain); } });
+  const reservations = LaneReservations.open(":memory:", { ceilings: { target: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { target: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  context.after(async () => { starts.close(); lifts.close(); reservations.close(); await rm(folder, { recursive: true, force: true }); });
+
+  let gate = Promise.withResolvers<StartReasons>();
+  let entered = Promise.withResolvers<void>();
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
+  starts.judgeWith(createStartJudge({
+    reasons: () => () => { entered.resolve(); return gate.promise; },
+    lifts: (issue) => lifts.list({ kind: "start", ...issue }),
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts, pulls: () => Promise.resolve("no") },
+    save: (start, judgment) => starts.judged(start, judgment),
+    schedule: (delayMs, callback) => timers.timer(callback, delayMs),
+    now: timers.clock, diagnostics: () => undefined,
+  }));
+
+  const world = spawnHarness("target", { readSpawnProfile: published, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const spawn = new SpawnHandler({
+    starts, startStops: lifts, reservations, accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["target"], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000, clock: timers.clock, timer: timers.timer,
+  });
+  const relay = new SpawnRelay({ ...harness().options, readSpawnProfile: published, spawn });
+  const heldFacts: StartReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: timers.clock(),
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+
+  const { nodeId: unusedTarget, ...baseFrame } = frame;
+  void unusedTarget;
+  const placement = { version: "1", mode: "explicit", nodeId: "target", startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const managedReq = { ...baseFrame, profile: { identity: approvedProfile }, ticket: "CAI-1", placement };
+  const preview = await relay.relay("source", managedReq, new AbortController().signal);
+  assert.ok(preview.outcome === "placement" && preview.offer !== undefined);
+
+  for (const [source, sent, facts] of [
+    ["source", { ...managedReq, placement: { ...placement, confirmation: preview.offer } }, heldFacts],
+    ["other-machine", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }, heldFacts],
+    ["long-reason", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }, {
+      ...heldFacts, reasons: [{ kind: "wait", where: "description", words: "x".repeat(5_000), holds: true }],
+    }],
+  ] as const) {
+    gate = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    const pending = relay.relay(source, sent, new AbortController().signal);
+    await entered.promise;
+    timers.stepTo(timers.clock() + 9_900);
+    gate.resolve(facts);
+    const reply = parseSpawnRelayReply(JSON.stringify(await pending));
+    assert.equal(reply.outcome, "refused", source);
+    assert.deepEqual([reply.code, reply.ticket], ["ticket-waits", "CAI-1"], source);
+    assert.ok(reply.message?.endsWith("(not dispatched)"), reply.message);
+    assert.ok((reply.message?.length ?? 0) <= 4_000 + " (not dispatched)".length, `${source}: ${String(reply.message?.length)}`);
+  }
+  assert.deepEqual(world.dispatcher.actions, []);
 });

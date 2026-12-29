@@ -22,6 +22,9 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "agy-task-strip-queued-turn-plain.txt", agentKind: "gemini", emptyPrompt: false, turnInProgress: true },
   { fileName: "muse-1.4.25-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.4.28-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-ask-me-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-after-tool-idle-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-after-tool-working-plain.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.5.5-windows-empty-ansi.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-windows-draft-ansi.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-typed-plain.txt", agentKind: "muse", emptyPrompt: false },
@@ -318,18 +321,31 @@ void test("a command menu that would run another command or does not end the scr
   }
 });
 
-void test("only a listed right-aligned notice may stand under the Claude mode footer", () => {
-  const captured = readPromptFixture("claude-2.1.355-mac-compact-next-idle-ansi.txt").trimEnd();
-  const rows = captured.split("\n");
-  const under = (notice: string): string => [...rows.slice(0, -1), notice].join("\n");
-  for (const notice of ["auto-compact next", "1% until auto-compact", "\u2714 Update installed \u00b7 /restart to apply",
-    "\u2714 Update installed \u00b7 Restart to apply"]) {
-    const screen = under(`${" ".repeat(20)}${notice}`);
-    assert.deepEqual([promptPermissionMode(screen, "claude"), claudeFooterShowing(screen)], ["bypass", true], notice);
+void test("any right-aligned notice may stand under the Claude mode footer, and nothing else may", () => {
+  const rows = readPromptFixture("claude-2.1.355-mac-compact-next-idle-ansi.txt").trimEnd().split("\n");
+  const under = (...below: string[]): string => [...rows.slice(0, -1), ...below].join("\n");
+  const right = (notice: string, indent = 26): string => `${" ".repeat(indent)}${notice}`;
+  // The first is written from a report of the screen, not captured.
+  for (const notice of ["new task? /clear to save 183.3k tokens", "a notice nobody has written yet", "auto-compact next",
+    "1% until auto-compact", "\u2714 Update installed \u00b7 /restart to apply", "\u2714 Update installed \u00b7 Restart to apply"]) {
+    const screen = under(right(notice));
+    assert.deepEqual([recognizeEmptyPrompt(screen, "claude"), promptPermissionMode(screen, "claude"), claudeFooterShowing(screen)],
+      [true, "bypass", true], notice);
     const typed = screen.replace("\u276f\u00a0", "\u276f\u00a0draft");
     assert.deepEqual([recognizeEmptyPrompt(typed, "claude"), recognizeClaudeDraft(typed, "draft")], [false, true], notice);
   }
-  for (const unknown of [`${" ".repeat(20)}Something new`, "auto-compact next", `${" ".repeat(20)}auto-compact next or so`]) {
-    assert.deepEqual([recognizeEmptyPrompt(under(unknown), "claude"), claudeFooterShowing(under(unknown))], [false, false], unknown);
+  const hint = right("new task? /clear to save 183.3k tokens");
+  const halfDrawn = [...rows.slice(0, -2), "  \u23f5\u23f5 bypass permis", hint].join("\n");
+  for (const [name, screen] of [["left-aligned text", under("new task? /clear to save 183.3k tokens")],
+    ["two rows", under(hint, hint)], ["a question's indented description", under(right("Writes the file and continues", 5))],
+    ["a half-drawn footer", halfDrawn]] as const) {
+    assert.deepEqual([recognizeEmptyPrompt(screen, "claude"), claudeFooterShowing(screen)], [false, false], name);
   }
+  const turn = readPromptFixture("claude-2.1.355-mac-compact-percent-turn-ansi.txt").trimEnd().split("\n");
+  const running = [...turn.slice(0, -1), hint].join("\n");
+  const reading = (screen: string) =>
+    [recognizeTurnInProgress(screen, "claude"), recognizeEmptyPrompt(screen, "claude"), claudeFooterShowing(screen)];
+  assert.deepEqual(reading(running), reading(turn.join("\n")));
+  const permission = `${readPromptFixture("live-boxes/claude-2.1.289-permission-ls-ansi.txt").trimEnd()}\n${hint}`;
+  assert.equal(recognizeEmptyPrompt(permission, "claude"), false);
 });

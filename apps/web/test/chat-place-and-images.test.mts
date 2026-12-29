@@ -642,7 +642,48 @@ void test("a refused prompt has its images back in the composer, with previews t
   }
 });
 
-void test("pasting and dropping on either agent view adds unsent images without moving focus", async () => {
+void test("a refused terminal drop stays in Terminal when a canceled message's image returns", async () => {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      harness.mountComposerDraftsFixture(host);
+    }, sharedWebTestServerUrl());
+    const preview = page.locator("[data-prompt-attachments] img");
+    await page.evaluate(() => {
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
+      const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        document.body.dataset.imageReadStarted = "";
+        await gate;
+        return read.call(this);
+      };
+    });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await page.getByRole("button", { name: "Cancel two waiting" }).click();
+    await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    assert.equal(await preview.count(), 0);
+    await page.locator("[data-terminal-view]").evaluate((target) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["wrong"], "wrong.png", { type: "image/png" }));
+      target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+    await page.getByText(promptAttachmentProblemText("type"), { exact: true }).first().waitFor();
+    assert.equal(await preview.count(), 1);
+    assert.equal(await page.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected"), "true");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("pasting and dropping on either agent view adds unsent images, and the terminal view's open in the chat", async () => {
   const page = await browser.newPage();
   try {
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -679,22 +720,39 @@ void test("pasting and dropping on either agent view adds unsent images without 
     assert.equal(await dispatch("[data-terminal-view]", "paste", "mixed.png", PNG, "mixed"), false);
     assert.equal(await dispatch("[data-terminal-view]", "drop", "wrong.png", Buffer.from("wrong")), true);
     await page.getByText(promptAttachmentProblemText("type"), { exact: true }).first().waitFor();
+    assert.equal(await page.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected"), "true", "an image that cannot be added leaves the view");
+    const box = page.getByRole("combobox", { name: "Message to the agent" });
+    const chatTookIt = async (label: string): Promise<void> => {
+      await page.waitForFunction(() => document.activeElement?.id === "agent-send-prompt");
+      assert.equal(await page.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected"), "true", label);
+      assert.equal(await box.count(), 1, label);
+    };
+    const onTerminal = async (view: string, step: () => Promise<unknown>): Promise<void> => {
+      if (view === "terminal") await step();
+    };
     for (const view of ["terminal", "chat"] as const) {
       const tab = page.getByRole("tab", { name: view === "terminal" ? "Terminal" : "Chat" });
       await tab.click();
       assert.equal(await dispatch(`[data-view-tab='${view}']`, "paste", "tab.png"), true);
+      await onTerminal(view, () => chatTookIt("paste on the tab"));
       await page.getByRole("button", { name: "Remove tab.png" }).click();
+      await onTerminal(view, () => tab.click());
       const pasteTarget = view === "terminal" ? "[data-terminal-view] [tabindex='0']" : "body";
       const focused = page.locator(pasteTarget);
       if (view === "terminal") await focused.focus();
       else await page.getByText("Fixture chat").click();
       for (const type of ["paste", "drop"] as const) {
         const name = `${view}-${type}.png`;
+        await onTerminal(view, async () => {
+          await tab.click();
+          await focused.focus();
+        });
         const target = type === "paste" ? pasteTarget : `[data-${view}-view]`;
         assert.equal(await dispatch(target, type, name), true, `${view} ${type} is handled`);
         await page.getByRole("img", { name, exact: true }).waitFor();
+        await onTerminal(view, () => chatTookIt(`${view} ${type}`));
       }
-      assert.equal(await focused.evaluate((element) => document.activeElement === element), true);
+      if (view === "chat") assert.equal(await focused.evaluate((element) => document.activeElement === element), true);
     }
     assert.equal(await dispatch("[data-chat-view]", "drop", "extra.png"), true);
     await page.getByText(promptAttachmentProblemText("count"), { exact: true }).first().waitFor();

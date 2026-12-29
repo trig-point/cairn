@@ -11,10 +11,10 @@ import {
   type LaneTemplate,
   type SavedLaneTemplate,
 } from "@cairn/contract";
-import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
+import type { CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier } from "./access/index.ts";
-import { readSettingsJson, verifySettingsOperator } from "./settings-http.ts";
+import { readSettingsJson, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 
 async function readTemplateMap(filePath: string): Promise<ReadonlyMap<string, LaneTemplate>> {
   const text = await readFile(filePath, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -75,8 +75,7 @@ async function serve(
   if (request.method !== "POST" && request.method !== "PATCH" && request.method !== "DELETE") {
     return reply(response, 405, { error: "Method not allowed" });
   }
-  const origin = request.headers.origin;
-  if (origin === undefined || !config.allowedOrigins.some((allowed) => canonicalBrowserOrigin(allowed) === origin)) {
+  if (!await savesFromPage(request, config.allowedOrigins, verifier)) {
     return reply(response, 403, { error: "Lane template save refused" });
   }
   const change = templateChange(request.method, await readSettingsJson(request));

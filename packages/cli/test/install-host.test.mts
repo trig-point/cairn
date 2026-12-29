@@ -3,7 +3,7 @@ import { assertPrivateFixture, privateTempDirectory } from "../../../test-suppor
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdir, readFile, realpath, rename, rm, writeFile, chmod, stat, symlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
+import { endMoveByHand } from "@cairn/contract/program-run";
 import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
@@ -352,7 +353,7 @@ void test("host corpus ignores retired repository flags; a foreign or invalid pu
   });
 });
 
-void test("reruns preserve later corpus, member, Access, routes, passphrase and credential setup with or without overwrite", async () => {
+void test("reruns preserve later corpus, member, Access, routes, passphrase and credential setup with or without overwrite", async (context) => {
   await sandbox(async (fixture) => {
     await installed(fixture);
     const config = await rawConfig(fixture);
@@ -377,6 +378,23 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
       assert.equal(next.sidecar.authToken, token);
       assert.equal(await readFile(fixture.paths.credentialPath, "utf8"), credential);
     }
+    await context.test("the installer replaces the HTTPS origin for its browser hostname and keeps other origins", async () => {
+      const config = await rawConfig(fixture);
+      const alternate = `https://another.${DOMAIN}`;
+      config.sidecar.allowedOrigins.push(alternate);
+      await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
+      const browser = new URL(request.browserOrigin!);
+      browser.port = "8443";
+      await installed(fixture, { ...rerun, browserOrigin: browser.origin, overwrite: true });
+      const next = await rawConfig(fixture);
+      assert.deepEqual(next.sidecar.allowedOrigins, [browser.origin, alternate]);
+      assert.equal(next.tunnel.browserHostname, browser.hostname);
+
+      next.sidecar.allowedOrigins.unshift(request.browserOrigin!);
+      await writeFile(fixture.paths.configPath, JSON.stringify(next, null, 2) + "\n");
+      await installed(fixture, { ...rerun, overwrite: true });
+      assert.deepEqual((await rawConfig(fixture)).sidecar.allowedOrigins, [browser.origin, alternate]);
+    });
   });
 });
 
@@ -613,8 +631,29 @@ void test("an install that cannot save the first host entry says why and leaves 
 
 void test("an install refuses before writing when the record or a fault names another machine", () => sandbox(async fixture => {
   await installed(fixture);
-  await writeHostFault("other-node", 1, fixture.context.environment);
-  const before = await treeBytes(fixture.root);
+  const { environment } = fixture.context;
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const calm = await readFile(recordPath, "utf8");
+  const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: request.nodeId, by: "operator", how: "button" }, environment);
+  const moving = await readFile(recordPath, "utf8");
+  const refused = { status: "refused", reason: `Gateways are moving to studio. ${endMoveByHand(environment)}` };
+  let before = await treeBytes(fixture.root);
+  assert.deepEqual(await runInstall(rerun, fixture.context), refused);
+  assert.deepEqual(await runHostInstall(rerun, fixture.context, "check"), refused);
+  assert.deepEqual(await treeBytes(fixture.root), before);
+  await writeFile(recordPath, calm);
+  const config = await readFile(fixture.paths.configPath, "utf8");
+  // The move opens after the first look and before the lock.
+  const progress = { isTerminal: false, write: (text: string) => { if (text.includes("checking release and programs")) writeFileSync(recordPath, moving); } };
+  assert.deepEqual(await runInstall(rerun, { ...fixture.context, progress }), refused);
+  assert.equal(await readFile(fixture.paths.configPath, "utf8"), config);
+  const lock = await tryTakeRunLock(fixture.paths.lockPath);
+  assert.equal(lock.kind, "held", "the refused install gave its lock back");
+  if (lock.kind === "held") lock.lock.release();
+  await recordMoveOutcome(move, "went-back", environment);
+  assert.equal((await runInstall(rerun, fixture.context)).status, "written");
+  await writeHostFault("other-node", 1, environment);
+  before = await treeBytes(fixture.root);
   const outcome = await runInstall(rerun, fixture.context);
   assert.equal(outcome.status, "refused");
   assert.match(outcome.status === "refused" ? outcome.reason : "", /^Stopped: other-node answers as host .*nothing was written$/u);
@@ -821,13 +860,16 @@ void test("a rerun from a new release folder re-registers a Claude corpus regist
     await installed(fixture);
     const old = expectedReleaseFields(fixture.context.repositoryRoot)["connector.corpusMcpHost.serverPath"];
     const registration = claudeCorpus(old, exitCode);
-    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex"])) : Promise.resolve(["codex"]);
+    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex", "gemini"])) : Promise.resolve(["codex"]);
     const outcome = await runInstall(rerun, { ...await nextRelease(fixture), claudeCorpus: registration, repointAgentCorpus });
     assert.deepEqual(registration.runs, [["install"]]);
     assert.ok(fixture.output.includes(`Claude corpus registration names ${old}; registering this release`), fixture.output.join("\n"));
     assert.equal(repointFails ? fixture.warnings.includes("codex MCP cairn-corpus was removed and not added back.") : fixture.output.includes("codex corpus registration named an earlier release; registered this release"), true);
     assert.equal(outcome.status === "written" && outcome.claudeRegistrationFailed, exitCode === 0 && !repointFails ? undefined : true);
-    if (repointFails) assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex registration failed.");
+    if (repointFails && outcome.status === "written") {
+      assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex and Gemini registration failed.");
+      assert.equal(installCommandResult({ ...outcome, failedAgents: ["claude", "codex", "gemini"] }).stderr.split("\n")[0], "Install written; Claude, Codex and Gemini registration failed.");
+    }
   });
 });
 

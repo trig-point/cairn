@@ -3,13 +3,16 @@ import {
   GOOGLE_REDIRECT_URL, googleSignInUrl, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable, type ProviderAccountsWrite,
 } from "@cairn/contract";
 import type { GoogleAccount } from "@cairn/host-service/cliproxy-google";
+import type { CliproxyInstance } from "@cairn/host-service/cliproxy-install";
 import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { transportDebugEnabled } from "@cairn/host-service";
+import type { GoogleLimitsOptions } from "./google-limits.ts";
 
-type Open = (signal: AbortSignal, remaining: () => number) => Promise<CliproxyManagement | undefined>;
+type Open = (signal: AbortSignal, remaining: () => number) =>
+  Promise<(CliproxyManagement & Readonly<{ instance?: CliproxyInstance }>) | undefined>;
 export type GoogleAccountsPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderAccountsResult>;
-  usage(signal: AbortSignal): Promise<ProviderAccountsResult>;
+  usage(signal: AbortSignal, limits?: boolean): Promise<ProviderAccountsResult>;
   write(request: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult>;
   signIn(request: ClaudeAccountsSignIn, signal: AbortSignal): Promise<ProviderAccountsResult>;
 }>;
@@ -21,7 +24,7 @@ const READ_RESERVE_MILLISECONDS = 10_000;
 const LINK_MILLISECONDS = 5 * 60_000;
 
 type Attempt = Readonly<{ id: string; state: string; began: number; target: string | undefined; before: ReadonlyMap<string, string> }>;
-type Step = Readonly<{ manage: CliproxyManagement; left: () => number }>;
+type Step = Readonly<{ manage: CliproxyManagement; left: () => number; instance: CliproxyInstance | undefined }>;
 
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
@@ -32,6 +35,7 @@ const balancerCode = async () => ({
   ...await import("@cairn/host-service/cliproxy-google"),
   ...await import("@cairn/host-service/cliproxy-gemini-pool"),
   ...await import("@cairn/host-service/cliproxy-management"),
+  ...await import("./google-limits.ts"),
 });
 
 /** The state and the answer in a pasted address, or undefined unless it is this attempt's own callback. */
@@ -68,15 +72,17 @@ function json(body: string): Record<string, unknown> {
  * The Google accounts of the Gemini balancer this machine's gateway installed. A handle is an HMAC of the balancer's file
  * name under a key that lives as long as this process. One sign-in is held at a time, and only fixed words are logged.
  */
-export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock = () => performance.now(),
+export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.now, clock = () => performance.now(),
   pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); }) }: Readonly<{
-  open: Open; onDiagnostic: (message: string) => void; now?: () => number; clock?: () => number; pause?: (milliseconds: number) => Promise<void>;
+  open: Open; onDiagnostic: (message: string) => void; limits?: GoogleLimitsOptions; now?: () => number; clock?: () => number; pause?: (milliseconds: number) => Promise<void>;
 }>): GoogleAccountsPort {
   const handleKey = randomBytes(32);
   let attempt: Attempt | undefined;
   /** An attempt whose paste left this machine: what became of it is not known from a second paste. */
   let sent: string | undefined;
   let working = false;
+
+  let withLimits: Promise<ReturnType<Awaited<ReturnType<typeof balancerCode>>["createGoogleLimits"]>> | undefined;
 
   const handleOf = (name: string) => createHmac("sha256", handleKey).update(name).digest("base64url");
 
@@ -87,12 +93,13 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
     const bounded = (limit: number) => AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, limit))]);
     const manage = await open(bounded(left()), left);
     if (manage === undefined) return undefined;
-    // What changes something leaves the last read its share.
-    return { left, manage: (request) => manage(request, bounded(request.method === "GET" ? left() : left() - READ_RESERVE_MILLISECONDS)) };
+    // What changes something leaves the last read its share. A question to Google changes nothing.
+    const reads = (request: Parameters<CliproxyManagement>[0]) => request.method === "GET" || "target" in request;
+    return { left, instance: manage.instance, manage: (request) => manage(request, bounded(reads(request) ? left() : left() - READ_RESERVE_MILLISECONDS)) };
   }
 
   async function accounts({ manage }: Step): Promise<readonly GoogleAccount[]> {
-    return await (await balancerCode()).readGoogleAccounts(manage);
+    return await (await balancerCode()).readGoogleAccounts(manage, undefined, now());
   }
 
   async function holdsKey({ manage }: Step): Promise<boolean> {
@@ -100,16 +107,23 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
   }
 
   async function list(current: Step): Promise<ProviderAccountsResult> {
-    const rows = (await accounts(current)).map(({ name, state }) => ({
+    const rows = (await accounts(current)).map(({ name, state, pause }) => ({
       handle: handleOf(name), accountState: state, displayLabel: "Google account",
-      fiveHour: { status: "unavailable" as const }, weekly: { status: "unavailable" as const },
+      ...(pause === undefined ? {} : { pause }),
     }));
     return { status: "available", observedAt: new Date(now()).toISOString(), accounts: rows };
   }
 
-  async function usage({ manage }: Step): Promise<ProviderAccountsResult> {
+  /** The counts are read first, so nothing that happens to a question can cost them. */
+  async function usage(current: Step, ask: boolean): Promise<ProviderAccountsResult> {
     const code = await balancerCode();
-    const reading = await code.readCliproxyGeminiUsage(manage, code.createCliproxyGeminiPool(manage).list, undefined, now());
+    const { manage } = current;
+    let reading = await code.readCliproxyGeminiUsage(manage, code.createCliproxyGeminiPool(manage).list, undefined, now());
+    if (limits !== undefined && reading.accounts.rows !== null) {
+      withLimits ??= Promise.resolve(code.createGoogleLimits({ ...limits, stepBudgetMs: STEP_BUDGET_MILLISECONDS, onDiagnostic, now }));
+      const rows = await (await withLimits)(reading.accounts.rows, reading.identities, ask, current);
+      reading = { ...reading, accounts: { rows, failure: null } };
+    }
     const lists = code.geminiLists(reading);
     for (const [half, list] of Object.entries(lists)) {
       if (list.status === "not-read") onDiagnostic(`provider accounts: gemini usage ${half} not read: ${list.reason}`);
@@ -253,7 +267,7 @@ export function createGoogleAccounts({ open, onDiagnostic, now = Date.now, clock
 
   return {
     list: (signal) => run("list", signal, list),
-    usage: (signal) => run("usage", signal, usage),
+    usage: (signal, ask = false) => run("usage", signal, (current) => usage(current, ask)),
     write: (request, signal) => alone(() => run(request.op, signal,
       (current) => request.op === "remove" ? remove(current, request.handle) : Promise.resolve(unavailable("write-refused")))),
     signIn: (request, signal) => alone(async () => {

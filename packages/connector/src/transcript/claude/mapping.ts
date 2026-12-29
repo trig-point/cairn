@@ -66,7 +66,7 @@ import {
 } from "./file-reader.ts";
 import { ClaudeQueueTracker, unwrapPastes } from "./waiting.ts";
 import type { WaitingQueue } from "../waiting.ts";
-import { commandOutput, isCommandRecord } from "../../claude-command-proof.ts";
+import { commandOutput, isCommandRecord } from "../../claude-command-records.ts";
 import { PERSISTED_OUTPUT_PATTERN, type StoredOutputFileSystem } from "../stored-output.ts";
 import { ClaudeToolResults } from "./tool-results.ts";
 
@@ -97,7 +97,7 @@ const HARNESS_TAGS: ReadonlySet<string> = new Set([
 const MCP_SAVED_OUTPUT_PATTERN = /^Error: result \([^)\n]*\) exceeds maximum allowed tokens\. Output has been saved to ([^\n]+?)\.?\n/u;
 const INPUT_SUMMARY_FIELDS = ["command", "file_path", "path", "pattern", "url", "query", "description", "prompt", "skill"] as const;
 // Bookkeeping kinds seen in real sessions; any other kind is counted as unknown, so a new one shows.
-const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
+export const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
   "summary",
   "custom-title",
   "ai-title",
@@ -130,7 +130,7 @@ type AssistantBlock =
   | Readonly<{ kind: "text"; text: ClippedText }>
   | Readonly<{ kind: "tool"; toolKey: string; toolName: MaskedText; inputSummary: MaskedText }>;
 
-type ToolResult = Readonly<{ toolKey: string; text: ClippedText; storedPath: string | undefined }>;
+type ToolResult = Readonly<{ toolKey: string; text: ClippedText; failed: boolean; storedPath: string | undefined }>;
 
 type ParsedBody =
   | Readonly<{ kind: "none" }>
@@ -188,6 +188,7 @@ type IndexedItem = {
   blocks: number;
   canceled?: true;
   hasResult: boolean;
+  failed?: true;
   abandoned: boolean;
   /** The start offset of the record that last changed the item, or created it. */
   changedAt: number;
@@ -360,6 +361,7 @@ class ClaudeSessionIndex {
       }
       item.hasResult = true;
       item.text = result.text;
+      if (result.failed) item.failed = true;
       item.changedAt = record.startOffset;
       item.output = { recordOffset: record.startOffset, toolKey: result.toolKey, storedPath: result.storedPath };
       if (result.storedPath !== undefined) {
@@ -884,6 +886,7 @@ function toTranscriptItem(item: IndexedItem): MaskedItem {
         text: item.text?.text ?? null,
         clip: clipOf(item.text),
         abandoned: item.abandoned,
+        ...(item.failed === true ? { failed: item.failed } : {}),
       };
     case "agent":
     case "you":
@@ -1114,7 +1117,7 @@ function toolResultsBody(
     const storedPath = structured
       ?? PERSISTED_OUTPUT_PATTERN.exec(text)?.[1]
       ?? MCP_SAVED_OUTPUT_PATTERN.exec(text)?.[1];
-    results.push({ toolKey: block.tool_use_id, text: clipText(mask(text), clipBytes), storedPath });
+    results.push({ toolKey: block.tool_use_id, text: clipText(mask(text), clipBytes), failed: block.is_error === true, storedPath });
   }
   return { kind: "results", results };
 }

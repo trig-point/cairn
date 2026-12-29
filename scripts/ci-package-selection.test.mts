@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { changedPaths, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { assertQueueDiff, changedPaths, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -135,4 +135,121 @@ void test("a dispatched run on main selects every package", () => {
   const paths = changedPaths(process.cwd(), "workflow_dispatch");
   assert.equal(paths, null);
   assert.deepEqual(selectPackages(paths, packages), { mode: "full", packages: all, reason: "" });
+});
+
+void test("quick routing requires both switches and keeps control changes on full CI", () => {
+  const pull = { eventName: "pull_request" };
+  const paths = ["packages/cli/test/bin.test.mts"];
+  const settings = JSON.parse(readFileSync("ci/merge-queue.json", "utf8")) as object;
+  const current = JSON.stringify({ ...settings, quickPullRequests: false });
+  const on = () => JSON.stringify({ ...settings, quickPullRequests: true });
+  assert.equal(selectCiForm(pull, "on", paths, on), "quick");
+  for (const variable of [undefined, "", "off", "ON", "true"]) assert.equal(selectCiForm(pull, variable, paths, on), "full", variable);
+  for (const source of [current, '{"quickPullRequests":"true"}', "{}", "null", "{"]) {
+    assert.equal(selectCiForm(pull, "on", paths, () => source), "full", source);
+  }
+  assert.equal(selectCiForm(pull, "on", paths, () => { throw new Error("ENOENT"); }), "full");
+  for (const diff of [null, [], ...[".github/workflows/ci.yml", "ci/merge-queue.json", "scripts/ci-package-selection.mts"].map(file => [...paths, file])]) {
+    assert.equal(selectCiForm(pull, "on", diff, on), "full");
+  }
+  assert.equal(selectCiForm({ eventName: "workflow_dispatch" }, "on", paths, on), "full");
+  assert.equal(selectCiForm({ eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" }, "off", paths, on), "queue");
+});
+
+void test("a bundle uses the merge base of main, before any of its pull requests", () => {
+  const main = "1".repeat(40);
+  const previousMerge = "2".repeat(40);
+  const lookup = (ref: string, head: string) => {
+    assert.equal(head, "HEAD");
+    return ref === "origin/main" ? main : previousMerge;
+  };
+  assert.equal(ciBase(process.cwd(), { eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" }, lookup), main);
+  assert.equal(ciBase(process.cwd(), { eventName: "pull_request" }, lookup), previousMerge);
+  assert.equal(ciBase(process.cwd(), { eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" }, () => ""), undefined);
+});
+
+void test("quick tests select only existing touched tests and keep nightly-only files for the queue", () => {
+  const normal = "packages/connector/test/client.test.mts", nightly = "packages/connector/test/nightly.test.mts";
+  const removed = "packages/connector/test/removed.test.mts", unrelated = "packages/connector/src/client.ts";
+  const entries = [{ file: nightly, prCheck: "check", platform: "win32" as const }];
+  assert.deepEqual(touchedQuickFiles([normal, nightly, removed, unrelated], entries, packages, path => path !== removed), [normal]);
+  assert.deepEqual(touchedQuickFiles([nightly], entries, packages, () => true), []);
+  assert.deepEqual(touchedQuickFiles(["packages/core/test/unit.test.ts"], entries, readPackages(process.cwd()), () => true), ["packages/core/test/unit.test.ts"]);
+});
+
+void test("queue routing refuses missing comparisons and changes that must merge alone", () => {
+  const base = "1".repeat(40);
+  const policy = (sha: string) => {
+    assert.equal(sha, base);
+    return readFileSync("ci/merge-queue.json", "utf8");
+  };
+  assert.doesNotThrow(() => assertQueueDiff(process.cwd(), base, ["packages/cli/test/bin.test.mts"], policy));
+  for (const paths of [null, []]) assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /nonempty diff/u);
+  assert.throws(() => assertQueueDiff(process.cwd(), undefined, ["packages/cli/test/bin.test.mts"], policy), /nonempty diff/u);
+  for (const path of [".github/workflows/ci.yml", ".mergify.yml", "ci/merge-queue.json", "scripts/guardrails/ci-layout.mts", "scripts/ci-result.mts", "scripts/run-package-tests.mts", "scripts/package-task-report.mts", "scripts/macos-test-packages.mts"]) {
+    assert.throws(() => assertQueueDiff(process.cwd(), base, [path], policy), /direct merge/u, path);
+  }
+});
+
+void test("only sets of explicitly eligible paths may share a merge bundle", () => {
+  const base = "1".repeat(40);
+  const pull = { eventName: "pull_request" };
+  const settings = JSON.parse(readFileSync("ci/merge-queue.json", "utf8")) as object;
+  const policy = () => JSON.stringify({ ...settings, quickPullRequests: true });
+  const eligible = [
+    "apps/web/vite.config.ts", "packages/cli/tsconfig.build.json", "packages/journeys/support/pr-fixtures.mts",
+    "packages/cli/src/main.ts", "README.md", "docs/guide.txt", "openspec/proposal.txt", "site/index.html",
+    "scripts/lane-allowlist.json", "scripts/powershell-choke-point-allowances.json",
+    "scripts/no-swallowed-error-allowances.json", "scripts/test-shape-allowances.json", "scripts/windows-hide-allowances.json",
+  ];
+  assert.equal(selectCiForm(pull, "on", eligible, policy), "quick");
+  assert.doesNotThrow(() => assertQueueDiff(process.cwd(), base, eligible, policy));
+  for (const path of [
+    ".github/workflows/ci.yml",
+    ".mergify.yml",
+    "ci/merge-queue.json",
+    "scripts/queue-result.mts",
+    "scripts/setup-command-allowances.json",
+    "scripts/powershell-start-allowances.json",
+    "scripts/check-eslint-baseline.mts",
+    ".gitleaksignore",
+    "package.json",
+    "pnpm-lock.yaml",
+    "new-root-file.json",
+    "notes/packages/cli/src/main.ts",
+    "README.md.json",
+    "README.md\n",
+    "scripts/lane-allowlist.json\n",
+    "packages/cli/src/command-telemetry.ts",
+    "packages/contract/src/config-values.ts",
+  ]) {
+    assert.equal(selectCiForm(pull, "on", [path], policy), "full", path);
+    assert.throws(() => assertQueueDiff(process.cwd(), base, [path], policy), /direct merge/u, path);
+  }
+  const mixed = ["packages/cli/src/main.ts", "new-root-file.json"];
+  assert.equal(selectCiForm(pull, "on", mixed, policy), "full");
+  assert.throws(() => assertQueueDiff(process.cwd(), base, mixed, policy), /direct merge/u);
+});
+
+void test("a merge bundle rejects missing, invalid or overbroad path policies", () => {
+  const paths = ["packages/cli/src/main.ts"];
+  const base = "1".repeat(40);
+  const pull = { eventName: "pull_request" };
+  const missing = () => { throw new Error("policy missing"); };
+  assert.equal(selectCiForm(pull, "on", paths, missing), "full");
+  assert.throws(() => assertQueueDiff(process.cwd(), base, paths, missing), /policy missing/u);
+  for (const mergeTogether of [undefined, [], [""], ["("], ["(", ")"], ["packages/", 1]]) {
+    const policy = () => JSON.stringify({ quickPullRequests: true, mergeTogether });
+    assert.equal(selectCiForm(pull, "on", paths, policy), "full");
+    assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /mergeTogether|regular expression/iu);
+  }
+  for (const path of [".github/workflows/ci.yml", ".mergify.yml", "ci/merge-queue.json", "package.json"]) {
+    const policy = () => JSON.stringify({ quickPullRequests: true, mergeTogether: [path] });
+    assert.equal(selectCiForm(pull, "on", paths, policy), "full");
+    assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /mergeTogether.*protected/u, path);
+  }
+});
+
+void test("changing the JUnit reporter selects Windows", () => {
+  assert.equal(selectPlatforms(["scripts/test-file-junit.mts"]).windows, true);
 });

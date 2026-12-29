@@ -16,7 +16,8 @@ import {createHandoff} from "./handoff.ts";
 import {knowledgeReadConfig, knowledgeReadHandler} from "./knowledge-read.ts";
 import {registerKnowledgeNameTopic, registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
-import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestLabels, type SnapshotCommit} from "./read.ts";
+import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestBridgesFromCorpus, suggestLabels, type SnapshotCommit, type SuggestBridgesResult} from "./read.ts";
+import {corpusBodyIdentity, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchStore} from "./kept-bridge-search.ts";
 import {type CorpusOptions, loadCorpus} from "./corpus.ts";
 import {type CorpusSnapshotFreshness, derivePublication} from "./corpus-freshness.ts";
 import {CORPUS_READ_TOOL_NAMES, isCorpusOperationId, typedCorpusDocumentSchema, type CorpusReadToolName, type CorpusPublicationState} from "@cairn/contract";
@@ -60,6 +61,8 @@ export interface CorpusToolDeps {
 	readonly readPublication?: PublicationReader;
 	/** A publisher child's environment, which carries the connector's write budget. Registration takes the budget out of it. */
 	readonly publisherEnvironment?: NodeJS.ProcessEnv;
+	/** Host reading process store for whole-corpus bridge searches that outlive one call. */
+	readonly keptBridgeSearch?: () => KeptSearchStore<SuggestBridgesResult> | undefined;
 }
 
 async function admission(deps: CorpusToolDeps) {
@@ -129,7 +132,7 @@ function readError(error: unknown): TextToolResult & {isError: true} {
  */
 async function serveRead(
 	resolveReadRoot: ReadRootResolver,
-	read: (corpus: CorpusOptions) => Promise<TextToolResult>,
+	read: (corpus: CorpusOptions & {readonly aidbRoot: string}) => Promise<TextToolResult>,
 ): Promise<TextToolResult> {
 	try {
 		const selection = await resolveReadRoot();
@@ -236,9 +239,13 @@ export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Prom
 			.slice(0, 2)
 			.map(([t]) => t);
 		let note = "probe skipped (corpus too small)";
+		let probeMode: "hybrid" | "keyword-only" | null = null;
+		let probeKeywordOnly: DenseUnavailableReason | null = null;
 		if (terms.length === 2) {
 			const probe = terms.join(" ");
 			const hits = await searchDocs({query: probe, corpus: {aidbRoot: corpus.root}});
+			probeMode = hits.searchMode === "hybrid" ? "hybrid" : "keyword-only";
+			probeKeywordOnly = hits.keywordOnlyReason;
 			if (hits.length === 0) {
 				console.error(
 					`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: "${probe}" returned 0 hits; search path is broken (serving substring?).`,
@@ -251,18 +258,18 @@ export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Prom
 			// A warm vector cache builds the index without the model, so without a probe nothing would load it.
 			await embedQuery("healthcheck");
 		}
-		// Engine determined AFTER the probe: a fully warm cache lets getVecIndex
-		// succeed without the embedder, so the embedder's health is only known
-		// once the probe's query embed has run (and possibly degraded).
-		const engine = vec && denseEnabled() ? "hybrid" : "bm25";
-		const keywordOnly = denseUnavailableReason();
+		// Engine comes from the probe's own search mode when a probe ran, so a probe that fell back
+		// to keyword-only (for instance while loading) cannot log "hybrid ready".
+		const engine = probeMode !== null ? (probeMode === "hybrid" ? "hybrid" : "bm25") : vec && denseEnabled() ? "hybrid" : "bm25";
+		const unavailableReason = denseUnavailableReason();
+		const keywordOnly = probeKeywordOnly ?? unavailableReason;
 		const modeNote = keywordOnly === null ? "" : ` ${keywordOnlyLine(keywordOnly)}`;
 		console.error(
 			`[cairn-mcp] search: ${engine} ready (${corpus.docs.length} docs, ${chunks} chunks, read root: ${selection.source}): ${note}.${modeNote}`,
 		);
-		if (keywordOnly?.code === "embedder-not-loaded") {
+		if (unavailableReason?.code === "embedder-not-loaded") {
 			console.error(
-				`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: ${keywordOnlyLine(keywordOnly)} Keyword search still serves; similarity tools refuse.`,
+				`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: ${keywordOnlyLine(unavailableReason)} Keyword search still serves; similarity tools refuse.`,
 			);
 		}
 	} catch (e) {
@@ -307,7 +314,8 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 	callback: ToolCallback<InputArgs>,
 ) {
 	const readTool = CORPUS_READ_TOOL_NAMES.find((tool) => tool === name);
-	if (readTool === undefined || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
+	// The kinds ship with every release, so this server answers them while the corpus host cannot.
+	if (readTool === undefined || readTool === "aidb_conventions" || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
 	const routed = (async (...parameters: Parameters<ToolCallback<InputArgs>>) => {
 		const [input] = parameters;
 		const args = input as Readonly<Record<string, unknown>>;
@@ -315,6 +323,15 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
 			const answer = await deps.forwardRead(readTool, args);
 			if (answer.outcome === "forward") {
+				if (readTool === "index_status") {
+					return {
+						...answer.result,
+						content: answer.result.content.map((part) => ({
+							...part,
+							text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text.replace(/^build: /mu, "reader build: ")}`,
+						})),
+					};
+				}
 				return readTool === "aidb_get" && typeof args.relative_path === "string"
 					? withDocumentUrl(answer.result, args.relative_path) : answer.result;
 			}
@@ -704,20 +721,21 @@ registerTool(
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
 			const hits = await searchDocs({query, pathPrefix: path_prefix, kind, regex, limit, corpus});
 			const freshness = await responseFreshness(deps.readPublication, hits.corpusFreshness, corpus.aidbRoot);
+			// Put the keyword-only notice in front of hits so reply truncation cannot hide it.
+			const keywordOnlyPrefix = hits.keywordOnlyReason === null ? "" : `${keywordOnlyLine(hits.keywordOnlyReason)}\n\n`;
 			const responseMetadata =
 				`\n\nsnapshot commit: ${formatSnapshotCommit(hits.snapshotCommit)}` +
 				`\nsearch mode: ${hits.searchMode}` +
-				(hits.keywordOnlyReason === null ? "" : `\n${keywordOnlyLine(hits.keywordOnlyReason)}`) +
 				`\ncorpus freshness: ${freshness}`;
 			if (hits.length === 0) {
-				return {content: [{type: "text" as const, text: `No matches for "${query}".${responseMetadata}`}]};
+				return {content: [{type: "text" as const, text: `${keywordOnlyPrefix}No matches for "${query}".${responseMetadata}`}]};
 			}
 			const lines = hits.map((h) => {
 				const where = h.matchedIn.join("+");
 				const head = `${h.path}${h.h1 ? `: ${h.h1}` : ""} [${h.suffix}, matched ${where}]\n${formatProvenanceLine(h.provenance)}`;
 				return h.snippet ? `${head}\n    ${h.snippet.replace(/\n/g, "\n    ")}` : head;
 			});
-			return {content: [{type: "text" as const, text: `${hits.length} hit(s):\n\n${lines.join("\n\n")}${responseMetadata}`}]};
+			return {content: [{type: "text" as const, text: `${keywordOnlyPrefix}${hits.length} hit(s):\n\n${lines.join("\n\n")}${responseMetadata}`}]};
 		});
 	},
 );
@@ -966,6 +984,70 @@ registerTool(
 	},
 );
 
+function formatBridgeScanReply(result: SuggestBridgesResult, freshnessLine?: string): TextToolResult {
+	if (!result.available) {
+		const unavailable = similarityUnavailable("Bridge detection", result);
+		if (freshnessLine === undefined) return unavailable;
+		return {
+			...unavailable,
+			content: unavailable.content.map((part, idx) => (idx === 0 ? {...part, text: `${part.text}\n${freshnessLine}`} : part)),
+		};
+	}
+	const bridges = result.bridges ?? [];
+	if (bridges.length === 0) {
+		const text = freshnessLine === undefined
+			? "No cross-domain bridges found in the corpus."
+			: `No cross-domain bridges found in the corpus.\n${freshnessLine}`;
+		return {content: [{type: "text" as const, text}]};
+	}
+	const total = result.total ?? bridges.length;
+	const header = bridges.length < total ? `Top ${bridges.length} of ${total} cross-domain bridge(s):` : `${total} cross-domain bridge(s):`;
+	const lines = bridges.map(
+		(bridge) => `${bridge.similarity.toFixed(3)} [${bridge.tier}] ${bridge.domainA} ⇿ ${bridge.domainB}\n  ${bridge.pathA}\n  ${bridge.pathB}\n    a: "${bridge.excerptA.slice(0, 120)}…"\n      ${formatProvenanceLine(bridge.provenanceA)}\n    b: "${bridge.excerptB.slice(0, 120)}…"\n      ${formatProvenanceLine(bridge.provenanceB)}`,
+	);
+	const heading = freshnessLine === undefined ? header : `${header}\n${freshnessLine}`;
+	return {content: [{type: "text" as const, text: `${heading}\n\n${lines.join("\n\n")}`}]};
+}
+
+function formatBridgeFreshness(madeAt: number, corpusUnchanged: boolean): string {
+	const madeIso = new Date(madeAt).toISOString();
+	const corpusNote = corpusUnchanged ? "corpus unchanged since" : "corpus may have changed since";
+	return `Made at ${madeIso} (${corpusNote}).`;
+}
+
+async function serveKeptBridgeScan(
+	keptStore: KeptSearchStore<SuggestBridgesResult>,
+	corpus: CorpusOptions & {readonly aidbRoot: string},
+	limit: number | undefined,
+	signal: AbortSignal | undefined,
+): Promise<TextToolResult> {
+	if (corpus.aidbRoot.length === 0) {
+		throw new ReadError("IO_ERROR", "aidbRoot is required for kept bridge search");
+	}
+	const outcome = await keptStore.call({
+		corpusRoot: corpus.aidbRoot,
+		tool: "aidb_suggest_bridges",
+		args: limit === undefined ? {} : {limit},
+		signal,
+		checkCorpusId: async () => corpusBodyIdentity(await loadCorpus(corpus)),
+		run: async () => {
+			const loaded = await loadCorpus(corpus);
+			const scanResult = await suggestBridgesFromCorpus(loaded, limit);
+			return {value: scanResult, corpusId: corpusBodyIdentity(loaded), cacheable: scanResult.available};
+		},
+	});
+	if (outcome.status === "searching") {
+		return {content: [{type: "text" as const, text: STILL_SEARCHING_TEXT}]};
+	}
+	if (outcome.status === "queue-full") {
+		return {content: [{type: "text" as const, text: searchQueueFullText()}]};
+	}
+	const freshness = outcome.value.available || outcome.delayed === true
+		? formatBridgeFreshness(outcome.madeAt, outcome.corpusUnchanged)
+		: undefined;
+	return formatBridgeScanReply(outcome.value, freshness);
+}
+
 registerTool(
 	"aidb_suggest_bridges",
 	{
@@ -978,10 +1060,15 @@ registerTool(
 			"dense similarity then aggressively drops the obvious + the noise (same domain, already linked, shared " +
 			"ticket, copied boilerplate, handoff/status/inventory dumps), leaving a small judge-ready candidate set " +
 			"(an LLM judge that confirms shared-idea-vs-shared-format and writes the rationale is a later phase). " +
-			"No argument → full-corpus scan (capped, total reported). Pass `relative_path` → bridges for that one " +
-			"doc. Each carries a similarity, a tier (`strong` ≥0.85 / `likely` ≥0.80), the two domains, and the two " +
-			"matching excerpts (the evidence). SUGGESTION-ONLY: it never writes an edge. Refuses with the reason when the " +
-			"embedder is unavailable on a cache miss (cosine is the whole signal). Read-only.",
+			`No argument → full-corpus scan (capped, total reported). In the host reading process, a full-corpus ` +
+			`scan that is not done after ${KEPT_SEARCH_WAIT_MS / 1000} s replies "${STILL_SEARCHING_TEXT}" while the ` +
+			`search keeps running; ask again with the same arguments to read the finished result. Only searches ` +
+			`taking ${KEPT_SEARCH_WAIT_MS / 1000} s or longer stay in memory for ${KEPT_SEARCH_RETENTION_MS / 60_000} minutes ` +
+			"with their timestamp and whether the corpus may have changed since. One full-corpus search runs at a " +
+			"time and a small fixed number with other arguments wait in turn. Pass `relative_path` → bridges for " +
+			"that one doc directly. Each carries a similarity, a tier (`strong` ≥0.85 / `likely` ≥0.80), the two " +
+			"domains, and the two matching excerpts (the evidence). SUGGESTION-ONLY: it never writes an edge. " +
+			"Refuses with the reason when the embedder is unavailable on a cache miss (cosine is the whole signal). Read-only.",
 		inputSchema: {
 			relative_path: z
 				.string()
@@ -997,6 +1084,11 @@ registerTool(
 	},
 	({relative_path, limit}, {signal}) => {
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
+			const isWholeCorpus = relative_path === undefined || relative_path === "";
+			const keptStore = isWholeCorpus ? deps.keptBridgeSearch?.() : undefined;
+			if (keptStore !== undefined) {
+				return serveKeptBridgeScan(keptStore, corpus, limit, signal);
+			}
 			const result = await suggestBridges({relativePath: relative_path, limit, corpus, signal});
 			if (!result.available) {
 				return similarityUnavailable("Bridge detection", result);
@@ -1011,16 +1103,7 @@ registerTool(
 				);
 				return {content: [{type: "text" as const, text: `Cross-domain bridges for ${result.anchor}:\n\n${lines.join("\n\n")}`}]};
 			}
-			const bridges = result.bridges ?? [];
-			if (bridges.length === 0) {
-				return {content: [{type: "text" as const, text: "No cross-domain bridges found in the corpus."}]};
-			}
-			const total = result.total ?? bridges.length;
-			const header = bridges.length < total ? `Top ${bridges.length} of ${total} cross-domain bridge(s):` : `${total} cross-domain bridge(s):`;
-			const lines = bridges.map(
-				(bridge) => `${bridge.similarity.toFixed(3)} [${bridge.tier}] ${bridge.domainA} ⇿ ${bridge.domainB}\n  ${bridge.pathA}\n  ${bridge.pathB}\n    a: "${bridge.excerptA.slice(0, 120)}…"\n      ${formatProvenanceLine(bridge.provenanceA)}\n    b: "${bridge.excerptB.slice(0, 120)}…"\n      ${formatProvenanceLine(bridge.provenanceB)}`,
-			);
-			return {content: [{type: "text" as const, text: `${header}\n\n${lines.join("\n\n")}`}]};
+			return formatBridgeScanReply(result);
 		});
 	},
 );

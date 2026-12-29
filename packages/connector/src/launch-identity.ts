@@ -94,19 +94,6 @@ export type LaunchIdentityRequest = Readonly<{
   onDiagnostic(message: string): void;
 }>;
 
-// The Bypass mark cannot show for a muse row until muse session binding lands, so a muse
-// bypass launch is refused on every platform rather than run unmarked.
-function refuseMuseBypass(
-  kind: string,
-  bypass: boolean,
-  name: string,
-  refuse: LaunchIdentityRequest["refuse"],
-): void {
-  if (kind === "muse" && bypass) {
-    throw refuse("bypass-unrecorded", `agent.start ${name} refused: muse bypass needs session binding (follow-up ticket)`);
-  }
-}
-
 function refuseUnrecordedProfile(request: LaunchIdentityRequest): void {
   if (request.journalCodexProfile !== undefined) throw request.refuse("profile-unverified", "Codex profile pin was not recorded.");
 }
@@ -158,7 +145,6 @@ function recordedLaunch(
 export async function prepareLaunchIdentity(request: LaunchIdentityRequest): Promise<LaunchIdentity> {
   const cairnAgentId = request.cairnAgentId;
   const bypass = request.bypass !== undefined;
-  refuseMuseBypass(request.kind, bypass, request.name, request.refuse);
   const plain = (result: LaunchIdentity["result"]): LaunchIdentity => {
     if (request.unrecordedRefusal !== undefined) throw request.unrecordedRefusal();
     if (request.githubRepo !== undefined) throw request.refuse("invalid-payload", "GitHub lane repository could not be recorded.");
@@ -341,7 +327,7 @@ type ResumeIdentityStore = LaunchIdentityStore & Readonly<{
   forget(cairnAgentId: string, expectedLaunchId: string): Promise<boolean>;
 }>;
 
-export type ResumeIdentityRequest = Readonly<{
+type ResumeIdentityRequest = Readonly<{
   cairnAgentId: string | undefined;
   kind: "claude" | "codex" | "muse" | "gemini";
   name: string;
@@ -360,7 +346,7 @@ export type ResumeIdentityRequest = Readonly<{
   identities: ResumeIdentityStore | undefined;
   /** The guard's own complete list, taken for this launch; a failure refuses the launch. */
   listLaunches(): Promise<readonly ListedLaunch[]>;
-  /** Present on macOS, where Herdr lists no Muse conversation; undefined is a reading that failed. */
+  /** Present on macOS, where the connector reads Muse conversations; undefined is a reading that failed. */
   museHeld?(conversation: string): Promise<boolean | undefined>;
   paneTerminalId(): Promise<string>;
   assertRunnable(): void;
@@ -423,7 +409,6 @@ async function assertMuseFree(request: ResumeIdentityRequest, live: () => Error)
  * Cairn agent ID and the record moves to this launch; any other conversation records the minted ID.
  */
 export async function prepareResumeIdentity(request: ResumeIdentityRequest): Promise<LaunchIdentity> {
-  refuseMuseBypass(request.kind, request.bypass, request.name, request.refuse);
   const tuple: ProviderTuple = {
     agent: herdrAgentKindFor(request.kind),
     source: herdrSessionSourceFor(request.kind),
@@ -469,8 +454,8 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
   verifyPin(held?.codexProfileDigest);
   // Herdr lists a resumed session late (Claude about 5 s after ready, Codex only from its first
   // turn), so Cairn's own earlier launch is live while its terminal holds that kind with no session.
-  // Muse never lists a tuple, so this can never clear for it; muse's own sessionInUse is the backstop.
-  if (request.kind !== "muse" && held?.launchTerminalId !== undefined && launches.some((launch) => launch.terminalId === held.launchTerminalId
+  // Where no Muse conversation is read, this could never clear for one; muse's own sessionInUse is the backstop.
+  if ((request.kind !== "muse" || request.museHeld !== undefined) && held?.launchTerminalId !== undefined && launches.some((launch) => launch.terminalId === held.launchTerminalId
     && supportedAgentKindFor(launch.agentKind) === request.kind && launch.tuple === undefined)) {
     throw live();
   }

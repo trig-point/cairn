@@ -29,7 +29,7 @@ export interface GeminiSessionSyncOptions {
     pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void,
   ) => Promise<ReadonlyMap<number, HeldConversation>>;
   /** The conversations agy has saved a turn of; undefined when that cannot be read just now. */
-  readonly saved: () => ReadonlySet<string> | undefined;
+  readonly saved: () => Pick<ReadonlySet<string>, "has"> | undefined;
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly report: (paneId: string, conversation: string) => Promise<void>;
@@ -39,9 +39,13 @@ export interface GeminiSessionSyncOptions {
   readonly refresh: () => void;
   /** Changes whenever an agy may have taken another conversation. */
   readonly folderStamp?: () => string;
+  /** A listed agent that is read at every list; one that arrives during a pass asks for another list. */
+  readonly readAgain?: (agent: GeminiListedAgent) => boolean;
   /** Changes whenever agy writes its conversation database. */
   readonly summariesStamp?: () => string;
   readonly onDiagnostic: (message: string, error?: unknown) => void;
+  /** The agent's name in diagnostics. */
+  readonly label?: string;
 }
 
 /** A starting agy can hold no lock for a moment. */
@@ -88,13 +92,14 @@ export function geminiFolderStamp(geminiHome: string): string {
     .map((path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0).join(":");
 }
 
-function notReported(pane: { readonly paneId: string }, conversation: string): string {
-  return `Gemini pane ${pane.paneId}: conversation ${conversation} not reported.`;
+function notReported(label: string, pane: { readonly paneId: string }, conversation: string): string {
+  return `${label} pane ${pane.paneId}: conversation ${conversation} not reported.`;
 }
 
 /** Keeps the session Herdr lists for an agy pane the one its agy holds the lock of. */
 export class GeminiSessionSync {
   private readonly options: GeminiSessionSyncOptions;
+  private readonly label: string;
   private readonly panes = new Map<string, PaneState>();
   private readonly changed = new Set<string>();
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
@@ -108,13 +113,15 @@ export class GeminiSessionSync {
   private folder: string | undefined;
   private summaries: string | undefined;
   private running: Promise<void> | undefined;
+  private missed = false;
   private readonly diagnosed = new Set<string>();
   private readonly remembered = new Set<string>();
   private epoch = 0;
-  private savedNow: { readonly ids: ReadonlySet<string> | undefined } | undefined;
+  private savedNow: { readonly ids: Pick<ReadonlySet<string>, "has"> | undefined } | undefined;
 
   public constructor(options: GeminiSessionSyncOptions) {
     this.options = options;
+    this.label = options.label ?? "Gemini";
   }
 
   /** When the agy last seen holding that conversation started. */
@@ -172,6 +179,7 @@ export class GeminiSessionSync {
     this.diagnosed.clear();
     this.remembered.clear();
     this.folder = undefined;
+    this.missed = false;
     this.summaries = undefined;
   }
 
@@ -181,10 +189,21 @@ export class GeminiSessionSync {
 
   /** One pass at a time; a list that arrives during one is covered by the next. */
   public observe(agents: readonly GeminiListedAgent[]): Promise<void> {
+    if (this.running !== undefined) this.missed ||= this.wantsAnotherList(agents);
     this.running ??= this.pass(agents)
-      .catch((error: unknown) => this.onDiagnosticOnce("Gemini conversations were not checked.", error))
-      .finally(() => { this.running = undefined; });
+      .catch((error: unknown) => this.onDiagnosticOnce(`${this.label} conversations were not checked.`, error))
+      .finally(() => {
+        this.running = undefined;
+        if (!this.missed) return;
+        this.missed = false;
+        this.options.refresh();
+      });
     return this.running;
+  }
+
+  private wantsAnotherList(agents: readonly GeminiListedAgent[]): boolean {
+    const { readAgain, folderStamp } = this.options;
+    return readAgain !== undefined && (agents.some(readAgain) || folderStamp?.() !== this.folder);
   }
 
   private async pass(agents: readonly GeminiListedAgent[]): Promise<void> {
@@ -219,7 +238,7 @@ export class GeminiSessionSync {
     const summaries = this.options.summariesStamp?.();
     const written = summaries !== this.summaries;
     this.summaries = summaries;
-    return agents.filter((agent) => folderChanged || this.paneDue(agent, written));
+    return agents.filter((agent) => folderChanged || this.options.readAgain?.(agent) === true || this.paneDue(agent, written));
   }
 
   private paneDue(agent: GeminiListedAgent, written: boolean): boolean {
@@ -233,7 +252,7 @@ export class GeminiSessionSync {
   }
 
   /** Asked once per pass, however many panes wait. */
-  private saved(): ReadonlySet<string> | undefined {
+  private saved(): Pick<ReadonlySet<string>, "has"> | undefined {
     this.savedNow ??= { ids: this.options.saved() };
     return this.savedNow.ids;
   }
@@ -258,7 +277,7 @@ export class GeminiSessionSync {
       } catch (error: unknown) {
         state.again = true;
         this.unread.add(agent.terminalId);
-        this.onDiagnosticOnce(`Gemini pane ${agent.paneId}: processes not read.`, error);
+        this.onDiagnosticOnce(`${this.label} pane ${agent.paneId}: processes not read.`, error);
       }
     }
     return read;
@@ -300,7 +319,7 @@ export class GeminiSessionSync {
       return await this.move(pane, lock.conversation, state);
     } catch (error: unknown) {
       state.again = true;
-      this.onDiagnosticOnce(notReported(pane, lock.conversation), error);
+      this.onDiagnosticOnce(notReported(this.label, pane, lock.conversation), error);
       return false;
     }
   }
@@ -316,7 +335,7 @@ export class GeminiSessionSync {
     const key = `${pane.terminalId} ${conversation}`;
     if (this.remembered.has(key)) return;
     if (await this.options.record(pane, conversation)) this.remembered.add(key);
-    else this.onDiagnosticOnce(notReported(pane, conversation), new Error("Its route is not known."));
+    else this.onDiagnosticOnce(notReported(this.label, pane, conversation), new Error("Its route is not known."));
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
@@ -337,7 +356,7 @@ export class GeminiSessionSync {
       return false;
     }
     if (!await this.options.record(now, conversation)) {
-      this.onDiagnosticOnce(notReported(pane, conversation), new Error("Its route is not known."));
+      this.onDiagnosticOnce(notReported(this.label, pane, conversation), new Error("Its route is not known."));
       return false;
     }
     if (epoch !== this.epoch) return false;
@@ -360,23 +379,34 @@ export class GeminiSessionSync {
   /** Cairn finds an agent by this name. A failure is said once, and the report stands. */
   private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string): Promise<void> {
     const { paneId } = pane;
-    const lost = `Gemini pane ${paneId}: the agent may not be listed as ${name} any more.`;
+    const lost = `${this.label} pane ${paneId}: the agent may not be listed as ${name} any more.`;
     try {
       // Another agent can have taken the pane, and must not get this one's name.
-      const now = await this.options.foreground(paneId);
-      if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs || now.session !== conversation) {
-        // Its own sentence, so that a later failed rename is still logged.
-        this.onDiagnosticOnce(`Gemini pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
-        return;
-      }
-      // A name set meanwhile is left.
-      if (await this.options.listedName(paneId) !== undefined) return;
-      await this.options.rename(paneId, name);
-      if (await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+      const done = await renameUnnamed({
+        stillThat: async () => {
+          const now = await this.options.foreground(paneId);
+          return now?.terminalId === pane.terminalId && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs && now.session === conversation;
+        },
+        listedName: async () => await this.options.listedName(paneId),
+        rename: async () => await this.options.rename(paneId, name),
+      });
+      // Its own sentence, so that a later failed rename is still logged.
+      if (done === "other") this.onDiagnosticOnce(`${this.label} pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
+      if (done === "renamed" && await this.options.listedName(paneId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
     } catch (error: unknown) {
       this.onDiagnosticOnce(lost, error);
     }
   }
+}
+
+/** Names a pane only while it still shows that agent; a name set meanwhile is left. */
+export async function renameUnnamed(pane: Readonly<{
+  stillThat(): Promise<boolean>; listedName(): Promise<string | undefined>; rename(): Promise<void>;
+}>): Promise<"other" | "named" | "renamed"> {
+  if (!await pane.stillThat()) return "other";
+  if (await pane.listedName() !== undefined) return "named";
+  await pane.rename();
+  return "renamed";
 }
 
 /**

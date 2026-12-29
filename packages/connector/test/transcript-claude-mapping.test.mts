@@ -334,6 +334,19 @@ void test("an inline tool_result longer than the clip is clipped with its whole 
   });
 });
 
+void test("a call whose tool_result is an error is marked as failed, and no other call is", async () => {
+  await withSession({}, async (session) => {
+    const { calls, results } = await toolCallTurn(3);
+    const marked = results.map((record, call) => {
+      const { content: [block] } = record.message as { content: [JsonRecord] };
+      return { ...record, message: { role: "user", content: [call === 2 ? block : { ...block, is_error: call === 1 }] } };
+    });
+    await session.write(chain([await prompt("run three"), ...calls, ...marked]));
+    assert.deepEqual((await readAll(session.reader)).flatMap((item) => item.kind === "tool" ? [[item.text, item.failed]] : []),
+      [["result 0", undefined], ["result 1", true], ["result 2", undefined]]);
+  });
+});
+
 async function storedPathSession(storedPath: (session: Session) => Promise<string>): Promise<Readonly<{ text: string | null; diagnostics: string[] }>> {
   let result: Readonly<{ text: string | null; diagnostics: string[] }> | undefined;
   await withSession({}, async (session) => {

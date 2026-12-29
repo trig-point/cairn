@@ -9,7 +9,7 @@ import { judgeCostFields, noJudgeSpend, paidFailureCost, unknownJudgeCost, type 
 import {
   easternDay, shiftDay, reportMarkdownFor,
 } from "@cairn/contract/review-report";
-import { approachRecorded, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV, panelRunRecorded, reportStoreError } from "@cairn/contract/review-history-tools";
+import { approachRecorded, companiesNowSchema, isJudgeCredentialReference, judgeRoundInput, JUDGE_HANDOFF_ENV, panelRunRecorded, reportStoreError, type CompaniesNow, type PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -272,7 +272,7 @@ export async function runReviewRequest(args: readonly string[], io: RequestIO): 
 }
 
 type InstalledRoute = ConfigError | { readonly kind: "not-configured" }
-  | { readonly stateRoot: string; readonly credentialPath: string; readonly unenrolledMember: boolean };
+  | { readonly stateRoot: string; readonly credentialPath: string; readonly nodeId: string; readonly unenrolledMember: boolean };
 
 // The data host never takes subscriptionJudge (the schema forbids it), so only a member can lack enrollment.
 export function isUnenrolledMember(
@@ -282,8 +282,8 @@ export function isUnenrolledMember(
   return dataHostNodeId !== nodeId && subscriptionJudge === undefined && codexJudge === undefined && claudeJudge === undefined;
 }
 
-async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
-  const config = await loadConfig().catch((error: unknown) => ({
+async function loadInstalledReviewRoute(environment?: NodeJS.ProcessEnv): Promise<InstalledRoute> {
+  const config = await loadConfig(environment && { environment }).catch((error: unknown) => ({
     failure: error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable" as const,
   }));
   if ("failure" in config && config.failure !== "missing") {
@@ -294,7 +294,7 @@ async function loadInstalledReviewRoute(): Promise<InstalledRoute> {
   }
   const { paths, uplink } = config.connector;
   const unenrolledMember = isUnenrolledMember(config.reviewHistory, config.daemon.nodeId);
-  return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, unenrolledMember };
+  return { stateRoot: paths.stateRoot, credentialPath: uplink.credentialPath, nodeId: config.daemon.nodeId, unenrolledMember };
 }
 
 function installedRequestIO(input: RequestIO["input"], write: RequestIO["write"]): RequestIO {
@@ -339,7 +339,7 @@ export type PanelSend = (operation: ReviewHistoryOperation, signal: AbortSignal)
 /** Only these say the store will never take this write; anything else is tried again. */
 const REFUSED_FOR_GOOD: ReadonlySet<string> = new Set(["BAD_INPUT", "RUN_CONFLICT"]);
 
-export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<ReturnType<PanelSend>> {
+export function panelAnswer(reply: Awaited<ReturnType<HistoryAsk>>, runId: unknown): Awaited<ReturnType<PanelSend>> {
   if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result") {
     return { kind: "unreached", why: JSON.stringify(reply.kind === "fleet" ? reply.result : reply) };
   }
@@ -351,21 +351,111 @@ export function panelAnswer(reply: RequestReply, runId: unknown): Awaited<Return
   const stored = panelRunRecorded.safeParse(value);
   if (isError !== true && stored.success && stored.data.runId === runId) return { kind: "stored" };
   const refusal = reportStoreError.safeParse(value);
-  return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached", why: body };
+  return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached",
+    why: (refusal.success ? refusal.data.message : body).replaceAll(/\s+/gu, " ") };
+}
+
+export type HistoryAsk = (operation: ReviewHistoryOperation, signal: AbortSignal) => Promise<RequestReply | { readonly kind: "not-configured" }>;
+
+/** Asks the review store through this machine's connector. */
+export const askHistory: HistoryAsk = async (operation, signal) => {
+  const local = await loadInstalledReviewRoute();
+  if ("kind" in local) return local;
+  const progress = bindInstallProgress();
+  return waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation, signal), progress);
+};
+
+/** Whether the host has this machine's run; throws where it did not say. */
+export async function isRunStored(runId: string, signal: AbortSignal, ask: HistoryAsk = askHistory): Promise<boolean> {
+  const local = await loadInstalledReviewRoute();
+  if ("kind" in local) throw new Error(local.kind);
+  const reply = await ask({ name: "review_run_read", arguments: { machine: local.nodeId, runId } }, signal);
+  if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError === true) throw new Error(JSON.stringify(reply));
+  const body = reply.result.result.content[0]?.text;
+  if (typeof body !== "string") throw new Error("The host's answer could not be read");
+  return (JSON.parse(body) as { run: unknown }).run !== null;
+}
+
+/** The host's answer to a question about the companies. A busy host is asked again; a refusal or no answer is `not-read`. */
+export async function companiesAnswer(name: string, ask: () => Promise<LocalReviewHistoryResult>, signal: AbortSignal,
+  clock?: Parameters<typeof waitForHistory>[3]): Promise<CompaniesNow> {
+  try {
+    // Setup waits under its own progress line.
+    const progress = name === "review_set_up_record" ? undefined : bindInstallProgress();
+    const reply = await waitForHistory(name, ask, progress, clock, signal);
+    if (reply.kind !== "fleet" || reply.result.outcome !== "tool-result" || reply.result.result.isError) return { state: "not-read" };
+    const body = reply.result.result.content[0]?.text;
+    const answer = JSON.parse(typeof body === "string" ? body : "{}") as { companies?: unknown };
+    return companiesNowSchema.parse(answer.companies);
+  } catch (error) {
+    if (name === "review_set_up_record") throw error;
+    // A host that cannot be asked, or an older one, never reads as fine.
+    console.error(`Reviewer companies could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return { state: "not-read" };
+  }
+}
+
+async function askCompanies(operation: ReviewHistoryOperation, signal: AbortSignal,
+  environment?: NodeJS.ProcessEnv): Promise<CompaniesNow> {
+  const local = await loadInstalledReviewRoute(environment);
+  if ("kind" in local) return { state: "not-read" };
+  return companiesAnswer(operation.name, () => requestLocalReviewHistory(local, operation, signal), signal);
+}
+
+export type CompaniesRead = (runId: string, signal: AbortSignal) => Promise<CompaniesNow>;
+
+/** The read must name a machine, but its `companies` field is the same for any: this command doesn't know its own ID. */
+const ANY_MACHINE = "-";
+export const readCompaniesNow: CompaniesRead = (runId, signal) =>
+  askCompanies({ name: "review_run_read", arguments: { machine: ANY_MACHINE, runId } }, signal);
+
+export type SetUpRecord = (reviewers: NonNullable<PanelRunWrite["setUp"]>, signal: AbortSignal,
+  environment: NodeJS.ProcessEnv) => Promise<CompaniesNow>;
+
+export const recordSetUp: SetUpRecord = (reviewers, signal, environment) => {
+  const runId = `setup-${randomUUID()}`;
+  // This computer's time, as its reviews report theirs: the newest answer wins.
+  const at = new Date().toISOString();
+  return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, at, setUp: reviewers } }, signal, environment);
+};
+
+/** The line to print for one company or an unreadable answer. */
+export function companiesLine(companies: CompaniesNow): string | undefined {
+  if (companies.state === "not-read") return "Reviewer companies: not read";
+  return companies.state === "one" ? companies.line : undefined;
 }
 
 /** Sends one pull request panel's run through this machine's connector. */
 export const sendPanelRun: PanelSend = async (operation, signal) => {
-  const local = await loadInstalledReviewRoute();
-  if ("kind" in local) return { kind: "unreached", why: local.kind };
-  const progress = bindInstallProgress();
   try {
-    const reply = await waitForHistory(operation.name, () => requestLocalReviewHistory(local, operation, signal), progress);
+    const reply = await askHistory(operation, signal);
     return panelAnswer(reply, "runId" in operation.arguments ? operation.arguments.runId : undefined);
   } catch (error) {
     return { kind: "unreached", why: error instanceof Error ? error.message : String(error) };
   }
 };
+
+/** The store answered, and said no. */
+export class ReviewStoreRefusal extends Error {
+  public readonly code: string | undefined;
+  public constructor(told: string) {
+    const { code, message } = JSON.parse(told) as { code?: string; message?: string };
+    super(`the host refused: ${message ?? told}`);
+    this.code = code;
+  }
+}
+
+/** Asks the review store one question and returns its JSON; anything but an answer is thrown with the store's own words. */
+export async function askReviewStore(operation: ReviewHistoryOperation): Promise<unknown> {
+  let body = "", refused = "";
+  const io = installedRequestIO(Readable.from([JSON.stringify(operation)]), text => { body += text; });
+  const exitCode = await runReviewRequest([], { ...io, warn: line => { refused = line; } });
+  if (exitCode !== 0) throw new Error(`the host gave no answer: ${refused || "no reply"}`);
+  const { isError, content } = JSON.parse(body) as { isError?: boolean; content: { text?: string }[] };
+  const text = content[0]?.text ?? "";
+  if (isError === true) throw new ReviewStoreRefusal(text);
+  return JSON.parse(text);
+}
 
 export async function runInstalledReviewRequest(args: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();

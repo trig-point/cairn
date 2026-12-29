@@ -63,5 +63,18 @@
 - 2026-12-28 | 11.2 | added | operator | A pull request without a lane has to be seen.
 - 2026-12-28 | 11.3 | added | operator | A review nobody acts on should not start.
 - 2026-12-28 | 1.4 | added | split | The board learns the new answers in a pull request of its own.
+- 2026-12-28 | 8.11 | added | split | Recording what an agent decided is a pull request of its own, before the instructions that name it.
+- 2026-12-28 | 8.4 | dependency | split | Its instructions name the command of 8.11.
+- 2026-12-28 | 1.6 | dependency | split | The scripts send their decisions through the operation of 8.11.
+- 2026-12-28 | 8.4 | out-of-order | other | The code of 8.3, 8.5 and 8.7 is merged; only their boxes are not ticked yet.
+- 2026-12-28 | 9.2 | dependency | split | Its stop needs a way to lift it (6.1) and the question of CAI-7584.
+- 2026-12-29 | 3.6 | added | split | The design check of 3.3 split the start judge fixes for resumed agents, concurrent starts, unreadable lifts, clean blocker reads, and concurrency into their own pull request.
+- 2026-12-29 | 3.3 | dependency | split | Switching on start refusals waits for the start judge fixes of 3.6.
+- 2026-12-29 | 3.7 | added | split | The design check of 3.3 split the Settings and Stops page changes for the start switch into their own pull request.
+- 2026-12-29 | 4.1 | dependency | split | Two parts of CAI-7520 and CAI-7893 that need nothing from the review store.
+- 2026-12-29 | 4.7 | added | split | Two parts of CAI-7520 and CAI-7893 that need nothing from the review store.
+- 2026-12-29 | 4.8 | added | split | Two parts of CAI-7520 and CAI-7893 that need nothing from the review store.
+- 2026-12-29 | 4.9 | added | split | Two parts of CAI-7520 and CAI-7893 that need nothing from the review store.
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
+Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.

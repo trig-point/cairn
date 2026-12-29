@@ -12,7 +12,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseMachineCredential } from "@cairn/contract/fleet";
-import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
 import { PlaneClient } from "./client.mts";
 import { WebSocketServer } from "ws";
 import { digest } from "../../../test-support/gateway-install-fields.mts";
@@ -36,18 +36,22 @@ async function connectorUplinkAddress(nodeId: string, address: string, transport
 }
 export type MemberConfiguration = (nodeId: string, config: Record<string, unknown>) => Record<string, unknown>;
 export type GatewaySetupContext = Readonly<{ root: string; hostEnvironment: NodeJS.ProcessEnv; hostConfig: Record<string, unknown>; members: readonly string[] }>;
-type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPlacement?: boolean; access?: boolean; idleMembers?: boolean; revokedCredential?: boolean; passphrase?: string; leaseTtlMilliseconds?: number; promptWaitMilliseconds?: number; webBuildDirectory?: string; connectorUplink?: ConnectorUplink; echoPrompts?: boolean; standInWaitsForPrompt?: boolean;
+type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPlacement?: boolean; access?: boolean; idleMembers?: boolean; revokedCredential?: boolean; passphrase?: string; leaseTtlMilliseconds?: number; promptWaitMilliseconds?: number; promptActionDeadlineMilliseconds?: number; webBuildDirectory?: string; connectorUplink?: ConnectorUplink; echoPrompts?: boolean; standInWaitsForPrompt?: boolean;
   publicOrigin?: string; gatewaySetup?: (context: GatewaySetupContext) => Promise<MemberConfiguration>; gatewayKind?: GatewayKind }>;
 
 function browserSettings(options: JourneyStartOptions) {
   const { publicOrigin } = options;
+  const useAccess = options.access === true || options.corpus === true || (options.browserPlacement === true && options.passphrase === undefined);
   return {
     allowedOrigins: publicOrigin === undefined ? ["http://127.0.0.1"] : ["http://127.0.0.1", publicOrigin],
     browserHostname: publicOrigin === undefined ? undefined : new URL(publicOrigin).hostname,
     admission: options.browserPlacement === true
       ? { laneCapacityMode: "configured", laneCeilings: Object.fromEntries(MEMBERS.map(nodeId => [nodeId, 8])) }
       : {},
-    useAccess: options.access === true || options.corpus === true || (options.browserPlacement === true && options.passphrase === undefined),
+    useAccess,
+    passphrase: options.passphrase ?? (useAccess ? undefined : randomUUID()),
+    webBuildDirectory: options.webBuildDirectory ?? (!useAccess && options.browserPlacement === true ? join(repository, "apps", "web", "dist") : undefined),
+    access: useAccess ? { teamDomain: ["journey", "cloudflareaccess", "com"].join("."), audienceTag: "abcd".repeat(16), operatorEmail: JOURNEY_OPERATOR_EMAIL } : undefined,
   };
 }
 
@@ -153,6 +157,30 @@ export class JourneyHarness {
   corpusEnvironment: NodeJS.ProcessEnv | undefined;
   plane: Plane | undefined;
   passphrase: string | undefined;
+  private localSignIn: { origin: string; signIn: string } | undefined;
+
+  get localPageOrigin(): string | undefined { return this.localSignIn?.origin; }
+
+  async localCode(): Promise<{ origin: string; code: string }> {
+    assert.ok(this.plane !== undefined && this.passphrase !== undefined && this.accessAssertion === undefined);
+    const url = new URL(LOCAL_SIGN_IN_CODE_PATH, this.plane.address.replace(/^ws:/u, "http:"));
+    const response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${this.passphrase}` },
+      signal: this.signal, redirect: "error" });
+    assert.equal(response.status, 200, "Local code issuance");
+    const { origin, code } = await response.json() as { origin: string; code: string };
+    assert.ok(typeof origin === "string" && typeof code === "string" && code.length > 0);
+    return { origin, code };
+  }
+
+  private async signInLocally(): Promise<void> {
+    const { origin, code } = await this.localCode();
+    const response = await fetch(origin + LOCAL_SIGN_IN_PATH, { method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ code }), signal: this.signal, redirect: "error" });
+    assert.equal(response.status, 200, "Local code redemption");
+    const { signIn } = await response.json() as { signIn: string };
+    assert.ok(typeof signIn === "string" && signIn.length > 0);
+    this.localSignIn = { origin, signIn };
+  }
   client: PlaneClient | undefined;
   private sidecar: { child: ChildProcess; restart: (child: ChildProcess) => ReturnType<typeof startSidecar>; assertion: string | undefined; serviceAssertion: string | undefined } | undefined;
   private publicOrigin: string | undefined;
@@ -258,13 +286,15 @@ export class JourneyHarness {
         revokedHashes: [createHash("sha256").update(revokedSecret).digest("hex")],
       }), { mode: 0o600 });
     }
-    const { admission, useAccess, allowedOrigins, browserHostname } = browserSettings(options);
+    const { admission, useAccess, allowedOrigins, browserHostname, passphrase, webBuildDirectory, access } = browserSettings(options);
     const fleet = { machines, statePath, ...admission, uplink: { bindHost: "127.0.0.1", port: 0 } };
     this.publicOrigin = options.publicOrigin;
     const sidecarConfig = { ...base,
       tunnel: { ...base.tunnel, browserHostname },
       corpus: { ...base.corpus, ...corpus }, connector: undefined, lease: { ttlMilliseconds: options.leaseTtlMilliseconds ?? base.lease.ttlMilliseconds },
-      input: { ...base.input, deliveryTimeoutMilliseconds: options.promptWaitMilliseconds ?? base.input.deliveryTimeoutMilliseconds }, sidecar: { ...base.sidecar, authToken: options.passphrase ?? null, webBuildDirectory: options.webBuildDirectory, ...(useAccess ? { access: { teamDomain: ["journey", "cloudflareaccess", "com"].join("."), audienceTag: "abcd".repeat(16), operatorEmail: JOURNEY_OPERATOR_EMAIL } } : {}), port: 0, allowedOrigins, fleet } };
+      input: { ...base.input, deliveryTimeoutMilliseconds: options.promptWaitMilliseconds ?? base.input.deliveryTimeoutMilliseconds,
+        daemonCallDeadlineMilliseconds: options.promptActionDeadlineMilliseconds ?? base.input.daemonCallDeadlineMilliseconds }, sidecar: { ...base.sidecar, authToken: passphrase ?? null,
+        webBuildDirectory, access, port: 0, allowedOrigins, fleet } };
     const setup = await prepareJourneyStart(options, { root: this.root, hostEnvironment: sidecarEnvironment, hostConfig: sidecarConfig, members: MEMBERS });
     await installStandIn(this.root, options.gatewayKind ?? "claude", this.signal);
     await this.config(sidecarEnvironment, sidecarConfig);
@@ -276,7 +306,7 @@ export class JourneyHarness {
     console.log(`ISOLATION ${JSON.stringify({ root: this.root, sidecarConfig: join(sidecarEnvironment.XDG_CONFIG_HOME!, "cairn", "config.json"), members: MEMBERS, environments: this.environments })}`);
     if (useAccess) sidecarEnvironment.JOURNEY_ACCESS = "1";
     sidecarEnvironment.JOURNEY_STEP_LEASE_CLOCK = String(options.leaseTtlMilliseconds !== undefined);
-    this.passphrase = options.passphrase;
+    this.passphrase = passphrase;
     const { child, browserPort, uplinkPort, assertion, serviceAssertion } = await startSidecar(this.processes, sidecarEnvironment, this.signal);
     this.sidecar = { child, assertion, serviceAssertion, restart: async (previous) => {
       // Running connectors keep their original uplink URL across a restart.
@@ -288,7 +318,8 @@ export class JourneyHarness {
     const uplinkUrl = `ws://127.0.0.1:${uplinkPort}${CONNECTOR_UPLINK_PATH}`;
     if (revokedSecret !== undefined) this.revokedProbe = { secret: revokedSecret, url: uplinkUrl, statePath };
     this.plane = { address: `ws://127.0.0.1:${browserPort}`, members: MEMBERS };
-    this.client = new PlaneClient(this.plane.address, this.signal, assertion, this.browserOptions());
+    if (!useAccess) await this.signInLocally();
+    this.client = this.newBrowserClient();
     this.client.checkProcesses = () => this.processes.check();
     this.processes.events.on("change", () => this.client?.wake());
     await this.client.connect();
@@ -339,8 +370,10 @@ export class JourneyHarness {
         && message.harness?.report?.claudeCode.status === "read", `Missing Claude runtime on ${nodeId}`);
     }
   }
-  private browserOptions(): { token?: string; origin?: string } {
-    return { ...(this.passphrase === undefined ? {} : { token: this.passphrase }), ...(this.publicOrigin === undefined ? {} : { origin: this.publicOrigin }) };
+  newBrowserClient(): PlaneClient {
+    assert.ok(this.plane !== undefined, "Start the journey plane before connecting");
+    return new PlaneClient(this.plane.address, this.signal, this.accessAssertion, this.localSignIn ??
+      { ...(this.passphrase === undefined ? {} : { token: this.passphrase }), ...(this.publicOrigin === undefined ? {} : { origin: this.publicOrigin }) });
   }
   private async configureMember(environment: NodeJS.ProcessEnv, nodeId: string, config: Record<string, unknown>, configure: MemberConfiguration | undefined): Promise<void> {
     await this.config(environment, configure === undefined ? config : configure(nodeId, config));
@@ -362,7 +395,7 @@ export class JourneyHarness {
     sidecar.child = restarted.child;
     sidecar.assertion = restarted.assertion;
     sidecar.serviceAssertion = restarted.serviceAssertion;
-    this.client = new PlaneClient(this.plane.address, this.signal, sidecar.assertion, this.browserOptions());
+    this.client = this.newBrowserClient();
     this.client.checkProcesses = () => this.processes.check();
     await this.client.connect();
   }

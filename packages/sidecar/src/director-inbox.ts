@@ -36,12 +36,15 @@ type Options = {
   now?: () => Date;
 };
 
+export const DIRECTOR_MESSAGE_QUESTION_PREFIX = "Answer needed.\n";
+
 export type DirectorInboxMessage = Readonly<{
   id: string;
   sender: AgentRoleRef;
   name: string;
   machine: string;
   text: string;
+  question?: boolean | undefined;
   /** The proven sending lane and the parent it has now, when the sender is a lane. */
   report?: Readonly<{ sender: ReportSender; target: NoticeTarget }> | undefined;
 }>;
@@ -192,7 +195,7 @@ function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }
 
 /** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
 function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
-  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal): Result {
+  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean): Result {
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
     const entry = entrySchema.parse(JSON.parse(String(existing.record)));
@@ -215,7 +218,7 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   // A stored entry that the schema refuses would fail every later read.
   if (!entrySchema.safeParse(entry).success) return refuse("invalid", "A message needs a text, and its sender's name and machine");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
-    .run(id, directorKeys[0], crew ?? null, askKey, JSON.stringify(entry));
+    .run(id, directorKeys[0], crew ?? null, askKey, JSON.stringify({ ...entry, messageQuestion: question }));
   return entryResult(entry);
 }
 
@@ -232,7 +235,8 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   const row = db.prepare(`SELECT record, ask_key, crew FROM entries WHERE id = ? AND ${inKeys}`)
     .get(operation.id, JSON.stringify(directorKeys));
   if (row === undefined) return refuse("not-found", "Entry not found");
-  const entry = entrySchema.parse(JSON.parse(String(row.record)));
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
+  const entry = entrySchema.parse(saved);
   if (operation.action === "escalate" && entry.body.kind === "message") return refuse("invalid", "A message cannot become a question");
   if (operation.action === "ack") {
     if (entry.acknowledgedAt !== null) return entryResult(entry);
@@ -249,7 +253,7 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
     if (entry.askId === askId) return entryResult(entry);
     entry.askId = askId;
   }
-  db.prepare("UPDATE entries SET record = ? WHERE id = ?").run(JSON.stringify(entry), entry.id);
+  db.prepare("UPDATE entries SET record = ? WHERE id = ?").run(JSON.stringify({ ...entry, messageQuestion: saved.messageQuestion }), entry.id);
   return entryResult(entry);
 }
 
@@ -270,6 +274,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    * It does not check the sender's crew or right to write: the caller does.
    */
   postMessage(message: DirectorInboxMessage): Result;
+  findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean): "same" | "differs" | undefined;
   close(): void;
 } {
   let db: DatabaseSync | undefined;
@@ -382,7 +387,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         const keys = keysOf(database, director);
         const body: DirectorMessage = { kind: "message", text: message.text, from: { name: message.name, machine: message.machine } };
         result = inTransaction(database, () => storeEntry(database, message.id, body, message.sender, director, keys,
-          options.crewFor(message.sender.node), now(), () => body));
+          options.crewFor(message.sender.node), now(), () => body, message.question));
       } catch (error) {
         options.onError(error);
         return refuse("unavailable", "Director inbox unavailable");
@@ -396,6 +401,19 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         announceStored(options.attempts, message);
       }
       return result;
+    },
+    findMessage(id, sender, text, question) {
+      if (closed) return undefined;
+      const found = store().prepare("SELECT record FROM entries WHERE id = ?").get(id);
+      if (found === undefined) return undefined;
+      const saved = JSON.parse(String(found.record)) as { messageQuestion?: unknown };
+      const entry = entrySchema.parse(saved);
+      if (entry.body.kind !== "message" || sender === undefined || refKey(entry.sender) !== refKey(sender)) return "differs";
+      // Older posts have no separate question flag. A prefixed body is ambiguous.
+      const sameQuestion = saved.messageQuestion === undefined
+        ? !question && !entry.body.text.startsWith(DIRECTOR_MESSAGE_QUESTION_PREFIX)
+        : saved.messageQuestion === question;
+      return sameQuestion && entry.body.text === text ? "same" : "differs";
     },
     close() { closed = true; db?.close(); db = undefined; },
   };

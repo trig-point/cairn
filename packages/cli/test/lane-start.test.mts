@@ -117,6 +117,17 @@ void test("lane start --one-shot is refused where the lane could never be closed
   assert.throws(oneShot(...flags.map(value => value === flags[1] ? "review-orch" : value), "--parent", "crew-orch"), { message: "Orchestrators cannot be one-shot" });
 });
 
+void test("lane start --orchestrator accepts Muse and refuses resume and one-shot", () => {
+  const muse = ["start", "muse-lead", "--machine", "member", "--kind", "muse", "--cwd", "/work", "--brief", "brief.md",
+    "--model", "muse-wonder-full-1.0", "--effort", "high", "--standalone", "--orchestrator"];
+  assert.partialDeepStrictEqual(parseLaneStartArguments(muse), { kind: "muse", name: "muse-lead", orchestrator: true });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  assert.throws(() => parseLaneStartArguments([...flags, "--resume", sessionId, "--orchestrator"]),
+    { message: "a resume cannot start an orchestrator" });
+  assert.throws(() => parseLaneStartArguments([...flags, "--parent", "crew-orch", "--one-shot", "--orchestrator"]),
+    { message: "a one-shot lane cannot be an orchestrator" });
+});
+
 void test("a POSIX --cwd that Git Bash rewrote under its install root is mapped back", () => {
   const gitBash = { EXEPATH: "C:\\Program Files\\Git\\bin" };
   assert.equal(undoGitBashPathConversion("C:/Program Files/Git/opt/work/repo", gitBash, "win32"), "/opt/work/repo");
@@ -239,12 +250,10 @@ void test("the command dispatches one authenticated request and reports confirme
     assert.deepEqual([requests[1]?.permissionMode, requests[1]?.parentName], [undefined, undefined]);
     await context.test("Muse starts without a profile and names launch refusals", async () => {
       const muse = args.map(value => value === "codex" ? "muse" : value);
-      assert.match((await callCli(["--bypass"], muse)).stderr, /Muse does not support bypass/u);
-      assert.equal(requests.length, 12);
-      hooks.reply = { relay: 1, outcome: "refused", code: "muse-cli-missing", message: "Muse is not installed" };
-      assert.match((await callCli([], muse)).stderr, /Muse is not installed/u);
+      hooks.reply = { relay: 1, outcome: "refused", code: "validation-failed", message: "Muse can't run in bypass on member yet" };
+      assert.match((await callCli(["--bypass"], muse)).stderr, /Muse can't run in bypass on member yet/u);
       assert.deepEqual(requests.at(-1), { relay: 1, kind: "muse", name: "worker", nodeId: "member", workingDirectory: "C:\\work",
-        profile: null, firstPrompt: brief, ...pins, oneShot: false });
+        profile: null, firstPrompt: brief, ...pins, oneShot: false, permissionMode: "bypass" });
       hooks.reply = { ...facts, nodeId: "host", outcome: "started" };
       assert.match((await callCli([], muse.filter(value => value !== "--machine" && value !== "member"))).stdout, /started worker on host/u);
       assert.partialDeepStrictEqual(requests.at(-1), { nodeId: "host" });

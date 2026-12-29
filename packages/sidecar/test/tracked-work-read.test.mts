@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
 import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, BUILD_TOKENS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
@@ -1288,6 +1288,144 @@ void test("a may-start question charges a lane only for the host's own work, and
   answer = { kind: "ready" };
   hold = () => { current = false; };
   assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
+});
+
+void test("tracked-work.pull-request.get meters lane reads, enforces repository and credential checks before and after reading, and shapes all wire answers", async () => {
+  let at = 0;
+  let current = true;
+  let allowedRepo: string | undefined = "acme/app";
+  let hold = () => {};
+  const head = "a".repeat(40);
+  const older = "c".repeat(40);
+  const stamp = "2026-12-28T00:01:00.000Z";
+  type RawReading = Awaited<ReturnType<NonNullable<TrackedWorkAccess["readPullNow"]>>>;
+  const baseReading = (overrides: Partial<Extract<RawReading, { kind: "reading" }>> = {}): RawReading => ({
+    kind: "reading",
+    commit: head,
+    branch: "main",
+    headReadAt: stamp,
+    verifiedAt: stamp,
+    required: { kind: "read", value: [{ name: "ci-result", app: null, sources: ["rule"] }], readAt: stamp },
+    checks: { kind: "read", value: { answer: "passed", checks: [{ name: "ci-result", app: null, answer: "passed" }] }, readAt: stamp },
+    review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [] } }, readAt: stamp },
+    ticket: { kind: "read", value: { kind: "no-stored-link" }, readAt: stamp },
+    ...overrides,
+  });
+  let nextReading: RawReading = baseReading();
+  let calls = 0;
+  const access = {
+    store: () => undefined,
+    connections: [{ connectionId: "linear" }],
+    policyFor: () => policy,
+    refreshItem: () => {},
+    refreshInitiative: () => {},
+    cancelItem: () => {},
+    readPullNow: (_repository, _number, meter) => {
+      calls += 1;
+      at += 5 * LANE_READ_BUDGET_MS;
+      meter?.(() => { at += LANE_READ_BUDGET_MS / 2; });
+      hold();
+      return Promise.resolve(nextReading);
+    },
+  } satisfies TrackedWorkAccess;
+  const fleet = (): FleetReading => {
+    const lane = agent({ id: "lane" });
+    return {
+      roster: allowedRepo === undefined ? [] : [{ ...lane, message: { ...lane.message, githubRepo: allowedRepo } }],
+      stamping: new Set([DEFAULT_NODE]),
+      notReporting: new Map(),
+    };
+  };
+  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at, fleet })["tracked-work.pull-request.get"];
+  const ask = async (connection: object = laneConnection(() => current), repository = "acme/app") => {
+    const sent: Reply[] = [];
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository, number: 7 }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    return sent[0];
+  };
+  // Denial before the read costs zero reads: unauthorized caller and unconnected repository.
+  current = false;
+  const deniedBefore = await ask();
+  assert.equal(deniedBefore?.type, "error");
+  assert.equal(deniedBefore.code, "unauthorized");
+  assert.equal(calls, 0);
+  current = true;
+  const unconnected = await ask(operator, "other/repo");
+  assert.equal(unconnected?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(unconnected.answer, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED });
+  assert.equal(calls, 0);
+
+  // Table of every wire answer shape (list-not-read, conflict, nothing-required with and without inQueue, from-queue,
+  // check with reason and run IDs, none-for-this-commit, round with targetBranch, linked ticket, quota limits).
+  const ticketValue = { key: "CAI-1", title: "Ticket", status: { name: "Done", category: "completed" as const }, project: "Cairn", updatedAt: stamp };
+  const shapes: readonly (readonly [string, RawReading, (answer: Extract<Reply, { type: "tracked-work.pull-request.result" }>["answer"]) => void])[] = [
+    ["list-not-read", baseReading({ checks: { kind: "read", value: { answer: "list-not-read", reason: "rules-missing" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "not-read", reason: "rules-missing" }); }],
+    ["conflict", baseReading({ checks: { kind: "read", value: { answer: "conflict" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "conflict" } }); }],
+    ["nothing-required", baseReading({ checks: { kind: "read", value: { answer: "nothing-required" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "nothing-required" } }); }],
+    ["nothing-required in queue", baseReading({ checks: { kind: "read", value: { answer: "nothing-required", inQueue: true }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "nothing-required", inQueue: true } }); }],
+    ["from-queue in queue with IDs", baseReading({ checks: { kind: "read", value: { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }, { name: "lint", app: 15368, answer: "passed", checkRun: 42, workflowRun: 7 }] }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }, { name: "lint", app: 15368, answer: "passed", checkRun: 42, workflowRun: 7 }] } }); }],
+    ["check with reason and checkRun", baseReading({ checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed", checkRun: 99 }] }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed", checkRun: 99 }] } }); }],
+    ["none-for-this-commit", baseReading({ review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: older }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.review, { kind: "read", readAt: stamp, value: { kind: "none-for-this-commit", olderCommit: older } }); }],
+    ["round with targetBranch", baseReading({ review: { kind: "read", value: { kind: "round", round: { number: 2, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: "main" } }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.equal(answer.review.kind, "read"); assert.equal(answer.review.value.kind, "round"); assert.equal(answer.review.value.round.targetBranch, "main"); assert.equal(answer.review.value.round.note, undefined); }],
+    ["round without targetBranch", baseReading(),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.equal(answer.review.kind, "read"); assert.equal(answer.review.value.kind, "round"); assert.equal(answer.review.value.round.targetBranch, null); assert.equal(answer.review.value.round.note, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH); }],
+    ["linked ticket read", baseReading({ ticket: { kind: "read", value: { kind: "linked", link: { key: "OLD-1", readAt: stamp }, state: { kind: "read", value: { ...ticketValue, url: new URL("/cai/issue/CAI-1", LINEAR_WEB_ORIGIN).href } as typeof ticketValue, readAt: stamp } }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.ticket, { kind: "read", readAt: stamp, value: { kind: "linked", link: { key: "OLD-1", readAt: stamp }, state: { kind: "read", readAt: stamp, value: ticketValue } } }); }],
+    ["linked ticket unread with otherLinksNotRead", baseReading({ ticket: { kind: "read", value: { kind: "linked", link: { key: "CAI-1", readAt: stamp }, state: { kind: "not-read", reason: "quota" }, otherLinksNotRead: "Membership of other was not read" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.ticket, { kind: "read", readAt: stamp, value: { kind: "linked", link: { key: "CAI-1", readAt: stamp }, state: { kind: "not-read", reason: "quota" }, otherLinksNotRead: "Membership of other was not read" } }); }],
+    ["rate-limited", { kind: "not-read", reason: "rate-limited" },
+      (answer) => { assert.deepEqual(answer, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }); }],
+    ["rate-limited-sent", { kind: "not-read", reason: "rate-limited-sent" },
+      (answer) => { assert.deepEqual(answer, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }); }],
+    ["request-budget", { kind: "not-read", reason: "request-budget" },
+      (answer) => { assert.deepEqual(answer, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }); }],
+  ];
+  for (const [label, raw, check] of shapes) {
+    nextReading = raw;
+    const reply = await ask(operator);
+    assert.equal(reply?.type, "tracked-work.pull-request.result", label);
+    check(reply.answer);
+  }
+
+  // Lane metering, points-budget, busy -> too-soon, mid-read repo removal and credential revocation.
+  calls = 0;
+  at = 0;
+  nextReading = baseReading();
+  assert.equal((await ask())?.type, "tracked-work.pull-request.result");
+  at = LANE_READ_BUDGET_MS * 6;
+  nextReading = { kind: "not-read", reason: "points-budget" };
+  const budget = await ask();
+  assert.equal(budget?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(budget.answer, { kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT });
+  at = LANE_READ_BUDGET_MS * 6;
+  const throttled = await ask();
+  assert.equal(throttled?.type, "error");
+  assert.equal(throttled.code, "too-soon");
+  assert.equal(calls, 2);
+  nextReading = { kind: "not-read", reason: "busy" };
+  const busy = await ask(operator);
+  assert.equal(busy?.type, "error");
+  assert.equal(busy.code, "too-soon");
+  nextReading = baseReading();
+  hold = () => { allowedRepo = undefined; };
+  const disconnectedDuring = await ask(operator);
+  assert.equal(disconnectedDuring?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(disconnectedDuring.answer, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED });
+  allowedRepo = "acme/app";
+  at += 2 * LANE_READ_WINDOW_MS;
+  nextReading = { kind: "changed", firstCommit: head, lastCommit: "b".repeat(40), firstBranch: "main", lastBranch: "main" };
+  hold = () => { current = false; };
+  const revoked = await ask();
+  assert.equal(revoked?.type, "error");
+  assert.equal(revoked.code, "unauthorized");
 });
 
 void test("a ready may-start answer names the ticket the page's next step puts first, and says nothing when it cannot tell", async (context) => {

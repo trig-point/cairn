@@ -19,6 +19,7 @@ import {
 } from "@cairn/contract/fleet";
 import type { SupportedAgentKind } from "@cairn/contract";
 import { BUILD_CAPABILITIES_FILE, commitCountOf } from "@cairn/contract/config";
+import { AGY_PATH_KEY } from "@cairn/host-service";
 import { redactSecrets } from "@cairn/corpus-core/redact";
 
 import { generationOf, systemRunGit, type RunGit } from "./harness-git.ts";
@@ -245,6 +246,9 @@ export class HarnessProbe {
     const readCopy = this.options.readCopyVersion ?? readCopyVersion;
     const read = async (cli: HarnessCli): Promise<HarnessCliReading> => {
       if (pane === undefined) return await this.options.readVersion(cli === "agy" ? "gemini" : cli, signal);
+      if (cli === "agy" && this.options.serviceEnvironment?.[AGY_PATH_KEY]) {
+        return { ...await this.options.readVersion("gemini", signal), source: "service" };
+      }
       const copies = pane.reading.clis[cli];
       const primaryPath = copies.primary.kind === "file" && !fresh ? copies.primary.path : undefined;
       let rerun: HarnessReading<HarnessVersion> | undefined;

@@ -1,6 +1,7 @@
-import type { GeminiAccountUsage, GeminiLists } from "@cairn/contract/fleet";
+import type { GeminiAccountReading, GeminiLists } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { googleAccountOrder, googleAccountState } from "./cliproxy-google.ts";
+import { googleAccountOrder, googleAccountPause, googleAccountState } from "./cliproxy-google.ts";
+import { googleIdentities, type GoogleIdentity } from "./cliproxy-google-quota.ts";
 import {
   CLIPROXY_GOOGLE_ACCOUNTS_PATH, cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure,
 } from "./cliproxy-management.ts";
@@ -15,9 +16,12 @@ export type Cooldown = Readonly<{ credentialSeconds: number; modelSeconds: numbe
 type Credential = Readonly<{ status: CredentialStatus; cooldown: Cooldown | null }>;
 type Row = Readonly<{ fingerprint: string; counts: UsageCounts | null; credential: Credential | null }>;
 type Read<Value> = Readonly<{ rows: Value; failure: null }> | Readonly<{ rows: null; failure: CliproxyReadFailure }>;
-type Listing = Readonly<{ accounts: GeminiAccountUsage[]; credentials: Map<string, Credential> }>;
+type Listing = Readonly<{ accounts: GeminiAccountReading[]; identities: (GoogleIdentity | null)[]; credentials: Map<string, Credential> }>;
 
-export type GeminiReading = Readonly<{ accounts: Read<readonly GeminiAccountUsage[]>; keys: Read<readonly Row[]> }>;
+/** `identities` stands row by row beside the accounts and never leaves this machine. */
+export type GeminiReading = Readonly<{
+  accounts: Read<readonly GeminiAccountReading[]>; keys: Read<readonly Row[]>; identities: readonly (GoogleIdentity | null)[];
+}>;
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -92,19 +96,13 @@ function cooldown(value: unknown): Cooldown | null {
   return { credentialSeconds, modelSeconds };
 }
 
-function accountUsage(entry: Record<string, unknown>, now: number): GeminiAccountUsage {
-  let state: GeminiAccountUsage["state"] = googleAccountState(entry);
+function accountUsage(entry: Record<string, unknown>, now: number): GeminiAccountReading {
+  let state: GeminiAccountReading["state"] = googleAccountState(entry);
   // A missing flag is "unknown", never "fine". A block by Google needs neither.
   if (state !== "refused" && [entry.disabled, entry.requires_sign_in, entry.quota_blocked].some(flag => typeof flag !== "boolean")) state = "unknown";
-  let pausedUntil: string | null = null;
-  if (state === "active" && entry.quota_blocked === true) {
-    const until = typeof entry.next_retry_after === "string" ? Date.parse(entry.next_retry_after) : Number.NaN;
-    if (!(until <= now)) {
-      state = "paused";
-      pausedUntil = Number.isNaN(until) ? null : new Date(until).toISOString();
-    }
-  }
-  return { state, pausedUntil, counts: usageCounts(entry) ?? null };
+  const pause = state === "active" ? googleAccountPause(entry, now) : undefined;
+  if (pause !== undefined) state = "paused";
+  return { state, pausedUntil: pause?.until ?? null, counts: usageCounts(entry) ?? null };
 }
 
 /** Built field by field: the balancer's names, addresses, raw keys and messages stay here. */
@@ -124,7 +122,8 @@ function listingOf(body: unknown, now: number): Listing | undefined {
     credentials.set(fingerprint, { status: credentialStatus(row), cooldown: cooldown(row.cooldowns) });
   }
   for (const fingerprint of duplicates) credentials.delete(fingerprint);
-  return { accounts: google.sort(googleAccountOrder).map(row => accountUsage(row, now)), credentials };
+  google.sort(googleAccountOrder);
+  return { accounts: google.map(row => accountUsage(row, now)), identities: googleIdentities(google), credentials };
 }
 
 async function readListing(manage: CliproxyManagement, now: number, signal?: AbortSignal): Promise<Read<Listing>> {
@@ -161,6 +160,7 @@ export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
   const listing = await readListing(manage, now, signal);
   return {
     accounts: listing.rows === null ? listing : { rows: listing.rows.accounts, failure: null },
+    identities: listing.rows?.identities ?? [],
     keys: counted.rows === null ? counted : { failure: null, rows: [...counted.rows.pool].sort().map(fingerprint => ({
       fingerprint, counts: counted.rows.counts.get(fingerprint) ?? null, credential: listing.rows?.credentials.get(fingerprint) ?? null,
     })) },

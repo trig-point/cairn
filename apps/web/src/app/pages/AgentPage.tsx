@@ -37,6 +37,7 @@ import {
   AgentDeparted,
   AgentStuck,
   AgentSurface,
+  OwnCardContext,
   type AgentQuestion,
   type AgentSurfaceProps,
   useStopControl,
@@ -76,6 +77,9 @@ import {
   useNewGroupClosesWithPage,
   preSessionNavigator,
   RailResizeHandle,
+  agentWord,
+  headsCard,
+  StatusWordBadge,
   isStartingAgentStuck,
   overviewCardAnchor,
   needsYouItems,
@@ -109,8 +113,8 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { formatTransportNotice } from "../../shared/fleet/transport.js";
-import { isReadyWithoutSession, isRunningWithoutSession } from "../../features/fleet/startingAge.js";
+import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
+import { isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
 import { useLinearTeamKeys } from "../linear-team-keys.ts";
@@ -439,6 +443,7 @@ interface AgentRouteResolution {
   readonly actionSelection: AgentSelection | null;
   readonly terminalAgent: SessionAgentRow | null;
   readonly paused: AgentPageCenterInput["paused"];
+  readonly ownCard: boolean;
 }
 
 function useAgentRouteTarget(
@@ -455,7 +460,9 @@ function useAgentRouteTarget(
     : undefined;
   const paneAgent = routeTarget?.kind === "agent" && waitingForMachine === undefined ? routeTarget.agent : null;
   const actionSelection = paneAgent === null ? null : selectionForRow(paneAgent);
-  const shownAgent = useLastShownRow(paneAgent);
+  const ownCard = paneAgent !== null && snapshot !== undefined && headsCard(paneAgent, snapshot.agents);
+  const lastShown = useLastShownRow(paneAgent, ownCard);
+  const shownAgent = lastShown?.row ?? null;
   useFollowedRoute(navigate, routeTarget?.kind === "agent" && routeTarget.followed ? actionSelection : null, view, openFile);
   const retained = waitingForMachine !== undefined && shownAgent !== null && rowMatchesSelection(shownAgent, routeSelection)
     ? shownAgent
@@ -469,7 +476,7 @@ function useAgentRouteTarget(
   const paused: AgentPageCenterInput["paused"] = machineNotice === null
     ? (snapshot === undefined ? null : changingView(routeTarget, shownAgent, snapshot))
     : { shown: retained, machineFeed: waitingForMachine, reason: machineNotice, message: machineNotice, machineWaiting: true };
-  return { routeTarget, paneAgent, actionSelection, terminalAgent, paused };
+  return { routeTarget, paneAgent, actionSelection, terminalAgent, paused, ownCard: paused?.shown != null ? lastShown?.ownCard === true : ownCard };
 }
 
 /** The action row read from the unfiltered fleet, by the same selection the page resolved. */
@@ -478,11 +485,11 @@ function actionRow(snapshot: FleetSnapshot | undefined, selection: AgentSelectio
 }
 
 /** The row the page last showed as live, kept so a replacement can leave its surface mounted. */
-function useLastShownRow(paneAgent: SessionAgentRow | null): SessionAgentRow | null {
-  const shownAgentRef = useRef<SessionAgentRow | null>(null);
+function useLastShownRow(paneAgent: SessionAgentRow | null, ownCard: boolean) {
+  const shownAgentRef = useRef<{ row: SessionAgentRow; ownCard: boolean } | null>(null);
   useEffect(() => {
     if (paneAgent !== null) {
-      shownAgentRef.current = paneAgent;
+      shownAgentRef.current = { row: paneAgent, ownCard };
     }
   });
   return shownAgentRef.current;
@@ -584,7 +591,9 @@ export function fleetShellChrome({
   headerNote,
   agentMenuItems = [],
 }: FleetShellChromeInput): Omit<ShellProps, "center"> {
-  const transportNotice = formatTransportNotice(snapshot.transport);
+  const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
+    ? formatTransportNotice(snapshot.transport)
+    : null;
   return {
     railHandle: <RailResizeHandle {...railWidthControls} />,
     railWidth: railWidthControls.width,
@@ -1044,6 +1053,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
   }
 
   const navigateToAgent = agentNavigator(navigate);
+  const ownCard = agent !== undefined && headsCard(agent, liveSnapshot.agents);
   const chrome = fleetShellChrome({
     snapshot: liveSnapshot,
     attentionItems: needsYouItems(fleetQuery.data),
@@ -1054,10 +1064,8 @@ export function PreSessionAgentPage(): React.JSX.Element {
     onPreSessionSelect: preSessionNavigator((target) => void navigate(target)),
     onGroupToggle: (groupId) => toggleGroup(groupId),
     railGroups,
-    headerNote: (
-      <span className="text-step--1 text-ink-3">
-        {agent !== undefined && isReadyWithoutSession(agent) ? "idle agent, no session yet" : "starting agent"}
-      </span>
+    headerNote: agent === undefined ? undefined : (
+      <StatusWordBadge status={agentWord(agent, ownCard)} className="text-step--1" />
     ),
   });
 
@@ -1117,7 +1125,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
     <LiveAgents snapshot={liveSnapshot}>
       <Shell
         {...chrome}
-        center={preSessionCenter.element}
+        center={<OwnCardContext value={ownCard}>{preSessionCenter.element}</OwnCardContext>}
         phoneFullScreen={preSessionCenter.fullScreen}
       />
     </LiveAgents>
@@ -1140,7 +1148,7 @@ export function AgentPage(): React.JSX.Element {
     : dropUnreachable(applyFeeds(fleetQuery.data));
   // The route is resolved once, following a session replacement in the same pane, and every hook
   // below reads this one row, so no action can address the old launch or a different one (CAI-2219).
-  const { routeTarget, paneAgent, actionSelection, terminalAgent, paused } = useAgentRouteTarget(
+  const { routeTarget, paneAgent, actionSelection, terminalAgent, paused, ownCard } = useAgentRouteTarget(
     paneSnapshot,
     routeSelection,
     navigate,
@@ -1329,7 +1337,7 @@ export function AgentPage(): React.JSX.Element {
             },
           }],
         })}
-        center={center.element}
+        center={<OwnCardContext value={ownCard}>{center.element}</OwnCardContext>}
         phoneFullScreen={center.fullScreen}
       />
     </LiveAgents>

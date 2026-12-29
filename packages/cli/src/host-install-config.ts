@@ -121,12 +121,18 @@ export function validateHostFlags(request: ParsedHostInstallRequest): void {
   }
   if (request.tunnelId !== undefined && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(request.tunnelId)) throw new Error("invalid --tunnel-id");
   if (request.tunnelCredentialsFile !== undefined && !isAbsolute(request.tunnelCredentialsFile)) throw new Error("--tunnel-credentials-file must be absolute");
+  validateHostStatePaths(request);
   if (request.accessAudienceTag !== undefined && !/^[0-9a-f]{64}$/iu.test(request.accessAudienceTag)) throw new Error("invalid --access-audience-tag");
   validateHostnames(request);
   validateGatewayFlags(request);
   if (request.browserOrigin !== undefined) validateBrowserOrigin(request.browserOrigin);
   if (request.corpusRepository !== undefined && parseGithubRepository(request.corpusRepository) === undefined) throw new Error("invalid --corpus-repository (expected GitHub SSH repository)");
   validatePortFlags(request);
+}
+
+function validateHostStatePaths(request: ParsedHostInstallRequest): void {
+  if (request.writeHostStateFile !== undefined && !isAbsolute(request.writeHostStateFile)) throw new Error("--write-host-state must be absolute");
+  if (request.expectHostStateFile !== undefined && !isAbsolute(request.expectHostStateFile)) throw new Error("--expect-host-state must be absolute");
 }
 
 function validateAccessOperatorEmail(request: ParsedHostInstallRequest): void {
@@ -223,7 +229,7 @@ async function readPriorHostPlan(request: HostInstallRequest, context: HostInsta
 }
 
 function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInput | undefined, problems: string[]) {
-  const browserOrigin = request.browserOrigin ?? existing?.sidecar.allowedOrigins.find((origin) => new URL(origin).hostname === existing.tunnel.browserHostname);
+  const browserOrigin = request.browserOrigin ?? existing?.sidecar.allowedOrigins.findLast((origin) => new URL(origin).hostname === existing.tunnel.browserHostname);
   const uplinkHostname = request.uplinkHostname ?? existing?.tunnel.uplinkHostname;
   const reviewResearchHost = request.reviewResearchHost ?? existing?.fleet?.reviewResearchHostNodeId;
   for (const [key, value] of Object.entries({ browserOrigin, uplinkHostname, reviewResearchHost })) if (value === undefined) problems.push(`missing ${key}`);
@@ -468,7 +474,13 @@ function mergeHostConfig(existing: CairnConfigInput | undefined, desired: CairnC
   if (request.accessOperatorEmail !== undefined) {
     setOwned(result, ["sidecar", "access", "operatorEmail"], request.accessOperatorEmail.trim(), request.overwrite, problems);
   }
-  setPath(result, ["sidecar", "allowedOrigins"], [...new Set([...existing.sidecar.allowedOrigins, ...desired.sidecar.allowedOrigins])]);
+  const desiredHttpsOrigins = new Map(desired.sidecar.allowedOrigins.map(origin => new URL(origin))
+    .filter(origin => origin.protocol === "https:").map(origin => [origin.hostname, origin.origin]));
+  const retainedOrigins = existing.sidecar.allowedOrigins.map(origin => {
+    const url = URL.parse(origin);
+    return url?.protocol === "https:" ? desiredHttpsOrigins.get(url.hostname) ?? origin : origin;
+  });
+  setPath(result, ["sidecar", "allowedOrigins"], [...new Set([...retainedOrigins, ...desired.sidecar.allowedOrigins])]);
   const members = new Map(existing.sidecar.fleet?.machines.map((row) => [row.nodeId, row]) ?? []);
   for (const row of desired.sidecar.fleet?.machines ?? []) {
     const previous = members.get(row.nodeId);

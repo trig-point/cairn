@@ -1,54 +1,32 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile, chmod } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { inspect } from "node:util";
-import { GITHUB_HOST } from "@cairn/contract/config";
 import { startGitHubGitRelay } from "../src/github-git-relay.ts";
-import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
+import { fetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
 import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
 import { describeCopies } from "../src/lane-copies/list.ts";
-import { LaneCopyStore, type LaneCopy } from "../src/lane-copies/store.ts";
+import { LaneCopyStore } from "../src/lane-copies/store.ts";
+import { environment, fixture, free, git, made, request1, running, unread, unreported } from "./support/lane-copies-fixture.mts";
 
-const environment = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "cairn-no-such-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
-const git = (cwd: string, ...args: string[]): string =>
-  execFileSync("git", args, { cwd, env: environment, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
-
-async function fixture(context: { after(run: () => Promise<void>): void }) {
-  const base = await realpath(await mkdtemp(join(tmpdir(), "cairn-copies-test-")));
-  const main = join(base, "main");
-  const spawnRoot = join(base, "spawn");
-  await mkdir(join(main, "sub"), { recursive: true });
-  await mkdir(spawnRoot);
-  git(base, "init", "-q", "-b", "trunk", main);
-  for (const [key, value] of [["user.name", "t"], ["user.email", "t@example.invalid"], ["core.longpaths", "true"]]) git(main, "config", key!, value!);
-  await writeFile(join(main, ".gitignore"), "*.env\n");
-  await writeFile(join(main, "sub", "file.txt"), "one\n");
-  git(main, "add", ".");
-  git(main, "commit", "-qm", "one");
-  git(main, "remote", "add", "origin", `https://${GITHUB_HOST}/Owner/Repo.git`);
-  const commit = git(main, "rev-parse", "HEAD");
-  const store = new LaneCopyStore(join(base, "copies.sqlite"));
-  context.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
-  const copies = (fetch: FetchBase = () => Promise.resolve({ base: "trunk", commit }), root = spawnRoot) =>
-    new LaneCopies({ git: copyGit("git", environment), store, spawnRoot: root, windows: process.platform === "win32", fetchBase: fetch });
-  return { base, main, commit, store, copies };
-}
-
-const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
-const running = () => new AbortController().signal;
-const free = () => Promise.resolve(undefined);
-
-async function made(copies: LaneCopies, folder: string, attemptId?: string) {
-  const result = await copies.make(request1(folder, attemptId), running(), free);
-  assert.equal(result.kind, "copy");
-  return (result as { copy: LaneCopy }).copy;
+/** As on Windows with a program in the folder: Git takes everything in it, and the folder itself stays. */
+function heldFolder(store: LaneCopyStore, main: string, root: string, reported: unknown[] = []) {
+  const real = copyGit("git", environment);
+  return new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: process.platform === "win32", merges: unread,
+    fetchBase: () => Promise.reject(new Error("unused")), report: (_line, error) => reported.push(error),
+    git: async (cwd, args, options) => {
+      const answer = await real(cwd, args, options);
+      if (args[0] !== "worktree" || args[1] !== "remove") return answer;
+      await mkdir(root);
+      throw new Error("the folder is open");
+    } });
 }
 
 void describe("a lane's own copy", () => {
@@ -65,8 +43,8 @@ void describe("a lane's own copy", () => {
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.deepEqual(await made(copies(), join(main, "sub")), copy);
     const second = await made(copies(), main, "attempt-2");
-    assert.deepEqual(copies().others(copy), [second.startFolder]);
-    assert.deepEqual(copies().others(second), [copy.startFolder]);
+    assert.deepEqual(await copies().others(copy, running(), unreported), [second.startFolder]);
+    assert.deepEqual(await copies().others(second, running(), unreported), [copy.startFolder]);
     await copies().remove("attempt-2", free, running());
     assert.deepEqual(store.list(), [copy]);
   });
@@ -94,6 +72,11 @@ void describe("a lane's own copy", () => {
     };
     assert.equal(await kept(() => Promise.resolve(), "untouched"), "");
     assert.equal(await kept(root => writeFile(join(root, "local.env"), "x"), "ignored"), "kept");
+    await appendFile(join(main, ".git", "info", "exclude"), "node_modules/\n");
+    assert.equal(await kept(async root => {
+      await mkdir(join(root, "node_modules"));
+      await writeFile(join(root, "node_modules", "made.js"), "x");
+    }, "rebuildable"), "kept");
     assert.equal(await kept(async root => {
       git(root, "update-index", "--assume-unchanged", "sub/file.txt");
       await appendFile(join(root, "sub", "file.txt"), "two\n");
@@ -107,6 +90,7 @@ void describe("a lane's own copy", () => {
     const { base, main, store, copies } = await fixture(context);
     assert.deepEqual([await copies().list([], running()), existsSync(join(base, "copies.sqlite"))], [[], false]);
     const first = await made(copies(), main);
+    copies().markUsed(first.startFolder);
     const second = await made(copies(), main, "attempt-2");
     await copies().remove("attempt-2", free, running());
     assert.deepEqual(store.list().map(copy => copy.root), [first.root]);
@@ -114,13 +98,13 @@ void describe("a lane's own copy", () => {
     const line = async (panes: Parameters<LaneCopies["list"]>[0]) => (await copies().list(panes, running()))[0]!;
     const ended = await line([]);
     assert.deepEqual([ended.folder, ended.agent, ended.ticket, ended.branch, ended.why],
-      [first.root, "lane-abc-12", "ABC-12", first.branch, "No agent runs there. It holds no work."]);
+      [first.root, "lane-abc-12", "ABC-12", first.branch, "No agent runs there. It holds no work. Merge not read."]);
     const quoted = process.platform === "win32" ? `'${main}'` : `'${main.replaceAll("'", "'\\''")}'`;
     assert.equal(ended.push, `git -C ${quoted} push origin ${first.branch}`);
     assert.equal((await line([{ folders: [join(first.root, "sub")], agent: false }])).why,
       "No agent runs there. It holds no work. A terminal is still open there.");
     git(first.root, "commit", "-qm", "two", "--allow-empty");
-    assert.equal((await line([])).why, "No agent runs there. It holds changes or files.");
+    assert.equal((await line([])).why, "No agent runs there. It holds commits that exist nowhere else. Merge not read.");
     const unread = await line(undefined);
     assert.deepEqual([unread.why, unread.push], ["Cannot tell whether its agent runs.", undefined]);
     store.write({ ...first, phase: "adding" });
@@ -142,7 +126,7 @@ void describe("a lane's own copy", () => {
     const calls: { cwd: string; args: readonly string[] }[] = [];
     const real = copyGit("git", environment);
     const limits = [] as AbortController[];
-    const listed = await describeCopies([busy, slow, quick], (cwd, args, options) => {
+    const listed = await describeCopies([busy, slow, { ...quick, used: true }], (cwd, args, options) => {
       calls.push({ cwd, args });
       if (cwd !== slow.root) return real(cwd, args, options);
       // The slow folder never answers: only its own limit ends the wait.
@@ -154,7 +138,7 @@ void describe("a lane's own copy", () => {
     }, { panes: [{ folders: [busy.root], agent: true }], signal: running(), windows: false,
       limit: () => { const limit = new AbortController(); limits.push(limit); return limit.signal; } });
     assert.deepEqual(listed.map(copy => copy.why), ["Its agent runs.",
-      "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work."]);
+      "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work. Merge not read."]);
     assert.equal(listed[0]!.push, undefined);
     assert.equal(calls.some(call => call.cwd === busy.root), false);
     assert.ok(calls.every(call => call.args[0] === "--no-optional-locks"));
@@ -181,6 +165,7 @@ void describe("a lane's own copy", () => {
   void test("says no agent runs only when every agent's folder is resolved, and a deleted folder is no doubt", async context => {
     const { base, main, copies } = await fixture(context);
     const copy = await made(copies(), main);
+    copies().markUsed(copy.startFolder);
     const link = join(base, "link");
     await symlink(copy.root, link, "junction");
     const why = async (panes: NonNullable<Parameters<LaneCopies["list"]>[0]>) => (await copies().list(panes, running()))[0]!.why;
@@ -188,11 +173,11 @@ void describe("a lane's own copy", () => {
     const reported: string[] = [];
     const gone = [{ folders: [join(base, "nowhere")], agent: false }, { folders: [join(base, "removed")], agent: true }];
     const [deleted] = await copies().list(gone, running(), { report: line => reported.push(line) });
-    assert.deepEqual([deleted!.why, reported], ["No agent runs there. It holds no work.", []]);
+    assert.deepEqual([deleted!.why, reported], ["No agent runs there. It holds no work. Merge not read.", []]);
     // A name with a zero byte fails to resolve on every system, with a code other than ENOENT.
     const broken = join(base, "bad\0folder");
     assert.equal(await why([{ folders: [broken], agent: true }]), "Cannot tell whether its agent runs.");
-    assert.equal(await why([{ folders: [broken], agent: false }]), "No agent runs there. It holds no work.");
+    assert.equal(await why([{ folders: [broken], agent: false }]), "No agent runs there. It holds no work. Merge not read.");
     assert.equal(await why([{ folders: [], agent: true }]), "Cannot tell whether its agent runs.");
   });
 
@@ -373,7 +358,7 @@ void describe("a lane's own copy", () => {
     const limit = new AbortController();
     const real = copyGit("git", environment);
     let stuck = false;
-    const one = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: false,
+    const one = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: false, merges: unread,
       fetchBase: () => Promise.resolve({ base: "trunk", commit }),
       git: (cwd, args, options) => {
         if (!stuck || !args.includes("read-tree")) return real(cwd, args, options);
@@ -386,6 +371,78 @@ void describe("a lane's own copy", () => {
     await assert.rejects(one.remove("attempt-1", free, limit.signal), /Could not take the copy away/u);
     assert.ok(existsSync(copy.root));
     assert.deepEqual(await one.remove("attempt-1", free, running()), { removed: true });
+  });
+
+  void test("emptied but not deleted is offered nowhere, says so, and goes with the next removal", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const other = await made(copies(), main, "attempt-2");
+    const reported: unknown[] = [];
+    const held = heldFolder(store, main, copy.root, reported);
+    const line = "The copy is gone; its empty folder is still open in a program:";
+    assert.deepEqual(await held.remove("attempt-1", free, running()), { removed: false, kept: line, root: copy.root });
+    assert.deepEqual(reported.map(String), ["Error: the folder is open"]);
+    assert.deepEqual(await copies().others(other, running(), unreported), []);
+    const listed = (await copies().list([{ folders: [copy.root], agent: false }], running()))[0]!;
+    assert.deepEqual([listed.why, listed.push], [`The copy is gone; its empty folder is left: ${copy.root} Kept: Its empty folder could not be taken away.`, undefined]);
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+    assert.equal(store.read("attempt-1")!.phase, "removed");
+  });
+
+  void test("emptied but not deleted stays once anything is put in it", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    await writeFile(join(copy.root, "note"), "x");
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root });
+    assert.equal(await readFile(join(copy.root, "note"), "utf8"), "x");
+    assert.equal((await copies().list([], running()))[0]!.why, "No agent runs there. Its folder is no longer a checkout. Kept: Its folder is no longer a checkout.");
+  });
+
+  void test("emptied down to empty folders is cleared by the next removal", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    await mkdir(join(copy.root, "packages", "one"), { recursive: true });
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+  });
+
+  void test("emptied stays for a file or a junction deep inside", async context => {
+    const { main, store, copies } = await fixture(context);
+    for (const [attemptId, put] of [
+      ["file", (folder: string) => writeFile(join(folder, "note"), "x")],
+      ["junction", (folder: string) => symlink(main, join(folder, "link"), "junction")],
+    ] as const) {
+      const copy = await made(copies(), main, attemptId);
+      await heldFolder(store, main, copy.root).remove(attemptId, free, running());
+      const deep = join(copy.root, "packages", "one");
+      await mkdir(deep, { recursive: true });
+      await put(deep);
+      assert.deepEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root }, attemptId);
+    }
+  });
+
+  void test("half made and emptied is listed as gone, not as half made", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    store.write({ ...copy, phase: "adding" });
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    assert.equal((await copies().list([], running()))[0]!.why, `The copy is gone; its empty folder is left: ${copy.root} Kept: Its empty folder could not be taken away.`);
+  });
+
+  void test("that cannot be checked stays named beside the other copies of its ticket", async context => {
+    const { base, main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const second = await made(copies(), main, "attempt-2");
+    const third = await made(copies(), main, "attempt-3");
+    store.write({ ...second, mainCheckout: join(base, "away") });
+    const reported: string[] = [];
+    assert.deepEqual(await copies().others(copy, running(), line => reported.push(line)), [second.startFolder, third.startFolder]);
+    assert.deepEqual(reported, [`Could not check another copy: ${second.root}`]);
   });
 
   void test("leaves a branch and a folder that were already there", async context => {
@@ -405,7 +462,7 @@ void describe("a lane's own copy", () => {
     await assert.rejects(copies().make(request1(main), running(), () => Promise.resolve("A terminal is still open there.")), /cannot be taken away/u);
     assert.ok(existsSync(copy.root));
     let open = 0;
-    const failing = new LaneCopies({ store, spawnRoot: base, windows: false, fetchBase: () => Promise.reject(new Error("unused")),
+    const failing = new LaneCopies({ store, spawnRoot: base, windows: false, merges: unread, fetchBase: () => Promise.reject(new Error("unused")),
       git: (cwd, args, options) => {
         if (args.includes("user.name")) return Promise.reject(new Error("Command failed: git config\nfatal: bad config"));
         open += 1;
@@ -454,9 +511,9 @@ void describe("the fetch for a copy", () => {
     const upstream = createServer((input, response) => {
       const url = new URL(input.url!, "http://upstream");
       if (broken) { response.writeHead(500).end(); return; }
-      const backend = spawn("git", ["http-backend"], { windowsHide: true, env: { ...environment, GIT_PROJECT_ROOT: served, GIT_HTTP_EXPORT_ALL: "1",
+      const backend = spawn("git", ["http-backend"], { env: { ...environment, GIT_PROJECT_ROOT: served, GIT_HTTP_EXPORT_ALL: "1",
         PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: input.method, CONTENT_TYPE: input.headers["content-type"] ?? "",
-        ...(input.headers["content-encoding"] === undefined ? {} : { HTTP_CONTENT_ENCODING: input.headers["content-encoding"] }) } });
+        ...(input.headers["content-encoding"] === undefined ? {} : { HTTP_CONTENT_ENCODING: input.headers["content-encoding"] }) }, windowsHide: true });
       input.pipe(backend.stdin).on("error", () => response.destroy());
       const chunks: Buffer[] = [];
       backend.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));

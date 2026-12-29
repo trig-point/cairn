@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
-import { confirmAcceptedOwner, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs } from "./seat-listener-owner.ts";
+import { confirmAcceptedOwner, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs } from "./seat-listener-owner.ts";
 
 const CONNECT_MS = 10_000;
 
@@ -13,7 +13,7 @@ const tools = windows ? await import("./seat-listener-owner-windows.ts") : undef
 
 // Usage: seat-listener-guard <host> <port> <private socket directory> <owner ceiling ms> -- <curl> [args...]
 // On Windows the third argument is the base64url JSON of [header file, receipt identity].
-// Exits 120 when the owner check refuses and 121 when nothing was sent for another reason; otherwise curl's code.
+// Guard exits distinguish an owner refusal, a closed connection and other unsent requests.
 async function main(arguments_: string[]): Promise<number> {
   const [host, portText, directory, ownerCeilingText, separator, command, ...curlArguments] = arguments_;
   const ownerCeilingMs = parseOwnerCeilingMs(ownerCeilingText);
@@ -28,14 +28,19 @@ async function main(arguments_: string[]): Promise<number> {
   // On Windows naming the account is slow, and it shares one ceiling with the listener check.
   const remainingMs = windows ? Math.max(1, Math.ceil(ownerCeilingMs - (performance.now() - started))) : ownerCeilingMs;
   const upstream = connect({ host, port, allowHalfOpen: true });
-  upstream.pause();
-  const connected = await new Promise<boolean>(resolve => {
-    const timer = setTimeout(() => resolve(false), CONNECT_MS);
-    upstream.once("connect", () => { clearTimeout(timer); resolve(true); });
-    upstream.once("error", () => { clearTimeout(timer); resolve(false); });
+  // Read readiness surfaces a reset during ownership confirmation without consuming reply bytes.
+  const readable = () => {};
+  upstream.on("readable", readable);
+  const connectExit = await new Promise<number>(resolve => {
+    const timer = setTimeout(() => resolve(LISTENER_NOT_SENT_EXIT), CONNECT_MS);
+    upstream.once("connect", () => { clearTimeout(timer); resolve(0); });
+    upstream.once("error", (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve(error.code === "ECONNRESET" ? LISTENER_CLOSED_EXIT : LISTENER_NOT_SENT_EXIT);
+    });
   });
   // Curl never dials the gateway itself, since the port could be rebound meanwhile.
-  if (!connected) { upstream.destroy(); return LISTENER_NOT_SENT_EXIT; }
+  if (connectExit !== 0) { upstream.destroy(); return connectExit; }
   // Errors destroy the socket instead of crashing the guard; the owner check and the relay both test for that.
   upstream.on("error", () => {});
   const localPort = upstream.localPort;
@@ -46,8 +51,9 @@ async function main(arguments_: string[]): Promise<number> {
       ? confirmAcceptedOwner({ host, port, localPort }, account, open, remainingMs, tools!.windowsOwnerReader(system))
       : confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs);
   if (!await confirm()) {
+    const closed = !open();
     upstream.destroy();
-    return LISTENER_UNCONFIRMED_EXIT;
+    return closed ? LISTENER_CLOSED_EXIT : LISTENER_UNCONFIRMED_EXIT;
   }
   let active: Socket | undefined;
   let relayed = false;
@@ -60,6 +66,7 @@ async function main(arguments_: string[]): Promise<number> {
     if (upstream.destroyed) { client.destroy(); return; }
     client.pipe(upstream);
     upstream.pipe(client);
+    upstream.off("readable", readable);
     upstream.resume();
     const stop = () => { client.destroy(); upstream.destroy(); };
     for (const socket of [client, upstream]) socket.once("error", stop);
@@ -90,7 +97,7 @@ async function main(arguments_: string[]): Promise<number> {
       server.close();
       active?.destroy();
       upstream.destroy();
-      resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT ? 1 : code);
+      resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT || code === LISTENER_CLOSED_EXIT ? 1 : code);
     });
   });
 }

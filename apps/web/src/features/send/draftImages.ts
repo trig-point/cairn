@@ -21,6 +21,13 @@ type ReadDraft = (
   createPreviewUrl: (file: Blob) => string,
 ) => Promise<DraftAttachment | string>;
 
+const activeImageLists = new Set<DraftImageList>();
+
+/** True while any live DraftImageList holds attached or reading pictures that a reload would lose. */
+export function hasDraftImages(): boolean {
+  return activeImageLists.size > 0;
+}
+
 /**
  * The composer's images. Reads run sequentially and each appends to the list state at completion
  * time, preserving concurrent removals or additions. Every preview URL is revoked once its image
@@ -52,11 +59,11 @@ export class DraftImageList {
   };
 
   /** Resolves with the error string for the first rejected file, or null if all files were added. */
-  public add(files: readonly ImageFile[]): Promise<string | null> {
+  public add(files: readonly ImageFile[], onAdded?: () => void): Promise<string | null> {
     const generation = this.#generation;
     this.#pendingReads += 1;
     this.#publish(this.#snapshot.drafts);
-    const added = this.#queue.then(() => this.#readEach(files, generation));
+    const added = this.#queue.then(() => this.#readEach(files, generation, onAdded));
     this.#queue = added.catch(() => undefined);
     return added.then(
       (refusal) => this.#readSettled(refusal),
@@ -94,10 +101,12 @@ export class DraftImageList {
   }
 
   public dispose(): void {
+    this.#pendingReads = 0;
     this.discard(this.release());
+    activeImageLists.delete(this);
   }
 
-  async #readEach(files: readonly ImageFile[], generation: number): Promise<string | null> {
+  async #readEach(files: readonly ImageFile[], generation: number, onAdded?: () => void): Promise<string | null> {
     for (const file of files) {
       if (generation !== this.#generation) {
         return null;
@@ -111,6 +120,7 @@ export class DraftImageList {
         return null;
       }
       this.#publish([...this.#snapshot.drafts, draft]);
+      onAdded?.();
     }
     return null;
   }
@@ -123,6 +133,8 @@ export class DraftImageList {
 
   #publish(drafts: readonly DraftAttachment[]): void {
     this.#snapshot = { drafts, reading: this.#pendingReads > 0 };
+    if (drafts.length > 0 || this.#snapshot.reading) activeImageLists.add(this);
+    else activeImageLists.delete(this);
     for (const listener of this.#listeners) {
       listener();
     }

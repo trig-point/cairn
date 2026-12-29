@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
-import { parseConnectorFrame, serializeFrame, type CorpusReadResult } from "@cairn/contract/fleet";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { connect } from "node:net";
+import { resolveCorpusRelaySocketPath } from "@cairn/contract/config";
+import { CORPUS_RELAY_LOCAL_VERSION, parseConnectorFrame, parseCorpusReadLocalReply, serializeFrame, type CorpusReadLocalReply, type CorpusReadLocalRequest, type CorpusReadResult } from "@cairn/contract/fleet";
+import { createKeptSearchStore } from "@cairn/corpus-core";
+import { startCorpusRelayListener } from "../src/corpus-relay/listener.ts";
 import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { edgeShapedPeer, closePeer } from "./support/edge-shaped-peer.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -19,7 +26,7 @@ function deferred<TValue>() {
   return { promise, resolve, reject };
 }
 
-function fixture(nodeId = "host") {
+function fixture(nodeId = "host", canonicalNodeId = "host") {
   let now = 0;
   const sessions: ReturnType<typeof session>[] = [];
   const timer = new ManualTimer();
@@ -44,7 +51,7 @@ function fixture(nodeId = "host") {
     };
     return { port, ready, closed, closeRequested, calls, pings, exit: () => { closed.resolve(); port.onExit(); } };
   }
-  const reader = new CorpusReader({ nodeId, canonicalNodeId: "host", command: { nodePath: "unused", serverPath: "unused" },
+  const reader = new CorpusReader({ nodeId, canonicalNodeId, command: { nodePath: "unused", serverPath: "unused" },
     timer, now: () => now, createSession: () => { const created = session(); sessions.push(created); return created.port; } });
   return { reader, sessions, timer, setNow: (value: number) => { now = value; },
     restart: async (delay: number) => {
@@ -55,7 +62,7 @@ function fixture(nodeId = "host") {
 
 void test("a foreign connector starts no reader and refuses before process access", async () => {
   const world = fixture("member"); world.reader.start();
-  assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+  assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "member is not the canonical corpus host" });
   assert.equal(world.sessions.length, 0); await world.reader.stop();
 });
 
@@ -70,7 +77,7 @@ void test("one initialized reader serves ten calls, settles an exit, replaces it
   }
   assert.equal(world.sessions.length, 1);
   const pending = reader.call("aidb_search", {}); first.exit();
-  assert.deepEqual(await pending, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" });
+  assert.deepEqual(await pending, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
   await world.restart(1_000); const second = world.sessions[1]!;
   first.calls[10]!.resolve({ isError: false, text: "late" });
   second.ready.resolve(); await second.ready.promise;
@@ -138,8 +145,8 @@ const SERVED: ReadonlyArray<readonly [string, CorpusReaderPort | undefined, Corp
     call: (tool, args) => Promise.resolve({ outcome: "answered", isError: true, text: `${tool} ${JSON.stringify(args)} IS_INBOX` }) },
   { outcome: "answered", isError: true, text: "aidb_get {\"relative_path\":\"_inbox/a.md\"} IS_INBOX" }],
   ["names a failed reader call as restarting", { start: () => undefined, current: () => ({ state: "ready", exitsInWindow: 0 }), stop: () => Promise.resolve(),
-    call: () => Promise.reject(new Error("reader gone")) }, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" }],
-  ["refuses on a machine with no reader", undefined, { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" }],
+    call: () => Promise.reject(new Error("reader gone")) }, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on gateway is restarting" }],
+  ["refuses on a machine with no reader", undefined, { outcome: "refused", refusal: "not-canonical-host", message: "gateway is not the canonical corpus host" }],
 ];
 
 for (const [name, corpusReader, expected] of SERVED) {
@@ -294,7 +301,7 @@ void test("long searches that time out leave a helper that answers a ping", { ti
     const behind = world.reader.call("aidb_get", {});
     helper.calls[round * 2]!.reject(stalled());
     helper.calls[round * 2 + 1]!.reject(stalled());
-    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader did not answer in time" });
+    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host did not answer in time" });
     await behind;
     assert.equal(helper.pings.length, round + 1);
     helper.pings[round]!.resolve(); await helper.pings[round]!.promise;
@@ -337,4 +344,159 @@ void test("a helper over its limit for an hour waits for the last of two reads",
   helper.calls[2]!.resolve({ isError: false, text: "two", residentBytes: OVER }); await two;
   await helper.closeRequested.promise;
   helper.closed.resolve(); await world.reader.stop();
+});
+
+void test("a replacement during a kept bridge search drops it so the next ask starts a new one", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  let now = 0;
+  const readerTimer = new ManualTimer();
+  const helperTimer = new ManualTimer();
+  const sessions: { ready: ReturnType<typeof deferred<void>>; closed: ReturnType<typeof deferred<void>>; closeRequested: ReturnType<typeof deferred<void>> }[] = [];
+  const scans: ReturnType<typeof deferred<{ value: string; corpusId: number; cacheable: boolean }>>[] = [];
+  const reader = new CorpusReader({
+    nodeId: "host", canonicalNodeId: "host", command: { nodePath: "unused", serverPath: "unused" }, timer: readerTimer, now: () => now,
+    createSession: () => {
+      const ready = deferred<void>(), closed = deferred<void>(), closeRequested = deferred<void>();
+      // Each helper process owns its own in-memory kept searches; replacement drops them.
+      const kept = createKeptSearchStore<string>({ now: () => now, timer: helperTimer });
+      sessions.push({ ready, closed, closeRequested });
+      return {
+        pid: sessions.length, initialize: () => ready.promise, ping: () => Promise.resolve(),
+        call: async (tool, arguments_, signal) => {
+          const outcome = await kept.call({
+            corpusRoot: "/corpus", tool, args: arguments_, ...(signal === undefined ? {} : { signal }), checkCorpusId: () => Promise.resolve(1),
+            run: () => { const scan = deferred<{ value: string; corpusId: number; cacheable: boolean }>(); scans.push(scan); return scan.promise; },
+          });
+          const text = outcome.status === "searching" ? "Still searching. Ask again in a few minutes." : outcome.status === "result" ? outcome.value : "queue-full";
+          return { isError: false, text, residentBytes: OVER };
+        },
+        close: () => { closeRequested.resolve(); return closed.promise; }, onExit: () => undefined,
+      };
+    },
+  });
+  reader.start();
+  sessions[0]!.ready.resolve(); await sessions[0]!.ready.promise;
+  const firstAsk = reader.call("aidb_suggest_bridges", {});
+  assert.equal(await waitUntil(() => scans.length === 1 && helperTimer.countDelay(20_000) === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  now += 20_000; helperTimer.runDelay(20_000);
+  assert.deepEqual(await firstAsk, { outcome: "answered", isError: false, text: "Still searching. Ask again in a few minutes." });
+  // First search is still unfinished, yet it holds no read open so the quiet-minute replacement runs.
+  assert.equal(readerTimer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 1);
+  now += CORPUS_READER_REPLACE_QUIET_MS; readerTimer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);
+  await sessions[0]!.closeRequested.promise; sessions[0]!.closed.resolve();
+  assert.equal(await waitUntil(() => sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  sessions[1]!.ready.resolve(); await sessions[1]!.ready.promise;
+  const secondAsk = reader.call("aidb_suggest_bridges", {});
+  await settle(2);
+  assert.equal(scans.length, 2);
+  scans[1]!.resolve({ value: "fresh-bridge-result", corpusId: 1, cacheable: true });
+  assert.deepEqual(await secondAsk, { outcome: "answered", isError: false, text: "fresh-bridge-result" });
+  sessions[1]!.closed.resolve(); await reader.stop();
+});
+
+async function sendLocalRead(socketPath: string, request: CorpusReadLocalRequest): Promise<CorpusReadLocalReply> {
+  return await new Promise<CorpusReadLocalReply>((resolveReply, rejectReply) => {
+    const socket = connect(socketPath);
+    let received = "";
+    socket.on("connect", () => { socket.write(`${JSON.stringify(request)}\n`); });
+    socket.on("data", (chunk: Buffer) => { received += chunk.toString("utf8"); });
+    socket.on("end", () => {
+      try { resolveReply(parseCorpusReadLocalReply(received.split("\n", 1)[0] ?? "")); }
+      catch (error) { rejectReply(error instanceof Error ? error : new Error(String(error))); }
+    });
+    socket.on("error", (error) => { rejectReply(error); });
+  });
+}
+
+void test("a host read passes through the connector local relay socket to its own reading process with the sidecar stopped", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const world = fixture("gateway", "gateway");
+  const root = await mkdtemp(join(tmpdir(), "cairn-host-read-relay-"));
+  const socketPath = resolveCorpusRelaySocketPath(root);
+  const calls: { tool: string; args: Readonly<Record<string, unknown>> }[] = [];
+  const corpusReader: CorpusReaderPort = {
+    start: () => world.reader.start(),
+    stop: () => world.reader.stop(),
+    current: () => world.reader.current(),
+    call: (tool, args, signal) => { calls.push({ tool, args }); return world.reader.call(tool, args, signal); },
+  };
+  // Default shutdownFixture uses a fake socket to an unreachable uplink, proving no sidecar is needed.
+  const connector = shutdownFixture({ corpusReader });
+  const listener = await startCorpusRelayListener({
+    socketPath,
+    relay: (request) => connector.relayCorpusWrite(request),
+    readRelay: (request) => connector.relayCorpusRead(request),
+  });
+  try {
+    connector.start();
+    const session = world.sessions[0]!;
+    // While the reader is still starting, a host read over the local socket waits instead of failing at once.
+    const pending = sendLocalRead(socketPath, {
+      relay: CORPUS_RELAY_LOCAL_VERSION,
+      type: "connector.corpus.read",
+      requestId: "host-local-1",
+      canonicalNodeId: "gateway",
+      tool: "aidb_search",
+      arguments: { query: "harbour" },
+    });
+    assert.equal(await waitUntil(() => calls.length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+    session.ready.resolve();
+    assert.equal(await waitUntil(() => session.calls.length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+    session.calls[0]!.resolve({ isError: false, text: "1 hit(s):\nharbour.md\nread root: canonical-authoring" });
+    assert.deepEqual(await pending, {
+      relay: CORPUS_RELAY_LOCAL_VERSION,
+      type: "connector.corpus.read.reply",
+      requestId: "host-local-1",
+      result: { outcome: "answered", isError: false, text: "1 hit(s):\nharbour.md\nread root: canonical-authoring" },
+    });
+    assert.deepEqual(calls, [{ tool: "aidb_search", args: { query: "harbour" } }]);
+
+    // A connector without a configured corpusReader refuses host reads cleanly without touching the uplink.
+    const noReaderConnector = shutdownFixture();
+    assert.deepEqual(await noReaderConnector.relayCorpusRead({
+      relay: CORPUS_RELAY_LOCAL_VERSION,
+      type: "connector.corpus.read",
+      requestId: "host-no-reader",
+      canonicalNodeId: "gateway",
+      tool: "aidb_get",
+      arguments: { relative_path: "harbour.md" },
+    }), {
+      relay: CORPUS_RELAY_LOCAL_VERSION,
+      type: "connector.corpus.read.reply",
+      requestId: "host-no-reader",
+      result: { outcome: "refused", refusal: "not-canonical-host", message: "Restart the connector on gateway: it started before the corpus was set up." },
+    });
+    await noReaderConnector.stop();
+  } finally {
+    world.sessions[0]?.closed.resolve();
+    await listener.close();
+    await connector.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test("a read arriving before the reader starts waits for start and settles on stop", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const starting = fixture();
+  const waiting = starting.reader.call("aidb_get", { relative_path: "a.md" });
+  assert.equal(starting.timer.countDelay(CORPUS_READER_WAIT_MS), 1);
+  starting.reader.start();
+  const session = starting.sessions[0]!;
+  session.ready.resolve();
+  assert.equal(await waitUntil(() => session.calls.length === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  session.calls[0]!.resolve({ isError: false, text: "ready-after-boot" });
+  assert.deepEqual(await waiting, { outcome: "answered", isError: false, text: "ready-after-boot" });
+  session.closed.resolve();
+  await starting.reader.stop();
+
+  const stopped = fixture();
+  const stoppedWait = stopped.reader.call("aidb_get", { relative_path: "a.md" });
+  await stopped.reader.stop();
+  assert.deepEqual(await stoppedWait, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
+  assert.equal(stopped.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
+
+  // A configured host reader that never starts still settles after the 20 s wait with the named status.
+  const unstarted = fixture();
+  const timedOut = unstarted.reader.call("aidb_get", { relative_path: "a.md" });
+  assert.equal(unstarted.timer.countDelay(CORPUS_READER_WAIT_MS), 1);
+  unstarted.timer.runDelay(CORPUS_READER_WAIT_MS);
+  assert.deepEqual(await timedOut, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
+  await unstarted.reader.stop();
 });

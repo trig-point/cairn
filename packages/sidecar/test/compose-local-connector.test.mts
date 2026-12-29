@@ -8,9 +8,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { SEEN_ABSENCE_MS } from "../src/seen-agents.ts";
 import { MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
 import nodeTest, { beforeEach, type TestContext } from "node:test";
 import {
+  readLaneAttempts,
   AgentProcessReader,
   createAgentIdentities,
   recordAgentIdentity,
@@ -36,11 +38,12 @@ import {
   HerdrSocketFeedSource,
 } from "@cairn/herdr-client";
 import {
+  LEASE_RENEW_CAPABILITY,
+  LOCAL_SIGN_IN_HEADER,
   LINEAR_TEAM_KEYS_PATH,
   linearTeamKeysResponseSchema,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
-  SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_WEBSOCKET_PATH,
   type ServerMessage,
 } from "@cairn/contract";
@@ -91,7 +94,7 @@ import {
   type FakeObservation,
   type ResourceRegistrar,
 } from "./connector-uplink-harness.mts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeWebSocket, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
@@ -152,7 +155,7 @@ function localFleetConfig(
       port: 0,
       helloTimeoutMilliseconds: 5_000,
       allowedOrigins: [ALLOWED_ORIGIN],
-      authToken: null,
+      authToken: VALID_TOKEN,
       uplink: {
         initialTransitAllowanceMs: 0,
         maximumTransitAllowanceMs: 1,
@@ -314,12 +317,16 @@ type BrowserSocket = Readonly<{
   close: () => Promise<void>;
 }>;
 
-async function openBrowser(port: number, helloRequestId: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], register?: ResourceRegistrar): Promise<BrowserSocket> {
+async function openBrowser(port: number, helloRequestId: string, token = new SecretValue(VALID_TOKEN), register?: ResourceRegistrar): Promise<BrowserSocket> {
+  return finishBrowserHello(await openLocalPage(port, token.reveal()), helloRequestId, register);
+}
+
+async function openProgram(port: number, helloRequestId: string, protocols: string[], register: ResourceRegistrar): Promise<BrowserSocket> {
   const url = new URL(SIDECAR_WEBSOCKET_PATH, `ws://127.0.0.1:${port}`);
   const socket = new WebSocket(url.toString(), protocols, {
     origin: ALLOWED_ORIGIN,
   });
-  register?.(() => socket.terminate());
+  register(() => socket.terminate());
   await withTestDeadline(
     new Promise<void>((resolveOpen, reject) => {
       socket.once("open", () => resolveOpen());
@@ -327,6 +334,11 @@ async function openBrowser(port: number, helloRequestId: string, protocols = [SI
     }),
     "browser socket open",
   );
+  return finishBrowserHello(socket, helloRequestId);
+}
+
+async function finishBrowserHello(socket: WebSocket, helloRequestId: string, register?: ResourceRegistrar): Promise<BrowserSocket> {
+  register?.(() => socket.terminate());
   const messages: ServerMessage[] = [];
   socket.on("message", (data: RawData) => {
     messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage);
@@ -334,17 +346,13 @@ async function openBrowser(port: number, helloRequestId: string, protocols = [SI
   await inPhase("runClientHello", async () => (runClientHello(socket, {
     requestId: helloRequestId,
     protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-    capabilities: [],
+    capabilities: [LEASE_RENEW_CAPABILITY],
     timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS,
   })));
   return {
     socket,
     messages,
-    close: async () => {
-      const closed = once(socket, "close");
-      socket.close();
-      await closed;
-    },
+    close: () => closeWebSocket(socket),
   };
 }
 
@@ -678,7 +686,8 @@ function localActionConnector(
   sessionLister?: FleetConnectorOptions["sessionLister"],
   holdStart?: HoldStart,
   profile?: { verify: NonNullable<FleetConnectorOptions["verifySpawnProfile"]>; holdGrant: (deliver: () => void) => void },
-  routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"> = {},
+  routing: Pick<FleetConnectorOptions, "managedRoutes" | "launchRoute" | "workspaceEnvironment" | "agentIdentities" | "startAttemptStateRoot"
+    | "harness" | "agentCliPresence" | "launchRoutes" | "keepaliveIntervalMs" | "keepaliveTimeoutMs" | "keepaliveTimer"> = {},
   sendFrame?: (text: string, send: (replacement?: string) => void) => void,
   target = { nodeId: LOCAL_NODE_ID, secret: LOCAL_SECRET },
 ): FleetConnector {
@@ -707,11 +716,11 @@ function localActionConnector(
     },
   });
   const connector = new FleetConnector({
-    ...routing,
     ...steppedReadinessTime(),
     harness: { current: () => ({ ...calibrationHarness, codex: { status: "read", value: { version: "3.0.0" } } }), refresh() {}, stop() {} },
     ...(holdStart === undefined && profile === undefined ? {} : { startAttemptStateRoot: world.root }),
     agentCliPresence: () => ({ claude: "present", codex: "present" }),
+    ...routing,
     uplinkUrl: uplinkUrlFor(world.lastUplinkPort),
     credential: target,
     daemon: {
@@ -1003,8 +1012,7 @@ async function assertLocalSpawn(reconnectConnector: boolean, options: LocalSpawn
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }),
       });
     let connector = connect();
-    const protocols = options.managed === undefined ? [SIDECAR_AUTH_SUBPROTOCOL] : [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-grouping-hello", protocols)));
+    const browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "local-grouping-hello", options.managed === undefined ? undefined : token)));
     let remote: RawControlLeg | undefined;
     let remoteParent: RawControlLeg | undefined;
     try {
@@ -1208,9 +1216,8 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
     const start = Promise.withResolvers<{ deliver: () => void; heartbeat: (text: string) => void }>();
     const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined,
       (deliver, heartbeat) => start.resolve({ deliver, heartbeat }));
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    const first = await openBrowser(sidecar.address.port, "first-lane", protocols);
-    const second = await openBrowser(sidecar.address.port, "second-lane", protocols);
+    const first = await openBrowser(sidecar.address.port, "first-lane", token);
+    const second = await openBrowser(sidecar.address.port, "second-lane", token);
     const send = (browser: BrowserSocket, requestId: string) => browser.socket.send(JSON.stringify({
       type: "agent.spawn", requestId, nodeId: LOCAL_NODE_ID, name: requestId, kind: "codex",
       workingDirectory: ".", parentAgentId: null,
@@ -1340,7 +1347,6 @@ void test("management starts reserve one slot and keep it after an uncertain del
     await writeFile(world.statePath, JSON.stringify({ version: 2, generation: 0, admitted: [], revokedHashes: [] }));
     const base = world.configWith([]);
     const token = new SecretValue(LOCAL_SECRET);
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
     const config = { ...base, paths: { ...base.paths, spawnRoot: world.root }, sidecar: { ...base.sidecar, authToken: token,
       fleet: { ...base.sidecar.fleet!, crews: [{ id: "ops", repositories: ["example/repo"] }],
         machines: [{ ...world.remoteRow, role, ...(role === "member" ? {} : { crew: "ops" }) }] } } };
@@ -1366,8 +1372,8 @@ void test("management starts reserve one slot and keep it after an uncertain del
         else send();
       }, { nodeId: REMOTE_NODE_ID, secret: REMOTE_SECRET });
       connector.start();
-      browser = await openBrowser(sidecar.address.port, "management", protocols);
-      competingBrowser = await openBrowser(sidecar.address.port, "competing-management", protocols);
+      browser = await openBrowser(sidecar.address.port, "management", token);
+      competingBrowser = await openBrowser(sidecar.address.port, "competing-management", token);
       await waitForCondition(() => sidecar?.connectorUplink?.actionCapabilitiesFor(REMOTE_NODE_ID).includes("agent.start") === true,
         "management connector is ready");
     };
@@ -1441,7 +1447,7 @@ void test("management starts reserve one slot and keep it after an uncertain del
         assert.partialDeepStrictEqual(old,
           { phase: "ended", held: 1 });
         if (role === "orchestrator") {
-          browser = await openBrowser(sidecar!.address.port, "after-rotation", protocols);
+          browser = await openBrowser(sidecar!.address.port, "after-rotation", token);
           const release = async (confirmed: boolean, confirmationToken?: string) => {
             browser!.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: String(confirmed),
               nodeId: REMOTE_NODE_ID, startAttemptId: old?.id, confirmed, confirmationToken }));
@@ -1493,7 +1499,7 @@ void test("load-timer recovery clears the slot after an operator releases a laun
       connector.start();
       await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === 0, "known empty inventory");
       const operator = await openBrowser(composed.address.port, "operator-release",
-        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+        token);
       browser = operator;
       database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
       const launches = new Launches(database);
@@ -1527,6 +1533,54 @@ void test("load-timer recovery clears the slot after an operator releases a laun
           try { await sidecar?.close(); } finally { await daemon.close(); }
         }
       }
+    }
+  });
+});
+
+void test("a replaced connection does not end a running agent, and a confirmed end survives host restart", async () => {
+  await withLocalWorld(async world => {
+    let now = Date.now();
+    const compose = () => composeSidecar(world, world.configWith([world.remoteRow]), { seenAgentsClock: () => now });
+    let composed = await compose();
+    let remote: RawControlLeg | undefined;
+    const ended = () => readLaneAttempts(`${world.statePath}.lane-attempts.sqlite`).ended.map(row => [row.name, row.machine, row.sessionId, row.endedAtMs]);
+    const sessionId = "50000000-0000-4000-8000-000000000002";
+    const builder = { terminal_id: "lane-terminal", agent_status: "working", agent: "claude", name: "builder", pane_id: "lane-pane",
+      workspace_id: "lane-workspace", agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } };
+    const other = { ...builder, terminal_id: "other-terminal", name: "other", pane_id: "other-pane",
+      agent_session: { ...builder.agent_session, value: "50000000-0000-4000-8000-000000000003" } };
+    const list = (agents: unknown[]) => remote!.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents } } as never));
+    const waitForSlots = (count: number) => waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === count, `roster with ${count} slots`);
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "seen-agents");
+      list([builder]);
+      await waitForSlots(1);
+      const predecessor = remote;
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "seen-agents-replacement");
+      await waitForCondition(() => predecessor.closes.length > 0, "the old connection to be replaced");
+      list([]);
+      await waitForSlots(0);
+      assert.deepEqual(ended(), []);
+      now += SEEN_ABSENCE_MS;
+      list([other]);
+      await waitForSlots(1);
+      assert.deepEqual(ended(), []);
+      list([builder, other]);
+      await waitForSlots(2);
+      const firstAbsent = now;
+      list([other]);
+      await waitForSlots(1);
+      assert.deepEqual(ended(), []);
+      now += SEEN_ABSENCE_MS;
+      list([other]);
+      await waitForCondition(() => ended().length === 1, "the agent's end");
+      remote.socket.terminate();
+      await composed.close();
+      composed = await compose();
+      assert.deepEqual(ended(), [["builder", REMOTE_NODE_ID, sessionId, firstAbsent]]);
+    } finally {
+      remote?.socket.terminate();
+      await composed.close();
     }
   });
 });
@@ -1679,8 +1733,8 @@ void test("bulk move holds both launch boundaries across replay and restart", as
     old.socket.terminate();
     await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "old control leg detached");
     let connector = connect();
-    const browser = await openBrowser(sidecar.address.port, "move-browser", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
-    const later = await openBrowser(sidecar.address.port, "move-later", [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)]);
+    const browser = await openBrowser(sidecar.address.port, "move-browser", token);
+    const later = await openBrowser(sidecar.address.port, "move-later", token);
     const spawn = (client: BrowserSocket, name: string) => client.socket.send(JSON.stringify({
       type: "agent.spawn", requestId: name, nodeId: LOCAL_NODE_ID, name, kind: "codex",
       workingDirectory: ".", parentAgentId: null,
@@ -1745,6 +1799,83 @@ void test("bulk move holds both launch boundaries across replay and restart", as
   });
 });
 
+void test("a managed Gemini or Muse start qualifies a machine by its gateway and its program", async context => {
+  await withLocalWorld(async world => {
+    const daemon = new CompositionFeedServer(world.daemonSocketPath);
+    await daemon.ready();
+    const rosterPath = join(world.root, "dispatch-roster.json");
+    await writeFile(rosterPath, JSON.stringify({ version: 2, agents: {} }));
+    const base = world.configWith([world.localRow]);
+    const token = new SecretValue(LOCAL_SECRET);
+    const sidecar = await composeSidecar(world, { ...base, paths: { ...base.paths, spawnRoot: world.root },
+      sidecar: { ...base.sidecar, authToken: token, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } },
+    }, { laneLoadAllowsStart: () => true, onDiagnostic: message => world.diagnostics.push(message) });
+    const browser = await openBrowser(sidecar.address.port, "gateway-kinds", token);
+    await mkdir(join(world.root, "workspace"));
+    const revision = "a".repeat(64);
+    const version = { status: "read" as const, value: { version: "3.0.0" } };
+    const rows = [
+      { kind: "gemini", label: "Gemini gateway", present: "present" },
+      { kind: "muse", label: "Muse gateway", present: "present" },
+      { kind: "gemini", label: "Gemini gateway", present: "present", missingFrom: "service", message: "Antigravity CLI (agy) is not installed on this machine" },
+      { kind: "gemini", label: "Gemini gateway", present: "present", missingFrom: "pane" },
+      { kind: "gemini", label: "Own login", present: "present", message: "This machine offers no Gemini gateway now" },
+      { kind: "muse", present: "present", message: "This machine offers no Muse gateway now" },
+      { kind: "muse", label: "Muse gateway", present: "missing", message: "Muse is not installed on this machine" },
+      { kind: "gemini", label: "Gemini gateway", present: "missing", message: "Antigravity CLI (agy) is not installed on this machine" },
+      // The missing program is read, not the route that is also unusable.
+      { kind: "gemini", present: "missing", unusable: true, message: "Antigravity CLI (agy) is not installed on this machine" },
+    ] as const;
+    try {
+      for (const [index, row] of rows.entries()) {
+        const route = "label" in row ? { label: row.label, revision, ...(row.label === "Own login" ? { native: "gemini" as const } : {}) } : undefined;
+        const heartbeats = new ManualSourceTimer();
+        const heartbeatIntervalMs = 20;
+        const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined, undefined, undefined, {
+          managedRoutes: () => (route === undefined ? {} : { [row.kind]: route }),
+          launchRoute: () => ({ accepted: true, flags: [] }),
+          // Gemini and Muse routes travel on a heartbeat, once the host has said that it takes them.
+          startAttemptStateRoot: world.root,
+          keepaliveIntervalMs: heartbeatIntervalMs, keepaliveTimeoutMs: 10, keepaliveTimer: heartbeats,
+          agentCliPresence: () => ({ [row.kind]: row.present }),
+          ...("unusable" in row ? { launchRoutes: () => ({ [row.kind]: { route: "unusable" as const, reason: "route-missing" as const } }) } : {}),
+          harness: { current: () => ({ ...calibrationHarness, agy: "missingFrom" in row
+            ? { status: "unknown" as const, reason: "not-installed" as const, source: row.missingFrom,
+              ...(row.missingFrom === "pane" ? { alternates: [{ path: "/service/bin/agy", origin: "service" as const, version }] } : {}) }
+            : version,
+            muse: row.present === "missing" ? { status: "unknown" as const, reason: "not-installed" as const } : version }), refresh() {}, stop() {} },
+        });
+        connector.start();
+        try {
+          await waitForCondition(() => {
+            const nextTimeoutMs = Math.min(...heartbeats.timeoutDelays());
+            if (nextTimeoutMs === heartbeatIntervalMs) heartbeats.advance(heartbeatIntervalMs);
+            return sidecar.connectorUplink?.harnessFor(LOCAL_NODE_ID)?.freshness === "current"
+              && sidecar.connectorUplink.actionCapabilitiesFor(LOCAL_NODE_ID).includes("bulk-move.hold")
+              && sidecar.connectorUplink.managedRoutesFor(LOCAL_NODE_ID)?.[row.kind]?.label === route?.label;
+          }, `row ${index} report`);
+          await context.test(`${row.kind}: ${"message" in row ? row.message : "offered its gateway"}${"missingFrom" in row ? ` (missing from ${row.missingFrom})` : ""}`, async () => {
+            const requestId = `gateway-kind-${index}`;
+            browser.socket.send(JSON.stringify({ type: "agent.spawn.managed", requestId, name: "lane-placed", kind: row.kind,
+              workingDirectory: "./workspace", parentAgentId: null,
+              placement: { mode: "explicit", version: "1", nodeId: LOCAL_NODE_ID, startId: `0d64dda8-17ab-4b62-85d7-726fb7ad72${70 + index}` } }));
+            await waitForCondition(() => browser.messages.some(message => settlesSpawn(message, requestId)), requestId);
+            assert.partialDeepStrictEqual(browser.messages.find(message => settlesSpawn(message, requestId)), "message" in row
+              ? { status: "reusable", message: row.message } : { status: "confirm", offer: { kind: row.kind, route } });
+          });
+        } finally {
+          await connector.stop();
+          await waitForCondition(() => sidecar.connectorUplink?.hasControlLeg(LOCAL_NODE_ID) === false, "connector detached");
+        }
+      }
+    } finally {
+      browser.socket.terminate();
+      await sidecar.close();
+      await daemon.close();
+    }
+  });
+});
+
 void test("managed placement through the composed sidecar", async context => {
   await withLocalWorld(async world => {
     const daemon = new CompositionFeedServer(world.daemonSocketPath, { agentStartBusyCount: 1 });
@@ -1757,8 +1888,7 @@ void test("managed placement through the composed sidecar", async context => {
     const sidecar = await composeSidecar(world, { ...base, paths: { ...base.paths, spawnRoot: world.root },
       sidecar: { ...base.sidecar, authToken: token, fleet: { ...base.sidecar.fleet!, laneCeilings: { [LOCAL_NODE_ID]: 2 } } },
     }, { laneLoadAllowsStart: () => loadAllowsStart, onDiagnostic: message => world.diagnostics.push(message) });
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    const browser = await openBrowser(sidecar.address.port, "placement", protocols);
+    const browser = await openBrowser(sidecar.address.port, "placement", token);
     const actions: string[] = [];
     const immediate = (deliver: () => void) => deliver();
     const route = { label: "Own login", revision: "a".repeat(64) };
@@ -1831,7 +1961,7 @@ void test("managed placement through the composed sidecar", async context => {
             type: "agent.spawn.placement", requestId: "busy-explicit", status: "reusable", message: "Machine load too high",
           });
           assert.partialDeepStrictEqual(await send("busy-automatic", automatic), {
-            status: "reusable", message: "Lane capacity unavailable",
+            status: "reusable", message: `Lane capacity unavailable. ${LOCAL_NODE_ID}: Machine load too high`,
           });
           assert.equal(mutations().length, 0);
         } finally {
@@ -1842,7 +1972,7 @@ void test("managed placement through the composed sidecar", async context => {
         assert.partialDeepStrictEqual(await send("named", explicit), { type: "agent.spawn.placement", status: "confirm", offer });
         assert.partialDeepStrictEqual(await send("missing", { ...explicit, nodeId: "missing-node" }),
           { type: "agent.spawn.placement", status: "reusable" });
-        assert.partialDeepStrictEqual(await send("web-spawn-1", automatic, "Invalid name"), { status: "reusable", message: "No eligible machine" });
+        assert.partialDeepStrictEqual(await send("web-spawn-1", automatic, "Invalid name"), { status: "reusable", message: "Agent name is invalid." });
         assert.match(world.diagnostics.map(String).join("\n"), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z web spawn outcome .*"requestId":"web-spawn-1".*"outcome":"validation-failed"/mu);
       });
       await context.test("a changed route revision requires confirmation", async () => {
@@ -1885,7 +2015,7 @@ void test("managed placement through the composed sidecar", async context => {
         const confirming = { ...automatic, startId: heldOffer.startId, confirmation: heldOffer };
         const starting = send("web-spawn-5", confirming);
         const deliver = await withTestDeadline(nextDirectory.promise, "managed directory probe");
-        const duplicate = await openBrowser(sidecar.address.port, "duplicate-before-reserve", protocols);
+        const duplicate = await openBrowser(sidecar.address.port, "duplicate-before-reserve", token);
         try {
           assert.partialDeepStrictEqual(await send("web-spawn-5", confirming, "lane-placed", duplicate), { status: "consumed" });
         } finally { await duplicate.close(); }
@@ -1900,10 +2030,11 @@ void test("managed placement through the composed sidecar", async context => {
         assert.deepEqual(ids, [ids[0], ids[1], ids[1], ids[0]]);
         assert.equal(mutations().length, 5);
         const next = { ...automatic, startId: "4f95bb07-9663-4d8c-aa5a-37d095531a99" };
-        assert.partialDeepStrictEqual(await send("held-automatic", next), { status: "reusable", message: "No eligible machine" });
+        assert.partialDeepStrictEqual(await send("held-automatic", next), { status: "reusable", message: `No eligible machine. ${LOCAL_NODE_ID}: Source held for move` });
         assert.partialDeepStrictEqual(await send("held-explicit", { ...explicit, startId: next.startId }), { status: "reusable", message: "Source held for move" });
         assert.partialDeepStrictEqual(await capable.relaySpawn({ relay: 1, name: "held-relay", kind: "codex", workingDirectory: ".", oneShot: false, firstPrompt: "Check placement", placement: next }),
-          { outcome: "placement", status: "reusable", message: "No eligible machine" });
+          // Test contract corrected because: CAI-7316 reads each machine's own reason when no machine can take a start.
+          { outcome: "placement", status: "reusable", message: `No eligible machine. ${LOCAL_NODE_ID}: Source held for move` });
       });
       await context.test("a retry under a fresh correlation sends no new mutation", async () => {
         assert.partialDeepStrictEqual(await send("retry", { ...automatic, startId: fresh.startId }),
@@ -1946,9 +2077,10 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
 
 /** Asks the sidecar until its team list is complete. A list that holds teams can still be loading: the credential store answers on its own. */
 async function linearTeamsComplete(port: number): Promise<string[]> {
+  const { origin, signIn } = await localPageCredentials(port, LOCAL_SECRET);
   for (;;) {
-    const list = linearTeamKeysResponseSchema.parse(await (await fetch(`http://127.0.0.1:${port}${LINEAR_TEAM_KEYS_PATH}`,
-      { headers: { authorization: `Bearer ${LOCAL_SECRET}` } })).json());
+    const list = linearTeamKeysResponseSchema.parse(await (await fetch(origin + LINEAR_TEAM_KEYS_PATH,
+      { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).json());
     if (list.incomplete === null) return list.teams.map(({ key }) => key);
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -1976,7 +2108,8 @@ void test("the composed sidecar refuses a managed start for a team its Linear wo
   const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
   const teamReads = heldTeamReads();
   globalThis.fetch = async (url, init) => {
-    if (typeof url === "string" && url.startsWith("http://127.0.0.1:")) return original(url, init);
+    const address = new URL(url instanceof Request ? url.url : url);
+    if (address.hostname === "127.0.0.1" || address.hostname === "localhost") return original(url, init);
     const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
     if (asksTeams) await teamReads.arrived();
     return new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
@@ -2059,7 +2192,7 @@ async function assertRelayedParent(mode: "direct" | "remote" | "director" | "unm
         launchRoute: () => ({ accepted: true, flags: [], managedRoute: route }) });
       register(async () => { await connector.stop(); await agentIdentities.hintWriter.idle(); });
       const browser = await openBrowser(sidecar.address.port, "relay-proof",
-        [SIDECAR_AUTH_SUBPROTOCOL, ...(mode === "no-team" ? [credentialSubprotocol(token)] : [])], register);
+        mode === "no-team" ? token : undefined, register);
       return { connector, sidecar, browser, daemon };
     }, async ({ connector, sidecar, browser, daemon }) => {
       connector.start();
@@ -2205,8 +2338,7 @@ void test("managed resume recovery waits for a matching provider session across 
     let sidecar = await composeSidecar(world, config, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
     const restartConfig = { ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar.fleet,
       uplink: { ...config.sidecar.fleet.uplink!, port: world.lastUplinkPort } } } };
-    const protocols = [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(token)];
-    let browser = await openBrowser(sidecar.address.port, "resume-original", protocols);
+    let browser = await openBrowser(sidecar.address.port, "resume-original", token);
     const route = { label: "Own login", revision: "a".repeat(64) };
     const frames: string[] = [];
     const sourceTimer = new ManualSourceTimer();
@@ -2278,7 +2410,7 @@ void test("managed resume recovery waits for a matching provider session across 
       assert.deepEqual(reading()?.launchCredits, []);
       if (loss === "uplink-reply") {
         const original = browser;
-        browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", protocols);
+        browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", token);
         try {
           assert.partialDeepStrictEqual(await reply("active"), { status: "replay" });
           assert.equal(daemon.requestsFor("agent.start").length, 1);
@@ -2294,7 +2426,7 @@ void test("managed resume recovery waits for a matching provider session across 
       sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn, onDiagnostic: message => world.diagnostics.push(message) });
       if (loss === "daemon-reply") releaseReply();
       if (loss === "connector-reset") connector.start();
-      browser = await openBrowser(sidecar.address.port, "resume-retry", protocols);
+      browser = await openBrowser(sidecar.address.port, "resume-retry", token);
       await enroll();
       const pending = await reply("web-spawn-2");
       if (loss === "refusal") {
@@ -2326,7 +2458,7 @@ void test("managed resume recovery waits for a matching provider session across 
           await browser.close();
           await sidecar.close();
           sidecar = await composeSidecar(world, restartConfig, { laneLoadAllowsStart: () => true, drainTimer: drainOnNextTurn });
-          browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", protocols);
+          browser = await openBrowser(sidecar.address.port, "resume-after-credit-reset", token);
           await enroll(1);
           assert.equal(reading()?.launchCredits.length, 1);
           assert.deepEqual(await reply("recorded"), { ...recovered, requestId: "recorded" });
@@ -2392,7 +2524,7 @@ void nodeTest("direct Codex starts after publication on a non-macOS connector wh
         });
       register(() => connector.stop());
       const browser = await openBrowser(composed.address.port, "profile-direct-hello",
-        [SIDECAR_AUTH_SUBPROTOCOL, credentialSubprotocol(authToken)], register);
+        authToken, register);
       return { daemon, composed, frames, connector, browser };
     }, async ({ daemon, composed, frames, connector, browser }) => {
       connector.start();
@@ -2467,9 +2599,9 @@ void nodeTest("published managed web spawn sends the approved identity and prese
       });
       register(() => connector.stop());
       const passphrase = credentialSubprotocol(authToken);
-      const browser = await openBrowser(composed.address.port, "profile-hello", [SIDECAR_AUTH_SUBPROTOCOL, passphrase], register);
-      const host = await openBrowser(composed.address.port, "setup-hello", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
-      const secondHost = await openBrowser(composed.address.port, "setup-second", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
+      const browser = await openBrowser(composed.address.port, "profile-hello", authToken, register);
+      const host = await openProgram(composed.address.port, "setup-hello", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
+      const secondHost = await openProgram(composed.address.port, "setup-second", [...machineSubprotocols(LOCAL_SECRET), passphrase], register);
       return { daemon, composed, frames, connector, browser, host, secondHost };
     }, async ({ daemon, composed, frames, connector, browser, host, secondHost }) => {
       connector.start();
@@ -2526,6 +2658,7 @@ void nodeTest("published managed web spawn sends the approved identity and prese
         { type: "lease.rejected" });
       assert.partialDeepStrictEqual(await sendSetup({ type: "lease.release", requestId: "setup-release", ...key, epoch: claim.epoch }),
         { type: "lease.released", epoch: claim.epoch });
+      await Promise.all([host.close(), secondHost.close()]);
       const creates = frames.map(parseSidecarFrame).flatMap(frame =>
         frame.type === "connector.action.request" && frame.action === "workspace.create" ? [frame.payload.profile] : []);
       assert.deepEqual(creates, [{ harness: "codex", identity }, null, null]);
@@ -2851,6 +2984,47 @@ void test("an Access operator's list request reaches codex-lb on the gateway mac
       await connector.stop();
       await sidecar.close();
       await daemon.close();
+    }
+  });
+});
+
+void test("the host's own Muse row takes the conversation its connector lists, and binds its record on a Mac", async () => {
+  await withLocalWorld(async (world) => {
+    const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+    const recordId = "0b8c0eff-e5eb-469c-b79e-c548e775ac3f";
+    const muse = { terminal_id: "host-muse", agent_status: "idle", agent: "muse", name: "host-muse-lane",
+      pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace" } as const;
+    const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: conversation } as const;
+    const rosterPath = join(world.root, "roster.json");
+    await writeFile(resolveAgentIdentitiesPath(rosterPath), JSON.stringify({ version: 1, records: { [recordId]: {
+      herdrSession: "default", agentKind: "muse", tuple, launchPaneId: LOCAL_PANE_ID, launchTerminalId: "host-muse",
+    } } }));
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse] });
+    await inPhase("daemon.ready", async () => (daemon.ready()));
+    const base = world.configWith([world.localRow]);
+    const composed = await inPhase("composeSidecar", async () => (composeSidecar(world,
+      { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath } }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
+    let leg: RawControlLeg | undefined;
+    let browser: BrowserSocket | undefined;
+    try {
+      browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-muse-hello")));
+      const { messages, socket } = browser;
+      socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-muse-feed" }));
+      const row = () => messages.findLast((message) => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
+      await waitForCondition(() => row() !== undefined, "the host's own Muse row");
+      leg = await inPhase("openRawControlLeg", async () => (openRawControlLeg(composed, world.lastUplinkPort, LOCAL_NODE_ID, LOCAL_SECRET, "host-muse")));
+      leg.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{ ...muse, agent_session: tuple }] } }));
+      await waitForCondition(() => {
+        const latest = row();
+        return latest?.type === "agent.state" && latest.sessionId === conversation;
+      }, "the connector's conversation on the host's row");
+      const served = row();
+      assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", process.platform === "darwin" ? recordId : undefined);
+    } finally {
+      leg?.socket.close();
+      await inPhase("browser.close", async () => (browser?.close()));
+      await inPhase("composed.close", async () => (composed.close()));
+      await inPhase("daemon.close", async () => (daemon.close()));
     }
   });
 });

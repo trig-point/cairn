@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-The requirements on owner-managed API keys, callers outside a lane and managed Muse are not scheduled. See "Not scheduled" in the proposal.
+The requirements on owner-managed API keys and callers outside a lane are not scheduled. See "Not scheduled" in the proposal.
 
 ### Requirement: One registry provides the four agent adapters
 
@@ -72,12 +72,12 @@ The gateway owner SHALL enroll and revoke each approved review seat or tool inst
 
 ### Requirement: Muse preserves its session and delivers the first prompt after ready
 
-Muse placement and relay SHALL use `profile: null`. Managed Muse SHALL require CAI-2684 session binding and a qualified route. Until then ordinary managed starts SHALL return `muse-unqualified`; the operator-approved private run that qualifies the route (see "New routes qualify on their target before becoming eligible") is the only exception. The gateway route SHALL use Meta plan sign-in through CLIProxyAPI and remain unavailable until qualified. Once qualified, it SHALL set the `/v1` base on start, serve and continuation, keep the model catalog at the origin root and apply the route again to `muse exec --session-id <id>`. First prompt delivery SHALL require ready evidence for the current pane occurrence and lease.
+Muse placement and relay SHALL use `profile: null`. A managed Muse start SHALL be placed on a machine whose gateway serves Muse and that has Muse installed; any other machine SHALL give its own reason. The gateway route SHALL use Meta plan sign-in through CLIProxyAPI and SHALL set the `/v1` base on start, serve and continuation, keep the model catalog at the origin root and apply the route again to `muse exec --session-id <id>`. First prompt delivery SHALL require ready evidence for the current pane occurrence and lease.
 
 #### Scenario: An unqualified Muse route is started for qualification
 - **WHEN** the operator approves a private qualification run for a Muse target that has no current receipt
 - **THEN** that one run starts through the same managed launch path
-- **AND** every ordinary managed Muse start on that target still returns `muse-unqualified`
+- **AND** an ordinary managed Muse start on that target follows the same machine rules as any other
 
 #### Scenario: A Muse continuation uses the same session and route
 - **WHEN** Cairn resumes a Muse session on the approved gateway route
@@ -131,11 +131,11 @@ The production route SHALL support all wire models `agy` sends: `gemini-4-neon`,
 
 ### Requirement: New routes qualify on their target before becoming eligible
 
-An unqualified mode and member combination SHALL be available only for an operator-approved private run through the same launch path. A receipt SHALL require a real authenticated reply, observed lane binding and exact resume under the current executable and service identity, with the authorized billing and credential boundary. Only a current matching receipt SHALL enable normal picker and relay offers. A receipt for a Linux WSL member SHALL apply only to that member.
+Where receipt gating applies, an unqualified mode and member combination SHALL be available only for an operator-approved private run through the same launch path. A receipt SHALL require a real authenticated reply, observed lane binding and exact resume under the current executable and service identity, with the authorized billing and credential boundary. Where receipt gating applies, only a current matching receipt SHALL enable normal picker and relay offers. Managed Gemini and Muse placement SHALL use the machine's current gateway and installed program reports. A receipt for a Linux WSL member SHALL apply only to that member.
 
-#### Scenario: A machine reports the CLI but has no managed receipt
-- **WHEN** direct inference or executable presence is the only evidence for an Antigravity or Muse mode on a target
-- **THEN** the picker and relay show it as unavailable for ordinary managed starts
+#### Scenario: A machine reports the CLI but offers no gateway
+- **WHEN** a managed Gemini or Muse start considers a machine with the program installed and no gateway offer for that kind
+- **THEN** the machine is ineligible and placement reports its reason if no machine can take the start
 
 #### Scenario: An Antigravity update or first-run prompt changes the result
 - **WHEN** the CLI changes build or stalls on an unhandled color, terms or trust prompt

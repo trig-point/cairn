@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -62,9 +62,8 @@ const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestra
 /** Why `--orchestrator` cannot be honoured, before anything starts. */
 function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
   if (request.orchestrator !== true) return undefined;
-  if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
-  if (request.oneShot) return "a one-shot lane cannot be an orchestrator";
-  if (request.kind === "muse") return "Muse cannot be an orchestrator";
+  const never = orchestratorStartRefusal({ resumed: request.resumeSessionId !== undefined, oneShot: request.oneShot === true });
+  if (never !== undefined) return never;
   if (director === undefined) return "run this from the director's own pane";
   return "refused" in director ? director.refused : undefined;
 }
@@ -74,6 +73,7 @@ function spawnFacts(spawned: AgentSpawnedMessage) {
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
     ...(spawned.ownCopy === undefined ? {} : { ownCopy: spawned.ownCopy }),
     ...(spawned.ownCopyLine === undefined ? {} : { ownCopyLine: spawned.ownCopyLine }),
+    ...(spawned.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
@@ -220,8 +220,8 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 /** How a relayed start's brief ended when it may not have arrived. */
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
-// Reported as a refusal even when the pane stays: no launch was written, or the agent has since exited.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "codex-sign-in-expired"]);
+// Reported as a refusal even when the pane stays: no launch was written, the agent has exited, or an unended gemini-model-mismatch still runs in the pane.
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired", "ticket-waits"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.
@@ -229,14 +229,22 @@ function claimRefusal(error: ReservationRefused): SpawnRelayReply {
   return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
 }
 
-function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
-  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
+function relayRefusal(code: string, message: string, dispatch: string, ticket?: string): SpawnRelayReply {
+  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch), ...(ticket === undefined ? {} : { ticket }) };
 }
 
-function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined): SpawnRelayReply | undefined {
+function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, refusedTicket: string | undefined): SpawnRelayReply {
+  const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
+  const finalCode = code ?? result.code ?? "spawn-failed";
+  return relayRefusal(finalCode, code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED,
+    finalCode === "ticket-waits" ? refusedTicket : undefined);
+}
+
+function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined, refusedTicket?: string): SpawnRelayReply | undefined {
   if (refusalCode === undefined || (reply.status !== "consumed" && reply.status !== "reusable")) return undefined;
   return { relay: 1, outcome: "refused", code: refusalCode,
-    ...(reply.message === undefined ? {} : { message: reply.message }) };
+    ...(reply.message === undefined ? {} : { message: reply.message }),
+    ...(refusedTicket === undefined ? {} : { ticket: refusedTicket }) };
 }
 
 /** What the start named and this host could not find. */
@@ -496,8 +504,9 @@ export class SpawnRelay {
     let parentNotFound: string | undefined;
     let teamNotFound: string | undefined;
     let refusalCode: string | undefined;
+    let refusedTicket: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
-      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
+      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, signal, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
       source: origin,
       ...orchestratorField(frame),
@@ -505,7 +514,10 @@ export class SpawnRelay {
       copyTimeLeft,
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
-      onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
+      onStartRefused: (code, refused) => {
+        refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined;
+        refusedTicket = refusalCode !== undefined ? refused : undefined;
+      },
       ...host,
       admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
@@ -530,17 +542,14 @@ export class SpawnRelay {
     if (missing !== undefined) return missing;
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {
-      const { type: resultType, requestId: correlation, ...facts } = result;
-      void resultType; void correlation;
-      return confirmedPlacementRefusal(result, refusalCode) ?? { relay: 1, outcome: "placement", ...facts,
+      const { type: resultType, requestId: correlation, orchestratorRole: unused, ...facts } = result;
+      void resultType; void correlation; void unused;
+      return confirmedPlacementRefusal(result, refusalCode, refusedTicket) ?? { relay: 1, outcome: "placement", ...facts,
         ...(resumeSessionId === undefined || facts.offer === undefined ? {} : {
           resumeOfferProof: this.resumeOfferProof(ownerId, admissionPayload, facts.offer).toString("hex"),
         }) };
     }
-    if (result?.type === "error") {
-      const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
-      return relayRefusal(code ?? result.code ?? "spawn-failed", code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED);
-    }
+    if (result?.type === "error") return managedErrorReply(result, refusedTicket);
     return { relay: 1, outcome: "placement", status: "reusable", message: "Lane placement unavailable" };
   }
 
@@ -558,12 +567,13 @@ export class SpawnRelay {
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
     ownerId: string, fleet: FleetBrief, signal: AbortSignal, origin: StartSource, copyTimeLeft: () => number): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
-    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)), isCurrent: () => !signal.aborted,
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)), isCurrent: () => !signal.aborted, signal,
       source: origin, oneShot: frame.oneShot, copyTimeLeft, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;
     let refusalCode: string | undefined;
+    let refusedTicket: string | undefined;
     let spawned: ServerMessage;
     let handedToHandler = false;
     try {
@@ -591,7 +601,12 @@ export class SpawnRelay {
         onPaneCreated: pane => { createdPaneId = pane.paneId; },
         onPaneClosed: () => { createdPaneId = undefined; },
         onFencedLaunchClosed: () => { launchFenced = true; },
-        onStartRefused: code => { if (CONFIRMED_START_REFUSALS.has(code) || code === "codex-app-server-start-timeout" || code === "stale-fence") refusalCode = code; },
+        onStartRefused: (code, refused) => {
+          if (CONFIRMED_START_REFUSALS.has(code) || code === "codex-app-server-start-timeout" || code === "stale-fence") {
+            refusalCode = code;
+            refusedTicket = refused;
+          }
+        },
       });
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
@@ -600,7 +615,7 @@ export class SpawnRelay {
       if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
     }
     if (launchFenced) return fencedStartReply(spawned);
-    return spawned.type === "agent.spawned" ? spawned : this.spawnFailure(spawned, source, frame, createdPaneId, refusalCode);
+    return spawned.type === "agent.spawned" ? spawned : this.spawnFailure(spawned, source, frame, createdPaneId, refusalCode, refusedTicket);
   }
   private async startupFailure(gateReason: StartupReason | undefined, timedOut: () => boolean, nodeId: string, paneId: string): Promise<StartupDiagnosis | undefined> {
     if (gateReason !== undefined) return { reasonCode: gateReason };
@@ -721,7 +736,7 @@ export class SpawnRelay {
     cancel = schedule(renew, Math.max(1, Math.floor(lifetime / 2)));
     return () => { stopped = true; cancel(); };
   }
-  private spawnFailure(reply: ServerMessage, source: string, frame: TargetedRelayFrame, paneId: string | undefined, refusalCode?: string): SpawnRelayReply {
+  private spawnFailure(reply: ServerMessage, source: string, frame: TargetedRelayFrame, paneId: string | undefined, refusalCode?: string, refusedTicket?: string): SpawnRelayReply {
     const nodeId = frame.nodeId;
     if (reply.type === "error") {
       const dispatch = reply.dispatch ?? DISPATCH_UNCONFIRMED;
@@ -729,7 +744,9 @@ export class SpawnRelay {
         return relayRefusal(reply.message, "", dispatch);
       }
       const code = refusalCode ?? reply.code ?? "spawn-failed";
-      if (paneId === undefined || CONFIRMED_START_REFUSALS.has(code)) return relayRefusal(code, reply.message, dispatch);
+      if (paneId === undefined || CONFIRMED_START_REFUSALS.has(code)) {
+        return relayRefusal(code, reply.message, dispatch, code === "ticket-waits" ? refusedTicket : undefined);
+      }
       const message = relayErrorText(reply.message, dispatch);
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-start-failed", source, target: nodeId, kind: frame.kind, paneId, code, message })));
       return { relay: 1, outcome: "delivery-unconfirmed", nodeId, paneId, code, message };

@@ -1,18 +1,23 @@
+import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
 import { parseConnectorFrame, type AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
+import { createPaidKeyRefusal, type PaidKeyRefusal } from "../src/gateway-accounts.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { ReadinessStartStore } from "../src/readiness-start-store.ts";
-import { createStartJudge, type EarlierWork } from "../src/tracked-work-judge-start.ts";
+import { createStartJudge, type EarlierWork, type StartReasons } from "../src/tracked-work-judge-start.ts";
+import { steppedTimers } from "./fleet-spawn-harness.mts";
 import {
+  NOT_DISPATCHED,
+  START_STOP_WAIT_MS,
   SpawnHandler,
   SpawnAdapterFailure,
   type CreatedPane,
@@ -70,8 +75,8 @@ void test("managed candidates match the launch prerequisites on each node", asyn
       const eligible = (variant === "valid" || variant === "root") ? nodes.filter(node => Object.values(states[node]).every(Boolean)) : [];
       assert.equal(response.type, "agent.spawn.placement");
       assert.equal(response.offer?.nodeId, eligible.at(-1));
-      // Test contract corrected because: CAI-5662 enables unmanaged gemini relay starts, so managed placement refuses gemini with gemini-unqualified like muse.
-      if (variant === "gemini") assert.equal(response.message, "gemini-unqualified");
+      // Test contract corrected because: CAI-7316 places a managed gemini start on a gateway and reads each other machine's reason.
+      if (variant === "gemini") assert.match(response.message ?? "", /^No eligible machine\. /u);
       assert.deepEqual(probes, variant === "valid" || variant === "root"
         ? nodes.filter(node => states[node].runtime && states[node].route && states[node].clear)
           .map(node => [node, variant === "root" ? "." : "project"]) : []);
@@ -211,6 +216,13 @@ void test("a numbered start takes the first free name, and two at once never tak
   assert.partialDeepStrictEqual(await unmanaged.handler.handleClientMessage(
     { ...SPAWN_MESSAGE, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", oneShot: true }),
     { type: "agent.spawned", name: "misc-2" });
+
+  // A page's direct start gets the next name with no capacity set and no ticket.
+  for (const kind of ["gemini", "muse"] as const) {
+    assert.partialDeepStrictEqual(await world(["misc"]).handler.handleClientMessage(
+      { ...SPAWN_MESSAGE, kind, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null }),
+      { type: "agent.spawned", name: "misc-2" }, kind);
+  }
 });
 
 void test("a browser keeps an observed start when its final write fails", async () => {
@@ -1040,7 +1052,7 @@ void test("a start the ledger would have refused still starts, and the record sa
   open.push(starts);
   const judged = Promise.withResolvers<void>();
   starts.judgeWith(createStartJudge({ schedule: () => () => undefined, diagnostics: () => undefined, earlier: {} as EarlierWork,
-    reasons: () => () => Promise.resolve({ keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
+    reasons: () => () => Promise.resolve({ issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
       reasons: [{ kind: "wait", words: "a key", where: "description", holds: true }] }),
     save: (start, judgment) => { starts.judged(start, judgment); judged.resolve(); } }));
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), starts,
@@ -1307,7 +1319,7 @@ void test("a paid start carries the key's name to the connector, and only for th
     const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port,
       // A paid start must not depend on there being a subscription.
       accountRefusalFor: () => message.kind === "claude" ? "No Claude account on the gateway. Add one in Settings." : undefined,
-      paidKeyRefusalFor: (nodeId, name) => { asked.push(`${nodeId} ${name}`); return Promise.resolve(refusal); },
+      paidKeyRefusalFor: (nodeId, name) => { asked.push(`${nodeId} ${name}`); return Promise.resolve(refusal === undefined ? undefined : { message: refusal, scope: "start" as const }); },
       directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
       allowedKinds: ["codex", "claude"], startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [] });
     const reply = await handler.handleClientMessage(message, requester);
@@ -1333,39 +1345,198 @@ void test("a paid start carries the key's name to the connector, and only for th
 void test("a paid start Cairn places says why no machine took it", async () => {
   const route = { label: "Cairn gateway", revision: "a".repeat(64) };
   const unusable = "Launch route unavailable (unreadable)";
-  const rows = [
+  const missingFolder = "The working directory is invalid: invalid. Nothing was created.";
+  const rows: ReadonlyArray<{ why: string; requester?: Partial<SpawnRequester>; kind?: string; refusal?: string; reading?: string; second?: string; routeChanged?: true }> = [
     { why: "Only the operator can start on a paid key.", requester: { fromLane: true, operator: false } },
     { why: "Choose a model for a paid key.", kind: "codex" },
-    { why: "A pinned profile cannot use a paid key.", requester: { profile: "work" } },
-    { why: "This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
-    { why: unusable, reading: unusable },
-    // A second machine that fails for another cause: its paid refusal wins, and a folder leaves the usual answer.
+    { why: "A pinned profile cannot use a paid key.", requester: { profile: { harness: "claude", identity: { hostId: "machine-a", epoch: "51a3b319-dded-49aa-b61e-47eca196ffcc", revision: route.revision } } } },
+    { why: "No eligible machine. machine-a: This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
+    { why: `No eligible machine. machine-a: ${unusable}`, reading: unusable },
     { why: "Paid key work is not in Settings.", refusal: "This machine has no gateway for a paid key.", second: "Paid key work is not in Settings." },
-    { why: "No eligible machine", refusal: "This machine has no gateway for a paid key.", second: "folder" },
-    { why: "No eligible machine", reading: unusable, second: "folder" },
+    { why: `No eligible machine. machine-a: This machine has no gateway for a paid key.; machine-b: ${missingFolder}`, refusal: "This machine has no gateway for a paid key.", second: "folder" },
+    { why: `No eligible machine. machine-a: ${unusable}; machine-b: ${missingFolder}`, reading: unusable, second: "folder" },
+    { why: `No eligible machine. machine-a: The claude launch route on machine machine-a is unusable: unreadable; machine-b: ${missingFolder}`, routeChanged: true, second: "folder" },
   ];
-  for (const { why, requester = {}, kind = "claude", refusal, reading, second } of rows) {
+  for (const { why, requester = {}, kind = "claude", refusal, reading, second, routeChanged } of rows) {
     const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
     const nodes = second === undefined ? [nodeId] : [nodeId, "machine-b"];
     const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2, "machine-b": 2 }, loadAllowsStart: () => true },
       () => ({ nodes: Object.fromEntries(nodes.map(node => [node, { slotOccupancy: 0, launchCredits: [] }])) }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    let routeUnusable = false;
     const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
-      paidKeyRefusalFor: (node) => Promise.resolve(node === nodeId ? refusal : second === "folder" ? undefined : second),
+      paidKeyRefusalFor: routeChanged ? createPaidKeyRefusal({
+        launchRoutesFor: node => node === nodeId && routeUnusable ? { claude: { route: "unusable", reason: "unreadable" } } : { claude: { route: "configured", label: GATEWAY_ROUTE_LABEL } },
+        listAccounts: () => Promise.resolve({ status: "available", observedAt: "2026-12-25T00:00:00.000Z",
+          accounts: [{ handle: "a".repeat(43), accountState: "off", displayLabel: "paid-work", paidKey: { switchedOn: true } }] }),
+      }) : (node) => {
+        const message = node === nodeId ? refusal : second === "folder" ? undefined : second;
+        const result: PaidKeyRefusal | undefined = message === undefined ? undefined
+          : { message, scope: node === nodeId ? "machine" : "start" };
+        return Promise.resolve(result);
+      },
       machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
       ...(reading === undefined ? {} : { launchRouteFor: () => ({ route: "unusable" as const, reason: "unreadable" as const }) }),
       placement: { nodes: () => nodes, read: (node) => node === nodeId && reading !== undefined ? reading : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
-      directoryResolver: { resolve: (request) => request.nodeId !== nodeId && second === "folder"
-        ? Promise.reject(new Error("no such folder")) : Promise.resolve({ absolutePath: "/workspace/project" }) },
+      directoryResolver: { resolve: (target) => target !== nodeId && second === "folder"
+        ? Promise.resolve({ reason: "invalid" }) : Promise.resolve({ absolutePath: "/workspace/project" }) },
     });
     try {
       const anywhere = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", paidKey: "work", workingDirectory: ".",
         placement: { mode: "automatic", version: "1", startId: "44a3b319-dded-49aa-b61e-47eca196ffcc" } },
-        { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester });
+        { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester,
+          ...(routeChanged ? { ticketRefusal: () => { routeUnusable = true; return Promise.resolve(undefined); } } : {}) });
       assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: why }, why);
     } finally { pool.close(); }
   }
 });
+
+void test("an automatic start no machine can take names each reason once with its machines", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "muse" };
+  void nodeId;
+  const reasons = new Map([["machine-a", "Muse is not installed on this machine"],
+    ["machine-b", "Muse is not installed on this machine"], ["machine-c", "Launch route unavailable (route-missing)"]]);
+  const pool = LaneReservations.open(":memory:", { ceilings: {}, loadAllowsStart: () => true },
+    () => ({ nodes: {} }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => reasons.keys(), read: node => reasons.get(node)! } });
+  try {
+    const response = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+      placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } },
+    { ownerId: "operator", admissionOwner: "operator" });
+    assert.partialDeepStrictEqual(response, { status: "reusable",
+      message: "No eligible machine. machine-a, machine-b: Muse is not installed on this machine; machine-c: Launch route unavailable (route-missing)" });
+  } finally { pool.close(); }
+});
+
+void test("automatic Muse bypass placement reports missing marks and picks a machine with one", async () => {
+  const nodes = ["machine-a", "machine-b"];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const rechecked = new Set<string>();
+  const readOnce = new Set<string>();
+  let supportedNode: string | undefined;
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2, "machine-b": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] }, "machine-b": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    bypassFor: () => "allowed", museReadFor: node => node === supportedNode || !rechecked.has(node),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => nodes, read: node => {
+      if (readOnce.has(node)) rechecked.add(node);
+      readOnce.add(node);
+      return { leg: route, daemonGeneration: 1, runtime: "1.0.0", route };
+    } } });
+  const message: AgentSpawnManagedMessage = {
+    type: "agent.spawn.managed", requestId: SPAWN_MESSAGE.requestId, name: SPAWN_MESSAGE.name, kind: "muse",
+    parentAgentId: null, workingDirectory: ".", permissionMode: "bypass",
+    placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcd" },
+  };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "muse", profile: null } as const;
+  try {
+    const refused = await handler.handleManagedMessage(message, requester);
+    assert.partialDeepStrictEqual(refused, { status: "reusable",
+      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Cairn can't show its Bypass mark there.; "
+        + "machine-b: Muse can't run in bypass on machine-b yet: Cairn can't show its Bypass mark there." });
+    supportedNode = "machine-b";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
+      { status: "confirm", offer: { nodeId: supportedNode } });
+  } finally { pool.close(); }
+});
+
+void test("automatic Muse orchestrator placement skips machines that do not read Muse and picks one that does", async () => {
+  const nodes = ["machine-a", "machine-b"];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const rechecked = new Set<string>();
+  const readOnce = new Set<string>();
+  let supportedNode: string | undefined;
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2, "machine-b": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] }, "machine-b": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    museReadFor: (node) => node === supportedNode || !rechecked.has(node),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => nodes, read: (node) => {
+      if (readOnce.has(node)) rechecked.add(node);
+      readOnce.add(node);
+      return { leg: route, daemonGeneration: 1, runtime: "1.0.0", route };
+    } } });
+  const message: AgentSpawnManagedMessage = {
+    type: "agent.spawn.managed", requestId: SPAWN_MESSAGE.requestId, name: SPAWN_MESSAGE.name, kind: "muse",
+    parentAgentId: null, workingDirectory: ".", orchestrator: true,
+    placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffce" },
+  };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "muse", profile: null, orchestrator: true } as const;
+  try {
+    const refused = await handler.handleManagedMessage(message, requester);
+    assert.partialDeepStrictEqual(refused, { status: "reusable",
+      message: "No eligible machine. machine-a: Muse can't be an orchestrator on machine-a yet.; "
+        + "machine-b: Muse can't be an orchestrator on machine-b yet." });
+    supportedNode = "machine-b";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
+      { status: "confirm", offer: { nodeId: supportedNode } });
+  } finally { pool.close(); }
+});
+
+void test("automatic placement reports the other machine's reason beside a directory or capacity refusal", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "gemini" };
+  const otherNode = "machine-b";
+  const loadedNode = "machine-c";
+  const route = { label: "Gemini gateway", revision: "a".repeat(64) };
+  const noGateway = "This machine offers no Gemini gateway now";
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 1, [loadedNode]: 1 }, loadAllowsStart: target => target !== loadedNode },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 1, launchCredits: [] }, [loadedNode]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  let missingDirectory = true;
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    directoryResolver: { resolve: () => Promise.resolve(missingDirectory ? { reason: "missing" } : { absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => missingDirectory ? [nodeId, otherNode] : [nodeId, loadedNode, otherNode], read: node => node === otherNode ? noGateway : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } } });
+  const message: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+    placement: { mode: "automatic", version: "1", startId: "51a3b319-dded-49aa-b61e-47eca196ffcc" } };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "gemini", profile: null } as const;
+  try {
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester), { status: "reusable",
+      message: `No eligible machine. ${nodeId}: The working directory is invalid: missing. Nothing was created.; ${otherNode}: ${noGateway}` });
+    missingDirectory = false;
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester), { status: "reusable",
+      message: `Lane capacity unavailable. ${nodeId}: Machine at lane capacity; ${loadedNode}: Machine load too high; ${otherNode}: ${noGateway}` });
+  } finally { pool.close(); }
+});
+
+for (const [kind, label] of [["gemini", "Gemini gateway"], ["muse", "Muse gateway"]] as const) {
+  void test(`a confirmed managed ${kind} start reaches the machine with its gateway route`, async () => {
+    const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const dispatchedRoutes: Array<SpawnRequester["expectedRoute"]> = [];
+    const port = new class extends FakeSpawnPort {
+      public override startAgent(...args: Parameters<FakeSpawnPort["startAgent"]>): Promise<StartedAgent> {
+        dispatchedRoutes.push(args[3]?.expectedRoute);
+        return super.startAgent(...args);
+      }
+    }();
+    const route = { label, revision: "a".repeat(64) };
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port,
+      reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    // The profile exception is what the relay and the page's socket give these kinds.
+    const requester = { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null } as const;
+    const placement = { mode: "explicit", nodeId, version: "1", startId: "64a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    const message: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement };
+    try {
+      const preview = await handler.handleManagedMessage(message, requester);
+      assert.equal(preview.type, "agent.spawn.placement");
+      assert.deepEqual(preview.offer?.route, route);
+      await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer } }, requester);
+      assert.equal(port.startOptions.length, 1);
+      assert.partialDeepStrictEqual(port.startOptions[0], { kind });
+      assert.deepEqual(dispatchedRoutes, [{ kind, route }]);
+    } finally { pool.close(); }
+  });
+}
 
 void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
@@ -1378,7 +1549,7 @@ void test("a managed paid start is checked on the chosen machine and keeps its k
   let subscription: string | undefined;
   const handler = new SpawnHandler({ accountRefusalFor: () => subscription,
     machines: new FixedMachineDirectory(true), port, reservations: pool, allowedKinds: ["claude"],
-    paidKeyRefusalFor: (target, name) => { asked.push(`${target} ${name}`); return Promise.resolve(refusal); },
+    paidKeyRefusalFor: (target, name) => { asked.push(`${target} ${name}`); return Promise.resolve(refusal === undefined ? undefined : { message: refusal, scope: "start" as const }); },
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
     placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
@@ -1497,3 +1668,218 @@ class PanePerStartPort extends FakeSpawnPort {
     return { ...started, agentId: pane.terminalId, paneId: pane.paneId, sessionId: `session-${pane.paneId}` };
   }
 }
+
+async function startStopWorld(context: test.TestContext, options: { pool?: LaneReservations; read: () => Promise<StartReasons>; onSave?: (start: Parameters<ReadinessStartStore["judged"]>[0], judgment: Parameters<ReadinessStartStore["judged"]>[1]) => void; liftsForJudge?: (issue: NonNullable<StartReasons["issue"]>) => ReturnType<LiftedStopStore["list"]> }) {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-switch-"));
+  const startsPath = join(folder, "starts.sqlite");
+  const liftsPath = join(folder, "lifts.sqlite");
+  const clock = steppedTimers();
+  const lifts = new LiftedStopStore(liftsPath, clock.clock);
+  const starts = new ReadinessStartStore({ path: startsPath, lookup: () => ({ kind: "none" }), now: clock.clock, schedule: (drain) => { setImmediate(drain); } });
+  const diagnostics: string[] = [];
+  context.after(async () => { starts.close(); lifts.close(); options.pool?.close(); await rm(folder, { recursive: true, force: true }); });
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
+  starts.judgeWith(createStartJudge({
+    reasons: () => options.read,
+    lifts: (issue) => (options.liftsForJudge ?? ((subject) => lifts.list({ kind: "start", ...subject })))(issue),
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts, pulls: () => Promise.resolve("no") },
+    save: (start, judgment) => (options.onSave ?? ((row, judged) => starts.judged(row, judged)))(start, judgment),
+    schedule: (delayMs, callback) => clock.timer(callback, delayMs), now: clock.clock, diagnostics: () => undefined,
+  }));
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const port = new FakeSpawnPort();
+  const handler = new SpawnHandler({
+    starts, startStops: lifts, ...(options.pool === undefined ? {} : { reservations: options.pool }),
+    accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["machine-a"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  return { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler };
+}
+
+void test("start switch off never waits, and on refuses each hold reason on web and managed starts with ticket-waits and frees slot", async (context) => {
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  let nextReasons: StartReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0,
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+  const { startsPath, clock, lifts, starts, port, handler } = await startStopWorld(context, { pool, read: () => Promise.resolve(nextReasons) });
+  const caller = { ownerId: "op", admissionOwner: "op", ticket: "CAI-1" };
+
+  assert.equal((await handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: "off-1", name: "lane-off" }, caller)).type, "agent.spawned");
+  assert.equal(clock.armed(), 0);
+  port.calls.length = 0;
+
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  for (const [label, reasons, clause] of [
+    ["blocker", [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }] as const, "blocked by CAI-2"],
+    ["plan-task", [{ kind: "plan-task", repository: "acme/app", change: "plan", task: "3.2", holds: true }] as const, "waits for task 3.2 of its plan"],
+    ["wait", [{ kind: "wait", where: "description", words: "the release", holds: true }] as const, "waits for the release"],
+  ] as const) {
+    nextReasons = { issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [...reasons], unread: [] };
+    const direct = await handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: `web-${label}`, name: `lane-${label}` }, caller);
+    assert.equal(direct.type, "error", label);
+    assert.deepEqual([direct.code, direct.fieldPath, direct.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED], label);
+    assert.ok(direct.message.includes(clause) && direct.message.includes("Stops on Operator asks."), direct.message);
+  }
+  for (const [index, browserOutcome] of ([true, false] as const).entries()) {
+    const startId = `14a3b319-dded-49aa-b61e-47eca196ffc${String(index)}`;
+    const managedMsg: AgentSpawnManagedMessage = { ...SPAWN_MESSAGE, type: "agent.spawn.managed", requestId: `m-${String(index)}`, name: "shared-lane", placement: { version: "1", mode: "explicit", nodeId: "machine-a", startId } };
+    const preview = await handler.handleManagedMessage(managedMsg, caller, undefined, undefined, browserOutcome);
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer !== undefined);
+    const refused = await handler.handleManagedMessage({ ...managedMsg, placement: { ...managedMsg.placement, confirmation: preview.offer } }, caller, undefined, undefined, browserOutcome);
+    assert.equal(refused.type, "error");
+    assert.deepEqual([refused.code, refused.fieldPath, refused.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED]);
+  }
+  assert.deepEqual(port.calls, []);
+
+  nextReasons = { keys: ["CAI-1"], factsAt: 0, reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [{ kind: "ticket" }] };
+  assert.equal((await handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId: "unread-1", name: "shared-lane" }, caller)).type, "agent.spawned");
+  starts.drain();
+  const database = new DatabaseSync(startsPath);
+  const refusedCount = (database.prepare("SELECT COUNT(*) AS total FROM refused_starts WHERE cause = 'ticket-waits'").get() as { total: number }).total;
+  database.close();
+  assert.equal(refusedCount, 5);
+
+  // Managed refusal still returns ticket-waits when recording the reservation settlement fails.
+  nextReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0,
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+  for (const [index, browserOutcome] of ([true, false] as const).entries()) {
+    const failingPath = join(dirname(startsPath), `failing-reservations-${String(index)}.sqlite`);
+    const failingPool = LaneReservations.open(failingPath, { ceilings: { "machine-a": 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    try {
+      const triggerDb = new DatabaseSync(failingPath);
+      try { triggerDb.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON lane_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END"); }
+      finally { triggerDb.close(); }
+      const route = { label: "Own login", revision: "a".repeat(64) };
+      const failingDiagnostics: string[] = [];
+      const failingHandler = new SpawnHandler({
+        starts, startStops: lifts, reservations: failingPool,
+        accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
+        directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+        placement: { nodes: () => ["machine-a"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
+        onDiagnostic: (message) => failingDiagnostics.push(message),
+      });
+      const startId = `24a3b319-dded-49aa-b61e-47eca196ffc${String(index)}`;
+      const managedMsg: AgentSpawnManagedMessage = { ...SPAWN_MESSAGE, type: "agent.spawn.managed", requestId: `m-fail-${String(index)}`, name: "shared-lane", placement: { version: "1", mode: "explicit", nodeId: "machine-a", startId } };
+      const preview = await failingHandler.handleManagedMessage(managedMsg, caller, undefined, undefined, browserOutcome);
+      assert.ok(preview.type === "agent.spawn.placement" && preview.offer !== undefined);
+      const refused = await failingHandler.handleManagedMessage({ ...managedMsg, placement: { ...managedMsg.placement, confirmation: preview.offer } }, caller, undefined, undefined, browserOutcome);
+      assert.equal(refused.type, "error");
+      assert.deepEqual([refused.code, refused.fieldPath, refused.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED]);
+      assert.ok(failingDiagnostics.some((line) => line.includes("Could not record start settlement")), failingDiagnostics.join("\n"));
+    } finally { failingPool.close(); }
+  }
+});
+
+void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender disconnect, and lift given during wait", async (context) => {
+  const blockerReason = { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true } as const;
+  const heldFacts: StartReasons = { issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [blockerReason], unread: [] };
+  const clearFacts: StartReasons = { issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [], unread: [] };
+  let gate = Promise.withResolvers<StartReasons>();
+  let entered = Promise.withResolvers<void>();
+  let beforeSave: (() => void) | undefined;
+  const { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler } = await startStopWorld(context, {
+    read: () => { entered.resolve(); return gate.promise; },
+    onSave: (start, judgment) => { beforeSave?.(); beforeSave = undefined; starts.judged(start, judgment); },
+  });
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  const beginWait = (requestId: string, extra: Partial<SpawnRequester> = {}) => {
+    gate = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    return handler.handleClientMessage({ ...SPAWN_MESSAGE, requestId }, { ownerId: "op", ticket: "CAI-1", ...extra });
+  };
+
+  // 9.9s judgment reaches web caller as refusal and as start before time limits.
+  const slowRefuse = beginWait("slow-9900-refuse");
+  await entered.promise;
+  clock.stepTo(clock.clock() + 9_900);
+  gate.resolve(heldFacts);
+  const slowReply = await slowRefuse;
+  assert.equal(slowReply.type === "error" && slowReply.code, "ticket-waits");
+
+  const slowClear = beginWait("slow-9900-clear");
+  await entered.promise;
+  clock.stepTo(clock.clock() + 9_900);
+  gate.resolve(clearFacts);
+  assert.equal((await slowClear).type, "agent.spawned");
+
+  // 11s timeout goes on; late answer refuses nothing.
+  const stalled = beginWait("stall-11s");
+  await entered.promise;
+  clock.stepTo(clock.clock() + START_STOP_WAIT_MS);
+  assert.equal((await stalled).type, "agent.spawned");
+  gate.resolve(heldFacts);
+  await new Promise(setImmediate);
+
+  // Switch turned off during wait ends wait immediately.
+  const switchedOff = beginWait("switch-off");
+  await entered.promise;
+  lifts.setStartStops(false, "operator@cairn.invalid");
+  assert.equal((await switchedOff).type, "agent.spawned");
+  gate.resolve(heldFacts);
+  await new Promise(setImmediate);
+  lifts.setStartStops(true, "operator@cairn.invalid");
+
+  // Sender disconnects during wait or right before refusal: no pane and no refusal row written.
+  port.calls.length = 0;
+  for (const raceAtSave of [false, true]) {
+    let connected = true;
+    const senderAbort = new AbortController();
+    const pending = beginWait(`sender-gone-${String(raceAtSave)}`, {
+      signal: senderAbort.signal, isCurrent: () => connected && !senderAbort.signal.aborted,
+    });
+    await entered.promise;
+    if (raceAtSave) { beforeSave = () => { connected = false; }; gate.resolve(heldFacts); }
+    else { senderAbort.abort(); }
+    const goneReply = await pending;
+    assert.equal(goneReply.type === "error" && goneReply.code, "machine-not-connected");
+    if (!raceAtSave) { gate.resolve(heldFacts); await new Promise(setImmediate); }
+  }
+  assert.deepEqual(port.calls, []);
+
+  // Lift lands after judge returned wouldRefuse=true and before refusal check: start proceeds.
+  let racedLiftId = "";
+  beforeSave = () => {
+    racedLiftId = lifts.lift({ subject: { kind: "start", connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1", why: "approved", by: "operator@cairn.invalid", reasons: [blockerReason] })!.id;
+  };
+  const lifted = beginWait("raced-lift");
+  await entered.promise;
+  gate.resolve(heldFacts);
+  assert.equal((await lifted).type, "agent.spawned");
+
+  // Two reasons where one was lifted at judgment time, then taken back before refusal: both are named.
+  const secondBlocker = { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-3", ticket: "CAI-3", holds: true } as const;
+  beforeSave = () => { lifts.takeBack(racedLiftId, "operator@cairn.invalid"); };
+  const takenBack = beginWait("taken-back-lift");
+  await entered.promise;
+  gate.resolve({ ...heldFacts, reasons: [blockerReason, secondBlocker] });
+  const takenBackReply = await takenBack;
+  assert.equal(takenBackReply.type, "error");
+  assert.equal(takenBackReply.code, "ticket-waits");
+  assert.ok(takenBackReply.message.includes("blocked by CAI-2") && takenBackReply.message.includes("blocked by CAI-3"), takenBackReply.message);
+
+  // Lifts unreadable at the last look right before refusal: logs diagnostic, refuses nothing, and starts.
+  beforeSave = () => {
+    const tamper = new DatabaseSync(liftsPath);
+    try { tamper.exec("DROP TABLE lifts"); } finally { tamper.close(); }
+  };
+  const unreadableLifts = beginWait("unreadable-lifts-recheck");
+  await entered.promise;
+  gate.resolve(heldFacts);
+  assert.equal((await unreadableLifts).type, "agent.spawned");
+  assert.ok(diagnostics.some((line) => line.includes("Could not recheck lifted stops for CAI-1")), diagnostics.join("\n"));
+
+  starts.drain();
+  const database = new DatabaseSync(startsPath);
+  const refusedRows = database.prepare("SELECT cause FROM refused_starts").all();
+  database.close();
+  assert.equal(refusedRows.length, 2);
+});

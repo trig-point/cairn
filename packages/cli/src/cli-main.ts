@@ -4,16 +4,18 @@ import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import { appendFileSync, realpathSync } from "node:fs";
 import { hostname } from "node:os";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
 import { readReleaseBuild } from "@cairn/contract/config";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -33,6 +35,7 @@ import { INSTALL_OPTIONS } from "./install-command.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { AGENT_SEND_USAGE, runAgentSendCommand } from "./agent-send.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
@@ -64,7 +67,7 @@ import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
 const USAGE = [
   "usage:",
-  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr]",
+  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -84,6 +87,7 @@ const USAGE = [
   LANE_COPIES_USAGE,
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
+  AGENT_SEND_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
@@ -128,8 +132,11 @@ const USAGE = [
   "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
+  "  cairn review-repair --help",
   "  cairn --version",
 ].join("\n");
+
+const COMMAND_HELP = [...CAIRN_COMMANDS].map(([path, [does]]) => `  cairn ${path}: ${does}`).join("\n");
 
 const EXIT_REFUSED = 1;
 const EXIT_USAGE = 2;
@@ -151,7 +158,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
       args: [...rest],
       strict: true,
       allowPositionals: false,
-      options: { ...INSTALL_OPTIONS, check: { type: "boolean" } },
+      options: { ...INSTALL_OPTIONS, check: { type: "boolean" }, "write-host-state": { type: "string" }, "expect-host-state": { type: "string" } },
     }));
   } catch {
     throw new UsageError("invalid install options");
@@ -167,9 +174,11 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     if (values["scheduled-review-repository"] !== undefined) throw new UsageError("--scheduled-review-repository requires --role member");
     if (values["review-data-host"] !== undefined) throw new UsageError("--review-data-host requires --role member");
     requireNoTakeOver(values);
+    validateHostStateOptions(values);
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
+    requireNoHostStateOptions(values);
     requireTakeOverForCheck(values);
     if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "model-gateway-kinds", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
       throw new UsageError("host options cannot be given to a member; a member runs no tunnel");
@@ -182,6 +191,24 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
 
 function requireNoTakeOver(values: Readonly<Record<string, string | boolean | undefined>>): void {
   if (values["take-over-herdr"] === true) throw new UsageError("--take-over-herdr requires --role member");
+}
+
+function validateHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  const writePath = values["write-host-state"];
+  if (typeof writePath === "string") {
+    if (values.check !== true) throw new UsageError("--write-host-state requires --check");
+    if (!isAbsolute(writePath)) throw new UsageError("--write-host-state must be absolute");
+  }
+  const expectPath = values["expect-host-state"];
+  if (typeof expectPath === "string") {
+    if (values.check === true) throw new UsageError("--expect-host-state cannot be used with --check");
+    if (!isAbsolute(expectPath)) throw new UsageError("--expect-host-state must be absolute");
+  }
+}
+
+function requireNoHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["write-host-state"] !== undefined) throw new UsageError("--write-host-state requires --role host");
+  if (values["expect-host-state"] !== undefined) throw new UsageError("--expect-host-state requires --role host");
 }
 
 function requireTakeOverForCheck(values: Readonly<Record<string, string | boolean | undefined>>): void {
@@ -265,6 +292,8 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
   }
   return { role: "host", nodeId, overwrite, ...options, ...ports,
     ...(values.check === true ? { check: true } : {}),
+    ...(typeof values["write-host-state"] === "string" ? { writeHostStateFile: values["write-host-state"] } : {}),
+    ...(typeof values["expect-host-state"] === "string" ? { expectHostStateFile: values["expect-host-state"] } : {}),
     ...(values["node-id"] === undefined ? { nodeIdDefaulted: true } : {}),
     ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values),
     ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}),
@@ -336,6 +365,16 @@ async function reviewPanel(args: string[]): Promise<number> {
   return runReviewPanelCommand(args);
 }
 
+/** The `cairn agent` commands that open the plane; `agent report` starts in bin.ts. */
+function runAgentVerb(verb: "command" | "send", args: readonly string[], signal: AbortSignal | undefined): Promise<number> {
+  const runtime = {
+    progress: bindInstallProgress(), signal, environment: process.env,
+    print: (line: string) => { process.stdout.write(`${line}\n`); }, warn: (line: string) => { process.stderr.write(`${line}\n`); },
+  };
+  if (verb === "command") return runAgentCommand(args, runtime);
+  return runAgentSendCommand(args, { ...runtime, stdin: process.stdin, connect: (budget, report) => connectLanePlane(process.env, budget, report) });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -396,6 +435,10 @@ async function runCli(): Promise<number> {
       warn: line => { process.stderr.write(`${line}\n`); },
     });
     case "review-panel": return reviewPanel(argumentList.slice(1));
+    case "review-repair": {
+      const { runReviewRepairCommand } = await import("./review-panel/repair.ts");
+      return runReviewRepairCommand(argumentList.slice(1));
+    }
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
@@ -437,7 +480,7 @@ async function runCli(): Promise<number> {
   });
   switch (argumentList.length === 1 ? argumentList[0] : undefined) {
     case "--help":
-      process.stdout.write(`${USAGE}\n`);
+      process.stdout.write(`${USAGE}\n\nwhat each command does:\n${COMMAND_HELP}\n`);
       return 0;
     case "--version":
       process.stdout.write(`cairn ${readReleaseBuild(fileURLToPath(new URL("../../../", import.meta.url)), () => undefined)}\n`);
@@ -454,10 +497,9 @@ async function runCli(): Promise<number> {
       ?? (laneArgs[0] === "direct" ? runLaneDirectCommand(laneArgs.slice(1), options) : undefined)
       ?? runLaneStartCommand(laneArgs, { ...options, heartbeat: true });
   }
-  if (argumentList[0] === "agent" && argumentList[1] === "command") return runAgentCommand(argumentList.slice(2), {
-    progress: bindInstallProgress(), signal: commandContext.signal, environment: process.env,
-    print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
-  });
+  if (argumentList[0] === "agent" && (argumentList[1] === "command" || argumentList[1] === "send")) {
+    return runAgentVerb(argumentList[1], argumentList.slice(2), commandContext.signal);
+  }
   if (argumentList[0] === "profile") return runProfileCommand(argumentList.slice(1), {
     progress: bindInstallProgress(), heartbeat: true, signal: commandContext.signal,
     environment: process.env, print: line => { process.stdout.write(`${line}\n`); },
@@ -521,6 +563,7 @@ function isLaneHelp(args: readonly string[]): boolean {
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
+  let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
     let request: ParsedInstallRequest;
@@ -534,6 +577,8 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       }
       throw error;
     }
+    const timing = request.role === "host" ? installTiming() : undefined;
+    if (timing !== undefined) phases = installPhases("install", timing);
     const outcome = await runInstallCommand(request, {
       environment: process.env,
       platform: process.platform,
@@ -543,13 +588,14 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       warn: (line) => process.stderr.write(`${line}\n`),
       stdoutIsTerminal: process.stdout.isTTY === true,
       progress: bindInstallProgress(),
+      ...(phases === undefined ? {} : { phases }),
       docker: createConfiguredGatewayDockerAdapter(process.platform, process.env),
       userEnvironment: windowsUserEnvironment,
       modelGatewayRuntime: { dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }) },
       repointAgentCorpus: (nodeId) => repointStaleMcpRegistrations({ answers: { nodeId }, platform: process.platform, environment: process.env,
         repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)) }, new AbortController().signal),
     });
-    const result = installCommandResult(outcome);
+    const result = installCommandResult(outcome, { stdoutIsTerminal: process.stdout.isTTY === true });
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     exitCode = result.exitCode;
@@ -562,6 +608,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
     }
     throw error;
   } finally {
+    phases?.end(String(exitCode));
     await emitCommandRun("install.ts", started, exitCode, process.env);
   }
 }

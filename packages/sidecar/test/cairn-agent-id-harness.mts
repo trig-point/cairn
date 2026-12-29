@@ -1,10 +1,10 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { MANAGED_CODEX_VERSION } from "@cairn/contract/fleet";
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   HerdrDaemonClientError,
   HerdrDaemonResponseError,
@@ -14,7 +14,9 @@ import {
   AgentIdentityCache,
   FleetConnector,
   AgentProcessReader,
+  createPaneReaders,
   IdentityHintWriter,
+  MuseSessions,
   deleteAgentIdentity,
   readAgentIdentities,
   recordAgentIdentity,
@@ -45,8 +47,14 @@ export const IDENTITY_NODE_ID = "node-identity";
 const SECRET = "node-identity-secret-value";
 const CAPABILITIES = ["workspace.create", "agent.start", "pane.readiness", "pane.occupancy", "pane.close"] as const;
 
-type Kind = "claude" | "codex";
+type Kind = "claude" | "codex" | "muse";
 export type StartMode = "ok" | "busy" | "lost-reply";
+
+const TEST_MUSE_LAUNCH = {
+  flags: ["--base-url", "http://127.0.0.1:1/v1", "-c", "telemetry.enabled=false", "-c", "tui.feedback_enabled=false", "-c", "tui.welcome_shown=true"],
+  serveArgs: ["serve", "-c", "endpoint_transport={\"base_url\":\"http://127.0.0.1:1/v1\",\"auth\":\"bearer\"}", "-c", "telemetry.enabled=false", "-c", "tui.feedback_enabled=false", "-c", "tui.welcome_shown=true"],
+  env: { META_API_KEY: "cairn-gateway-placeholder", MUSE_NO_AUTO_UPDATE: "1", NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" },
+} as const;
 
 type PaneState = {
   paneId: string;
@@ -81,6 +89,11 @@ class IdentityWorld implements DaemonFeedSource {
   private listener: FeedEventListener | undefined;
   private paneCount = 0;
   private terminalCount = 0;
+  private readonly museRead: boolean;
+
+  public constructor(museRead = false) {
+    this.museRead = museRead;
+  }
 
   public subscribe(listener: FeedEventListener, lifecycle: FeedSourceLifecycle): () => void {
     this.listener = listener;
@@ -267,9 +280,18 @@ class IdentityWorld implements DaemonFeedSource {
         return this.start(params);
       case "pane.close":
         return Promise.resolve({ type: "ok" });
-      case "pane.send_input":
+      case "pane.send_input": {
         if ((process.platform === "win32" ? answerWindowsCodexVersionProbe : answerCodexVersionProbe)(params.text, MANAGED_CODEX_VERSION)) return Promise.resolve({ type: "ok" });
+        const text = String(params.text);
+        const readyFile = /: > '?([^'\s]+ready)'?/u.exec(text)?.[1]
+          ?? /WriteAllText\('([^']+ready)', ''\)/u.exec(text)?.[1]
+          ?? (/"([^"]+setup\.cmd)"/u.exec(text)?.[1] === undefined ? undefined : join(dirname(/"([^"]+setup\.cmd)"/u.exec(text)![1]!), "ready"));
+        if (readyFile !== undefined) {
+          writeFileSync(readyFile, "");
+          return Promise.resolve({ type: "ok" });
+        }
         return Promise.reject(new Error("unexpected pane input"));
+      }
       default:
         return Promise.reject(new Error(`unexpected daemon method ${method}`));
     }
@@ -285,6 +307,7 @@ class IdentityWorld implements DaemonFeedSource {
     }
     const leader = agent === undefined ? { pid: 42, name: process.platform === "win32" ? "cmd.exe" : "zsh" } : { pid: agent.pid, name: agent.kind };
     return Promise.resolve({
+      type: "pane_process_info",
       process_info: {
         shell_pid: 42,
         foreground_process_group_id: leader.pid,
@@ -306,11 +329,13 @@ class IdentityWorld implements DaemonFeedSource {
     }
     const kind = params.kind as Kind;
     const sessionFlag = args.includes("--session-id") ? args.indexOf("--session-id") : args.indexOf("--resume");
+    const museResumeFlag = args.indexOf("resume");
     pane.agent = {
       kind,
       name: String(params.name),
-      // Claude lists its launch session at detection (probe 2034s); Codex only after its first turn.
-      session: kind === "claude" && sessionFlag >= 0 ? args[sessionFlag + 1] ?? null : null,
+      // Claude lists its launch session at detection (probe 2034s); Codex only after its first turn; Muse only where read.
+      session: kind === "claude" && sessionFlag >= 0 ? args[sessionFlag + 1] ?? null
+        : kind === "muse" && this.museRead && museResumeFlag >= 0 ? args[museResumeFlag + 1] ?? null : null,
       pendingThread: kind === "codex" && args[0] === "resume" ? args[1] ?? null : null,
       pid: this.newProcess(),
     };
@@ -338,12 +363,14 @@ export type IdentityHarness = Readonly<{
   records(): Promise<readonly AgentIdentityRecord[]>;
   bypassFor(nodeId: string): "allowed" | "not-allowed" | undefined;
   resumeFor(nodeId: string): boolean;
+  museReadFor(nodeId: string): boolean;
   stop(): Promise<void>;
 }>;
 
 export async function identityHarness(
   options: Readonly<{ laneTickets?: true; allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean;
-    paidSessions?: Readonly<Record<string, string>> }> = {},
+    paidSessions?: Readonly<Record<string, string>>; museRead?: boolean;
+    roleForRef?: ConstructorParameters<typeof FeedConsumer>[1]["roleForRef"] }> = {},
 ): Promise<IdentityHarness> {
   const directory = await mkdtemp(join(tmpdir(), "cairn-identity-harness-"));
   const storePath = resolveAgentIdentitiesPath(join(directory, "dispatch-roster.json"));
@@ -360,7 +387,7 @@ export async function identityHarness(
     sendOnControlLeg: (nodeId, frame) => server.sendOnControlLeg(nodeId, frame),
   });
   server.useAuthority(authority);
-  const world = new IdentityWorld();
+  const world = new IdentityWorld(options.museRead === true);
   const paidFolder = join(directory, "paid-sessions");
   for (const [sessionId, key] of Object.entries(options.paidSessions ?? {})) {
     await mkdir(paidFolder, { recursive: true });
@@ -368,6 +395,7 @@ export async function identityHarness(
   }
   const threadOpens: string[] = [];
   let sessionCount = 0;
+  let museSessionCount = 0;
   const agentIdentities: ConnectorAgentIdentities = {
     port: {
       herdrSession: "default",
@@ -390,6 +418,11 @@ export async function identityHarness(
         threadOpens.push(request.cwd);
         return Promise.resolve({ threadId, reap: () => Promise.resolve() });
       },
+      openMuseSession: () => {
+        museSessionCount += 1;
+        const sessionId = `01a0e000-0000-7000-8000-${String(museSessionCount).padStart(12, "0")}`;
+        return Promise.resolve({ sessionId, reap: () => Promise.resolve() });
+      },
     },
     cache: new AgentIdentityCache(storePath, () => undefined),
     hintWriter: new IdentityHintWriter(async (updates) => await rewriteIdentityHints(storePath, updates), () => undefined),
@@ -402,7 +435,14 @@ export async function identityHarness(
     },
   };
   const connector = new FleetConnector({
-    agentCliPresence: () => ({ claude: "present", codex: "present" }),
+    agentCliPresence: () => ({ claude: "present", codex: "present", muse: "present" }),
+    ...(options.museRead === true ? {
+      githubLaneCommands: directory,
+      museSessions: new MuseSessions(directory),
+      launchRoute: (_account, kind) => kind === "muse"
+        ? { accepted: true as const, flags: TEST_MUSE_LAUNCH.flags, muse: TEST_MUSE_LAUNCH }
+        : { accepted: true as const, flags: [] },
+    } : {}),
     uplinkUrl: "memory://uplink/connector",
     credential: { nodeId: IDENTITY_NODE_ID, secret: SECRET },
     daemon: {
@@ -429,6 +469,10 @@ export async function identityHarness(
     paidConversationsPath: paidFolder,
     ...(options.laneTickets === undefined ? {} : { startAttemptStateRoot: directory }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...(options.museRead === true ? { livePermissionMode: createPaneReaders({ transcript: { inlineClipBytes: 1024 }, stateRoot: directory,
+      nodeId: IDENTITY_NODE_ID, spawnRoot: undefined, agentRoutes: undefined, claudeReader: { readLive: () => Promise.resolve({}) },
+      openMask: undefined, claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}),
+      onDiagnostic: () => undefined, readMuse: true }).livePermissionMode } : {}),
     ...(options.sessionFind === undefined
       ? {}
       : {
@@ -438,7 +482,10 @@ export async function identityHarness(
           },
         }),
   });
-  const consumer = new FeedConsumer([server.feedSourceFor(IDENTITY_NODE_ID)], { heartbeatSilenceMs: 60_000 });
+  const consumer = new FeedConsumer([server.feedSourceFor(IDENTITY_NODE_ID)], {
+    heartbeatSilenceMs: 60_000,
+    ...(options.roleForRef === undefined ? {} : { roleForRef: options.roleForRef }),
+  });
   const states: AgentStateMessage[] = [];
   consumer.subscribe((message) => {
     const body = "message" in message ? message.message : message;
@@ -490,6 +537,7 @@ export async function identityHarness(
     },
     bypassFor: (nodeId) => server.bypassFor(nodeId),
     resumeFor: (nodeId) => server.resumeFor(nodeId),
+    museReadFor: (nodeId) => server.museReadFor(nodeId),
     stop: async () => {
       await connector.stop();
       consumer.close();

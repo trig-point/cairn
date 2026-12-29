@@ -498,7 +498,7 @@ export type WorkflowChangeResultMessage = {
 export type DesignDecisionRequestMessage = {
   type: "design-decision.request";
   requestId: string;
-  action: "list" | "add" | "build";
+  action: "list" | "add" | "build" | "pivot";
   paneId?: string | undefined;
   offset?: number | undefined;
   id?: string | undefined;
@@ -513,6 +513,11 @@ export type DesignDecisionRequestMessage = {
   conversation?: string | undefined;
   tickets?: Array<string> | undefined;
   different?: boolean | undefined;
+  tried?: string | undefined;
+  showed?: string | undefined;
+  evidence?: string | undefined;
+  instead?: string | undefined;
+  end?: boolean | undefined;
 };
 
 export type ReceiptCheckRequestMessage = {
@@ -552,6 +557,10 @@ export type DesignDecisionResultMessage = {
     decision: {
       id: string;
       words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -591,6 +600,10 @@ export type DesignDecisionResultMessage = {
     decision: {
       id: string;
       words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -626,10 +639,18 @@ export type DesignDecisionResultMessage = {
       writtenAt: string;
     };
   } | {
+    kind: "asked";
+    askId: string;
+    outcome: string;
+  } | {
     kind: "list";
     decisions: Array<{
       id: string;
       words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
       saidAt: string;
       receipt: ({
         kind: "message";
@@ -690,12 +711,21 @@ export type PullRequestAgentRequestMessage = {
   });
 };
 
+export type PullRequestAgentFindMessage = {
+  type: "pull-request-agent.find";
+  requestId: string;
+  repository: string;
+  headOid: string;
+  baseBranch: string;
+};
+
 export type PullRequestAgentResultMessage = {
   type: "pull-request-agent.result";
   requestId: string;
   result: ({
     kind: "answer";
     repository: string;
+    number?: number | undefined;
     state: "worker" | "orchestrator" | "nobody" | "not-open" | "not-known";
     agents: Array<{
       name: string;
@@ -721,6 +751,7 @@ export type OperatorRulingRequestMessage = {
   operation: ({
     action: "list";
     includeEnded: boolean;
+    withTexts?: boolean | undefined;
     cursor?: {
       storeId: string;
       revision: number;
@@ -768,12 +799,49 @@ export type OperatorRulingRequestMessage = {
       } | undefined;
       legacy?: true | undefined;
     };
+    rawSource?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
+    confirmedSource?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "clear";
     id: string;
     setAt: string;
     clearedAt: string;
     clearedReason?: string | undefined;
+    words?: string | undefined;
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "retire";
     id: string;
@@ -782,6 +850,18 @@ export type OperatorRulingRequestMessage = {
       at: string;
       session: string;
     };
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "scope";
     id: string;
@@ -792,6 +872,18 @@ export type OperatorRulingRequestMessage = {
       session: string;
       card: string;
     } | undefined;
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "import";
     entries: Array<{
@@ -889,6 +981,49 @@ export type OperatorRulingResultMessage = {
         machine: string;
         receivedAt: string;
       };
+      receipts?: {
+        raw: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        };
+        confirmed?: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        } | undefined;
+        ended?: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        } | undefined;
+        earlier: Array<{
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        }>;
+      } | undefined;
+      textsLeftOut?: boolean | undefined;
     }>;
     nextOffset: number | null;
   } | {
@@ -939,6 +1074,49 @@ export type OperatorRulingResultMessage = {
     };
     revision: number;
     changed: boolean;
+    receipts?: {
+      raw: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      };
+      confirmed?: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      } | undefined;
+      ended?: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      } | undefined;
+      earlier: Array<{
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      }>;
+    } | undefined;
+    notes?: Array<string> | undefined;
   } | {
     kind: "import";
     storeId: string;
@@ -1036,6 +1214,9 @@ export type OperatorAskRequestMessage = {
   } | {
     action: "list-answers";
     offset: number;
+  } | {
+    action: "list-decisions";
+    ended: boolean;
   });
 };
 
@@ -1190,6 +1371,8 @@ export type OperatorAskResultMessage = {
         terminalId?: string | undefined;
       } | undefined;
       reviewReceipt?: "pending" | "saved" | "unavailable" | "already-approved" | undefined;
+      decision?: string | undefined;
+      decisionOutcome?: string | undefined;
       startup?: {
         nodeId: string;
         agentId: string;
@@ -1286,6 +1469,27 @@ export type OperatorAskResultMessage = {
       occurrenceId: string;
     }>;
   } | {
+    kind: "decisions";
+    decisions: Array<{
+      id: string;
+      words: string;
+      chose?: string | undefined;
+      proposal?: string | undefined;
+      how?: "said" | "chosen" | "not-known" | undefined;
+      saidAt: string;
+      tickets: Array<string>;
+      writtenBy?: string | undefined;
+      node: string;
+      openAsk?: string | undefined;
+      replaces?: string | undefined;
+      question?: string | undefined;
+      ended?: {
+        at: string;
+        question: string;
+        replacedBy?: string | undefined;
+      } | undefined;
+    }>;
+  } | {
     kind: "run";
     askId: string;
     run: {
@@ -1308,12 +1512,24 @@ export type UsageGetMessage = {
   type: "usage.get";
   requestId: string;
   version: number;
+  limits?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
   type: "usage.snapshot";
   requestId: string;
   snapshot: string;
+  balancers?: {
+    claude?: {
+      machine?: string | undefined;
+    } | undefined;
+    codex?: {
+      machine?: string | undefined;
+    } | undefined;
+    gemini?: {
+      machine?: string | undefined;
+    } | undefined;
+  } | undefined;
 };
 
 export type TrackedWorkPageGetMessage = {
@@ -1371,6 +1587,10 @@ export type TrackedWorkMayStartResultMessage = {
       ticket: string;
       title: string;
     } | undefined;
+    lifted?: {
+      id: string;
+      by: string;
+    } | undefined;
   } | {
     kind: "already-started";
   } | {
@@ -1398,6 +1618,206 @@ export type TrackedWorkMayStartResultMessage = {
     kind: "project-not-on-board";
   } | {
     kind: "project-has-no-plan";
+  } | {
+    kind: "not-read";
+    reason: string;
+  });
+};
+
+export type TrackedWorkPullRequestGetMessage = {
+  type: "tracked-work.pull-request.get";
+  requestId: string;
+  version: "1";
+  repository: string;
+  number: number;
+};
+
+export type TrackedWorkPullRequestResultMessage = {
+  type: "tracked-work.pull-request.result";
+  requestId: string;
+  answer: ({
+    kind: "reading";
+    commit: string;
+    branch: string;
+    headReadAt: string;
+    verifiedAt: string;
+    required: ({
+      kind: "read";
+      value: Array<{
+        name: string;
+        app: number | null;
+        sources: Array<"rule" | "protection">;
+      }>;
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    checks: ({
+      kind: "read";
+      value: ({
+        answer: "conflict";
+      } | {
+        answer: "nothing-required";
+        inQueue?: true | undefined;
+      } | {
+        answer: "failed";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "not-read";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "running";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "missing";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "from-queue";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "skipped";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "neutral";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "passed";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    review: ({
+      kind: "read";
+      value: ({
+        kind: "round";
+        round: {
+          number: number;
+          result: "SHIP" | "HOLD" | "no-result" | "findings-not-recorded" | "not-recorded";
+          commit: string;
+          at: string;
+          worst: "critical" | "high" | "medium" | "low" | "none" | "not-recorded";
+          touches: Array<"security" | "keys" | "money" | "concurrency" | "data-migration" | "not-recorded">;
+          missing?: Array<string> | undefined;
+          targetBranch: string | null;
+          note?: string | undefined;
+        };
+      } | {
+        kind: "none-for-this-commit";
+        olderCommit: string | null;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    ticket: ({
+      kind: "read";
+      value: ({
+        kind: "no-stored-link";
+      } | {
+        kind: "linked";
+        link: {
+          key: string;
+          readAt: string;
+        };
+        state: ({
+          kind: "read";
+          value: {
+            key: string;
+            title: string;
+            status: {
+              name: string;
+              category: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+            };
+            project: string | null;
+            updatedAt: string;
+          };
+          readAt: string;
+        } | {
+          kind: "not-read";
+          reason: string;
+        });
+        otherLinksNotRead?: string | undefined;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+  } | {
+    kind: "changed";
+    firstCommit: string;
+    lastCommit: string;
+    firstBranch: string;
+    lastBranch: string;
   } | {
     kind: "not-read";
     reason: string;
@@ -1446,6 +1866,24 @@ export type TrackedWorkOrchestratorSavedMessage = {
   itemId: string;
 };
 
+export type TrackedWorkLiftedStopsGetMessage = {
+  type: "tracked-work.lifted-stops.get";
+  requestId: string;
+  paneId: string;
+};
+
+export type TrackedWorkLiftedStopsResultMessage = {
+  type: "tracked-work.lifted-stops.result";
+  requestId: string;
+  result: ({
+    kind: "list";
+    json: string;
+  } | {
+    kind: "error";
+    code: "not-allowed" | "unavailable";
+  });
+};
+
 export type DirectorStartupAsksRequestMessage = {
   type: "director.startup-asks.request";
   requestId: string;
@@ -1468,6 +1906,24 @@ export type DirectorStartupAsksResultMessage = {
     kind: "error";
     code: "pane-not-found" | "not-the-director" | "no-director-named" | "not-signed-in-as-lane" | "unavailable";
   });
+};
+
+export type LaneModelSettingsRequestMessage = {
+  type: "lane-model-settings.request";
+  requestId: string;
+  operation: ({
+    op: "read";
+  } | {
+    op: "write";
+    paneId: string;
+    change: string;
+  });
+};
+
+export type LaneModelSettingsResultMessage = {
+  type: "lane-model-settings.result";
+  requestId: string;
+  answer: string;
 };
 
 export type DirectorGatewayRequestMessage = {
@@ -1758,6 +2214,12 @@ export type FleetJoinResultMessage = {
   refusal?: "Unsafe protected path" | "Protected ancestor unreadable" | "Unsafe protected ancestor" | "Protected directory unreadable" | "Unsafe protected directory" | "Protected file unreadable" | "Unsafe protected file" | "Protected file changed" | "Protected read failed" | "Invalid protected JSON" | "Invalid host config" | "Host config missing" | "Install record changed" | "Host service unavailable" | "Host registry unavailable" | "Host registry rejected admission" | "Host install or admission busy" | "Host repair required" | "Member credential conflict" | "Member credential missing" | "Node already in use" | undefined;
 };
 
+export type UpdateNoticeMessage = {
+  type: "update.notice";
+  state: "begins" | "ended";
+  usualSeconds?: number | undefined;
+};
+
 export type FleetJoinRequestsMessage = {
   type: "fleet.join.requests";
   requests: Array<{
@@ -1904,6 +2366,28 @@ export type AgentCommandRequestMessage = {
   };
 };
 
+export type AgentMessageRequestMessage = {
+  type: "agent.message.request";
+  requestId: string;
+  agent?: string | undefined;
+  machine?: string | undefined;
+  parent?: boolean | undefined;
+  question: boolean;
+  text: string;
+  senderRef: {
+    kind: "cairn" | "session" | "pane";
+    value: string;
+  };
+};
+
+export type AgentCompactRequestMessage = {
+  type: "agent.compact.request";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  step: "start" | "cancel" | "anyway";
+};
+
 export type LaneCopiesRequestMessage = {
   type: "lane.copies.request";
   requestId: string;
@@ -1923,7 +2407,7 @@ export type AgentSessionsListMessage = {
   type: "agent.sessions.list";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
 };
 
@@ -2069,10 +2553,11 @@ export type AgentSpawnMessage = {
   parentAgentId: string | null;
   parentNodeId?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
@@ -2088,10 +2573,11 @@ export type AgentSpawnManagedMessage = {
   parentAgentId: string | null;
   parentNodeId?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   ticket?: string | undefined;
   placement: ({
@@ -2166,7 +2652,7 @@ export type AgentSpawnPlacementMessage = {
     agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
     harness?: string | undefined;
     model?: string | undefined;
-    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
     groupingStatus?: "grouped" | "ungrouped" | undefined;
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
@@ -2178,12 +2664,14 @@ export type AgentSpawnPlacementMessage = {
       others: Array<string>;
     } | undefined;
     ownCopyLine?: string | undefined;
+    modelUnchecked?: boolean | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
     cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
     permissionMode?: "default" | "bypass" | undefined;
   } | undefined;
+  orchestratorRole?: "not-set" | undefined;
   offer?: {
     nodeId: string;
     startId: string;
@@ -2198,6 +2686,7 @@ export type AgentSpawnPlacementMessage = {
   nodeId?: string | undefined;
   message?: string | undefined;
   reason?: string | undefined;
+  ended?: boolean | undefined;
 };
 
 export type DirectoryListMessage = {
@@ -2383,6 +2872,18 @@ export type AgentRestartMessage = {
   occurrenceId: string;
   epoch: number;
   permissionMode: "default" | "bypass";
+  forRole?: true | undefined;
+};
+
+export type AgentModelRestartMessage = {
+  type: "agent.model.restart";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
 };
 
 export type AgentForgetMessage = {
@@ -2419,7 +2920,7 @@ export type ErrorMessage = {
     unread?: true | undefined;
   } | undefined;
   operationId?: string | undefined;
-  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "ticket-waits" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
   fieldPath?: string | undefined;
   configKey?: string | undefined;
@@ -2508,7 +3009,7 @@ export type AgentFeedStatusMessage = {
       build: string;
     };
   } | undefined;
-  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.switch" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys" | "terminal.run" | "terminal.run.read"> | undefined;
+  actionCapabilities?: Array<"workspace.create" | "agent.start" | "pane.occupancy" | "pane.readiness" | "pane.input" | "agent.prompt" | "pane.keys" | "pane.close" | "directory.list" | "directory.resolve" | "cancel" | "pane.read" | "corpus.write" | "pane.resize" | "agent.forget" | "corpus.inbox" | "corpus.promote" | "corpus.discard" | "pane.processes" | "process.status" | "transcript.read" | "transcript.item.read" | "agent.rename" | "agent.parent.set" | "agent.ticket.set" | "agent.sessions.list" | "agent.sessions.tokens" | "agent.restarts" | "agent.switch" | "agent.settings.read" | "agent.paid-model.read" | "agent.command.proof" | "agent.compact.proof" | "gateway.key.issue" | "gateway.key.store" | "gateway.keys.reconcile" | "balancer.accounts" | "balancer.gatewayEndpoints" | "balancer.providerKeys" | "terminal.run" | "terminal.run.read"> | undefined;
   terminals?: boolean | undefined;
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
@@ -2522,6 +3023,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  codexModelEfforts?: Array<{
+    model: string;
+    efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
+  }> | undefined;
   agentCliPresence?: {
     claude?: "present" | "missing" | undefined;
     codex?: "present" | "missing" | undefined;
@@ -2844,11 +3349,11 @@ export type AgentFeedStatusMessage = {
   corpusTools?: {
     claude?: "registered" | "missing" | undefined;
     codex?: "registered" | "missing" | undefined;
-    gemini?: "registered" | "missing" | undefined;
+    gemini?: "registered" | "missing" | "disabled" | undefined;
   } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
-  updateBlocked?: "mac-password" | "no-terminal" | "updating" | undefined;
+  updateBlocked?: "mac-password" | "move-stuck" | "move-unknown" | "moving" | "no-terminal" | "updating" | undefined;
   hostUpdate?: {
     build: string;
     updateFirst?: Array<string> | undefined;
@@ -2874,8 +3379,19 @@ export type AgentStateMessage = {
     id: string;
     permissionMode: "default" | "bypass";
     state: "waiting" | "starting" | "stopped" | "switched" | "closed";
-    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "other-model" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
     detail?: string | undefined;
+    launch?: {
+      to: {
+        model: string;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
+      };
+      from?: {
+        model: string;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
+      } | undefined;
+    } | undefined;
+    forRole?: true | undefined;
   } | undefined;
   away?: boolean | undefined;
   slashCommands?: Array<{
@@ -2904,7 +3420,7 @@ export type AgentStateMessage = {
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
   launchSource?: "requested" | "observed" | "unknown" | undefined;
   questionId: string | null;
   questionAcceptsText?: boolean | undefined;
@@ -2918,6 +3434,11 @@ export type AgentStateMessage = {
   nativeRows?: number | undefined;
   nativeColumns?: number | undefined;
   paneSize?: "off" | "kept" | "setting" | "cannot-keep" | "unavailable" | undefined;
+  compactPress?: {
+    step: "handoff" | "compacting" | "ended";
+    reason?: "compacted" | "already-compacted" | "not-confirmed" | "out-of-date" | "send-refused" | "agent-changed" | "cancelled" | "compaction-unconfirmed" | "compact-sent" | "host-restarted" | undefined;
+    detail?: string | undefined;
+  } | undefined;
   inputReady?: boolean | undefined;
   hasWorked?: boolean | undefined;
   cairnAgentId?: string | null | undefined;
@@ -2948,7 +3469,7 @@ export type AgentStateMessage = {
     source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   effortObservation?: {
-    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal";
     source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   unknownReason?: "screen-pending" | "screen-unreadable" | "screen-unparsed" | "prompt-unrecognized" | "not-observed" | "background-unread" | "record-unreadable" | "record-unrecognized" | "record-gap" | undefined;
@@ -3140,6 +3661,25 @@ export type AgentCommandResultMessage = {
   reason?: string | undefined;
 };
 
+export type AgentMessageResultMessage = {
+  type: "agent.message.result";
+  requestId: string;
+  outcome: "delivered" | "refused" | "pending" | "not-confirmed";
+  reason?: string | undefined;
+  target?: {
+    name: string;
+    machine: string;
+  } | undefined;
+  unsearched?: Array<string> | undefined;
+};
+
+export type AgentCompactResultMessage = {
+  type: "agent.compact.result";
+  requestId: string;
+  outcome: "accepted" | "refused";
+  reason?: string | undefined;
+};
+
 export type LaneCopiesResultMessage = {
   type: "lane.copies.result";
   requestId: string;
@@ -3181,8 +3721,19 @@ export type AgentRestartsResultMessage = {
         id: string;
         permissionMode: "default" | "bypass";
         state: "waiting" | "starting" | "stopped" | "switched" | "closed";
-        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "other-model" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
         detail?: string | undefined;
+        launch?: {
+          to: {
+            model: string;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
+          };
+          from?: {
+            model: string;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
+          } | undefined;
+        } | undefined;
+        forRole?: true | undefined;
       } | undefined;
     }> | undefined;
   }>;
@@ -3192,7 +3743,7 @@ export type AgentSessionsListedMessage = {
   type: "agent.sessions.listed";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
   entries: Array<{
     sessionId: string;
@@ -3266,6 +3817,7 @@ export type TranscriptPageMessage = {
     };
     abandoned: boolean;
     noFullOutput?: boolean | undefined;
+    failed?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;
@@ -3487,7 +4039,7 @@ export type AgentSpawnedMessage = {
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
   groupingStatus?: "grouped" | "ungrouped" | undefined;
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
@@ -3499,11 +4051,13 @@ export type AgentSpawnedMessage = {
     others: Array<string>;
   } | undefined;
   ownCopyLine?: string | undefined;
+  modelUnchecked?: boolean | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
   cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnDeliveredMessage = {
@@ -3521,6 +4075,7 @@ export type AgentSpawnPendingMessage = {
   name: string;
   paneId: string;
   waitedMs: number;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnReleaseResultMessage = {
@@ -3877,6 +4432,19 @@ export type AgentRestartResultMessage = {
   switchId?: string | undefined;
 };
 
+export type AgentModelRestartResultMessage = {
+  type: "agent.model.restart.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
+  outcome: "switching" | "working" | "draft" | "background-task" | "queued" | "question" | "in-progress" | "same-pair" | "model-not-served" | "models-unread" | "model-not-passed" | "mode-unread" | "screen-unread" | "bypass-not-allowed" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "no-name" | "unsupported";
+  sessionId?: string | undefined;
+  switchId?: string | undefined;
+};
+
 export type ClientMessage =
   | FleetHealthGetMessage
   | TerminalOpenMessage
@@ -3895,6 +4463,7 @@ export type ClientMessage =
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
   | PullRequestAgentRequestMessage
+  | PullRequestAgentFindMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
   | OperatorAskRunMessage
@@ -3908,10 +4477,13 @@ export type ClientMessage =
   | TrackedWorkSummaryGetMessage
   | TrackedWorkSliceGetMessage
   | TrackedWorkMayStartGetMessage
+  | TrackedWorkPullRequestGetMessage
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
+  | LaneModelSettingsRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
   | GatewayMoveAgentsRequestMessage
@@ -3928,6 +4500,8 @@ export type ClientMessage =
   | PaneDetachMessage
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
+  | AgentMessageRequestMessage
+  | AgentCompactRequestMessage
   | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
@@ -3966,6 +4540,7 @@ export type ClientMessage =
   | FleetMachineNameSetMessage
   | AgentRenameMessage
   | AgentRestartMessage
+  | AgentModelRestartMessage
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
@@ -3995,10 +4570,13 @@ export type ServerMessage =
   | TrackedWorkSummarySnapshotMessage
   | TrackedWorkSliceSnapshotMessage
   | TrackedWorkMayStartResultMessage
+  | TrackedWorkPullRequestResultMessage
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
+  | LaneModelSettingsResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage
   | GatewayMoveAgentsResultMessage
@@ -4006,6 +4584,7 @@ export type ServerMessage =
   | TrackedWorkBoardSettingResultMessage
   | GlossaryDefinitionMessage
   | FleetJoinResultMessage
+  | UpdateNoticeMessage
   | FleetJoinRequestsMessage
   | AgentSpawnPlacementMessage
   | ProfileResultMessage
@@ -4024,6 +4603,8 @@ export type ServerMessage =
   | PaneDetachedMessage
   | PaneRecentMessage
   | AgentCommandResultMessage
+  | AgentMessageResultMessage
+  | AgentCompactResultMessage
   | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
@@ -4064,7 +4645,8 @@ export type ServerMessage =
   | AgentPaneSizeSetResultMessage
   | AgentTicketSetResultMessage
   | AgentRenameResultMessage
-  | AgentRestartResultMessage;
+  | AgentRestartResultMessage
+  | AgentModelRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

@@ -8,7 +8,7 @@ import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } fr
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
-import { canonicalReviewSeatId } from "./round/payload.ts";
+import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { countHead } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
@@ -112,8 +112,6 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-/** Starts the seat ID of the caller's own review, which is no panel seat. */
-const callerSeat = "caller:";
 const neonSeat = "neon-agy";
 // Terra votes only where its company is alone, so only a round that marks it counts it.
 const markedVoteSeat = "codex-gpt-6.1-terra";
@@ -142,14 +140,26 @@ function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: 
 const selectedSeats = (payload: StoredPayload): string[] =>
   (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId);
 
+/** The seat whose model changed under one ID; the report keeps its models apart. */
+const renewedSeat = "glm-gw";
+
+/** The seat's name in the report. A failed answer names its model only in the reason, and some name none. */
+function reportName(seat: string, census: StoredPayload["census"]): string {
+  if (seat !== renewedSeat) return seat;
+  const { observedModel, reason } = census?.find((entry) => canonicalReviewSeatId(entry.seatId) === seat)?.outcome ?? {};
+  const named = typeof observedModel === "string" ? observedModel : /\bmodel (\S*glm-[\w.-]*\w)/iu.exec(String(reason))?.[1];
+  return `${seat} (${named ?? "model not recorded"})`;
+}
+
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
   const selected = selectedSeats(payload);
+  const named = (seat: string) => reportName(seat, payload.census);
   return {
-    selected,
-    runs: tokenRuns(payload, selected, judges),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
+    selected: selected.map(named),
+    runs: tokenRuns(payload, selected, judges).map((run) => ({ ...run, seat: named(run.seat) })),
+    seats: new Map((payload.census ?? []).map((entry) => [named(canonicalReviewSeatId(entry.seatId)), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
     findings: (payload.findings ?? []).map((finding) => ({
-      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
+      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map((seat) => named(canonicalReviewSeatId(seat)))),
       assessment: finding.assessment ?? "unadjudicated",
     })),
     timeMs,
@@ -296,32 +306,37 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
   };
 }
 
-/** Each asked pull request's last round. Its number counts the rounds no later record replaced. */
+/** Each requested commit's round, or the pull request's last recorded round when no commit was requested. */
 export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"],
   required: readonly ReviewCompany[] = []): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
-  const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }) => ({ repository, number, count: own?.length ?? 0, last: own?.at(-1) }));
-  const open = readOpenFindings(database, asked.flatMap(({ last }) => last ?? []));
-  return asked.map(({ repository, number, count, last }, index) => {
-    const typed = last === undefined ? null
-      : { number: count, result: last.result ?? "not-recorded" as const, commit: commitOf(last.commit), at: new Date(last.at).toISOString(),
-        ...open.get(last.key) as Pick<ReviewRound, "worst" | "touches"> };
+  const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }, index) => {
     const group = pullRequests[index]!;
-    return { repository, number, round: group.head === undefined ? typed
-      : countedRound(database, { ...group, head: group.head }, typed, count, required) };
+    const last = own?.at(-1);
+    const exact = group.head === undefined ? undefined : own?.findLast((round) => commitOf(round.commit) === group.head);
+    return { repository, number, count: own?.length ?? 0, last, exact, exactNumber: exact === undefined ? 0 : own!.indexOf(exact) + 1, group };
+  });
+  const open = readOpenFindings(database, asked.flatMap(({ last, exact }) => [...new Set([last, exact])].flatMap((round) => round ?? [])));
+  return asked.map(({ repository, number, count, last, exact, exactNumber, group }) => {
+    const typed = (round: ReportRound | undefined, number: number): ReviewRound | null => round === undefined ? null
+      : { number, result: round.result ?? "not-recorded", commit: commitOf(round.commit), at: new Date(round.at).toISOString(),
+        ...open.get(round.key) as Pick<ReviewRound, "worst" | "touches"> };
+    const latest = typed(last, count);
+    return { repository, number, round: group.head === undefined ? latest
+      : countedRound(database, { ...group, head: group.head }, latest, typed(exact, exactNumber), count, required) };
   });
 }
 
 /**
  * The round of a head commit as its stored reviews count it, with the findings of every recorded round of the commit.
- * A head no run was stored for gets the count of the last reviewed commit, and the typed round where that has none either.
+ * Without a stored run, use the recorded round of that commit if present, or fall back to the last reviewed commit.
  */
-function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
+function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, exact: ReviewRound | null, rounds: number,
   required: readonly ReviewCompany[]): ReviewRound | null {
   let commit = asked.head;
   let counted = countHead(database, asked, required);
   if (!counted.stored) {
-    if (last === null) return null;
+    if (exact !== null || last === null) return exact;
     commit = last.commit;
     // Merging the target branch changes the merge base, so the asked one says nothing about the older commit.
     counted = countHead(database, { repository: asked.repository, head: commit, targetBranch: asked.targetBranch }, required);
@@ -329,12 +344,14 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
   }
   const { count, at, unjudged } = counted;
   if (count.result === "not-read") throw new Error(count.missing.join("; "));
-  if (count.result === "not-recorded" && last === null) return null;
+  const readAt = at ?? (commit === asked.head ? exact?.at : undefined);
+  if (readAt === undefined) return last;
   const findings = openFindings(counted.rounds.flatMap((round) => round.findings ?? []),
     counted.rounds.length > 0 && counted.rounds.every((round) => round.findings !== null));
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
-  return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit,
-    at: at ?? last!.at, ...findings, ...(lacking && { missing: lacking }) };
+  return { number: Math.max(1, unjudged ? rounds + 1 : (commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds)), result: COUNTED_ROUND_RESULTS[count.result], commit,
+    at: readAt, ...findings, ...(lacking && { missing: lacking }),
+    ...(asked.targetBranch !== undefined && count.targetBranch !== undefined && { targetBranch: count.targetBranch }) };
 }

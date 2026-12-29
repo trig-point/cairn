@@ -6,6 +6,8 @@ import test from "node:test";
 import { EventEmitter, once } from "node:events";
 import { hostname } from "node:os";
 import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { endMoveByHand } from "@cairn/contract/program-run";
 import { configSchema, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { setImmediate } from "node:timers";
@@ -576,7 +578,7 @@ void test("CAI-6033: a dead Herdr socket from an earlier member does not block a
 });
 
 async function startRestoreRelay(context: test.TestContext, fixture: Fixture,
-  handlers: Pick<Parameters<typeof startSpawnRelayListener>[0], "agentRestarts">) {
+  handlers: Pick<Parameters<typeof startSpawnRelayListener>[0], "agentRestarts" | "gatewaysMoving" | "hostSaysMoving">) {
   const saved = configSchema.parse(await config(fixture)).connector!;
   await mkdir(saved.paths.stateRoot, { mode: 0o700, recursive: true });
   const key = await loadSpawnRelayKey(saved.uplink.credentialPath, saved.paths.stateRoot);
@@ -975,6 +977,38 @@ void test("same-identity reruns preserve publisher, routes, capacity and non-own
   assert.equal(next.connector?.reviewPanelSlots, 4);
   assert.equal(next.connector?.codexGatewayImage, raw.connector!.codexGatewayImage);
 }));
+
+void test("a member install refuses before the first change while a move is open here or by the host's word, and runs again after it", async (context) => sandbox(async (fixture) => {
+  await admitted(fixture);
+  const { environment } = fixture.context;
+  const open = () => recordOpenMove({ role: "host", machine: "studio", previousMachine: "desk", by: "operator", how: "button" }, environment);
+  const refused = { status: "refused", reason: `Host is moving to studio. ${endMoveByHand(environment)}` };
+  const move = await open();
+  let before = await treeBytes(fixture.root);
+  assert.deepEqual(await runMemberInstall(rerun, fixture.context), refused);
+  await assertTreeUnchanged(fixture, before);
+  await recordMoveOutcome(move, "went-back", environment);
+  // The move opens after the first look and before the lock.
+  const { member } = fixture.context;
+  const next: { move?: Awaited<ReturnType<typeof open>> } = {};
+  const configured = await readFile(fixture.paths.configPath, "utf8");
+  assert.deepEqual(await runMemberInstall(rerun, { ...fixture.context, member: { ...member, preflight: async () => { next.move = await open(); return true; } } }), refused);
+  assert.equal(await readFile(fixture.paths.configPath, "utf8"), configured);
+  await recordMoveOutcome(next.move!, "went-back", environment);
+  if (process.platform === "win32") {
+    assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written");
+    return;
+  }
+  // A machine outside the move has no entry; its connector passes on what the host says now.
+  let hostSays = true;
+  await startRestoreRelay(context, fixture, { gatewaysMoving: () => true, hostSaysMoving: () => hostSays });
+  before = await treeBytes(fixture.root);
+  assert.deepEqual(await runMemberInstall(rerun, fixture.context),
+    { status: "refused", reason: "The host says the gateways are moving. On the host, see: cairn role-move status" });
+  await assertTreeUnchanged(fixture, before);
+  hostSays = false;
+  assert.equal((await runMemberInstall(rerun, fixture.context)).status, "written", "a machine is repairable while the host is away");
+}, SOCKET_FIXTURE_PARENT));
 
 void test("host role, changed node and malformed config remain refusals", async () => sandbox(async (fixture) => {
   await installed(fixture);
@@ -1477,6 +1511,7 @@ void test("CAI-4909: a cancel during the recovery finishes it and stops before t
   const before = await record();
   disabled.add(oldHerdrLabel);
   fixture.launchctl.loaded.delete(oldHerdrLabel);
+  await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "button" }, install.environment);
   const controller = new AbortController();
   const registered: string[] = [];
   fixture.launchctl.control.afterBootstrap = name => { registered.push(name); controller.abort(); return Promise.resolve(); };

@@ -198,8 +198,8 @@
         "reason": "processRecord: execFileSync(...) (child launch); isAlive: execFileSync(...) (child launch)."
       },
       "packages/cli/test/support/setup-process-tree.mts": {
-        "count": 3,
-        "reason": "setupProcessTree: generated source: `${socketCode} import {spawn} from 'node:child_process'; spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(socketCode)}],{stdio:${options.inheritOutput ? \"['ignore',process.stdout,process.stderr]\" : \"'ignore'\"},windowsHide:true});` (unanalyzable reference); setupProcessTree: generated source: ` import {connect} from 'node:net'; import {createInterface} from 'node:readline'; import {spawn} from 'node:child_process'; let eof=false; const signals=[]; let descendant; const socket=connect(${address.port},${JSON.stringify(address.address)}); const send=event=>socket.write(JSON.stringify({event,pid:process.pid,eof,signals,descendant:descendant?.pid})+'\\\\n'); for(const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>signals.push(signal)); const leave=()=>process.stdout.write('final-report\\\\n',()=>{socket.end();process.exit(0)}); const mode=${JSON.stringify(options.mode)}; socket.on('connect',()=>{ if(mode==='early-root'||mode==='escaped-pipe'||mode==='ignore-tree') { descendant=spawn(process.execPath,['-e','process.on(\"SIGTERM\",()=>{});process.stdin.resume();setInterval(()=>{},2147483647)'],{detached:mode==='escaped-pipe',stdio:mode==='escaped-pipe'?['ignore',process.stdout,process.stderr]:'ignore',windowsHide:true}); descendant.on('spawn',()=>{send('ready');if(mode==='escaped-pipe')leave()}); } else send('ready'); }); process.stdin.on('end',()=>{eof=true;send('eof');if(mode==='early-root')leave()});process.stdin.resume(); createInterface({input:socket}).on('line',command=>{ if(command==='finish')leave(); else if(command==='progress')process.stdout.write('progress-record\\\\n',()=>send(command)); else if(command==='overflow')process.stdout.write('x'.repeat(4096)+'later-report\\\\n',()=>send(command)); else send(command); });` (unanalyzable reference); processIsAlive: spawnSync(...) (child launch)."
+        "count": 2,
+        "reason": "setupProcessTree: generated source: `${socketCode} import {spawn} from 'node:child_process'; spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(socketCode)}],{stdio:${options.inheritOutput ? \"['ignore',process.stdout,process.stderr]\" : \"'ignore'\"},windowsHide:true});` (unanalyzable reference); setupProcessTree: generated source: ` import {connect} from 'node:net'; import {createInterface} from 'node:readline'; import {spawn} from 'node:child_process'; let eof=false; const signals=[]; let descendant; const socket=connect(${address.port},${JSON.stringify(address.address)}); const send=event=>socket.write(JSON.stringify({event,pid:process.pid,eof,signals,descendant:descendant?.pid})+'\\\\n'); for(const signal of ['SIGTERM','SIGINT','SIGHUP']) process.on(signal,()=>signals.push(signal)); const leave=()=>process.stdout.write('final-report\\\\n',()=>{socket.end();process.exit(0)}); const mode=${JSON.stringify(options.mode)}; socket.on('connect',()=>{ if(mode==='early-root'||mode==='escaped-pipe'||mode==='ignore-tree') { descendant=spawn(process.execPath,['-e','process.on(\"SIGTERM\",()=>{});process.stdin.resume();setInterval(()=>{},2147483647)'],{detached:mode==='escaped-pipe',stdio:mode==='escaped-pipe'?['ignore',process.stdout,process.stderr]:'ignore',windowsHide:true}); descendant.on('spawn',()=>{send('ready');if(mode==='escaped-pipe')leave()}); } else send('ready'); }); process.stdin.on('end',()=>{eof=true;send('eof');if(mode==='early-root')leave()});process.stdin.resume(); createInterface({input:socket}).on('line',command=>{ if(command==='finish')leave(); else if(command==='progress')process.stdout.write('progress-record\\\\n',()=>send(command)); else if(command==='overflow')process.stdout.write('x'.repeat(4096)+'later-report\\\\n',()=>send(command)); else send(command); });` (unanalyzable reference)."
       },
       "packages/cli/test/support/setup-windows-job-helper.mts": {
         "count": 1,
@@ -222,8 +222,8 @@
         "reason": "test \"CAI-3547: cleanup waits for verified exits and survives its parent\": spawn(...) (owned alive target); spawn(...) (owned parent using the built entry point)."
       },
       "packages/connector/test/lane-copies.test.mts": {
-        "count": 2,
-        "reason": "git: execFileSync of real Git in throwaway repositories; test relay upstream: spawn of git http-backend."
+        "count": 1,
+        "reason": "test relay upstream: spawn of git http-backend."
       },
       "packages/connector/test/agent-identity-binder.test.mts": {
         "count": 1,
@@ -316,6 +316,10 @@
       "packages/connector/test/startup-error.test.mts": {
         "count": 2,
         "reason": "test \"the executable starts without a recovery warning when the corpus paths are set\": spawn(...) (child launch); test \"the executable exits 1 and tells an old config's owner to rerun the install\": runFile(...) (child launch)."
+      },
+      "packages/connector/test/support/lane-copies-fixture.mts": {
+        "count": 1,
+        "reason": "git: execFileSync of real Git in throwaway repositories."
       },
       "packages/connector/test/support/publication-ssh.mts": {
         "count": 1,

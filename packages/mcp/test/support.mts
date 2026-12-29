@@ -26,7 +26,16 @@ export async function publishedBundle(dist: string): Promise<string> {
 }
 
 /** A config the contract schema accepts, with this machine and the canonical node named by the caller. */
-export function cairnConfig(options: {nodeId: string; canonicalNodeId?: string; sidecarPort: number; corpusRoot?: string; authoringRoot?: string; connectorStateRoot?: string; browserOrigin?: string | undefined}): Record<string, unknown> {
+export function cairnConfig(options: {
+	nodeId: string;
+	canonicalNodeId?: string;
+	sidecarPort: number;
+	corpusRoot?: string;
+	authoringRoot?: string;
+	connectorStateRoot?: string;
+	corpusPublisher?: {nodePath: string; serverPath: string};
+	browserOrigin?: string | undefined;
+}): Record<string, unknown> {
 	return {
 		sidecar: {
 			bindHost: LOOPBACK_HOST,
@@ -60,13 +69,14 @@ export function cairnConfig(options: {nodeId: string; canonicalNodeId?: string; 
 		},
 		paths: {sessionRoot: "/sessions", corpusRoot: options.corpusRoot ?? "/corpus"},
 		tunnel: {name: "cairn", browserHostname: options.browserOrigin === undefined ? undefined : new URL(options.browserOrigin).hostname},
-		...(options.connectorStateRoot === undefined ? {} : {connector: connectorSection(options.connectorStateRoot)}),
+		...(options.connectorStateRoot === undefined ? {} : {connector: connectorSection(options.connectorStateRoot, options.corpusPublisher)}),
 	};
 }
 
-function connectorSection(stateRoot: string): Record<string, unknown> {
+function connectorSection(stateRoot: string, corpusPublisher?: {nodePath: string; serverPath: string}): Record<string, unknown> {
 	return {
 		paths: {stateRoot},
+		...(corpusPublisher === undefined ? {} : {corpusPublisher}),
 		uplink: {
 			url: `ws://${LOOPBACK_HOST}:4200/connector`,
 			bindHost: LOOPBACK_HOST,
@@ -120,7 +130,7 @@ export interface RecordedConnection {
  * every other request with whatever `reply` builds from the frame.
  */
 export async function fakeSidecar(
-	reply: (frame: Record<string, unknown>) => Record<string, unknown> | Record<string, unknown>[] | undefined,
+	reply: (frame: Record<string, unknown>, socket: WebSocket) => Record<string, unknown> | Record<string, unknown>[] | undefined,
 	options: {
 		readonly acknowledgeHello?: boolean;
 		/** Stated in hello.ack; omitted when unset, as the write tests' sidecar always did. */
@@ -193,7 +203,7 @@ export async function fakeSidecar(
 				socket.close(options.closeOnRequest);
 				return;
 			}
-			const answer = reply(frame);
+			const answer = reply(frame, socket);
 			for (const one of answer === undefined ? [] : [answer].flat()) socket.send(JSON.stringify({...one, requestId: frame.requestId}));
 		});
 	});
@@ -217,7 +227,7 @@ export async function fakeSidecar(
  * whatever `reply` builds, closes with no reply on "close" (a connector stopping), or holds the
  * connection open when it returns undefined.
  */
-export async function fakeRelay<Request = CorpusRelayLocalRequest, Reply = CorpusRelayLocalReply>(reply: (request: Request) => Reply | "close" | undefined): Promise<{
+export async function fakeRelay<Request = CorpusRelayLocalRequest, Reply = CorpusRelayLocalReply>(reply: (request: Request) => Reply | "close" | undefined | Promise<Reply | "close" | undefined>): Promise<{
 	stateRoot: string;
 	socketPath: string;
 	requests: Request[];
@@ -241,9 +251,11 @@ export async function fakeRelay<Request = CorpusRelayLocalRequest, Reply = Corpu
 			if (newline === -1) return;
 			const request = JSON.parse(received.slice(0, newline)) as Request;
 			requests.push(request);
-			const answer = reply(request);
-			if (answer === "close") socket.end();
-			else if (answer !== undefined) socket.end(`${JSON.stringify(answer)}\n`);
+			void Promise.resolve(reply(request)).then((answer) => {
+				if (socket.destroyed) return;
+				if (answer === "close") socket.end();
+				else if (answer !== undefined) socket.end(`${JSON.stringify(answer)}\n`);
+			});
 		});
 	});
 	async function start(): Promise<void> {

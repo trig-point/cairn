@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, LAUNCHER_HERDR, LAUNCHER_SOCKET, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
-import { parseGo, sha256 } from "./host-deploy-runner.mts";
+import { buildGo, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { parseGo, sha256, type JudgeWait } from "./host-deploy-runner.mts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
 import * as hostDeploy from "./host-deploy-go.mts";
@@ -33,7 +33,7 @@ const successfulWindows = {
 
 const facts = (candidate = target): GateFacts => ({
   target: candidate, track: "herdr", checkConclusions: ["success"], compareStatus: "ahead", processes: ["/bin/zsh -l"], agents: [idle], skewMs: 1200,
-  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", resumeState: "Ready", served: live, watchdog, launcher: direct,
+  runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", runnerLimit: "PT1H20M", resumeState: "Ready", served: live, watchdog, launcher: direct,
   runnerAction: { execute: "C:\\Windows\\System32\\conhost.exe", arguments: '--headless "D:\\op\\.local\\node-v22\\node.exe" "D:\\op\\.local\\cairn-deploy-runner\\host-deploy-runner.mts"' },
   windows: successfulWindows, archiveSha256: digest,
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
@@ -327,6 +327,8 @@ void test("a clean fleet passes the gates, and each condition the operator used 
     ["that task switched off", { resumeState: "Disabled" }, /Cairn-deploy-resume is Disabled; run the runner's register/u],
     ["a restore that goes on right now", { resumeState: "Running" }, /Cairn-deploy-resume is Running$/u],
     ["a runner already running", { runnerState: "Running" }, /runner task is Running/u],
+    ["a runner task that may run only 15 minutes", { runnerLimit: "PT15M" }, /runner task limit is PT15M, less than 80 min; .*node scripts\/host-deploy-runner\.mts register$/u],
+    ["a runner task without a readable limit", { runnerLimit: "" }, /runner task limit is missing, less than 80 min/u],
     ["an installing watchdog", { watchdog: { ...watchdog, deploy: { ...watchdog.deploy!, mode: "installing" } } }, /not a live deploy/u],
     ["a served build that is not the live release", { served: "f".repeat(40) }, /served build/u],
     ["target already live", { target: live, spawnEvidence: facts(live).spawnEvidence }, /already the live release/u],
@@ -691,6 +693,27 @@ void test("the poll follows the host to the furthest step and stops only on evid
     ["the deadline", next("claimed", undefined, 16 * 60_000, 16 * 60_000), { progress: { reached: "claimed" }, done: true }],
   ];
   for (const [name, actual, expected] of cases) assert.deepEqual(actual, expected, name);
+});
+
+void test("the poll leaves the runner's wait for a judge out of its deadline, also once the wait is over or the host is not read", () => {
+  const armed = Date.parse("2026-12-09T05:00:00.000Z"), at = (minutes: number) => armed + minutes * 60_000;
+  const wait = { waitedMs: 0, rounds: ["round-1"], since: new Date(at(1)).toISOString(), until: new Date(at(41)).toISOString() };
+  const poll = (minutes: number, seen: JudgeWait | undefined, read = true) =>
+    pollNext({ reached: "claimed", ...(read || seen === undefined ? {} : { wait: seen }) }, read ? { claimed: true, taskState: "Running", receipt: null, wait: seen ?? null } : undefined, 0, at(minutes) - armed, at(minutes)).done;
+  assert.deepEqual([poll(15.9, undefined), poll(16, undefined)], [false, true]);
+  assert.equal(poll(40, wait), false, "a running wait");
+  assert.deepEqual([poll(55.9, wait, false), poll(56, wait, false)], [false, true], "an unread host counts up to the last known end");
+  const over = { waitedMs: 30 * 60_000 };
+  assert.deepEqual([poll(45.9, over), poll(46, over)], [false, true], "a finished wait");
+  assert.equal(judgeWaitLine(wait, at(20)), "Waiting for the review judge of round round-1: 19 min so far, until 12:41 AM ET at the latest");
+  assert.equal(judgeWaitLine(over, at(20)), undefined);
+  assert.equal(judgeWaitMs({ ...wait, until: "never" }, at(20)), 0, "an unreadable wait never holds the poll open");
+});
+
+void test("a backup that runs while the go is written isn't expected to run after the update", () => {
+  const go = buildGo({ mode: "run", track: "cairn", nodeId: "host-a", now: Date.now(), target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
+    agents: [], tasks: { "cairn.herdr": "Running", "cairn.sidecar": "Running", "cairn.backup-canonical": "Running" }, runnerSha256: "d".repeat(64) });
+  assert.deepEqual(go.expectedTasks, ["cairn.herdr", "cairn.sidecar"]);
 });
 
 void test("a go file the runner would refuse stops a dry go and a run before anything is staged", () => {
