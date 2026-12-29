@@ -432,6 +432,7 @@ export class FeedLeaseRouterController {
       "glossary.define": this.glossaryDisposition(),
       "tracked-work.slice.get": { kind: "unsupported" },
       "tracked-work.may-start.get": { kind: "unsupported" },
+      "tracked-work.pull-request.get": { kind: "unsupported" },
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },
       "tracked-work.orchestrator.set": { kind: "unsupported" },
