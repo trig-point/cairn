@@ -123,6 +123,19 @@ export class AgentMessageStore {
     });
   }
 
+  public targetOf(id: string): Readonly<Record<string, unknown>> {
+    return JSON.parse(String(this.#db.prepare("SELECT target FROM messages WHERE id = ?").get(id)?.target ?? "{}")) as Record<string, unknown>;
+  }
+
+  /** A message that is stored elsewhere, kept so a repeat answers "delivered". It is never typed, so no limit holds it. */
+  public posted(message: NewAgentMessage): void {
+    inTransaction(this.#db, () => {
+      if (this.answered(message) !== undefined) return;
+      this.#insert(message, false);
+      this.#db.prepare("UPDATE messages SET state = ?, text = NULL, told = 1 WHERE id = ?").run(AGENT_MESSAGE_MOVES.posted.to, message.id);
+    });
+  }
+
   public accept(message: NewAgentMessage): AgentMessageAccepted {
     return inTransaction(this.#db, (): AgentMessageAccepted => {
       const known = this.answered(message);

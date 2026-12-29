@@ -4,7 +4,6 @@ import {
   requestProviderAccounts, type ProviderAccount, type ProviderAccountsResult, type ProviderAccountsUnavailable,
   type ProviderAccountsSignIn, type ProviderAccountsWrite, type UsageProviderState,
 } from "@cairn/contract";
-import { MAX_USAGE_MEASUREMENT_AGE_MS } from "@cairn/contract/fleet";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
 import { fileOnMain } from "../../../shared/repositoryFiles.ts";
@@ -133,14 +132,6 @@ export function labels(accounts: readonly ProviderAccount[], shown: Shown): read
   });
 }
 
-/** Stale by the Usage page's rule: the reset has passed, or the measurement is too old. */
-export function shown(window: ProviderAccount["fiveHour"], now: number) {
-  if (window.status !== "available") return window;
-  const reset = window.resetAt !== null && Date.parse(window.resetAt) <= now;
-  const old = window.measuredAt !== null && Date.parse(window.measuredAt) + MAX_USAGE_MEASUREMENT_AGE_MS <= now;
-  return { ...window, stale: reset || old };
-}
-
 /**
  * Reads the list again after a change. `unread` holds until a read after it lists the accounts, so that an older
  * reading never says "No accounts".
@@ -160,7 +151,7 @@ export function DocsLink({ path, children }: Readonly<{ path: string; children: 
   return <a className="w-fit text-step--1 underline" href={fileOnMain(path)} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-/** The Usage rows, and why there is no live list when they hold no account. */
+/** The snapshot's rows, and why there is no live list when they hold no account. */
 export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonly<{
   unread: boolean;
   kind: "Claude" | "Codex"; reason: ProviderAccountsUnavailable | undefined;
@@ -189,11 +180,11 @@ export function UsageRows({ kind, reason, snapshot, listLabel, unread }: Readonl
   );
 }
 
-/** codex-lb's own list where this operator can read it, else the rows the Usage page shows. */
+/** codex-lb's own list where this operator can read it, else the snapshot's names and states. */
 export function CodexAccounts({ snapshot, listLabel, operator }: {
   readonly snapshot: UsageProviderState | undefined;
   readonly listLabel: string;
-  /** Only an Access operator may ask; any other host shows the Usage rows alone. */
+  /** Only an Access operator may ask; any other host shows the snapshot's rows alone. */
   readonly operator: boolean;
 }): React.JSX.Element {
   const [open, setOpen] = useState<Open>();
@@ -270,7 +261,6 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
   const told = write.variables === undefined || write.isPending ? null
     : <p role="status" className="m-0 text-step--1 text-ink-2">{writeNotice(write.variables, write.data)}</p>;
   const read = live.isError ? undefined : live.data;
-  const now = Date.now();
   const names = read?.status === "available" ? labels(read.accounts, shownLabels) : [];
   const added = typeof signedIn === "object" && signedIn.result?.status === "done" ? signedIn.result.handle : undefined;
   const addedName = added === undefined || read?.status !== "available" ? undefined : names[read.accounts.findIndex((account) => account.handle === added)];
@@ -282,10 +272,7 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
         {read.accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
             {read.accounts.map((account, index) => (
-              <AccountRow key={account.handle} account={{
-                provider: "codex", observedAt: read.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
-                fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
-              }}>
+              <AccountRow key={account.handle} account={{ accountState: account.accountState, displayLabel: names[index] ?? null }}>
                 <AccountActions balancer="codex" account={account} name={names[index] ?? ""} open={open} pending={write.isPending}
                   starting={start.isPending} onOpen={setOpen} onWrite={send} onSignIn={() => signIn({ balancer: "codex", op: "sign-in", handle: account.handle }, names[index] ?? "")} />
               </AccountRow>

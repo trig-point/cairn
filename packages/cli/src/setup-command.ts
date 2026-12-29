@@ -64,7 +64,7 @@ import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
 import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
 import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
 import { installMoveRefusal } from "./install-move-refusal.ts";
-import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { bindInstallProgress, installTiming, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
 export const SETUP_USAGE = `  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID> [--expect-kinds <claude,codex,gemini>] [--build <commit>]] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]`;
@@ -112,9 +112,7 @@ interface SetupCommandOptions {
   /** Set for the adopt run: the adopted connector keeps its own config, so a later plain setup sets the scheduled review repository. */
   skipScheduledReviews?: boolean;
 }
-// A redirected stdout is an install log, which gets one timing line per step; a terminal gets none.
-function setupLogged(): boolean { return process.stdout.isTTY !== true; }
-const setupTiming = setupLogged() ? (line: string) => { process.stdout.write(`${line}\n`); } : undefined;
+const setupTiming = installTiming();
 function setupTTY(options: SetupCommandOptions): boolean { return options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true); }
 function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string }> | undefined, options: SetupCommandOptions, retryGateway: boolean): void {
   if (cleanup !== undefined) {

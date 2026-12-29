@@ -40,7 +40,7 @@
       "name": "Agent CLIs",
       "technology": "Claude Code, Codex, Gemini, Muse",
       "description": "The coding agents themselves, each in a herdr pane, on its own login or the gateway.",
-      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's and Codex's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
+      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
       "parent": null,
       "pointers": [
         {
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, and reads such as ready tickets, usage, asks and machines.",
+      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, reads like ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -631,7 +631,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "This keeps the page's agent list. It subscribes to each machine's pane feed, host and members alike, and maps every raw agent snapshot to an agent state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode, and Claude's and Codex's last turn end. It also sends agent gone messages, per-machine feed status and an availability flag when a feed is lost. The router sends these to browsers. Input and spawn use it to find a session's pane, and lane counts come from it.",
+      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on a Mac, model and effort. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -976,7 +976,7 @@
       "name": "Transcript reader",
       "technology": "Session file readers, codex app-server",
       "description": "Reads each agent's conversation for the chat view and masks the keys in it.",
-      "details": "The transcript reader serves the chat view a page of a conversation at a time, with a reader each for Claude Code, Codex, Gemini and Muse. Claude Code, Gemini and Muse readers walk session files; Codex is asked through codex app-server. Pages fit one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl, its conversation in agy's lock and, on macOS, checks for a running Muse before a resume or a Forget.",
+      "details": "The transcript reader serves the chat view a page of a conversation at a time, with a reader each for Claude Code, Codex, Gemini and Muse. Claude Code, Gemini and Muse readers walk session files; Codex is asked through codex app-server. Pages fit one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl, its conversation in agy's lock and, on macOS, the one a running Muse is in; it also checks for a running Muse before a resume or a Forget.",
       "parent": "connector",
       "pointers": [
         {
@@ -990,6 +990,10 @@
         {
           "path": "packages/connector/src/transcript/muse/file-reader.ts",
           "symbol": "export async function openMuseSessionFile("
+        },
+        {
+          "path": "packages/connector/src/muse-sessions.ts",
+          "symbol": "export class MuseSessions {"
         }
       ]
     }
@@ -1283,11 +1287,15 @@
       "from": "sidecar-uplink",
       "to": "sidecar-feed",
       "kind": "call",
-      "label": "Member pane states",
+      "label": "Member pane states, and the host's own Muse conversations",
       "pointers": [
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
+        },
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "class HostMuseConversations {"
         }
       ]
     },
@@ -1937,15 +1945,15 @@
       "from": "connector-executor",
       "to": "agent-sessions",
       "kind": "file",
-      "label": "Reads session model and effort; checks for a running Muse",
+      "label": "Reads session model and effort, and Muse conversations",
       "pointers": [
-        {
-          "path": "packages/connector/src/muse-proof.ts",
-          "symbol": "export async function readMuseConversationHeld("
-        },
         {
           "path": "packages/connector/src/session-settings.ts",
           "symbol": "export function createSessionSettingsReader("
+        },
+        {
+          "path": "packages/connector/src/muse-sessions.ts",
+          "symbol": "export function createMuseSessionSync("
         }
       ]
     },
@@ -2223,7 +2231,7 @@
       "from": "mcp-server",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Reads the daily review report and stored review runs",
+      "label": "Reads review reports and runs, and records decisions",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2240,7 +2248,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run",
+      "label": "Stores each review panel run, its decisions, repair checks",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

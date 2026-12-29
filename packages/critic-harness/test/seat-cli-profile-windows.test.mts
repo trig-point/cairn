@@ -10,6 +10,7 @@ import { launchSignedInReviewSeat, reviewSeatScratchRoot } from "../src/seat-sig
 import { reviewLauncherFingerprint } from "../src/review-launcher.ts";
 import type { SeatProcessGate } from "../src/seat-cli-process.ts";
 import { readReviewCredentials } from "../src/review-credentials.ts";
+import { removeScratch } from "../../../test-support/remove-scratch.mts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 
 void test("Windows credential readings leave Muse policy unknown and keep the CLI roster supported", () => {
@@ -120,9 +121,9 @@ void test("the expected Muse version text drops .exe only for a Windows build", 
   assert.equal(museVersionText("muse-bin-1.5.4-R11531.1.exe", "darwin"), "Muse Code 1.5.4 (1.5.4-R11531.1.exe)");
 });
 
-function museFixture(context: TestContext) {
+function museFixture(context: TestContext, remove: (root: string) => unknown = root => rmSync(root, { recursive: true, force: true })) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-windows-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
+  context.after(() => remove(root));
   const home = join(root, "home"), scratch = join(home, "scratch"), workspace = join(scratch, "workspace");
   const repo = join(root, "checkout"), config = join(home, ".config", "muse");
   for (const directory of [workspace, repo, config]) mkdirSync(directory, { recursive: true });
@@ -163,7 +164,7 @@ void test("Windows Muse stages only a singly linked login from an unlinked folde
 
 /** A copy of node.exe under a Muse build name, so the real Windows job launcher runs it. */
 function museProbe(context: TestContext) {
-  const { scratch, workspace } = museFixture(context);
+  const { scratch, workspace } = museFixture(context, removeScratch);
   const command = join(scratch, "muse-bin-1.6.0-R2.1.exe");
   copyFileSync(process.execPath, command);
   const pids: Array<number | undefined> = [];

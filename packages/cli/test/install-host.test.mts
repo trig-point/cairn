@@ -843,13 +843,16 @@ void test("a rerun from a new release folder re-registers a Claude corpus regist
     await installed(fixture);
     const old = expectedReleaseFields(fixture.context.repositoryRoot)["connector.corpusMcpHost.serverPath"];
     const registration = claudeCorpus(old, exitCode);
-    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex"])) : Promise.resolve(["codex"]);
+    const repointAgentCorpus = () => repointFails ? Promise.reject(new McpRegistrationFailed("codex MCP cairn-corpus was removed and not added back.", ["codex", "gemini"])) : Promise.resolve(["codex"]);
     const outcome = await runInstall(rerun, { ...await nextRelease(fixture), claudeCorpus: registration, repointAgentCorpus });
     assert.deepEqual(registration.runs, [["install"]]);
     assert.ok(fixture.output.includes(`Claude corpus registration names ${old}; registering this release`), fixture.output.join("\n"));
     assert.equal(repointFails ? fixture.warnings.includes("codex MCP cairn-corpus was removed and not added back.") : fixture.output.includes("codex corpus registration named an earlier release; registered this release"), true);
     assert.equal(outcome.status === "written" && outcome.claudeRegistrationFailed, exitCode === 0 && !repointFails ? undefined : true);
-    if (repointFails) assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex registration failed.");
+    if (repointFails && outcome.status === "written") {
+      assert.equal(installCommandResult(outcome).stderr.split("\n")[0], "Install written; Codex and Gemini registration failed.");
+      assert.equal(installCommandResult({ ...outcome, failedAgents: ["claude", "codex", "gemini"] }).stderr.split("\n")[0], "Install written; Claude, Codex and Gemini registration failed.");
+    }
   });
 });
 

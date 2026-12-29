@@ -34,6 +34,7 @@ type RuntimeEntry = Readonly<{ path: string; relativePath: string }>;
 type RuntimeEntryBatch = RuntimeRoots & Readonly<{ entries: readonly RuntimeEntry[] }>;
 type ResolvedRuntimeEntry = RuntimeEntry & Readonly<{ realPath: string; details: Stats }>;
 type RuntimeWalk<Result> = Generator<RuntimeEntryBatch, Result, readonly ResolvedRuntimeEntry[]>;
+type RuntimeClosure = (root: string, reader: RuntimeReader) => RuntimeWalk<RuntimeSource[]>;
 type RuntimeReading = Readonly<{ pathMs: number; readMs: number; hashMs: number; files: number; bytes: number; skippedFiles: number; skippedBytes: number }>;
 
 const declarationExtensions = new Set([".d.ts", ".d.mts", ".d.cts"]);
@@ -45,55 +46,81 @@ type SidecarPackage = Readonly<{
 }>;
 
 export function readSidecarRuntimeDigest(repositoryRoot: string, observe?: (reading: RuntimeReading) => void): string {
-  const reader = new RuntimeReader();
+  return readRuntimeDigest(repositoryRoot, sidecarClosure, observe);
+}
+
+type ReleaseService = "sidecar" | "connector" | "modelRelay" | "notification";
+/** The digest of each service that runs release files. Asking for one in `unreadable` throws its read's error. */
+export type ReleaseDigests = Readonly<Record<ReleaseService, () => string>> & Readonly<{ unreadable: readonly ReleaseService[] }>;
+
+/** Reads each release file once for all services, which share most of them; `parallel` reads side by side. */
+export async function readReleaseDigests(repositoryRoot: string, parallel: boolean, observe?: (reading: RuntimeReading) => void,
+  readBytes: (path: string) => Promise<Buffer> = readFile): Promise<ReleaseDigests> {
+  const reader = new RuntimeReader(parallel);
+  const unreadable: ReleaseService[] = [];
+  const read = async (service: ReleaseService, closure: RuntimeClosure): Promise<() => string> => {
+    let failure: { error: unknown };
+    try {
+      const digest = parallel ? await digestClosureParallel(repositoryRoot, closure, reader, readBytes) : digestClosure(repositoryRoot, closure, reader);
+      return () => digest;
+    } catch (error) { failure = { error }; }
+    unreadable.push(service);
+    return () => { throw failure.error; };
+  };
   try {
-    const realRepositoryRoot = resolveRepositoryRoot(repositoryRoot, reader);
-    const sidecarPackage = readSidecarPackage(realRepositoryRoot, reader);
-    const runtimeFiles = walkRuntimeSync(sidecarRuntimeWalk(sidecarPackage, realRepositoryRoot, reader), reader);
-    return reader.digest([...runtimeFiles.map(file => reader.readRuntimeSource(file)), ...readWebBuildFiles(realRepositoryRoot)]);
+    return { sidecar: await read("sidecar", sidecarClosure), connector: await read("connector", connectorClosure),
+      modelRelay: await read("modelRelay", modelRelayClosure), notification: await read("notification", notificationClosure), unreadable };
   } finally {
     reader.observe(observe);
+    reader.release();
   }
 }
 
-export async function readSidecarRuntimeDigestParallel(repositoryRoot: string, observe?: (reading: RuntimeReading) => void,
-  readBytes: (path: string) => Promise<Buffer> = readFile): Promise<string> {
-  const reader = new RuntimeReader(true);
-  try {
-    const root = resolveRepositoryRoot(repositoryRoot, reader);
-    const sidecarPackage = readSidecarPackage(root, reader);
-    const walk = sidecarRuntimeWalk(sidecarPackage, root, reader);
-    let step = walk.next();
-    while (!step.done) {
-      const batch = step.value;
-      const started = performance.now();
-      let resolved: readonly ResolvedRuntimeEntry[];
-      try {
-        resolved = await mapReleaseIo(batch.entries, async (entry) => {
-          const realPath = validateRuntimePath(batch, entry.relativePath, await realpath(entry.path));
-          return { ...entry, realPath, details: await stat(realPath) };
-        });
-      } finally { reader.reading.pathMs += performance.now() - started; }
-      step = walk.next(resolved);
-    }
-    const sources = step.value;
-    const pathTime = new ConcurrentIoTime();
-    const readTime = new ConcurrentIoTime();
-    let bytes: readonly (Buffer | undefined)[];
+function readRuntimeDigest(repositoryRoot: string, closure: RuntimeClosure, observe?: (reading: RuntimeReading) => void): string {
+  const reader = new RuntimeReader();
+  try { return digestClosure(repositoryRoot, closure, reader); }
+  finally { reader.observe(observe); }
+}
+
+function digestClosure(repositoryRoot: string, closure: RuntimeClosure, reader: RuntimeReader): string {
+  const files = walkRuntimeSync(closure(resolveRepositoryRoot(repositoryRoot, reader), reader), reader);
+  return reader.digest(files.map(file => reader.readRuntimeSource(file)));
+}
+
+async function digestClosureParallel(repositoryRoot: string, closure: RuntimeClosure, reader: RuntimeReader, readBytes: (path: string) => Promise<Buffer>): Promise<string> {
+  const walk = closure(resolveRepositoryRoot(repositoryRoot, reader), reader);
+  let step = walk.next();
+  while (!step.done) {
+    const batch = step.value;
+    const started = performance.now();
+    let resolved: readonly ResolvedRuntimeEntry[];
     try {
-      bytes = await mapReleaseIo(sources, async (file, stopped) => {
-        if ("bytes" in file) return file.bytes;
-        // A checked path can be redirected while it waits for a read slot.
-        const path = await pathTime.measure(async () => validateRuntimePath(file, file.relativePath, await realpath(file.path)));
-        if (stopped()) return undefined;
-        return readTime.measure(async () => reader.recordBytes(await readBytes(path)));
+      resolved = await mapReleaseIo(batch.entries, async (entry) => {
+        const realPath = validateRuntimePath(batch, entry.relativePath, await realpath(entry.path));
+        return { ...entry, realPath, details: await stat(realPath) };
       });
-    } finally {
-      reader.reading.pathMs += pathTime.elapsed;
-      reader.reading.readMs += readTime.elapsed;
-    }
-    return reader.digest([...sources.map((file, index) => ({ logicalPath: file.logicalPath, bytes: bytes[index]! })), ...readWebBuildFiles(root)]);
-  } finally { reader.observe(observe); }
+    } finally { reader.reading.pathMs += performance.now() - started; }
+    step = walk.next(resolved);
+  }
+  const sources = step.value;
+  const pathTime = new ConcurrentIoTime();
+  const readTime = new ConcurrentIoTime();
+  let bytes: readonly (Buffer | undefined)[];
+  try {
+    bytes = await mapReleaseIo(sources, async (file, stopped) => {
+      if ("bytes" in file) return file.bytes;
+      const known = reader.contents.get(file.path);
+      if (known !== undefined) return known;
+      // A checked path can be redirected while it waits for a read slot.
+      const path = await pathTime.measure(async () => validateRuntimePath(file, file.relativePath, await realpath(file.path)));
+      if (stopped()) return undefined;
+      return readTime.measure(async () => reader.keep(file.path, await readBytes(path)));
+    });
+  } finally {
+    reader.reading.pathMs += pathTime.elapsed;
+    reader.reading.readMs += readTime.elapsed;
+  }
+  return reader.digest(sources.map((file, index) => ({ logicalPath: file.logicalPath, bytes: bytes[index]! })));
 }
 
 async function mapReleaseIo<Input, Output>(inputs: readonly Input[], work: (input: Input, stopped: () => boolean) => Promise<Output>): Promise<Output[]> {
@@ -119,61 +146,65 @@ const WEB_BUILD = ["apps", "web", "dist"] as const;
  * Every file the sidecar serves from `<release>/apps/web/dist`, so a release that changes only the page still changes
  * the sidecar digest. A missing build, or a link inside it, fails rather than hashing less than is served.
  */
-function readWebBuildFiles(realRepositoryRoot: string): RuntimeFile[] {
+function readWebBuildFiles(realRepositoryRoot: string, reader: RuntimeReader): RuntimeSource[] {
   const root = join(realRepositoryRoot, ...WEB_BUILD);
-  const files: RuntimeFile[] = [];
+  const files: RuntimeSource[] = [];
   const walk = (directory: string, logical: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name), logicalPath = `${logical}/${entry.name}`;
       if (entry.isSymbolicLink()) throw new Error(`sidecar web build holds a link: ${logicalPath}`);
       if (entry.isDirectory()) walk(path, logicalPath);
-      else if (entry.isFile()) files.push({ logicalPath, bytes: readFileSync(path) });
+      else if (entry.isFile()) files.push(reader.parallel
+        ? { logicalPath, path, relativePath: logicalPath, allowedRoot: realRoot, repositoryRoot: realRoot }
+        : { logicalPath, bytes: reader.readFile(path) });
       else throw new Error(`sidecar web build holds a special file: ${logicalPath}`);
     }
   };
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error("sidecar web build is missing: apps/web/dist");
+  const realRoot = reader.realpath(root);
   walk(root, WEB_BUILD.join("/"));
   if (files.length === 0) throw new Error("sidecar web build is empty: apps/web/dist");
   return files;
 }
 
-function* sidecarRuntimeWalk(sidecarPackage: SidecarPackage, root: string, reader: RuntimeReader): RuntimeWalk<RuntimeSource[]> {
-  const files = yield* collectRuntimeClosure(sidecarPackage.installedPackage, root, reader);
-  if (!files.some(file => file.logicalPath === sidecarPackage.entryLogicalPath)) {
+const sidecarClosure: RuntimeClosure = function* (root, reader) {
+  const { installedPackage, entryLogicalPath } = readSidecarPackage(root, reader);
+  const files = yield* collectRuntimeClosure(installedPackage, root, reader);
+  if (!files.some(file => file.logicalPath === entryLogicalPath)) {
     throw new Error("sidecar runtime digest found no built sidecar entrypoint");
   }
-  return files;
-}
+  return [...files, ...readWebBuildFiles(root, reader)];
+};
+const notificationClosure = serviceClosure("notify", "@cairn/notify", "notification");
+const modelRelayClosure = serviceClosure("model-relay", "@cairn/model-relay", "model relay");
+const connectorClosure = serviceClosure("connector", "@cairn/connector", "connector", ["packages/mcp/dist/server.mjs"]);
 
 export function readNotificationRuntimeDigest(repositoryRoot: string): string {
-  return readServiceRuntimeDigest(repositoryRoot, "notify", "@cairn/notify", "notification");
+  return readRuntimeDigest(repositoryRoot, notificationClosure);
 }
 
 /** The relay's own closure, which holds no sidecar code, so a sidecar-only deploy leaves it running. */
 export function readModelRelayRuntimeDigest(repositoryRoot: string): string {
-  return readServiceRuntimeDigest(repositoryRoot, "model-relay", "@cairn/model-relay", "model relay");
+  return readRuntimeDigest(repositoryRoot, modelRelayClosure);
 }
 
 /** The connector's own closure; a code-only upgrade changes it, so the install restarts the connector. */
 export function readConnectorRuntimeDigest(repositoryRoot: string, observe?: (reading: RuntimeReading) => void): string {
-  return readServiceRuntimeDigest(repositoryRoot, "connector", "@cairn/connector", "connector", observe, ["packages/mcp/dist/server.mjs"]);
+  return readRuntimeDigest(repositoryRoot, connectorClosure, observe);
 }
 
-function readServiceRuntimeDigest(repositoryRoot: string, directory: string, packageName: string, label: string, observe?: (reading: RuntimeReading) => void,
-  alsoServed: readonly string[] = []): string {
-  const reader = new RuntimeReader();
-  try {
-    const root = resolveRepositoryRoot(repositoryRoot, reader);
+function serviceClosure(directory: string, packageName: string, label: string, alsoServed: readonly string[] = []): RuntimeClosure {
+  return function* (root, reader) {
     const packageRoot = reader.realpath(join(root, "packages", directory));
     const manifestBytes = readPackageManifestBytes(packageRoot, root, `${label} package manifest`, reader);
     const manifest = parseManifest(manifestBytes, `${label} package manifest`);
     if (manifest.name !== packageName) throw new Error(`${label} runtime package mismatch`);
     const entry = reader.realpath(join(packageRoot, "dist", "bin.js"));
     requireWithin(packageRoot, entry, `${label} entrypoint`);
-    const runtimeFiles = walkRuntimeSync(collectRuntimeClosure({
+    const runtimeFiles = yield* collectRuntimeClosure({
       root: packageRoot, logicalRoot: `packages/${directory}`, manifest, manifestBytes,
       dependencyName: packageName, workspaceDependency: true,
-    }, root, reader), reader);
+    }, root, reader);
     if (!runtimeFiles.some((file) => file.logicalPath === `packages/${directory}/dist/bin.js`)) {
       throw new Error(`${label} runtime entrypoint missing`);
     }
@@ -181,12 +212,10 @@ function readServiceRuntimeDigest(repositoryRoot: string, directory: string, pac
     const served = alsoServed.map((logicalPath) => {
       const path = reader.realpath(join(root, ...logicalPath.split("/")));
       requireWithin(root, path, `${label} ${logicalPath}`);
-      return { logicalPath, bytes: readFileSync(path) };
+      return { logicalPath, bytes: reader.readFile(path) };
     });
-    return reader.digest([...runtimeFiles.map(file => reader.readRuntimeSource(file)), ...served]);
-  } finally {
-    reader.observe(observe);
-  }
+    return [...runtimeFiles, ...served];
+  };
 }
 
 function resolveRepositoryRoot(repositoryRoot: string, reader: RuntimeReader): string {
@@ -257,18 +286,16 @@ function* collectInstalledPackage(
   const logicalRuntimeRoot = installedPackage.workspaceDependency
     ? `${installedPackage.logicalRoot}/dist`
     : installedPackage.logicalRoot;
-  const runtimeFileCount = yield* collectRuntimeFiles(
-    runtimeRoot,
-    runtimeRoot,
-    repositoryRoot,
-    logicalRuntimeRoot,
-    runtimeFiles,
-    reader,
-    !installedPackage.workspaceDependency && installedPackage.manifest.name === "onnxruntime-node",
-  );
-  if (runtimeFileCount === 0 && !isTypeOnlyPackage(installedPackage.manifest)) {
+  let files = reader.packages.get(runtimeRoot);
+  if (files === undefined) {
+    files = yield* collectRuntimeFiles(runtimeRoot, repositoryRoot, reader,
+      !installedPackage.workspaceDependency && installedPackage.manifest.name === "onnxruntime-node");
+    reader.packages.set(runtimeRoot, files);
+  }
+  if (files.length === 0 && !isTypeOnlyPackage(installedPackage.manifest)) {
     throw new Error(`sidecar runtime dependency has no runtime files: ${installedPackage.dependencyName}`);
   }
+  for (const file of files) runtimeFiles.push({ ...file, logicalPath: `${logicalRuntimeRoot}/${file.logicalPath}` });
   enqueuePackageDependencies(installedPackage, repositoryRoot, packageQueue, reader);
 }
 
@@ -503,21 +530,14 @@ function validateRuntimePath(roots: RuntimeRoots, relativePath: string, realPath
   return realPath;
 }
 
-function* collectRuntimeFiles(
-  directory: string,
-  allowedRoot: string,
-  repositoryRoot: string,
-  logicalRoot: string,
-  runtimeFiles: RuntimeSource[],
-  reader: RuntimeReader,
-  nativePackage: boolean,
-): RuntimeWalk<number> {
+/** One package's runtime files, their logical paths relative to its root. */
+function* collectRuntimeFiles(root: string, repositoryRoot: string, reader: RuntimeReader, nativePackage: boolean): RuntimeWalk<RuntimeSource[]> {
+  const runtimeFiles: RuntimeSource[] = [];
   const visitedDirectories = new Set<string>();
-  const roots = { allowedRoot, repositoryRoot };
-  function* visit(entries: readonly RuntimeEntry[]): RuntimeWalk<number> {
-    if (entries.length === 0) return 0;
+  const roots = { allowedRoot: root, repositoryRoot };
+  function* visit(entries: readonly RuntimeEntry[]): RuntimeWalk<void> {
+    if (entries.length === 0) return;
     const resolved = yield { entries, ...roots };
-    let count = 0;
     for (const { path, relativePath, realPath, details } of resolved) {
       if (details.isDirectory()) {
         const directory = reader.parallel ? validateRuntimePath(roots, relativePath, reader.realpath(path)) : realPath;
@@ -529,19 +549,18 @@ function* collectRuntimeFiles(
           .filter(entry => entry.name !== "node_modules")
           .sort((left, right) => compareText(left.name, right.name))
           .map(({ name }) => ({ path: join(path, name), relativePath: join(relativePath, name) }));
-        count += yield* visit(children);
+        yield* visit(children);
       } else if (details.isFile() && relativePath !== "package.json" && !isBuildMetadata(relativePath)
         && !(nativePackage && reader.skipNativeFile(relativePath, details.size))) {
-        const logicalPath = `${logicalRoot}/${relativePath.split(sep).join("/")}`;
+        const logicalPath = relativePath.split(sep).join("/");
         runtimeFiles.push(reader.parallel
           ? { logicalPath, path, relativePath, ...roots }
           : { logicalPath, bytes: reader.readFile(realPath) });
-        count += 1;
       }
     }
-    return count;
   }
-  return yield* visit([{ path: directory, relativePath: "" }]);
+  yield* visit([{ path: root, relativePath: "" }]);
+  return runtimeFiles;
 }
 
 function isBuildMetadata(path: string): boolean {
@@ -610,7 +629,17 @@ class RuntimeReader {
   readonly parallel: boolean;
   readonly reading = { pathMs: 0, readMs: 0, hashMs: 0, files: 0, bytes: 0, skippedFiles: 0, skippedBytes: 0 };
 
+  /** What this reader has read, so a second service's shared files cost nothing. */
+  readonly contents = new Map<string, Buffer>();
+  readonly packages = new Map<string, readonly RuntimeSource[]>();
+
   constructor(parallel = false) { this.parallel = parallel; }
+
+  /** The digests outlive the read; the bytes of every release file must not. */
+  release(): void {
+    this.contents.clear();
+    this.packages.clear();
+  }
 
   skipNativeFile(path: string, bytes: number): boolean {
     if (onnxDirectoryState(dirname(path)) !== "excluded") return false;
@@ -631,12 +660,15 @@ class RuntimeReader {
   }
 
   readFile(path: string): Buffer {
+    const known = this.contents.get(path);
+    if (known !== undefined) return known;
     const started = performance.now();
-    try { return this.recordBytes(readFileSync(path)); }
+    try { return this.keep(path, readFileSync(path)); }
     finally { this.reading.readMs += performance.now() - started; }
   }
 
-  recordBytes(bytes: Buffer): Buffer {
+  keep(path: string, bytes: Buffer): Buffer {
+    this.contents.set(path, bytes);
     this.reading.files += 1;
     this.reading.bytes += bytes.byteLength;
     return bytes;

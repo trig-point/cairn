@@ -9,11 +9,12 @@ import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
 import { readReleaseBuild } from "@cairn/contract/config";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -128,8 +129,11 @@ const USAGE = [
   "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
+  "  cairn review-repair --help",
   "  cairn --version",
 ].join("\n");
+
+const COMMAND_HELP = [...CAIRN_COMMANDS].map(([path, [does]]) => `  cairn ${path}: ${does}`).join("\n");
 
 const EXIT_REFUSED = 1;
 const EXIT_USAGE = 2;
@@ -396,6 +400,10 @@ async function runCli(): Promise<number> {
       warn: line => { process.stderr.write(`${line}\n`); },
     });
     case "review-panel": return reviewPanel(argumentList.slice(1));
+    case "review-repair": {
+      const { runReviewRepairCommand } = await import("./review-panel/repair.ts");
+      return runReviewRepairCommand(argumentList.slice(1));
+    }
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
@@ -437,7 +445,7 @@ async function runCli(): Promise<number> {
   });
   switch (argumentList.length === 1 ? argumentList[0] : undefined) {
     case "--help":
-      process.stdout.write(`${USAGE}\n`);
+      process.stdout.write(`${USAGE}\n\nwhat each command does:\n${COMMAND_HELP}\n`);
       return 0;
     case "--version":
       process.stdout.write(`cairn ${readReleaseBuild(fileURLToPath(new URL("../../../", import.meta.url)), () => undefined)}\n`);
@@ -521,6 +529,7 @@ function isLaneHelp(args: readonly string[]): boolean {
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
+  let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
     let request: ParsedInstallRequest;
@@ -534,6 +543,8 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       }
       throw error;
     }
+    const timing = request.role === "host" ? installTiming() : undefined;
+    if (timing !== undefined) phases = installPhases("install", timing);
     const outcome = await runInstallCommand(request, {
       environment: process.env,
       platform: process.platform,
@@ -543,6 +554,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       warn: (line) => process.stderr.write(`${line}\n`),
       stdoutIsTerminal: process.stdout.isTTY === true,
       progress: bindInstallProgress(),
+      ...(phases === undefined ? {} : { phases }),
       docker: createConfiguredGatewayDockerAdapter(process.platform, process.env),
       userEnvironment: windowsUserEnvironment,
       modelGatewayRuntime: { dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }) },
@@ -562,6 +574,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
     }
     throw error;
   } finally {
+    phases?.end(String(exitCode));
     await emitCommandRun("install.ts", started, exitCode, process.env);
   }
 }

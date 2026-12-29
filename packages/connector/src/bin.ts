@@ -137,6 +137,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
 import { machineDiskReader } from "./machine-disks.ts";
 import { updateNeedsPassword } from "./system-service.ts";
 import {
@@ -489,13 +490,15 @@ export async function buildConnector(
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
-  const daemonClient = new HerdrDaemonClient({
+  const museSessions = readMuseSessions();
+  const daemonOptions: ConstructorParameters<typeof HerdrDaemonClient>[0] = {
     nodeId: credential.nodeId,
     stateFeedUrl: config.daemon.stateFeedUrl,
     callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
     onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
-  });
+  };
+  const daemonClient = museDaemonClient(museSessions, daemonOptions);
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
@@ -525,7 +528,11 @@ export async function buildConnector(
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
-  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
+    readMuse: async (waitMs) => {
+      const reach = await modelGateway?.probe("muse", waitMs);
+      return reach?.reachable === true ? reach.models : undefined;
+    } });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
   const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);
@@ -678,6 +685,7 @@ export async function buildConnector(
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+    report: onDiagnostic,
   });
   const connector: FleetConnector = new FleetConnector({
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
@@ -833,7 +841,8 @@ export async function buildConnector(
       dialTimeoutMs: dialTimeoutWithin(config.attach.rebaselineTimeoutMilliseconds),
     },
     appliedPaneGeometry,
-    feedSource: claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
+    ...museOption(museSessions),
+    feedSource: tapMuseFeed(museSessions, claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
       appliedPaneGeometry,
       nodeId: credential.nodeId,
       stateFeedUrl: config.daemon.stateFeedUrl,
@@ -850,7 +859,7 @@ export async function buildConnector(
         modelGateway?.daemonGenerationChanged(generation);
         connectorHolder.connector?.daemonGenerationChanged(generation);
       },
-    }))),
+    })))),
     reconnectInitialDelayMs: connectorConfig.uplink.reconnectInitialDelayMilliseconds,
     reconnectMaxDelayMs: connectorConfig.uplink.reconnectMaxDelayMilliseconds,
     ...uplinkRuntime,
@@ -1065,6 +1074,23 @@ export function closeOperationStore(connector: FleetConnector): void {
 
 function withGatewayCa(report: (() => string | undefined) | undefined): Readonly<{ gatewayCa?: () => string | undefined }> {
   return report === undefined ? {} : { gatewayCa: report };
+}
+
+// A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
+function readMuseSessions(): MuseSessions | undefined {
+  return process.platform === "darwin" ? new MuseSessions() : undefined;
+}
+
+function museDaemonClient(muse: MuseSessions | undefined, options: ConstructorParameters<typeof HerdrDaemonClient>[0]): HerdrDaemonClient {
+  return muse === undefined ? new HerdrDaemonClient(options) : new MuseDaemonClient(options, muse);
+}
+
+function museOption(muse: MuseSessions | undefined): Readonly<{ museSessions?: MuseSessions }> {
+  return muse === undefined ? {} : { museSessions: muse };
+}
+
+function tapMuseFeed(muse: MuseSessions | undefined, source: DaemonFeedSource): DaemonFeedSource {
+  return muse === undefined ? source : muse.tapFeed(source);
 }
 
 function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSocketFeedSource): DaemonFeedSource {
