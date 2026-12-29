@@ -143,7 +143,7 @@ void test("CI layout rejects coverage jobs and timings outside the allowed shape
   for (const proposed of [timing(11, 2), timing(5, 3), timing(2, 2), timing(5.5, 0), timing(5), timing(5, 1).replace('"checks":10', '"checks":9')]) assert.throws(() => checkTargetEdits(timing(), proposed), /may only add bounded/u);
   assert.throws(() => checkTargetEdits(timing(5, 1), timing(5, 0)), /may only add bounded/u);
 });
-type UploadLayout = { permissions: Record<string, string>; jobs: Record<string, { if?: string; needs?: string[]; permissions?: Record<string, string>; steps: Record<string, unknown>[] }> };
+type UploadLayout = { permissions: Record<string, string>; jobs: Record<string, { if?: string; "continue-on-error"?: boolean; needs?: string[]; permissions?: Record<string, string>; steps: Record<string, unknown>[] }> };
 /** Today's ci.yml with the upload job, then changed by `edit`. */
 function uploadLayout(edit: (workflow: UploadLayout) => void = () => undefined): void {
   const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as UploadLayout;
@@ -160,6 +160,7 @@ void test("CI layout keeps the upload of test results apart from every result", 
   const testStep = (workflow: UploadLayout, job: string) => workflow.jobs[job]!.steps.find((step) => step.name === "Root script tests")!;
   const cases: [string, (workflow: UploadLayout) => void, RegExp][] = [
     ["ci-result waits for it", ({ jobs }) => { jobs["ci-result"]!.needs!.push("test-results"); }, /must not depend on test-results/u],
+    ["a test job continues on error", ({ jobs }) => { jobs.checks!["continue-on-error"] = true; }, /test job may not continue on error/u],
     ["a test step continues on error", (workflow) => { testStep(workflow, "checks")["continue-on-error"] = true; }, /may not continue on error/u],
     ["a test job asks for the token", ({ jobs }) => { jobs.checks!.permissions = { contents: "read", "id-token": "write" }; }, /checks runs code of the pull request/u],
     ["every job gets the token", ({ permissions }) => { permissions["id-token"] = "write"; }, /may not give every job/u],

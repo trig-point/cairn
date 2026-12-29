@@ -210,7 +210,8 @@ function checkTestResults(workflow: { permissions?: unknown; jobs: Record<string
   if ((workflow.permissions === "write-all" || (typeof workflow.permissions === "object" && workflow.permissions !== null && "id-token" in workflow.permissions))) throw new Error("CI may not give every job an identity token");
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (name !== "test-results" && (job.permissions === "write-all" || (typeof job.permissions === "object" && "id-token" in job.permissions))) throw new Error(`${name} runs code of the pull request and may not ask for an identity token`);
-    const steps = (job.steps ?? []) as GuardrailStep[];
+    const steps = job.steps ?? [];
+    if (job["continue-on-error"] !== undefined && steps.some(isTestStep)) throw new Error(`${name}: a test job may not continue on error`);
     if (name === "test-results" ? steps.some(isTestStep) : steps.some((step) => isTestStep(step) && "continue-on-error" in step)) throw new Error(`${name}: ${name === "test-results" ? "the upload job may not run tests" : "a test step decides its job's result, so it may not continue on error"}`);
   }
 }
