@@ -60,7 +60,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "profile --codex": [["profile-command.ts", compared("action"), "validCodexArgs"]],
   "model-gateway": [["model-gateway-cli.ts", /argumentList\[1\] === "([a-z-]+)"/gu], ["commands.ts", compared(String.raw`action|args\[0\]`)]],
   "model-gateway endpoint": [["cliproxy-endpoint-command.ts", compared("action")]],
-  "review-panel": [["cli-main.ts", compared(String.raw`args\[0\]`), "reviewPanel"], ["review-panel/command.ts", compared(String.raw`args\[0\]`)]],
+  "review-panel": [["cli-main.ts", compared(String.raw`args\[0\]`), "reviewPanel"], ["review-panel/command.ts", listed(/const verb = \(\[(?="store", "record", "activate"\] as const\)\.find)/u)]],
   "review-panel ship": [["review-panel/ship-review.ts", compared("verb")]],
 };
 
