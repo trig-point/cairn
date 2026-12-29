@@ -3,7 +3,6 @@ import { lstat, open, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
 import { confirmConfigFileSurvives, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 
 const NOTICE_MS = 7 * PERSON_CHECK_WAIT_MS;
@@ -105,9 +104,8 @@ function reconcileState(latch: true | undefined | Error, file: PersonState | und
 }
 
 async function createLatch(path: string): Promise<void> {
-  const operations = process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
   try {
-    await operations.writeNewFile(path, "");
+    await writeOwnerOnlyFile(path, "", { replaceExisting: false });
   } catch (cause) {
     const mayExist = (cause as NodeJS.ErrnoException).code === "EEXIST" || process.platform === "win32";
     if (!mayExist || await readLatch(path) !== true) throw new PersonCheckLatchError(`Cannot create ${path}`, { cause });
