@@ -154,9 +154,7 @@ void test("agent send explains how to proceed after a same-sender ID conflict", 
     outcome: "not-confirmed",
     reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
   }, { platform: "linux" });
-  const file = result.file.replaceAll("'", "'\\''");
   assert.equal(result.last, "not confirmed for lane: this ID belongs to another message, which may have arrived; "
-    + "this text was not sent, send it without --id. Repeat only the same text with this ID: "
-    + `cairn agent send '--file=${file}' '--id=id-1' -- 'lane'`);
+    + "this text was not sent, send it without --id");
   assert.equal(result.code, 4);
 });

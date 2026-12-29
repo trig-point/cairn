@@ -19,9 +19,9 @@ cairn agent send --parent --file <path | -> [--question] [--id <uuid>]
 | 1 | refused, nothing typed | Nothing was typed, and the line says why. A message the host gave up on ends here too. | Fix what it says. |
 | 2 | usage | The command wasn't written right. | Read the usage it prints. |
 | 3 | pending | The host has the message and delivers it when it can. | Don't send it again. |
-| 4 | not confirmed | It may or may not have arrived. | Repeat only with the same `--id`. |
+| 4 | not confirmed | It may or may not have arrived. | To check delivery, repeat the original request with the same `--id`. If the ID belongs to another message, send the new text without `--id`. |
 
-For 3 and 4 the line ends with the full command to repeat. Use the same text and options with the
+For 3 and 4 the line gives a command to repeat when checking delivery. Use the same text and options with the
 same ID to check where the message stands without typing it again. If the repeat cannot reach the
 host, it exits 4 because the earlier try may have typed.
 

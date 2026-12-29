@@ -72,9 +72,12 @@ function host(context: TestContext) {
       world.posted.push(message);
       return { kind: "entry" } as never;
     },
-      holdsMessage: (id) => {
+      findMessage: (id, sender, text, question) => {
         if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
-        return world.inbox.has(id);
+        if (world.inbox.has(id)) return "same";
+        const saved = world.posted.find(entry => entry.id === id);
+        if (saved === undefined) return undefined;
+        return saved.sender.value === sender?.value && saved.text === text && saved.question === question ? "same" : "differs";
       } },
   });
   let ids = 0;
@@ -416,7 +419,9 @@ void test("an unreadable agent elsewhere leaves a lane's no a no", async (contex
   const { listed, send } = host(context);
   listed("lane-a").lost = true;
   listed("helper").unreadable = true;
-  assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
+  const machine = listed("helper").node;
+  assert.partialDeepStrictEqual(await send("lane-a", { agent: "lane-b" }),
+    { reason: `${LANE}; not searched: ${machine}`, unsearched: [machine] });
 });
 
 const nameless = (name: string, node: string) => `the agent in pane pane-${name} on ${node} has no name in Herdr`;
@@ -559,4 +564,37 @@ void test("an inbox ID conflict is unconfirmed after its message record failed t
     reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
   });
   assert.equal(world.posted.length, 1);
+});
+
+void test("an inbox-only ID checks the original target and options before routing a retry", async (context) => {
+  const { world, send, store } = host(context);
+  world.fail = "before";
+  context.mock.method(store, "posted", () => { throw new Error("could not save message record"); });
+  const request = { parent: true, requestId: "inbox-only" };
+  assert.equal((await send("a-orch", request)).outcome, "delivered");
+  assert.equal((await send("a-orch", request)).outcome, "delivered");
+  for (const retry of [{ agent: "lane-a" }, { agent: "lane-a", text: "different" },
+    { parent: true, question: true }, { parent: true, text: "different" }]) {
+    assert.equal((await send("a-orch", { ...retry, requestId: request.requestId })).outcome, "not-confirmed");
+  }
+  assert.equal(world.posted.length, 1);
+  assert.equal(world.sent.length, 0);
+});
+
+void test("an unsettled identity with no session role cannot authorize an orchestrator", async (context) => {
+  const { listed, send, world } = host(context);
+  listed("a-orch").unsettled = true;
+  listed("a-orch").role = "lane";
+  assert.equal((await send("a-orch", { agent: "b-orch" })).reason, UNTOLD);
+  assert.equal(world.sent.length, 0);
+});
+
+void test("an unread sender role can write upward only to an orchestrator", async (context) => {
+  const { listed, send, world } = host(context);
+  listed("a-orch").role = "lane";
+  world.roleUnread.add("c-lane-a");
+  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, UNTOLD);
+  listed("a-orch").role = "orchestrator";
+  assert.equal((await send("lane-a", { agent: "a-orch" })).outcome, "pending");
+  assert.equal(world.sent.length, 1);
 });

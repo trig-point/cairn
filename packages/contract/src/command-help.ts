@@ -173,7 +173,7 @@ export const CAIRN_COMMAND_GROUPS: ReadonlyMap<string, CommandHelp> = new Map<st
   ["lane", ["Starts, stops, reopens and lists agent lanes.", "features.md#managed-lanes"]],
   ["lane starts", ["Lists or clears agent starts that did not finish.", "features.md#spawning-and-reopening-lanes"]],
   ["lane direct", ["Starts or registers an agent on this machine without the host, during an outage.", "fleet-grouping.md#start-or-register-an-agent-during-an-outage"]],
-  ["agent", ["Takes an agent's status report, or sends an agent an approved command.", "architecture.md"]],
+  ["agent", ["Takes an agent's status report or sends an agent a message or approved command.", "architecture.md"]],
   ["director", ["Works with the director's inbox, roles and crews.", "features.md#operator-asks-and-answers"]],
   ["director role", ["Gives or takes back an agent's Orchestrator role.", "features.md#the-director-gives-an-agent-the-role-orchestrator"]],
   ["director crew", ["Adds or removes a crew the director directs.", "features.md#the-director-adds-a-crew-it-started"]],

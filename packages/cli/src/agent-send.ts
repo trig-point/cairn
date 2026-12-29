@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { AGENT_COMMAND_REQUEST_MILLISECONDS, AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 import { quotePowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 
@@ -75,6 +75,7 @@ function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, 
   const repeat = file === "-" ? `With the same text on stdin: ${again}` : again;
   if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
   if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
+  if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}${unsearched}`;
   return answer.outcome === "pending"
     ? `pending for ${who}${why}${unsearched}. The host has it and delivers it; don't send it again. To see where it stands: ${repeat}`
     : `not confirmed for ${who}${why}${unsearched}. Repeat only the same text with this ID: ${repeat}`;

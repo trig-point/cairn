@@ -1,3 +1,4 @@
+export const AGENT_MESSAGE_ID_CONFLICT = "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
 
 // `isWellFormed` is newer than the lib of some packages that compile this file.
