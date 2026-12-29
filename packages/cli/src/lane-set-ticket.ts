@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { isValidAgentName } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import { installProgressClock, installWait } from "./install-progress.ts";
-import { LANE_EXIT, LaneRefusal, messageOf, OFFLINE_CODES, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
+import { callerIsLane, isUnpanedLane, LANE_EXIT, LaneRefusal, messageOf, OFFLINE_CODES, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
 import { checkLane } from "./managed-lane-start.ts";
 
 export const LANE_SET_TICKET_USAGE = "  cairn lane set-ticket <lane> <KEY> [--machine <node>]\n"
@@ -34,7 +34,7 @@ export async function runLaneSetTicketCommand(args: readonly string[], runtime: 
     runtime.warn(`cairn: ${messageOf(error)}\n${LANE_SET_TICKET_USAGE}`);
     return LANE_EXIT.usage;
   }
-  if (runtime.environment.CAIRN_AGENT_KIND === "lane") {
+  if (isUnpanedLane(runtime.environment)) {
     runtime.warn(`cairn: ${LANES_REFUSED}`);
     return LANE_EXIT.refused;
   }
@@ -52,7 +52,7 @@ export async function runLaneSetTicketCommand(args: readonly string[], runtime: 
 }
 
 async function setTicket({ plane, lane, caller }: LaneTarget, ticket: string, signal: AbortSignal, runtime: LaneCommandRuntime): Promise<number> {
-  if (caller?.role === "lane") throw new LaneRefusal(LANES_REFUSED);
+  if (callerIsLane(caller, runtime.environment)) throw new LaneRefusal(LANES_REFUSED);
   const { nodeId, agentId, occurrenceId, name } = lane;
   const requestId = `lane-set-ticket-${randomUUID()}`;
   const start = plane.history().length;

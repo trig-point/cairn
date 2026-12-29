@@ -190,7 +190,7 @@ export class LaneFinishedNotices {
     // Recorded first: a refusal can settle inside the call.
     Object.assign(block, { told, sentAt: at, refused: false });
     this.options.reports.submitNotice(parent.target,
-      `Automated notice: lane ${nameOf(state.lane)} on ${state.nodeId} was waiting at a prompt at ${easternStamp(new Date(block.since), this.now())}. Read its screen.`,
+      `Automated notice: lane ${nameOf(state.lane)} on ${state.nodeId} was waiting at a prompt at ${easternStamp(new Date(block.since), this.now())}. The person answers permission questions in Cairn; tell them which agent waits.`,
       { written: () => undefined, settled: outcome => { if (outcome === "not-written" && block.told === told) block.refused = true; } });
   }
 

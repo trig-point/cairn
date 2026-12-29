@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SUGGEST_TOPICS_INTERNAL_READ } from "@cairn/contract";
 import {
+  CORPUS_RELAY_LOCAL_VERSION,
   parseConnectorFrame,
   type ConnectorCorpusWriteFrame,
   type ConnectorCorpusReadFrame,
@@ -309,4 +311,19 @@ void test("a link that takes nothing is not retried in a loop; the call ends whe
   const answer = await pending;
   assert.equal(answer.sent, false);
   assert.equal(link.sent.length, 0);
+});
+
+void test("internal topic-suggestion reads refuse without waiting for the 15 s link-readiness window", async () => {
+  const { requester, timer } = rig({ ready: false });
+  const reply = await requester.relayRead({
+    relay: CORPUS_RELAY_LOCAL_VERSION,
+    type: "connector.corpus.read",
+    requestId: "suggest-no-link",
+    canonicalNodeId: "host-a",
+    tool: SUGGEST_TOPICS_INTERNAL_READ,
+    arguments: { embed_text: "# Note\n" },
+  });
+  assert.equal(reply.result.outcome, "refused");
+  assert.equal(reply.result.refusal, "host-corpus-restarting");
+  assert.equal(timer.countDelay(READINESS_WAIT_MS), 0);
 });

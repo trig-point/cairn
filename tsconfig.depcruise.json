@@ -124,6 +124,7 @@
       "@cairn/host-service/pull-request-agent-client": ["packages/host-service/src/pull-request-agent-client.ts"],
       "@cairn/host-service/move-pipe-client": ["packages/host-service/src/move-pipe-client.ts"],
       "@cairn/host-service/native-file": ["packages/host-service/src/native-file.ts"],
+      "@cairn/host-service/darwin-process-evidence": ["packages/host-service/src/darwin-process-evidence.ts"],
       "@cairn/host-service/windows-powershell": ["packages/host-service/src/windows-powershell.ts"],
       "@cairn/host-service/windows-child-environment": ["packages/host-service/src/windows-child-environment.ts"],
       "@cairn/host-service/agent-cli-lookup": ["packages/host-service/src/agent-cli-lookup.ts"],

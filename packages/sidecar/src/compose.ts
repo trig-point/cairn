@@ -79,6 +79,9 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { ReadinessOpenPullsStore } from "./readiness-open-pulls-store.ts";
+import { ReadinessOpenPullsLoop } from "./readiness-open-pulls.ts";
+import { REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { createStartJudge } from "./tracked-work-judge-start.ts";
 import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -1495,6 +1498,10 @@ async function composeStartedSidecar(
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
+  const readinessOpenPulls = new ReadinessOpenPullsStore({
+    path: `${statePath}.readiness.sqlite`,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
   const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
@@ -1749,6 +1756,7 @@ async function composeStartedSidecar(
       consumer.close();
       turnCheckpoint.close();
       starts.close();
+      readinessOpenPulls.close();
       liftedStops.close();
       sessionTickets.close();
       terminalRecord.close();
@@ -2242,6 +2250,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  const openPullsLoop = composeReadinessOpenPulls(github, readinessOpenPulls, () => trackedWork.access?.store(), diagnostics);
   judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
@@ -2578,6 +2587,7 @@ async function composeStartedSidecar(
     senderIdentity.close();
     terminalRecord.close();
     // A map read under way needs the names in Tracked work's store.
+    openPullsLoop?.stop();
     await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
@@ -2594,6 +2604,7 @@ async function composeStartedSidecar(
     consumer.close();
     turnCheckpoint.close();
     starts.close();
+    readinessOpenPulls.close();
     liftedStops.close();
     sessionTickets.close();
     throw error;
@@ -2617,6 +2628,7 @@ async function composeStartedSidecar(
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   provenBuilds?.start();
+  openPullsLoop?.start();
   agentConfigPoll.head = startAgentConfigHeadPoll({ source: agentConfigHeadSource(uplink, github), stopping: lookupsStopping.signal,
     onPoll: () => harnessStatus.inputsChanged(), diagnostics }).head;
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
@@ -2657,6 +2669,7 @@ async function composeStartedSidecar(
         shuttingDown = true;
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
+        openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();
         // While the router still answers: a check's helper needs its connection to end the agent it started.
@@ -2714,6 +2727,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           starts.close();
+          readinessOpenPulls.close();
           liftedStops.close();
           sessionTickets.close();
           pinnedSizes.close();
@@ -3274,6 +3288,28 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
   return starts;
+}
+
+function composeReadinessOpenPulls(
+  github: GitHubMergeReader | undefined,
+  store: ReadinessOpenPullsStore,
+  trackedStore: () => TrackedWorkStore | undefined,
+  diagnostics: (message: string) => void,
+): ReadinessOpenPullsLoop | undefined {
+  if (github === undefined) return undefined;
+  return new ReadinessOpenPullsLoop({
+    github,
+    store,
+    repositories: () => {
+      const board = trackedStore();
+      if (board === undefined) return [];
+      const names = storedRepositoryNames(board);
+      const cutoff = new Date(Date.now() - 2 * REQUIRED_CHECKS_INTERVAL_MS).toISOString();
+      return [...new Set(board.recentRequiredCheckRepositories(cutoff).map((repository) => names.present(repository).toLowerCase()))];
+    },
+    ownApp: null,
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "read error"}`),
+  });
 }
 
 /** Each recorded start with a ticket is judged beside it; with the start switch on, the start waits for the answer. */

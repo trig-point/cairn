@@ -979,7 +979,7 @@ void test("a recovered finish keeps its restart wording when the lane has report
 const second = (seconds: number): string => new Date(Date.parse(START) + seconds * 1_000).toISOString();
 const blockedAt = (seconds: number): Step => ({ agent_status: "blocked", state_change_seq: 1, at: second(seconds) });
 const workingAt = (seconds: number): Step => ({ ...busy, at: second(seconds) });
-const PROMPT = "Automated notice: lane agent-lane on lane-machine was waiting at a prompt at 7:20 AM ET. Read its screen.";
+const PROMPT = "Automated notice: lane agent-lane on lane-machine was waiting at a prompt at 7:20 AM ET. The person answers permission questions in Cairn; tell them which agent waits.";
 
 void test("a lane blocked for 3 seconds gives its parent one notice, and the next list gives no second one", () => {
   const live = world();

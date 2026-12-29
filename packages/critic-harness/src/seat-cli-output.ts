@@ -284,6 +284,21 @@ function isCodexStreamReset(message: string): boolean {
   return /\b(?:connection reset by peer|ECONNRESET|stream disconnected before completion)\b/iu.test(message);
 }
 
+function codexErrorMessage(event: Json): string | undefined {
+  const message = event.message ?? record(event.error)?.message;
+  return typeof message === "string" ? message : undefined;
+}
+
+function codexEventFailure(message: string): SeatOutcome {
+  if (isCodexStreamReset(message) || /\bconnection refused\b/iu.test(message) || /^Reconnecting\.\.\./iu.test(message)) {
+    return { status: "harness_error", reason: "Codex review failed (connection lost)" };
+  }
+  if (/\b403\b/u.test(message)) {
+    return { status: "unavailable", reason: "Codex review failed (refused)" };
+  }
+  return { status: "harness_error", reason: "Codex review failed (other)" };
+}
+
 /** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
 export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   toolFree: boolean | readonly string[] = false, contributorMode = false,
@@ -297,6 +312,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let malformed = false;
   let failed = false;
   let failure = "";
+  let codexErrorPending = false;
   let apiFailure: ClaudeFailure | undefined;
   let configured: unknown;
   let observed: unknown;
@@ -328,6 +344,21 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   function toolSurfaceReason(exit: Parameters<CliSeatCapture["finish"]>[0]): string {
     const lost = cli === "codex" && exit.droppedRow ? ["a row was dropped"] : [];
     return unqualifiedReason(new Set([...surprises, ...lost]), startMissing(exit.code));
+  }
+  function readCodex(event: Json): void {
+    switch (event.type) {
+      case "turn.completed":
+        terminal = event;
+        // Codex can emit an error while it retries. Only a later successful turn clears it.
+        codexErrorPending = false;
+        break;
+      case "error":
+      case "turn.failed":
+        failure = codexErrorMessage(event) ?? failure;
+        codexErrorPending = true;
+        failed ||= event.type === "turn.failed";
+        break;
+    }
   }
   function readMuse(event: Json): void {
     const kind = event.payload_type;
@@ -365,6 +396,21 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     if (cli !== "codex" || terminal || malformed || exit.droppedRow) return;
     if (isCodexStreamReset(failure + "\n" + exit.diagnostic)) onCodexStreamReset?.({ usage: null });
   }
+  function failedReview(exit: Parameters<CliSeatCapture["finish"]>[0]): SeatOutcome | undefined {
+    if (!codexErrorPending && !failed && exit.code === 0) return undefined;
+    const blocked = subscriptionFailure(exit.code, exit.diagnostic);
+    if (blocked) return blocked;
+    if (cli === "codex" && /\bcodex-lb\b/iu.test(`${failure}\n${exit.diagnostic}`)) {
+      markCodexStreamReset(exit);
+      return { status: "harness_error", reason: "Codex load balancer reported a failure" };
+    }
+    if (/\b(?:unknown|unsupported|unrecognized|invalid) (?:option|argument|model|schema)\b/iu.test(failure + exit.diagnostic)) {
+      return { status: "config_error", reason: "CLI rejected the seat configuration", usage: null };
+    }
+    markCodexStreamReset(exit);
+    if (cli === "codex" && (codexErrorPending || failed)) return codexEventFailure(failure);
+    return { status: "harness_error", reason: seatFailureReason(exit.code) };
+  }
   return {
     record(line): void {
       if (!line.trim()) return;
@@ -375,14 +421,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       tally.record(event);
       trackRead?.(event);
       switch (cli) {
-        case "codex":
-          if (event.type === "turn.completed") terminal = event;
-          if (event.type === "error" || event.type === "turn.failed") {
-            failed = true;
-            const message = event.message ?? record(event.error)?.message;
-            if (typeof message === "string") failure = message;
-          }
-          break;
+        case "codex": readCodex(event); break;
         case "claude":
           if (event.type !== "result") break;
           terminal = event;
@@ -402,19 +441,8 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       if (cli === "muse" && exit.code === 0 && !museModelRequested) {
         return { status: "unavailable", reason: "Muse stream shows no model request, so tool use cannot be ruled out" };
       }
-      if (failed || exit.code !== 0) {
-        const blocked = subscriptionFailure(exit.code, exit.diagnostic);
-        if (blocked) return blocked;
-        if (cli === "codex" && /\bcodex-lb\b/iu.test(`${failure}\n${exit.diagnostic}`)) {
-          markCodexStreamReset(exit);
-          return { status: "harness_error", reason: "Codex load balancer reported a failure" };
-        }
-        if (/\b(?:unknown|unsupported|unrecognized|invalid) (?:option|argument|model|schema)\b/iu.test(failure + exit.diagnostic)) {
-          return { status: "config_error", reason: "CLI rejected the seat configuration", usage: null };
-        }
-        markCodexStreamReset(exit);
-        return { status: "harness_error", reason: seatFailureReason(exit.code) };
-      }
+      const failureOutcome = failedReview(exit);
+      if (failureOutcome) return failureOutcome;
       if (malformed) return { status: "harness_error", reason: "CLI emitted malformed JSON events" };
       if (exit.droppedRow && (cli === "muse" || !terminal)) {
         return { status: "truncated", reason: "CLI event limit prevented review verification", usage: null };

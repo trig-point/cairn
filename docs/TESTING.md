@@ -52,6 +52,8 @@ The `ci-result` job needs `route`, the three `build-test-*` jobs, `web-tests`, `
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
+When a run is canceled, both result jobs end with it. A canceled `ci-result` still blocks the merge.
+
 `queue-result` requires `ci-result` and both platform suites. A platform can skip when its paths were untouched. The job waits for Guardrails on the bundle before publishing checks on its tested PR heads.
 
 `coverage` runs on full PR checks after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. When the tests passed but a cut-off V8 coverage file kept Node from reporting, the job stays green, and both this job and the `build-test-*` summary say the package's coverage was not measured. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.

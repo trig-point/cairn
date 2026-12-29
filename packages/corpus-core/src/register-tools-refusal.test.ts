@@ -94,6 +94,11 @@ beforeAll(() => {
 	const server = {
 		registerTool(toolName: string, _definition: unknown, handler: unknown) {
 			if (typeof handler === "function") handlers.set(toolName, handler as ToolHandler);
+			return {enabled: true};
+		},
+		server: {
+			oninitialized: undefined as (() => void) | undefined,
+			getClientVersion: () => undefined,
 		},
 	} as unknown as McpServer;
 	registerCorpusTools(server, {

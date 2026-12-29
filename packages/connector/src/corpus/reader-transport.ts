@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolResultSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-import { CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, wantsTypedCorpusRead, type CorpusReadToolName } from "@cairn/contract";
+import { CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, wantsTypedCorpusRead, type CorpusWireReadToolName } from "@cairn/contract";
 import { CORPUS_MEMBER_READ_DEADLINE_MS } from "@cairn/contract/fleet";
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { killWindowsTree } from "../launch-models.ts";
@@ -19,7 +19,7 @@ export interface CorpusReaderSession {
   initialize(): Promise<void>;
   /** Rejects when the helper does not answer in time. */
   ping(): Promise<void>;
-  call(tool: CorpusReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structuredContent?: unknown; residentBytes?: number }>;
+  call(tool: CorpusWireReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<{ isError: boolean; text: string; structuredContent?: unknown; residentBytes?: number }>;
   close(): Promise<void>;
   onExit: () => void;
 }

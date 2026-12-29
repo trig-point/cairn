@@ -111,7 +111,7 @@ export {
 } from "./config-values.ts";
 export { describeHerdrSession, HERDR_DEFAULT_SESSION_LABEL, HERDR_SESSION_NAME_PATTERN } from "./herdr-session.ts";
 export { BUILD_CAPABILITIES_FILE } from "./config-values.ts";
-export { commitCountOf, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
+export { commitCountOf, processReleaseBuild, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
 export { isReleaseBuild } from "./fleet/uplink-wire.ts";
 export type { CairnConfig, CairnConfigInput, ModelBalancerId, NotificationConfig, NotificationConfigResult, NotificationSettings } from "./config-schema.ts";
 export type { LocalProviderUsage } from "./config-schema.ts";
