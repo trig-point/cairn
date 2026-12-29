@@ -27,6 +27,8 @@ export type LaneCopy = Readonly<{
   removedAfterMerge?: true;
 }>;
 
+export const copyWasUsed = (copy: LaneCopy): boolean => copy.used ?? (copy.kept === undefined);
+
 export type LaneCopyRemoval = Readonly<{
   aside: string;
   tip: string;

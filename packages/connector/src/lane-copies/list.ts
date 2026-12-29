@@ -8,7 +8,7 @@ import { EMPTIED_LEFT, listedByGit, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { whatWouldBeLost, type Limits, type Loss } from "./holds-nothing.ts";
 import { mergedPullHolding, type FetchPull, type MergedPulls } from "./merge-proof.ts";
-import type { LaneCopy } from "./store.ts";
+import { copyWasUsed, type LaneCopy } from "./store.ts";
 
 export type PaneFolder = Readonly<{ folders: readonly string[]; agent: boolean }>;
 export type ListLimits = Readonly<{
@@ -99,7 +99,7 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limit
   });
   if (found.why !== undefined) return found;
   const { head } = found;
-  const used = copy.used ?? (copy.kept === undefined);
+  const used = copyWasUsed(copy);
   const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used, limits });
   const branch = head === "HEAD" ? {} : { branch: head };
   if (lost.why !== undefined) return { why: lost.why, ...branch };
@@ -218,10 +218,10 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
 
 function describeMerge(copy: LaneCopy, line: LaneCopyListed, { unproved, branch, terminal, why, kept }:
   { unproved: Unproved | undefined; branch: string | undefined; terminal: string; why: string; kept: string }): Described {
-  if (unproved !== undefined && branch !== copy.branch) return { line: { ...line, why: copy.kept === OTHER_BRANCH ? line.why : `${line.why} ${OTHER_BRANCH}` } };
-  if (unproved === undefined || terminal !== "") return { line };
+  const branchNote = (branch !== undefined || unproved !== undefined) && branch !== copy.branch && copy.kept !== OTHER_BRANCH ? ` ${OTHER_BRANCH}` : "";
+  if (unproved === undefined || terminal !== "") return { line: { ...line, why: line.why + branchNote } };
   const branches = [...new Set([copy.branch, ...(branch === undefined ? [] : [branch])])];
-  return { line, waiting: { copy, branches, lost: unproved, holds: why, kept } };
+  return { line, waiting: { copy, branches, lost: unproved, holds: why, kept: kept + branchNote } };
 }
 
 async function fourAtATime(count: number, run: (index: number) => Promise<void>): Promise<void> {

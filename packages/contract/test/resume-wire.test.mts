@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseConnectorFrame, parseSidecarFrame } from "../src/fleet/uplink-wire.ts";
+import { LANE_COPY_REFUSALS, parseConnectorFrame, parseSidecarFrame } from "../src/fleet/uplink-wire.ts";
 
 const CLAUDE_SESSION = "2186538d-088b-422f-986e-e12c20b01aaf";
 const CODEX_THREAD = "01a0edd0-1c70-7811-96b6-2015f4e5bb85";
@@ -73,6 +73,10 @@ void test("agent.start carries a paid key's name and the relayed mark, and refus
 });
 
 void test("copy removal refusals carry the fixed reason to the host", () => {
+  assert.deepEqual(LANE_COPY_REFUSALS, {
+    removing: "Its copy is being removed after the merge.",
+    removed: "Its copy was removed after the merge.",
+  });
   for (const action of ["directory.resolve", "workspace.create", "agent.start"]) {
     for (const cause of ["Its copy is being removed after the merge.", "Its copy was removed after the merge."]) {
       const reason = { code: "source-held", cause };

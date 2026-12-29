@@ -632,7 +632,7 @@ then removes the temporary ref.
 
 An agent that left while its terminal's shell stays open can still read as running.
 
-`Kept:` gives the reason from the last time Cairn tried to take the copy away and left it.
+`Kept:` shows why Cairn is waiting or why it kept the copy during cleanup.
 
 Where no agent runs, `Push it with:` shows the command that pushes the copy's branch. Run it on that
 machine: it pushes from the main checkout, because Cairn refuses your own push inside a copy. It sends

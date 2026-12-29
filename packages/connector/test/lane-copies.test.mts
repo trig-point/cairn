@@ -926,6 +926,36 @@ void describe("post-merge copy cleanup", () => {
     assert.match(logs[0]!, new RegExp(tip, "u"));
   });
 
+  void test("cleans a merged legacy copy whose record never named used", async context => {
+    const { copy, store, copies, ended, squash, sweep } = await reclaimable(context);
+    const legacy = Object.fromEntries(Object.entries(copy).filter(([field]) => field !== "used")) as typeof copy;
+    store.write(legacy);
+    squash();
+    copies.recordAgentEnds([], ended, () => undefined);
+    assert.equal(store.read(copy.attemptId)?.used, true);
+    await sweep();
+    assert.equal(existsSync(copy.root), false);
+  });
+
+  void test("keeps the failed start reason when observing agent ends", async context => {
+    const { copy, store, copies, ended } = await reclaimable(context);
+    const kept = "A terminal is still open there.";
+    store.write({ ...copy, kept });
+    copies.recordAgentEnds([], ended, () => undefined);
+    assert.deepEqual(store.read(copy.attemptId), { ...copy, kept });
+  });
+
+  void test("lists a merge from another branch and shows the branch mismatch once", async context => {
+    const { copy, store, createCopies, pull } = await reclaimable(context);
+    git(copy.root, "switch", "-qc", "other");
+    store.write({ ...store.read(copy.attemptId)!, kept: "Its recorded branch is not checked out." });
+    const copies = createCopies(undefined, undefined, { ...unread, pulls: (_repository, branches) =>
+      Promise.resolve({ kind: "read", pulls: branches.includes("other") ? [pull({ branch: "other" })] : [], truncatedBranches: [] }) });
+    const why = (await copies.list([], running()))[0]!.why;
+    assert.match(why, /Merged, nothing would be lost/u);
+    assert.equal(why.match(/Its recorded branch is not checked out\./gu)?.length, 1);
+  });
+
   void test("lists the squash merge during the grace period", async context => {
     const { copies, squash } = await reclaimable(context);
     squash();
@@ -975,6 +1005,7 @@ void describe("post-merge copy cleanup", () => {
         const { copy, copies, due, squash } = await reclaimable(row);
         squash();
         const link = {};
+        let reads = 0;
         const state = {
           options: { laneCopies: copies, credential: { nodeId: "node" },
             daemonClient: { request: () => Promise.resolve({ panes: hold === "open terminal" ? [{ cwd: copy.root }] : [] }) },
@@ -983,8 +1014,10 @@ void describe("post-merge copy cleanup", () => {
                 ? [{ herdrSession: "herdr", switch: { state: "waiting", home: { cwd: copy.root } } }] : [] }) } } },
           startAttempts: { unconfirmedStartInCopy: () => false },
           daemonGeneration: 1, herdrRun: { decided: () => true, missing: new Map() }, controlLink: link,
-          listedPanes: [], latestAgentList: { agents: hold === "running agent" ? [{ cwd: copy.root }] : [] },
-          nextCopyObservation: 0, nextCopyDiagnostic: 0, onDiagnostic: () => undefined,
+          listedPanes: [], get latestAgentList() {
+            return { agents: ++reads > 1 && hold === "running agent" ? [{ cwd: copy.root }] : [] };
+          },
+          nextCopyObservation: 0, nextCopyDiagnostic: new Map(), onDiagnostic: () => undefined,
         };
         row.mock.method(Date, "now", () => due);
         const clean: unknown = Reflect.get(FleetConnector.prototype, "cleanMergedCopies");

@@ -15,7 +15,7 @@ import type { CopyGit } from "./git.ts";
 import { FILE_OPEN, keptForHistory, whatWouldBeLost } from "./holds-nothing.ts";
 import { BRANCHES_PER_QUESTION, MERGE_QUESTION_MILLISECONDS, OTHER_BRANCH, within, describeCopies, type ListLimits, type Merges, type PaneFolder } from "./list.ts";
 import { mergedPullHolding } from "./merge-proof.ts";
-import type { LaneCopy, LaneCopyRemoval, LaneCopyStore } from "./store.ts";
+import { copyWasUsed, type LaneCopy, type LaneCopyRemoval, type LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
 export const LANE_COPY_SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
@@ -311,11 +311,11 @@ export class LaneCopies {
       if (copy.phase !== "ready" || copy.removal !== undefined) continue;
       if (active.some(folder => isInsideRoot(copy.root, folder))) {
         if (copy.used !== true || copy.lastAgentEndedAt !== undefined || copy.kept !== undefined) this.writeActive(copy);
-      } else if (copy.lastAgentEndedAt === undefined) {
+      } else if (copy.lastAgentEndedAt === undefined && copyWasUsed(copy)) {
         const hold = unresolved(copy);
-        const ended = hold === undefined && copy.used === true;
-        const kept = hold ?? (ended ? WAITING_FOR_GRACE : "No agent start has been confirmed.");
-        if (copy.kept !== kept || ended) this.options.store.write({ ...copy, kept, lastAgentEndedAt: ended ? now : undefined });
+        const ended = hold === undefined;
+        const kept = hold ?? WAITING_FOR_GRACE;
+        if (copy.kept !== kept || ended) this.options.store.write({ ...copy, kept, used: true, lastAgentEndedAt: ended ? now : undefined });
       }
     }
   }
@@ -352,6 +352,7 @@ export class LaneCopies {
           return this.inTurn(copy.mainCheckout, () => run(git, check), git);
         });
       } catch (error) {
+        signal.throwIfAborted();
         const reason = keptError(error);
         this.writeCleanupKept(copy, reason);
         if (store.read(copy.attemptId)?.removal !== undefined) cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${reason}`);
@@ -431,7 +432,7 @@ export class LaneCopies {
     } catch (error) {
       if (!await exists(copy.root) || await folderIdentity(copy.root) !== identity || await exists(aside)) throw error;
       this.options.store.write({ ...copy, kept: "Its folder could not be moved. A program may have it open." });
-      if (!this.options.windows) this.options.report?.(`Could not move lane copy ${copy.root}`, error);
+      this.options.report?.(`Could not move lane copy ${copy.root}`, error);
       return;
     }
     try {

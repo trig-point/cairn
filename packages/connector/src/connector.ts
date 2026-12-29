@@ -702,7 +702,7 @@ export class FleetConnector {
   private readonly restoredWorkspaces: RestoredWorkspaces | undefined;
   private readonly restartSweep: RestartSweep | undefined;
   private nextCopyObservation = 0;
-  private nextCopyDiagnostic = 0;
+  private readonly nextCopyDiagnostic = new Map<string, number>();
   private copySweep: AbortController | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
@@ -2693,8 +2693,8 @@ export class FleetConnector {
     const current = () => !signal.aborted && this.controlLink === link && this.daemonGeneration === generation;
     const unread = (reason: string, error?: unknown) => {
       const at = Date.now();
-      if (at >= this.nextCopyDiagnostic) {
-        this.nextCopyDiagnostic = at + LANE_COPY_SWEEP_INTERVAL_MS;
+      if (at >= (this.nextCopyDiagnostic.get(reason) ?? 0)) {
+        this.nextCopyDiagnostic.set(reason, at + LANE_COPY_SWEEP_INTERVAL_MS);
         this.onDiagnostic(`Lane copy cleanup held: ${reason}`, error);
       }
       return reason;
