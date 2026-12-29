@@ -91,7 +91,7 @@ function isEnded(value: unknown): value is Ended {
     && Number.isFinite(row.usedAt) && Number.isFinite(row.endedAt);
 }
 
-type Reading = Readonly<{ signIns: Stored[]; ended?: Ended[]; unreadable?: string; readFailed?: true }>;
+type Reading = Readonly<{ signIns: Stored[]; ended?: Ended[]; personKeyActivated?: true; unreadable?: string; readFailed?: true }>;
 
 async function readStored(path: string): Promise<Reading> {
   const invalid = { signIns: [], unreadable: "The sign-in file could not be read (not valid)" };
@@ -104,8 +104,8 @@ async function readStored(path: string): Promise<Reading> {
     return { signIns: [], unreadable: `The sign-in file could not be read (${code ?? "unknown"})`, readFailed: true };
   }
   try {
-    const file = JSON.parse(text) as { version?: unknown; signIns?: unknown; ended?: unknown } | null;
-    return file?.version === 1 && Array.isArray(file.signIns) && file.signIns.every(isStored) ? { signIns: file.signIns, ended: Array.isArray(file.ended) ? file.ended.filter(isEnded) : [] } : invalid;
+    const file = JSON.parse(text) as { version?: unknown; signIns?: unknown; ended?: unknown; personKeyActivated?: unknown } | null;
+    return file?.version === 1 && Array.isArray(file.signIns) && file.signIns.every(isStored) ? { signIns: file.signIns, ended: Array.isArray(file.ended) ? file.ended.filter(isEnded) : [], ...(file.personKeyActivated === true ? { personKeyActivated: true as const } : {}) } : invalid;
   } catch (error: unknown) {
     if (error instanceof SyntaxError) return invalid;
     throw error;
@@ -132,7 +132,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   const live = new Map<string, { record: Stored; savedUsedAt: number; savedAcceptedAt: number; ended: AbortController; signIn: LocalSignIn }>();
   // Ended here, but the file may still hold them.
   const unsaved = new Map<string, string>();
-  let { unreadable, readFailed, signIns: found, ended: history = [] } = await readStored(options.path);
+  let { unreadable, readFailed, signIns: found, ended: history = [], personKeyActivated } = await readStored(options.path);
   const ended = new Map<string, Ended>();
   const remember = (row: Ended): void => {
     if (row.endedAt > now() - LOCAL_SIGN_IN_IDLE_MS) ended.set(row.ownerId, { ...publicRow(row), endedAt: row.endedAt });
@@ -157,6 +157,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (again.readFailed === true) return false;
     readFailed = undefined;
     unreadable = again.unreadable;
+    personKeyActivated ??= again.personKeyActivated;
     for (const row of again.ended ?? []) remember(row);
     load(again.signIns);
     return true;
@@ -169,15 +170,15 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   };
 
   /** `added` becomes live only once the file holds it. */
-  const write = async (added?: Stored): Promise<void> => {
+  const write = async (added?: Stored, setPersonKeyActivated = false): Promise<void> => {
     if (!await recover()) throw new Error(LOCAL_SIGN_IN_REPAIR);
     const ends = [...unsaved.keys()];
     const records = [...live.values()].map(entry => entry.record);
     if (added !== undefined) records.push(added);
     try {
-      await (options.write ?? writeOwnerOnlyFile)(options.path, `${JSON.stringify({ version: 1, signIns: records, ended: recentEnds() })}\n`);
+      await (options.write ?? writeOwnerOnlyFile)(options.path, `${JSON.stringify({ version: 1, signIns: records, ended: recentEnds(), personKeyActivated: setPersonKeyActivated ? true : personKeyActivated })}\n`);
       // An end is answered as done only once a power cut cannot bring it back.
-      if (ends.length > 0) await confirmConfigFileSurvives(options.path);
+      if (ends.length > 0 || setPersonKeyActivated) await confirmConfigFileSurvives(options.path);
     } catch (error: unknown) {
       // Without the file no ended sign-in comes back, and the retry writes the live ones again.
       // Only for an end this write carried: a later one has its own save to try first.
@@ -187,9 +188,11 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
         await (options.remove ?? (path => rm(path, { force: true })))(options.path);
         await confirmConfigFileSurvives(options.path);
         unsaved.clear();
+        personKeyActivated = undefined;
       }
       throw error;
     }
+    if (setPersonKeyActivated) personKeyActivated = true;
     for (const hash of ends) unsaved.delete(hash);
     unreadable = undefined;
     if (added !== undefined) {
@@ -198,8 +201,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     }
   };
   /** The one writer. Rejects when the file was not replaced, and then tries again by itself. */
-  const save = (added?: Stored): Promise<void> => {
-    const saved = writing.then(() => write(added));
+  const save = (added?: Stored, setPersonKeyActivated = false): Promise<void> => {
+    const saved = writing.then(() => write(added, setPersonKeyActivated));
     writing = saved.then(() => { cancelRetry?.(); cancelRetry = undefined; }, (error: unknown) => {
       report(`The sign-in file could not be written: ${String(error)}`);
       if (!closed) cancelRetry ??= timer(() => { cancelRetry = undefined; void save().catch(reported); }, LOCAL_SIGN_IN_SAVE_RETRY_MS);
@@ -402,7 +405,21 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     },
     verifier: {
       localSignIn: true,
-      ...(options.personCheckPath === undefined ? {} : { personChecks: openPersonChecks(options.personCheckPath, now, report) }),
+      ...(options.personCheckPath === undefined ? {} : { personChecks: openPersonChecks(options.personCheckPath, now, report, {
+        async has() {
+          const reading = await readStored(options.path);
+          if (reading.unreadable !== undefined) throw new Error(LOCAL_SIGN_IN_REPAIR);
+          if (reading.personKeyActivated === true && personKeyActivated !== true) {
+            await confirmConfigFileSurvives(options.path);
+          }
+          return reading.personKeyActivated === true;
+        },
+        mark: () => save(undefined, true),
+      }) }),
+      localSignInRow(ownerId) {
+        const entry = [...live.values()].find(({ record }) => record.ownerId === ownerId);
+        return entry === undefined ? undefined : publicRow(entry.record);
+      },
       ownOrigin: options.origin,
       claimOwnOrigin: options.claim,
       ownAddress: options.address,

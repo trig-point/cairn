@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
+import { savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 import type { LocalCaller, PersonCheckProof } from "./person-check.ts";
 
 export async function localPersonCaller(request: IncomingMessage, verifier: AccessAssertionVerifier | undefined): Promise<LocalCaller | undefined> {
@@ -8,19 +9,19 @@ export async function localPersonCaller(request: IncomingMessage, verifier: Acce
   const identity = await verifier.verify(request.headers);
   const access = identity.kind === "identity" ? identity.operatorAccess : undefined;
   if (access?.localOwnerId === undefined || !isLiveOperator({ operatorAccess: access })) return undefined;
-  return { origin, signIn: access.localOwnerId, live: () => verifier.ownOrigin?.() === origin && isLiveOperator({ operatorAccess: access }) };
+  const row = verifier.localSignInRow?.(access.localOwnerId);
+  return { origin, signIn: access.localOwnerId, ...(row === undefined ? {} : { row }), live: () => verifier.ownOrigin?.() === origin && isLiveOperator({ operatorAccess: access }) };
 }
 
-/** Run the guarded write under the caller's domain lock, using the same validated content as the question. */
+/** Under the caller's write lock, treat verified and written-unchecked as completed writes; surface every other outcome without writing. */
 export async function requirePersonFor(
   request: IncomingMessage, verifier: AccessAssertionVerifier | undefined, action: string, content: string,
-  proof: PersonCheckProof | undefined, write: () => Promise<void>,
+  proof: PersonCheckProof | undefined, write: () => Promise<void>, allowedOrigins: readonly string[] = [],
 ) {
   if (verifier === undefined || request.headers.authorization !== undefined) return { outcome: "refused" } as const;
   if (verifier.localSignIn !== true) {
-    const identity = await verifier.verify(request.headers);
-    if (identity.kind !== "identity" || identity.operatorAccess?.assertion === undefined ||
-      !isLiveOperator({ operatorAccess: identity.operatorAccess })) return { outcome: "refused" } as const;
+    const live = await verifySettingsOperator(request, verifier);
+    if (!await savesFromPage(request, allowedOrigins, verifier) || !live()) return { outcome: "refused" } as const;
     await write();
     return { outcome: "verified" } as const;
   }

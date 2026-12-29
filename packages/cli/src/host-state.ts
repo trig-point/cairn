@@ -395,7 +395,7 @@ async function filesToRestore(set: SavedSet, folder: string): Promise<Files> {
   const changed: StateFile[] = [];
   for (const file of present) {
     if (file.entry.name === "fleet-registry" && !sameMachines(file.live, join(folder, file.saved))) changed.push(file);
-    else if ((stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
+    else if (file.entry.restoreMissingOnly !== true && (stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
   }
   const reformed = names(changed);
   const back = present.filter((file) => file.entry.inPlace !== true && (stays(file) ? reformed.includes(file.entry.name)
@@ -675,6 +675,13 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
   for (const file of back) await stage(file, folder);
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
+    if (file.entry.restoreMissingOnly === true) {
+      const staged = stagedPath({ livePath: file.live });
+      try { linkSync(staged, file.live); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      removeLeftover(staged, output);
+      continue;
+    }
     await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }

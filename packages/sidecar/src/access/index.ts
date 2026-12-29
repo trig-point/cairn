@@ -1,3 +1,4 @@
+import type { LocalSignInRow } from "@cairn/contract";
 import type { IncomingHttpHeaders } from "node:http";
 import type { PersonChecks } from "../person-check.ts";
 import { createAccessTokenVerifier, operatorAccessClaims, type AccessVerifierOptions } from "@cairn/host-service/access-assertion";
@@ -46,6 +47,7 @@ export type AccessVerificationOutcome =
 export interface AccessAssertionVerifier {
   readonly localSignIn?: true;
   readonly personChecks?: PersonChecks;
+  readonly localSignInRow?: (ownerId: string) => LocalSignInRow | undefined;
   /** The local verifier: this host's own page address, absent while another program may answer there. */
   readonly ownOrigin?: () => string | undefined;
   readonly claimOwnOrigin?: () => Promise<string | undefined>;

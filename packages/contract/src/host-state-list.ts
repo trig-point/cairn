@@ -52,6 +52,8 @@ export type HostStateEntry = Readonly<{
   after: "refuses" | "stays" | "kept" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
+  /** A file that stays can be restored only if absent. */
+  restoreMissingOnly?: true;
   /** Holds keys: written back for this account only. */
   keys?: true;
   /** Its files never change once written and can reach gigabytes, so a save links them instead of copying. */
@@ -98,7 +100,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
   { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
-  { name: "local-person-check", root: "state", path: PERSON_CHECK_FILE_NAME, kind: "file", after: "kept" },
+  { name: "local-person-check", root: "state", path: PERSON_CHECK_FILE_NAME, kind: "file", after: "stays", restoreMissingOnly: true, keys: true },
   { name: "github-access", root: "state", path: GITHUB_ACCESS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-workflow-push", root: "state", path: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },

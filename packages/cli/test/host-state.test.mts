@@ -740,6 +740,19 @@ cases.push(suite.test("a first restore can go on over everything entered after t
     [[], [], "old", "new", "cairn-old", []]);
 }));
 
+cases.push(suite.test("restore puts back a missing person check file and keeps a present one", async (context) => {
+  const { live, folder, host: saved, lines } = smallHost(context, ["local-person-check"]);
+  const path = live("local-person-check");
+  writeFileSync(path, '{"version":1}');
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  writeFileSync(path, "damaged");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(readFileSync(path, "utf8"), "damaged");
+  rmSync(path);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(readFileSync(path, "utf8"), '{"version":1}');
+}));
+
 cases.push(suite.test("a restore over changes leaves the messages between agents as they are, and never calls them missing", async (context) => {
   for (const change of [reshape, (path: string) => { rmSync(path); }]) {
     const { root, paths, live, lines, folder, host: saved } = smallHost(context, ["agent-messages"]), messages = live("agent-messages");
