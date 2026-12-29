@@ -360,6 +360,24 @@ void test("a window with no name yet is never understood, whatever Google answer
   assert.deepEqual(parseGoogleQuota(answer, { fiveHour: empty, weekly: empty }), { kind: "read", fiveHour: null, weekly: null });
 });
 
+void test("Google quota selects the Gemini buckets from both model groups", () => {
+  const body = JSON.stringify({ groups: [
+    { buckets: [
+      { bucketId: "gemini-5h", window: "5h", description: "Gemini short window", displayName: "Gemini five-hour", remainingFraction: 0.75, resetTime: RESET },
+      { bucketId: "gemini-weekly", window: "weekly", description: "Gemini long window", displayName: "Gemini weekly", remainingFraction: 0.5, resetTime: "2026-12-29T12:00:00Z" },
+    ] },
+    { buckets: [
+      { bucketId: "3p-5h", window: "5h", description: "Other models short window", displayName: "Other models five-hour", remainingFraction: 1 },
+      { bucketId: "3p-weekly", window: "weekly", description: "Other models long window", displayName: "Other models weekly", remainingFraction: 1 },
+    ] },
+  ] });
+  assert.deepEqual(parseGoogleQuota(JSON.stringify({ status_code: 200, body })), {
+    kind: "read",
+    fiveHour: { percentUsed: 25, resetAt: "2026-12-28T17:00:00.000Z" },
+    weekly: { percentUsed: 50, resetAt: "2026-12-29T12:00:00.000Z" },
+  });
+});
+
 void test("Google's refusal stops every account until the container is another run or the file is gone", async (t) => {
   for (const status of [401, 403, 429]) {
     const { world, limits, path } = await limitsRig(t);

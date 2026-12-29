@@ -1,6 +1,6 @@
 /** Google's own two windows, named as its answer names them. An empty name matches nothing. */
-export const GOOGLE_FIVE_HOUR_WINDOW = { bucketId: "", window: "" };
-export const GOOGLE_WEEK_WINDOW = { bucketId: "", window: "" };
+export const GOOGLE_FIVE_HOUR_WINDOW = { bucketId: "gemini-5h", window: "5h" };
+export const GOOGLE_WEEK_WINDOW = { bucketId: "gemini-weekly", window: "weekly" };
 export type GoogleQuotaWindows = Readonly<Record<"fiveHour" | "weekly", Readonly<{ bucketId: string; window: string }>>>;
 const WINDOWS: GoogleQuotaWindows = { fiveHour: GOOGLE_FIVE_HOUR_WINDOW, weekly: GOOGLE_WEEK_WINDOW };
 
