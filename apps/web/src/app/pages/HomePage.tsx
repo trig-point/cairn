@@ -20,7 +20,6 @@ import {
   preSessionNavigator,
   needsYouItems,
   StatusCounts,
-  StuckStarts,
   useFleetSnapshot,
   useFleetUiStore,
   useRailGroups,
@@ -120,7 +119,6 @@ export function HomePage(): React.JSX.Element {
         items={attentionItems}
         onSelect={navigateToAgent}
       />
-      <StuckStarts machines={snapshot.feeds} />
       <AgentsNotBack machines={snapshot.feeds} agents={snapshot.agents} />
     </>
   );
@@ -174,6 +172,7 @@ export function HomePage(): React.JSX.Element {
         <FleetOverview
           rows={snapshot.agents}
           machineFeeds={snapshot.feeds}
+          railGroups={railGroups.snapshot}
           fragment={location.hash}
           onAgentSelect={navigateToAgent}
           onPreSessionSelect={onPreSessionSelect}

@@ -95,6 +95,23 @@ void test("each Google account state reads as its row state", async () => {
   for (const [fields, state] of states) assert.equal((await balancer([google(fields)]).rows())[0]!.accountState, state, JSON.stringify(fields));
 });
 
+void test("a quota pause reaches the Settings account until it ends, and the usage reading says the same", async () => {
+  const paused = { quota_blocked: true, disabled: false, requires_sign_in: false, status: "error" };
+  const later = "2100-01-02T20:10:00.000Z";
+  for (const [label, fields, pause, state] of [
+    ["with a time", { ...paused, next_retry_after: later }, { until: later }, "paused"],
+    ["with no time", paused, { until: null }, "paused"],
+    ["over", { ...paused, next_retry_after: "2000-01-01T00:00:00.000Z" }, undefined, "active"],
+    ["turned off", { ...paused, disabled: true, next_retry_after: later }, undefined, "off"],
+  ] as const) {
+    const rig = balancer([google(fields)]);
+    assert.deepEqual((await rig.rows())[0]!.pause, pause, label);
+    const usage = await rig.port.usage(signal());
+    assert.ok(usage.status === "usage" && usage.accounts.status === "read", label);
+    assert.deepEqual(usage.accounts.rows.map((row) => [row.state, row.pausedUntil]), [[state, pause?.until ?? null]], label);
+  }
+});
+
 void test("a pasted address that is not this sign-in's callback is refused and nothing is sent", async () => {
   const rig = balancer();
   const { attemptId } = await rig.start();
