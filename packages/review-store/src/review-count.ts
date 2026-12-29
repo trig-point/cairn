@@ -2,8 +2,9 @@ import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
 import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
-import type { ReviewCompany } from "@cairn/contract/review-panel";
-import type { FindingMarks } from "@cairn/contract/review-history-tools";
+import { oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
+import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
+import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
@@ -140,10 +141,9 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
 }
 type Voter = ReturnType<typeof voters>[number];
 
-/** The companies set up at `at`: for each computer and reviewer the newest answer of the 30 days before it, and whoever answered. */
-function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]) {
-  const until = Date.parse(at);
-  const recent = setUp.filter((report) => Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000)
+/** The companies the newest answer of each computer and reviewer names as set up. */
+function newestAnswers(reports: readonly CountSetUp[]) {
+  const recent = [...reports]
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
   const newest = new Map<string, { company: ReviewCompany; setUp: boolean }>();
   for (const report of recent) {
@@ -157,7 +157,38 @@ function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Sea
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
   const reported = [...newest.values()].filter((answer) => answer.setUp).map((answer) => answer.company);
-  return { reported: newest.size > 0, companies: new Set([...reported, ...required, ...seats.map((seat) => seat.company)]) };
+  return { reported: newest.size > 0, companies: new Set(reported) };
+}
+
+/** The companies set up at `at`: the newest answers of the 30 days before it, the required ones and whoever answered. */
+function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]) {
+  const until = Date.parse(at);
+  const { reported, companies } = newestAnswers(setUp.filter((report) =>
+    Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000));
+  return { reported, companies: new Set([...companies, ...required, ...seats.map((seat) => seat.company)]) };
+}
+
+/** The companies that could be added: each has a reviewer that votes and is not paused. */
+export function offeredCompanies(roster: readonly ReviewPanelSeat[] = reviewPanelRoster,
+  paused: readonly string[] = pausedSeatIds): ReviewCompany[] {
+  const voting = new Set(roster.filter((seat) => seat.voteWeight !== 0 && !paused.includes(seat.callerId))
+    .map((seat) => bySeat.get(seat.id)?.company));
+  return (Object.keys(REVIEW_COMPANY_NAMES) as ReviewCompany[])
+    .filter((company) => REVIEW_COMPANY_NAMES[company].add !== undefined && voting.has(company));
+}
+
+/** What is set up now, from reports the caller already limited to the last 30 days. */
+export function companiesNowOf(reports: readonly CountSetUp[], offered = offeredCompanies()): CompaniesNow {
+  const { reported, companies } = newestAnswers(reports);
+  if (!reported) return { state: "unknown" };
+  // A computer that could not tell for any reviewer may be the one with the second company.
+  const told = new Set(reports.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && bySeat.has(seatId)))
+    .map((report) => report.machine));
+  if (companies.size < 2 && reports.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
+  const [only, ...rest] = companies;
+  if (only === undefined) return { state: "none" };
+  return rest.length ? { state: "several" }
+    : { state: "one", line: oneCompanyLine(only, offered) };
 }
 
 /** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */

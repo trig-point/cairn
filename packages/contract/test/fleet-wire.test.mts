@@ -433,7 +433,7 @@ void test("history keeps the established review identities and leaves research o
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
     "review_findings_record", "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_repair_record", "review_repair_start", "review_report", "review_risk_read", "review_risk_wrong",
     "review_run_read", "review_run_record",
-    "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
+    "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify", "review_set_up_record",
   ];
   assert.deepEqual([...REVIEW_HISTORY_MCP_TOOLS].sort(), expectedTools);
   for (const tool of expectedTools) assert.equal(reviewHistoryToolRoute(tool), tool === "review_judge_round" ? "execution-node" : "history");
