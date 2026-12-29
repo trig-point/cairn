@@ -307,7 +307,8 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 	callback: ToolCallback<InputArgs>,
 ) {
 	const readTool = CORPUS_READ_TOOL_NAMES.find((tool) => tool === name);
-	if (readTool === undefined || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
+	// The kinds ship with every release, so this server answers them while the corpus host cannot.
+	if (readTool === undefined || readTool === "aidb_conventions" || deps.forwardRead === undefined) return server.registerTool<z.ZodRawShape, InputArgs>(name, config, callback);
 	const routed = (async (...parameters: Parameters<ToolCallback<InputArgs>>) => {
 		const [input] = parameters;
 		const args = input as Readonly<Record<string, unknown>>;

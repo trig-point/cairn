@@ -219,6 +219,10 @@ export function countOrNotRead(database: DatabaseSync, asked: Counted, required:
   }
 }
 
+function withAskedEffort<Seat extends { askedEffort?: string | undefined }>(seat: Seat) {
+  return { ...seat, askedEffort: seat.askedEffort ?? "not recorded" };
+}
+
 /** A page of the runs of one commit without their texts and the count of the commit, or one run with its texts and brief. */
 export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, required: readonly ReviewCompany[] = []) {
   const exists = tableExists(database);
@@ -227,7 +231,7 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
       .get(asked.machine, asked.runId) as Row | undefined : undefined;
     if (row === undefined) return { run: null };
     const { brief, ...body } = JSON.parse(row.body_json) as Body;
-    return { run: { machine: row.node_id, receivedAt: row.received_at, ...body,
+    return { run: { machine: row.node_id, receivedAt: row.received_at, ...body, seats: body.seats.map(withAskedEffort),
       brief: { ...brief, text: gunzipSync(row.brief_gzip).toString("utf8") } },
       ...runDecisions(database, { brief, ...body, machine: row.node_id }) };
   }
@@ -237,7 +241,7 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
   return { page, more: rows.length > page * pageSize, count, runs: rows.slice((page - 1) * pageSize, page * pageSize).map((row) => {
     const { seats, brief, changedFiles, filesNotInPatch, ...body } = JSON.parse(row.body_json) as Body;
     return { machine: row.node_id, receivedAt: row.received_at, ...body, brief, changedFiles: changedFiles.length, filesNotInPatch,
-      seats: seats.map(seat => ({ ...seat, text: undefined })) };
+      seats: seats.map(seat => ({ ...withAskedEffort(seat), text: undefined })) };
   }) };
 }
 
@@ -245,4 +249,21 @@ export function queryPanelRuns(database: DatabaseSync, asked: PanelRunRead, requ
 export function storedRunCommits(database: DatabaseSync): { repository: string; commit: string }[] {
   if (!tableExists(database)) return [];
   return database.prepare(`SELECT DISTINCT repository, commit_id AS "commit" FROM main.${table}`).all() as { repository: string; commit: string }[];
+}
+
+/** Stored runs received in the window that started without knowing who works on the pull request, and those that say nothing. */
+export function unknownWorkerRuns(database: DatabaseSync, from: number, to: number) {
+  const reasons = new Map<string, number>();
+  let noAnswer = 0;
+  const rows = tableExists(database) ? database.prepare(`SELECT body_json FROM main.${table} WHERE received_at >= ? AND received_at < ?`)
+    .all(new Date(from).toISOString(), new Date(to).toISOString()) as Pick<Row, "body_json">[] : [];
+  for (const { body_json } of rows) {
+    const answer = (JSON.parse(body_json) as Body).pullRequestAgent;
+    if (answer === undefined) noAnswer += 1;
+    else if (answer.state === "not-known" || answer.state === "not-open") {
+      const reason = answer.reason ?? "no reason given";
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    }
+  }
+  return { reasons: [...reasons].map(([reason, runs]) => ({ reason, runs })).sort((left, right) => right.runs - left.runs), noAnswer };
 }

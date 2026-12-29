@@ -24,10 +24,13 @@ export type KeptPath = Readonly<{ path: string; reason: string; removable?: bool
 /** `folders` are the planned paths that were empty Cairn folders; they are only ever removed with rmdir. */
 export type StatePlan = Readonly<{ remove: string[]; kept: KeptPath[]; folders: string[]; afterExit?: AfterExitRemoval | undefined }>;
 
+/** One argument of a command a person pastes into this system's shell. */
+export const quoted = (value: string, platform: NodeJS.Platform): string =>
+  platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+
 export function removalCommand(paths: readonly string[], platform: NodeJS.Platform): string {
-  return platform === "win32"
-    ? `Remove-Item -LiteralPath ${paths.map((path) => `'${path.replaceAll("'", "''")}'`).join(", ")} -Recurse -Force`
-    : `rm -rf ${paths.map((path) => `'${path.replaceAll("'", "'\\''")}'`).join(" ")}`;
+  const list = paths.map((path) => quoted(path, platform));
+  return platform === "win32" ? `Remove-Item -LiteralPath ${list.join(", ")} -Recurse -Force` : `rm -rf ${list.join(" ")}`;
 }
 
 /** A path uninstall may not or cannot reach. Behind a link it may not be Cairn's, so only one in a checkout gets a removal command. */

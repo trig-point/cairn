@@ -1,7 +1,7 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo } from "react";
 import { normalizeRepositoryKey } from "@cairn/contract";
-import { CAIRN_SOURCE_REPOSITORY } from "@cairn/contract/config-values";
+import { CAIRN_SOURCE_REPOSITORY, isCairnSourceRepository } from "@cairn/contract/config-values";
 
 import { validateArchitectureSearch, type ArchitectureSearch } from "../../features/architecture/levels.ts";
 import { RepositoryList } from "../../features/architecture/RepositoryList.tsx";
@@ -12,6 +12,12 @@ import { isAuthenticatedContext, useOptionalAuth } from "../auth.ts";
 import { Shell } from "../layout/Shell.tsx";
 
 const ignoreReply = () => {};
+
+/** The key an address asks for. Cairn's next address is its present one, as the host files it. */
+function repositoryKey(address: string): string | undefined {
+  const key = normalizeRepositoryKey(address);
+  return key !== undefined && isCairnSourceRepository(key) ? CAIRN_SOURCE_REPOSITORY : key;
+}
 
 export function ArchitecturePage(): React.JSX.Element {
   const phone = useLayoutRange() === "phone";
@@ -33,7 +39,7 @@ export function ArchitecturePage(): React.JSX.Element {
   const { refetch } = list;
   const readList = useCallback(() => { void refetch(); }, [refetch]);
 
-  const key = search.repo === undefined ? undefined : normalizeRepositoryKey(search.repo);
+  const key = search.repo === undefined ? undefined : repositoryKey(search.repo);
   const cairn = key === CAIRN_SOURCE_REPOSITORY;
   const row = list.data?.find((entry) => entry.repository === key);
   const missing = search.repo !== undefined && row === undefined && (list.data !== undefined || key === undefined);
