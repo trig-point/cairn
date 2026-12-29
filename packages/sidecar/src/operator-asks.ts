@@ -11,6 +11,9 @@ import {
 } from "@cairn/contract";
 import { machineRoleSchema, roleFaultCaseSchema, TERMINAL_RUN_COMMAND_CHARACTERS, type RoleReport } from "@cairn/contract/fleet";
 import { openAskOutputs, removeOutput } from "./ask-output.ts";
+import { typedPart } from "./answer-words.ts";
+import { holdsKey } from "@cairn/corpus-core/secret-shapes";
+import { applyPivotAnswer, DESIGN_DECISION_PIVOTS_SCHEMA, listDesignDecisionSummaries, pivotAnswerProblem } from "./design-decision-pivot-store.ts";
 import { DESIGN_DECISIONS_SCHEMA } from "./design-decision-store.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
@@ -133,7 +136,7 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       DIRECTED_CREWS_SCHEMA +
       "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" +
-      "CREATE TABLE IF NOT EXISTS transport_reports (id TEXT PRIMARY KEY, payload TEXT);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA + ASK_IMAGE_SCHEMA + DESIGN_DECISIONS_SCHEMA +
+      "CREATE TABLE IF NOT EXISTS transport_reports (id TEXT PRIMARY KEY, payload TEXT);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA + ASK_IMAGE_SCHEMA + DESIGN_DECISIONS_SCHEMA + DESIGN_DECISION_PIVOTS_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");
     migrateReviewClaims(db);
     return db;
@@ -310,6 +313,10 @@ function answerReply(requestId: string, open: () => DatabaseSync, operation: Ans
 
 function changeAsk(ask: StoredAsk, operation: Extract<AskOperation, { action: "update" | "withdraw" | "answer" }>, updatedAt: string): string | undefined {
   if (ask.status !== "open") return "Ask is closed";
+  if (ask.decision !== undefined && operation.action === "update") return "A design decision question cannot be changed. Withdraw it.";
+  if (ask.decision !== undefined && operation.action === "answer" && !ask.options.includes(operation.option ?? "")) {
+    return `Choose ${ask.options.join(" or ")}`;
+  }
   if (operation.action === "answer" && operation.updatedAt !== ask.updatedAt) return "Ask changed. Review it again.";
   ask.updatedAt = updatedAt;
   switch (operation.action) {
@@ -344,6 +351,9 @@ type AskDisposition = AskHandler & {
   /** Undefined once closed. */
   directorCrews: () => DirectorCrewStore | undefined;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
+  /** Saves the question and what `tie` writes beside it, or neither. */
+  postDecisionAsk: (machine: string, owner: string, decision: string, operation: Extract<AskOperation, { action: "post" }>,
+    tie: (db: DatabaseSync) => void) => string | undefined;
   openStartupAsks(): StartupAsk[];
   /** Oldest first. Undefined once closed, which is not an empty list. */
   readStartupAskWords: () => StartupAskWords[] | undefined;
@@ -632,10 +642,12 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     if ("code" in folder) return fail(folder.code, folder.message);
     const database = store();
     if (operation.action === "list") return send(listAsks(database, operation.offset));
+    if (operation.action === "list-decisions") return send({ kind: "decisions", decisions: listDesignDecisionSummaries(database, operation.ended) });
     const callerOrigin = originFor(context);
     const link = callerOrigin === undefined ? null : new URL(`${OPERATOR_ASKS_PATH}/${operation.id}`, callerOrigin).href;
     const signedIn = operator && context.operatorAccess !== undefined;
-    const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine, repositoryNames: crews.repositoryNames };
+    const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine,
+      repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
     const pendingWrite = operation.action === "answer" && operation.attachments !== undefined
       ? saveImageAnswer(database, operation, operation.attachments, access, () => current() && isLiveOperator(context))
       : saveAskRequest(database, operation, access);
@@ -680,6 +692,21 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       operator: false, machine, owner, link: `${OPERATOR_ASKS_PATH}/${operation.id}`, delivery, inboxPane: paneId, knowsMachine,
     }, sending);
     return "code" in outcome ? outcome.message : undefined;
+  }
+
+  /** Saves the question and what `tie` writes beside it, or neither. */
+  function postDecisionAsk(machine: string, owner: string, decision: string, operation: Extract<AskOperation, { action: "post" }>,
+    tie: (db: DatabaseSync) => void): string | undefined {
+    if (closed) return "Operator asks unavailable";
+    const database = store();
+    return askTransaction(database, () => {
+      // A relative link, so a host without a public web address can ask.
+      const outcome = persistAsk(database, operation,
+        { operator: false, machine, owner, link: `${OPERATOR_ASKS_PATH}/${operation.id}`, delivery, decision, knowsMachine }, sending);
+      if ("code" in outcome) return outcome.message;
+      tie(database);
+      return undefined;
+    });
   }
 
   function openStartupAsks(): StartupAsk[] {
@@ -764,7 +791,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -775,6 +802,27 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   } };
 }
 
+/** What an answer does beside being saved. The typed words are kept without the chosen option that the page sends in front of them. */
+function finishAnswer(db: DatabaseSync, ask: StoredAsk, access: AskAccess): void {
+  if (ask.reviewReceipt === "pending") claimReviewApproval(db, ask, access.repositoryNames?.() ?? repositoryNames());
+  if (ask.decision === undefined) return;
+  const choice = ask.answeredOption!;
+  const answer = ask.answer!;
+  ask.decisionOutcome = applyPivotAnswer(db, ask.id, { choice, words: typedPart(answer, choice), at: ask.answeredAt! },
+    { question: `${ask.title}\n\n${ask.body}`, answer });
+}
+
+/** Why the answer to a design decision question is not taken, checked again where it is written. */
+function pivotRefusal(db: DatabaseSync, operation: StoredAskOperation, ask: StoredAsk, access: AskAccess): AskFailure | undefined {
+  if (operation.action !== "answer" || ask.decision === undefined) return undefined;
+  if (access.stillOperator?.() === false) return { code: "unauthorized", message: "Ask access denied" };
+  if (holdsKey(typedPart(ask.answer!, ask.answeredOption!))) {
+    return { code: "validation-failed", message: "The answer holds a key, so it is not taken. Send it without the key." };
+  }
+  const problem = pivotAnswerProblem(db, ask.id);
+  return problem === undefined ? undefined : { code: "validation-failed", message: problem };
+}
+
 /** A round approved under another name of the repository is approved. The member's receipt keeps the name it gave. */
 function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: RepositoryNames): void {
   const scope = ask.reviewRound!;
@@ -783,14 +831,14 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: Repository
   if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; decision?: string };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
-type StoredAskOperation = Exclude<AskOperation, { action: "list" } | AnswerOperation | DirectorOperation>;
+type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
 
 function askRequestFailure(operation: AskOperation, { laneNodeId }: RouterHandlerContext, operator: boolean, current: () => boolean): AskFailure | undefined {
   const member = laneNodeId !== undefined;
-  const operatorOnly = operation.action === "list" || operation.action === "answer" || operation.action === "retry";
+  const operatorOnly = ["list", "list-decisions", "answer", "retry"].includes(operation.action);
   const allowed = operation.action === "get" ? operator || member : operatorOnly ? operator : member;
   return allowed && current() ? undefined : { code: "unauthorized", message: "Ask access denied" };
 }
@@ -896,7 +944,6 @@ class AskImageStorageError extends Error {
 }
 
 function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: AskAccess, sending: ReadonlySet<string>, images?: AskImageStore, staged?: StagedImages): AskOutcome {
-  const answering = operation.action === "answer";
   return askTransaction(db, () => {
     const row = db.prepare("SELECT record, position FROM asks WHERE id = ?").get(operation.id);
     const existing = recoverQueuedAsk(row?.record, sending);
@@ -907,6 +954,8 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
       rebindAskOwner(db, outcome.ask, access.owner);
     }
     if (!outcome.changed) return outcome;
+    const refused = pivotRefusal(db, operation, outcome.ask, access);
+    if (refused !== undefined) return refused;
     try {
       const attachments = operation.action === "answer" ? operation.attachments : operation.action === "retry" ? images?.load(db, operation.id) : undefined;
       if (attachments === null) return { code: "validation-failed", message: "Answer images are missing" };
@@ -917,7 +966,7 @@ function persistAsk(db: DatabaseSync, operation: StoredAskOperation, access: Ask
     } catch (error: unknown) {
       throw new AskImageStorageError(error);
     }
-    if (answering && outcome.ask.reviewReceipt === "pending") claimReviewApproval(db, outcome.ask, access.repositoryNames?.() ?? repositoryNames());
+    if (operation.action === "answer") finishAnswer(db, outcome.ask, access);
     saveAsk(db, outcome.ask, row?.position, existing?.status);
     return outcome;
   });
@@ -1021,8 +1070,15 @@ function askPostHash({ crew, title, body, options, ticket, reviewRound, reviewAn
     ...(command === undefined ? [] : [{ command: [command.nodeId, command.folder, command.text] }])])).digest("hex");
 }
 
+// A saved record that cannot be read back would fail every later read of the asks.
+function withDecision(ask: StoredAsk, decision: StoredAsk["decision"]): AskOutcome {
+  if (decision === undefined) return { ask, changed: true };
+  const tied = { ...ask, decision };
+  return storedAskSchema.safeParse(tied).success ? { ask: tied, changed: true } : { code: "validation-failed", message: "The question is too long" };
+}
+
 function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "post" }>,
-  { machine, owner, link, delivery, verified, inboxPane, knowsMachine }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
+  { machine, owner, link, delivery, verified, inboxPane, knowsMachine, decision }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
   const { id, crew, title, body, options, pane, ticket, reviewAnswers, command } = operation;
   if (machine === undefined || owner === undefined) return { code: "unauthorized", message: "Ask access denied" };
   if (link === null) return { code: "not-implemented", message: "Ask link unavailable" };
@@ -1049,5 +1105,5 @@ function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "p
     ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
     status: "open", createdAt: now, updatedAt: now, answer: null, target,
     deliveryPane: target?.paneId, deliveryAgent: target?.name };
-  return { ask, changed: true };
+  return withDecision(ask, decision);
 }
