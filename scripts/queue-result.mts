@@ -13,7 +13,7 @@ const resultName = "ci-result";
 type RequestCheck = (url: string, options: RequestInit) => Promise<Response>;
 type BundleMember = { number: number; head: string };
 type BundleCheck = { id: number; member: BundleMember };
-type CheckEndpoint = { repositoryApi: string; token: string; runUrl: string };
+type CheckEndpoint = { repositoryApi: string; token: string; runUrl: string; runAttempt: string | undefined };
 type CheckRun = { id: number; name: string; head_sha: string; status: string; conclusion?: string | null; app?: { id: number }; output?: { summary?: string | null } | null };
 type PollOptions = { now?: () => number; wait?: (milliseconds: number) => Promise<void>; progress?: (message: string) => void };
 const guardrailsDeadlineMs = 90_000;
@@ -64,10 +64,10 @@ function checkApi(endpoint: CheckEndpoint, request: RequestCheck,
   };
 }
 
-async function actionsChecks(api: ReturnType<typeof checkApi>, head: string, name: string): Promise<CheckRun[]> {
+async function actionsChecks(api: ReturnType<typeof checkApi>, head: string, name: string, step?: string): Promise<CheckRun[]> {
   const query = `/commits/${head}/check-runs?check_name=${name}&app_id=${githubActionsApp}&filter=all&per_page=100`;
   return retryCheck(async () => {
-    const reply = await api("GET", query, 200) as { total_count: number; check_runs: CheckRun[] } | null;
+    const reply = await api("GET", query, 200, undefined, step) as { total_count: number; check_runs: CheckRun[] } | null;
     if (!Array.isArray(reply?.check_runs) || reply.total_count !== reply.check_runs.length) throw new Error(`Incomplete ${name} check list`);
     if (reply.check_runs.some(check => typeof check?.name !== "string" || !shaPattern.test(check.head_sha) || !Number.isSafeInteger(check.id) || check.id <= 0)) {
       throw new Error(`Invalid ${name} check list entry`);
@@ -118,13 +118,17 @@ function checkReceipt(value: unknown, member: BundleMember, summary: string, sta
 export async function publishBundleChecks(history: string, head: string, base: string, endpoint: CheckEndpoint,
   request: RequestCheck = fetch, poll: PollOptions = {},
 ): Promise<BundleMember[]> {
+  const { runAttempt } = endpoint;
+  if (!runAttempt || !/^[1-9][0-9]*$/u.test(runAttempt) || !Number.isSafeInteger(Number(runAttempt))) {
+    throw new Error("Missing or invalid GitHub Actions run attempt");
+  }
   const members = bundleMembers(history, head, base);
   const api = checkApi(endpoint, request, poll);
   await awaitGuardrails(api, head, poll);
   const created: BundleCheck[] = [];
   let unresolvedCreate: BundleMember | undefined;
   const summaryFor = (member: BundleMember) =>
-    `Tested PR #${member.number} at ${member.head} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl})`;
+    `Tested PR #${member.number} at ${member.head} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl}), attempt ${runAttempt}`;
   const complete = ({ id, member }: BundleCheck, conclusion: "success" | "failure") => retryCheck(async () => {
     const receipt = await api("PATCH", `/check-runs/${id}`, 200, { status: "completed", conclusion }, `Updating ${resultName} for PR #${member.number}`);
     if (checkReceipt(receipt, member, summaryFor(member), "completed", conclusion) !== id) throw new Error(`GitHub returned a different check for PR #${member.number}`);
@@ -135,7 +139,7 @@ export async function publishBundleChecks(history: string, head: string, base: s
   };
   const recoverCreate = async (member: BundleMember, createError: unknown) => {
     try {
-      const checks = await actionsChecks(api, member.head, resultName);
+      const checks = await actionsChecks(api, member.head, resultName, "Looking up " + resultName + " for PR #" + member.number);
       const summary = summaryFor(member);
       const owned = checks.filter(check => check.output?.summary === summary && !(check.status === "completed" && check.conclusion === "failure"));
       const failures = await rollbackChecks(owned.map(({ id }) => ({ id, member })));
@@ -172,7 +176,7 @@ export async function publishBundleChecks(history: string, head: string, base: s
 }
 
 async function main(): Promise<void> {
-  const { GITHUB_SHA, GITHUB_ACTOR, GITHUB_REPOSITORY, GITHUB_API_URL, GITHUB_SERVER_URL, GITHUB_RUN_ID, CI_QUEUE_BASE, CI_ACTIONS_TOKEN } = process.env;
+  const { GITHUB_SHA, GITHUB_ACTOR, GITHUB_REPOSITORY, GITHUB_API_URL, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, CI_QUEUE_BASE, CI_ACTIONS_TOKEN } = process.env;
   const event = ciEvent();
   if (!isQueuePush(event) || GITHUB_ACTOR !== mergifyActor || GITHUB_REPOSITORY !== CAIRN_SOURCE_REPOSITORY) {
     throw new Error("Only a Mergify queue push in the Cairn repository can publish bundle checks");
@@ -189,6 +193,7 @@ async function main(): Promise<void> {
   await publishBundleChecks(history, GITHUB_SHA, base, {
     repositoryApi: `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}`,
     token: CI_ACTIONS_TOKEN,
+    runAttempt: GITHUB_RUN_ATTEMPT,
     runUrl: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`,
   });
 }

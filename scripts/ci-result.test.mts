@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkCiResult, checkPlatformResult, checkQueueResult, checkQuickResult, resultForm, type NeededJob, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
+import { checkCiResult, checkPlatformResult, checkQueueResult, checkQuickResult, resultForm, type NeededJob, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, readDeferredJobs, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
 import { readPackages, selectPackages, selectionOutputs } from "./ci-package-selection.mts";
 
 const quickChecks = (outcomes: Record<string, string> = {}): Record<string, string> => ({ docs_only: "false", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
@@ -311,4 +311,29 @@ void test("queue CI requires upstream results and accepts only confirmed unaffec
   for (const output of [{ windows_reason: "left-for-queue" }, { nightly_touched: '["packages/cli/test/nightly.test.mts"]' }, { nightly_touched: "" }]) {
     assert.notDeepEqual(checkQueueResult({ ...needs, route: { ...needs.route, outputs: { ...outputs, ...output } } }, bundle), []);
   }
+});
+
+void test("reading deferred jobs reports elapsed time while a jobs response is pending", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  const report: number[] = [];
+  const pending = Promise.withResolvers<Response>();
+  const jobs = readDeferredJobs(lookupContext, {
+    request: (url) => { assert.equal(url, JOBS_URL); return pending.promise; },
+    now: () => clock,
+    progress: seconds => report.push(seconds),
+  });
+  try {
+    clock = 1_999;
+    context.mock.timers.tick(1_999);
+    assert.deepEqual(report, []);
+    clock = 2_000;
+    context.mock.timers.tick(1);
+    assert.deepEqual(report, [2]);
+  } finally {
+    pending.resolve(Response.json({ jobs: [{ name: "windows", status: "completed", conclusion: "skipped" }] }));
+    assert.deepEqual(await jobs, { windows: { result: "skipped" } });
+  }
+  context.mock.timers.tick(20_000);
+  assert.deepEqual(report, [2]);
 });

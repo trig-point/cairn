@@ -17,7 +17,7 @@ const history = [
   first, `${base} ${oldHead}`, "Merge of PR 19", "",
 ].join("\0");
 const repositoryUrl = GITHUB_WEB_ORIGIN + "/owner/repo";
-const endpoint = { repositoryApi: "/repos/owner/repo", token: "fixture", runUrl: repositoryUrl + "/actions/runs/42" };
+const endpoint = { repositoryApi: "/repos/owner/repo", token: "fixture", runUrl: repositoryUrl + "/actions/runs/42", runAttempt: "1" };
 type ActionCheck = { id: number; name: string; head_sha: string; status: string; conclusion?: string; details_url?: string; output?: { title?: string; summary?: string | null } | null; app?: { id: number } };
 type RequestOverride = (path: string, options: RequestInit, checks: ActionCheck[]) => Response | undefined;
 
@@ -70,7 +70,7 @@ void test("a bundle posts checks to its tested second parents even when a PR has
   assert.deepEqual(api.checks.map(check => check.head_sha), testedHeads);
   assert.deepEqual(api.checks.map(check => check.details_url), [2, 3, 4].map(id => repositoryUrl + "/runs/" + id));
   for (const [index, check] of api.checks.entries()) {
-    assert.equal(check.output?.summary, `Tested PR #${19 + index} at ${testedHeads[index]} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl})`);
+    assert.equal(check.output?.summary, `Tested PR #${19 + index} at ${testedHeads[index]} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl}), attempt 1`);
   }
   assert.ok(api.checks.every(check => check.conclusion === "success" && check.head_sha !== newerHead));
   assert.ok(!api.requests.some(path => path.includes("/pulls/")));
@@ -243,25 +243,26 @@ void test("failed rollback identifies every PR head whose check may still be gre
   assert.deepEqual(api.checks.map(check => check.conclusion), ["success", "success", "failure"]);
 });
 
-void test("a pending check create and update report their progress after two seconds", async context => {
+void test("pending check creation, recovery lookup and updates report their progress after two seconds", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const api = checksApi();
-  const writes = [
+  const steps = [
     { method: "POST", title: "Creating", waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() },
+    { method: "GET", title: "Looking up", waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() },
     { method: "PATCH", title: "Updating", waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() },
   ];
   const progress: string[] = [];
   let clock = 0;
   let next = 0;
   const publication = publishBundleChecks(history, head, base, endpoint, (path, options) => {
-    const request = writes[next];
+    const request = steps[next];
     if (!request || request.method !== options.method) return api.request(path, options);
     next += 1;
     request.waiting.resolve();
-    return request.resume.promise.then(() => api.request(path, options));
+    return request.resume.promise.then(() => request.method === "POST" ? new Response(null, { status: 502 }) : api.request(path, options));
   }, { now: () => clock, progress: (message: string) => progress.push(message) });
   try {
-    for (const [index, step] of writes.entries()) {
+    for (const [index, step] of steps.entries()) {
       await Promise.race([step.waiting.promise, publication]);
       clock += 1_999;
       context.mock.timers.tick(1_999);
@@ -272,9 +273,35 @@ void test("a pending check create and update report their progress after two sec
       step.resume.resolve();
     }
   } finally {
-    for (const step of writes) step.resume.resolve();
+    for (const step of steps) step.resume.resolve();
     context.mock.timers.reset();
     await publication;
   }
-  assert.equal(progress.length, writes.length);
+  assert.equal(progress.length, steps.length);
+});
+
+void test("a rerun recovers only its own attempt on the same PR head", async () => {
+  let rerun = false;
+  let returned502 = false;
+  const api = checksApi((_path, options, checks) => {
+    if (!rerun || returned502 || options.method !== "POST") return undefined;
+    assert.ok(typeof options.body === "string");
+    const pending = JSON.parse(options.body) as ActionCheck;
+    assert.equal(pending.head_sha, oldHead);
+    rememberCheck(checks, pending);
+    returned502 = true;
+    return new Response(null, { status: 502 });
+  });
+  await publishBundleChecks(history, head, base, endpoint, api.request);
+  rerun = true;
+  await publishBundleChecks(history, head, base, { ...endpoint, runAttempt: "2" }, api.request);
+  assert.equal(returned502, true);
+  assert.deepEqual(api.checks.map(check => check.conclusion), ["success", "success", "success", "failure", "success", "success", "success"]);
+});
+
+void test("publication requires a valid Actions run attempt before any API calls", async () => {
+  const request = () => assert.fail("invalid attempt contacted GitHub");
+  for (const runAttempt of [undefined, "", "0", "-1", "1.5", " 2", "2\\n", "9".repeat(20)]) {
+    await assert.rejects(publishBundleChecks(history, head, base, { ...endpoint, runAttempt }, request), /invalid GitHub Actions run attempt/u);
+  }
 });

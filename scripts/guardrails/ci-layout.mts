@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "../main-module.mts";
 import { QUEUE_BRANCH_PREFIX, QUEUE_REF_PREFIX } from "../ci-package-selection.mts";
-import { DEFERRED_JOBS, QUICK_RESULT_JOB, QUICK_TESTS_JOB } from "../ci-result.mts";
+import { DEFERRED_JOBS, QUICK_CHECK_STEPS, QUICK_RESULT_JOB, QUICK_TESTS_JOB } from "../ci-result.mts";
 import { checkMergifyConfig, MERGIFY_CONFIG_PATH } from "./mergify-config.mts";
 
 type GuardrailStep = { id?: string; name?: string; uses?: string; with?: Record<string, unknown>; run?: string; "timeout-minutes"?: number };
@@ -281,9 +281,12 @@ function checkBundleRouting(jobs: Record<string, WorkflowJob>): void {
     selection.env.CAIRN_SELECTOR_TYPESCRIPT !== "${{ format('{0}/selector/node_modules/typescript/lib/typescript.js', runner.temp) }}") {
     throw new Error("CI must install and use the import scanner on queue pushes");
   }
-  for (const key of ["form", "base", "nightly_touched", "quick_selection", "quick_files", ...DEFERRED_JOBS.map(([, reason]) => reason)]) {
+  const selectionOutputs = DEFERRED_JOBS.flatMap(([, reason, selected]) => selected === undefined ? [reason] : [reason, selected]);
+  for (const key of ["form", "base", "nightly_touched", "quick_selection", "quick_files", "docs_only", ...selectionOutputs]) {
     if (route.outputs?.[key] !== `\${{ steps.selection.outputs.${key} }}`) throw new Error(`Route must publish its ${key} selection`);
   }
+  const quickChecksOutput = JSON.stringify(Object.fromEntries(Object.entries(QUICK_CHECK_STEPS).map(([name, step]) => [name, `\${{ steps.${step}.outcome }}`])));
+  if (route.outputs?.quick_checks !== quickChecksOutput) throw new Error("Route must publish its quick_checks outcomes");
   if (jobs["ci-result"]?.steps?.at(-1)?.env?.CI_ACTIONS_TOKEN !== ACTIONS_TOKEN) throw new Error("The CI result must read touched nightly steps on queue pushes");
   for (const platform of ["windows", "macos"]) {
     if (jobs[platform]?.if !== `\${{ !cancelled() && needs.route.result == 'success' && ${FULL_ONLY} && ${READY} && (github.event_name == 'pull_request' || needs.route.outputs.form == 'queue') && needs.route.outputs.${platform} == 'true' }}`) {

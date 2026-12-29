@@ -21,8 +21,14 @@ export function parseRequiredPlatforms(source: string): Platform[] {
   }
   return targets.requiredPlatforms;
 }
-/** The steps of the route job that decide whether any other job starts, by their names in ci.yml. */
-export const QUICK_CHECKS = ["Config guard", "Dependency-cruiser shrink-only baseline", "Knip shrink-only baseline", "Cross-package source-import fence"] as const;
+/** The route steps that decide whether any other job starts. */
+export const QUICK_CHECK_STEPS = {
+  "Config guard": "config_guard",
+  "Dependency-cruiser shrink-only baseline": "dependency_baseline",
+  "Knip shrink-only baseline": "unused_code",
+  "Cross-package source-import fence": "import_fence",
+};
+export const QUICK_CHECKS = Object.keys(QUICK_CHECK_STEPS);
 function quickCheckFailures(route: NeededJob | undefined): string[] {
   let outcomes: Map<string, unknown>;
   try { outcomes = new Map(Object.entries(JSON.parse(route?.outputs?.quick_checks ?? "{}") as object)); }
@@ -223,8 +229,18 @@ function currentRunJobs(env: NodeJS.ProcessEnv, request: NonNullable<FastLookupO
   };
 }
 
-async function readDeferredJobs(env = process.env): Promise<Record<string, NeededJob>> {
-  const jobs = await currentRunJobs(env, fetch)();
+export async function readDeferredJobs(env = process.env,
+  { request = fetch, now = () => performance.now(), progress = elapsed => process.stdout.write(`Reading deferred CI jobs (${elapsed}s elapsed)\n`) }:
+  Pick<FastLookupOptions, "request" | "now" | "progress"> = {},
+): Promise<Record<string, NeededJob>> {
+  const started = now();
+  const timer = setTimeout(() => progress(Math.floor((now() - started) / 1_000)), 2_000);
+  let jobs: JobsReply["jobs"];
+  try {
+    jobs = await currentRunJobs(env, request)();
+  } finally {
+    clearTimeout(timer);
+  }
   return Object.fromEntries(OTHER_DEFERRED.flatMap(([name]) => {
     const found = jobs.filter(job => job.name === name || job.name.startsWith(`${name} (`));
     if (found.length === 0) return [];

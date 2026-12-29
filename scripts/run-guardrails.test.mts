@@ -265,6 +265,8 @@ const onlyReady = "(github.event_name != 'pull_request' || github.event.pull_req
 const queueTargets = { "quick-tests": 15, "queue-result": 5 };
 const queueSetup = { "quick-tests": 5, "queue-result": 0 };
 const deferredReasons = ["cli_reason", "sidecar_reason", "build_reason", "web_reason", "windows_reason", "macos_reason", "storybook_reason", "coverage_reason"];
+const eligibilityOutputs = ["cli_test", "sidecar_test", "build_test", "web_tests", "windows", "macos", "docs_only"];
+const quickChecksOutput = '{"Config guard":"${{ steps.config_guard.outcome }}","Dependency-cruiser shrink-only baseline":"${{ steps.dependency_baseline.outcome }}","Knip shrink-only baseline":"${{ steps.unused_code.outcome }}","Cross-package source-import fence":"${{ steps.import_fence.outcome }}"}';
 
 function queueLayoutFixture() {
   const workflow = {
@@ -276,7 +278,11 @@ function queueLayoutFixture() {
     },
     jobs: {
       route: { "timeout-minutes": 5,
-        outputs: Object.fromEntries(["form", "base", "nightly_touched", "quick_selection", "quick_files", ...deferredReasons].map(key => [key, `\${{ steps.selection.outputs.${key} }}`])),
+        outputs: {
+          ...Object.fromEntries(["form", "base", "nightly_touched", "quick_selection", "quick_files", ...deferredReasons, ...eligibilityOutputs]
+            .map(key => [key, `\${{ steps.selection.outputs.${key} }}`])),
+          quick_checks: quickChecksOutput,
+        },
         steps: [
           { name: "Install the import scanner", if: "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}", run: 'npm install --no-save --no-package-lock --ignore-scripts --prefix "$RUNNER_TEMP/selector" typescript@5.8.3' },
           { id: "selection", run: "node scripts/ci-package-selection.mts --merge-queue", env: { MERGE_QUEUE: "${{ vars.MERGE_QUEUE }}", CAIRN_SELECTOR_TYPESCRIPT: "${{ format('{0}/selector/node_modules/typescript/lib/typescript.js', runner.temp) }}" } },
@@ -435,5 +441,21 @@ void test("the layout guard requires every deferred job's route reason to come f
     route.outputs[reason] = "${{ steps.selection.outputs.form }}";
     assert.throws(check, message, `miswired ${reason}`);
     route.outputs[reason] = original;
+  }
+});
+
+void test("the layout guard requires every quick result eligibility and step outcome", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const { outputs } = workflow.jobs.route as { outputs: Record<string, string> };
+  const check = () => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets));
+  assert.doesNotThrow(check);
+  for (const key of [...eligibilityOutputs, "quick_checks"]) {
+    const original = outputs[key]!;
+    const expected = { message: key === "quick_checks" ? "Route must publish its quick_checks outcomes" : `Route must publish its ${key} selection` };
+    delete outputs[key];
+    assert.throws(check, expected, `missing ${key}`);
+    outputs[key] = key === "quick_checks" ? quickChecksOutput.replace("steps.unused_code.outcome", "steps.config_guard.outcome") : "${{ steps.selection.outputs.form }}";
+    assert.throws(check, expected, `miswired ${key}`);
+    outputs[key] = original;
   }
 });
