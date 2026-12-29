@@ -2505,8 +2505,8 @@ void test("the board's read answers a head commit from the count of its stored r
 void test("each company that reviews alone is named, with the others that have a vote offered", () => {
   const at = "2026-12-28T00:00:00.000Z";
   for (const [seat, line] of [
-    ["sonnet", "Reduced: only Claude reviews. For a second opinion, sign in to Codex where reviews run or add Gemini on the host with cairn setup --add-gateway"],
-    [sol, "Reduced: only Codex reviews. For a second opinion, sign in to Claude where reviews run or add Gemini on the host with cairn setup --add-gateway"],
+    ["sonnet", "Reduced: only Claude reviews. For a second opinion, sign in to Codex where reviews run or add Gemini on the host with cairn setup"],
+    [sol, "Reduced: only Codex reviews. For a second opinion, sign in to Claude where reviews run or add Gemini on the host with cairn setup"],
     ["neon-agy", "Reduced: only Gemini reviews. For a second opinion, sign in to Codex where reviews run or sign in to Claude where reviews run"],
   ] as const) {
     assert.deepEqual(companiesNowOf([reported(at, seat)]), { state: "one", line });

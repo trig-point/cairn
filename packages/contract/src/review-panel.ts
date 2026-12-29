@@ -9,7 +9,7 @@ export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
 export const REVIEW_COMPANY_NAMES: Readonly<Record<ReviewCompany, Readonly<{ name: string; add?: string }>>> = {
   openai: { name: "Codex", add: "sign in to Codex where reviews run" },
   anthropic: { name: "Claude", add: "sign in to Claude where reviews run" },
-  google: { name: "Gemini", add: "add Gemini on the host with cairn setup --add-gateway" },
+  google: { name: "Gemini", add: "add Gemini on the host with cairn setup" },
   zhipu: { name: "GLM" }, deepseek: { name: "DeepSeek" }, moonshot: { name: "Kimi" }, minimax: { name: "MiniMax" },
   ember: { name: "Ember" }, alibaba: { name: "Qwen" }, meta: { name: "Muse" }, xai: { name: "Grok" }, xiaomi: { name: "MiMo" },
 };
