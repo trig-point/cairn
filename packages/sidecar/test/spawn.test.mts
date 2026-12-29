@@ -1381,7 +1381,7 @@ void test("a paid start Cairn places says why no machine took it", async () => {
       const anywhere = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", paidKey: "work", workingDirectory: ".",
         placement: { mode: "automatic", version: "1", startId: "44a3b319-dded-49aa-b61e-47eca196ffcc" } },
         { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester,
-          ...(routeChanged ? { ticketRefusal: async () => { routeUnusable = true; return undefined; } } : {}) });
+          ...(routeChanged ? { ticketRefusal: () => { routeUnusable = true; return Promise.resolve(undefined); } } : {}) });
       assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: why }, why);
     } finally { pool.close(); }
   }
