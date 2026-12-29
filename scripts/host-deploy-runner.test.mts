@@ -134,7 +134,7 @@ void test("registration refuses before any writes when the second task is read-o
   await assert.rejects(runner.registerDeployTasks(apply => {
     calls.push(apply ? "apply" : "inspect both");
     return Promise.resolve({ [runner.TASK_NAME]: "needed", [runner.RESUME_TASK_NAME]: "refused" });
-  }, () => { calls.push("refresh files"); return Promise.resolve(); }), /Cairn-deploy-resume: refused.*elevated PowerShell/u);
+  }, () => { calls.push("refresh files"); return Promise.resolve(); }), /Cairn-deploy-resume: refused\. When neither deploy task is Running, run Unregister-ScheduledTask -TaskName 'Cairn-deploy-resume' in an administrator window\. Then run register in a normal window\./u);
   assert.deepEqual(calls, ["inspect both"]);
 });
 

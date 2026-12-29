@@ -2651,13 +2651,17 @@ $specs=@(
 function IsUser($name){
   if(-not $name){ return $false }
   if($name -like 'S-1-*'){ return $name -eq $user.User.Value }
-  return [Security.Principal.NTAccount]::new($name).Translate([Security.Principal.SecurityIdentifier]).Value -eq $user.User.Value
+  try { return [Security.Principal.NTAccount]::new($name).Translate([Security.Principal.SecurityIdentifier]).Value -eq $user.User.Value }
+  catch {
+    if($_.Exception -is [Security.Principal.IdentityNotMappedException] -or $_.Exception.InnerException -is [Security.Principal.IdentityNotMappedException]){ return $false }
+    throw
+  }
 }
 function Matches($task,$spec){
   $actions=@($task.Actions | Where-Object { $_ }); $triggers=@($task.Triggers | Where-Object { $_ })
-  if($actions.Count -ne 1 -or $actions[0].Execute -ne $spec.Action.Execute -or $actions[0].Arguments -cne $spec.Action.Arguments -or $actions[0].WorkingDirectory -ne $spec.Action.WorkingDirectory){ return $false }
+  if($actions.Count -ne 1 -or $actions[0].Execute -ne $spec.Action.Execute -or $actions[0].Arguments -ne $spec.Action.Arguments -or $actions[0].WorkingDirectory -ne $spec.Action.WorkingDirectory){ return $false }
   if(-not (IsUser $task.Principal.UserId) -or $task.Principal.LogonType -ne 'Interactive' -or $task.Principal.RunLevel -ne 'Limited'){ return $false }
-  foreach($key in @('MultipleInstances','RestartCount','DisallowStartIfOnBatteries','StopIfGoingOnBatteries')){
+  foreach($key in @('MultipleInstances','RestartCount','DisallowStartIfOnBatteries','StopIfGoingOnBatteries','AllowDemandStart','RunOnlyIfIdle','RunOnlyIfNetworkAvailable')){
     if($task.Settings.$key -ne $spec.Settings.$key){ return $false }
   }
   if(-not $task.Settings.Enabled -or [Xml.XmlConvert]::ToTimeSpan($task.Settings.ExecutionTimeLimit) -ne [Xml.XmlConvert]::ToTimeSpan($spec.Settings.ExecutionTimeLimit)){ return $false }
@@ -2683,8 +2687,10 @@ if($env:CAIRN_RUNNER_APPLY -eq '1' -and 'refused' -notin $states.Values){
   foreach($spec in $specs){
     $name=$spec.TaskName
     if($states[$name] -ne 'needed'){ continue }
-    Register-ScheduledTask @spec -TaskPath '\' -Force | Out-Null
-    if(-not (Matches (Get-ScheduledTask -TaskPath '\' -TaskName $name) $spec)){ throw "Task did not read back as registered: $name" }
+    try {
+      Register-ScheduledTask @spec -TaskPath '\' -Force | Out-Null
+      if(-not (Matches (Get-ScheduledTask -TaskPath '\' -TaskName $name) $spec)){ throw 'Task did not read back as registered.' }
+    } catch { throw ('{0}: {1}' -f $name,$_.Exception.Message) }
     $states[$name]='made'
   }
 }
@@ -2697,7 +2703,7 @@ export async function registerDeployTasks(read: (apply: boolean) => Promise<Reco
     if (refusals.length > 0) throw new Error(names.map((name) => {
       if (states[name] === "kept") return `${name}: kept`;
       if (!refusals.includes(name)) return `${name}: refused because the other task needs attention.`;
-      return `${name}: refused. Delete this task from elevated PowerShell with Unregister-ScheduledTask -TaskName '${name}', then run register as yourself.`;
+      return `${name}: refused. When neither deploy task is Running, run Unregister-ScheduledTask -TaskName '${name}' in an administrator window. Then run register in a normal window.`;
     }).join("\n"));
     if (names.some((name) => !allowed.some((state) => states[name] === state))) throw new Error("Could not verify both deploy tasks");
   };
@@ -2710,7 +2716,7 @@ export async function registerDeployTasks(read: (apply: boolean) => Promise<Reco
   return after;
 }
 
-/** Copies the runner and its journal module outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
+/** Copies the runner and its journal module outside every release and makes any needed tasks. Node runs under `conhost.exe --headless` because an
  * Interactive Node task opens a terminal the operator could close mid-install; conhost drops the exit code, so the
  * receipt is the result. */
 async function register(paths: Paths): Promise<void> {
