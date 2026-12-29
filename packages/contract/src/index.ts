@@ -32,6 +32,7 @@ export {
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
 export {
+  AGENT_MODEL_RESTART_OUTCOMES,
   AGENT_RESTART_OUTCOMES,
   AGENT_RESTARTS_REQUEST_MILLISECONDS,
   LANE_COPIES_REQUEST_MILLISECONDS,
@@ -46,6 +47,7 @@ export {
   RESTARTING_REASON,
   SWITCH_OPEN_REASON,
   WAITING_REASON,
+  type AgentModelRestartOutcome,
   type AgentRestartOutcome,
 } from "./agent-restart.ts";
 export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-operation-id.ts";
@@ -202,6 +204,10 @@ export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
   CLAUDE_EFFORT_LEVELS,
+  GEMINI_HELIUM_CUSTOM_MODELS,
+  GEMINI_HELIUM_EFFORTS,
+  GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   UNRECORDED_LAUNCH_VALUE,
   agentKindAcceptsEffort,
   isAgentEffortLevel,
@@ -279,7 +285,7 @@ export {
 export { isSafeLaneSkillName } from "./lane-skills.ts";
 export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
 
-export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchReason, AgentSwitchState, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export {
   codexPasteMarker,
   promptDeliveryChoices,
@@ -291,3 +297,10 @@ export {
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
 export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  READINESS_CHECK_NAMES,
+  REQUIRED_CHECK_ANSWERS,
+  type JudgedCheck,
+  type ReadinessChecks,
+  type RequiredCheckAnswer,
+} from "./readiness-checks.ts";

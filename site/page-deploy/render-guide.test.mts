@@ -119,6 +119,22 @@ void test("staging ships Mermaid only for diagram pages and rejects a missing re
   assert.match(readFileSync(join(guide, "features.html"), "utf8"), /id="managed-lanes"/u);
 });
 
+void test("the guide and the release notes remove links to the next address of the private repository", context => {
+  const directory = mkdtempSync(join(tmpdir(), "release-page-next-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const link = `[Change](https://${GITHUB_HOST}/TideWaiter/Harborwall/pull/2)`;
+  stageDownloadPage(directory, "base", "trig-point/cairn", "downloads", args => {
+    const path = args.at(-1)!;
+    if (path.includes("/docs/wiki/install?")) return JSON.stringify([{ type: "file", path: "docs/wiki/install/start.md" }]);
+    return path.includes("index.html") ? "<main>Downloads</main>" : link;
+  }, template => template, () => "", [{ tag_name: "v2", target_commitish: "base", body: link }]);
+  for (const page of [["releases", "index.html"], ["guide", "onboarding.html"]]) {
+    const html = readFileSync(join(directory, ...page), "utf8");
+    assert.match(html, /<p>Change<\/p>/u);
+    assert.doesNotMatch(html, /harborwall/iu);
+  }
+});
+
 void test("the release page folds internal changes and drops other HTML", context => {
   const directory = mkdtempSync(join(tmpdir(), "release-page-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
