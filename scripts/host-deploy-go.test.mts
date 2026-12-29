@@ -906,18 +906,18 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.deepEqual(decide("run", "claimed", "confirmed", undefined, 0, { kind: "dead", direction: "forward", step: "preflight", beforeStop: true }), { watchdog: "restore", exitCode: 1 });
   assert.deepEqual(decide("run", "claimed", "confirmed", undefined, 0, { kind: "dead", direction: "forward", step: "install", beforeStop: false }), { watchdog: "keep", exitCode: 1 });
 
-  // classifyReading uses the ended journal, not taskState alone.
+  // classifyReading uses the ended journal, not taskState alone; stoppedList flips beforeStop to false even on a prep step.
   assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", journal: prepJournal, journalMtime: mtime, hostNow: freshNow }), "contradicted");
   assert.equal(classifyReading("receipt", { claimed: true, taskState: "Running", journal: makeJournal({ end: "completed" }), journalMtime: mtime, hostNow: freshNow }), "confirmed");
-  assert.equal(classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready").kind, "dead");
+  const deadWithStoppedList = classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready");
+  assert.deepEqual(deadWithStoppedList, { kind: "dead", direction: "forward", step: "preflight", beforeStop: false });
 });
 
 void test("takeOverLateReceipt uses sender run folder, settles from journal without receipt, supports --adopt-held for both held outcomes, and handles unread host", (context) => {
   const root = mkdtempSync(join(tmpdir(), "host-deploy-late-"));
   context.after(() => { rmSync(root, { recursive: true, force: true }); });
   const statePath = join(root, "state.json");
-  const runsRoot = join(root, "sender-runs");
-  const senderFolder = join(runsRoot, "20261229-run-1");
+  const senderFolder = join(root, "sender-runs", "20261229-run-1");
   mkdirSync(senderFolder, { recursive: true });
   const beforeState: WatchdogState = { expected: live, deploy: { release: live, previous: "f".repeat(40), stage: "C:/work/cairn-stage-1642a099-20261208", previousStage: "C:/work/cairn-stage-ffffffff-20261208", mode: "live", goDigest: "9".repeat(64) } };
   const beforeBytes = Buffer.from(`${JSON.stringify(beforeState, null, 2)}\n`);
@@ -926,12 +926,12 @@ void test("takeOverLateReceipt uses sender run folder, settles from journal with
   const runDigest = sha256(goBytes);
   writeFileSync(join(senderFolder, "go.json"), goBytes);
   writeFileSync(join(senderFolder, "watchdog-before.json"), beforeBytes);
-  const installing = watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261229", beforeState.deploy!, Date.now(), runDigest);
+  const installing = watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261229", beforeState.deploy!, Date.now(), runDigest, senderFolder);
   context.mock.method(console, "error", () => {});
 
   // Late DONE keeps previous and goDigest.
   writeFileSync(statePath, installing);
-  const liveTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "DONE" } }), runsRoot);
+  const liveTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "DONE" } }));
   assert.equal(liveTaken.takenOver, "DONE");
   assert.equal(liveTaken.watchdog.deploy?.mode, "live");
   assert.equal(liveTaken.watchdog.deploy?.goDigest, runDigest);
@@ -939,14 +939,14 @@ void test("takeOverLateReceipt uses sender run folder, settles from journal with
 
   // Late ROLLED-BACK restores exact original bytes (keeping original goDigest and previous).
   writeFileSync(statePath, installing);
-  const rolledTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "ROLLED-BACK" } }), runsRoot);
+  const rolledTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "ROLLED-BACK" } }));
   assert.equal(rolledTaken.takenOver, "ROLLED-BACK");
   assert.deepEqual(readFileSync(statePath), beforeBytes);
 
   // Late held outcomes (EXTERNAL-OUTAGE and ROLLBACK-UNSAFE) point at senderFolder's watchdog-before.json so adoptHeld works.
   for (const outcome of ["EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"] as const) {
     writeFileSync(statePath, installing);
-    const heldTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome } }), runsRoot);
+    const heldTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome } }));
     assert.equal(heldTaken.takenOver, outcome);
     assert.equal(heldTaken.watchdog.deploy, null);
     adoptHeld(statePath, readFileSync(statePath), runDigest, () => ({
@@ -966,28 +966,33 @@ void test("takeOverLateReceipt uses sender run folder, settles from journal with
   const deadPrep = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({
     receipt: null, taskState: "Ready", resumeTaskState: "Ready", stoppedList: false,
     journal: makeJournal({ id: runDigest }), journalMtime: mtime, hostNow: deadNow,
-  }), runsRoot);
+  }));
   assert.equal(deadPrep.takenOver, "dead-before-stop");
   assert.deepEqual(readFileSync(statePath), beforeBytes);
   assert.deepEqual(gateProblems({ ...facts(), watchdog: deadPrep.watchdog }), []);
 
-  // Without a receipt: close-journal `went-back` restores original; `stayed` follows healthy served build; dead after stop stays.
+  // Without a receipt: close-journal `went-back` restores original; `stayed` follows healthy served build; missing folder or unread host changes nothing.
   writeFileSync(statePath, installing);
   const wentBack = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({
     receipt: null, taskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }),
-  }), runsRoot);
+  }));
   assert.equal(wentBack.takenOver, "went-back");
   assert.deepEqual(readFileSync(statePath), beforeBytes);
 
   writeFileSync(statePath, installing);
   const stayedLive = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({
     receipt: null, taskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }),
-  }), runsRoot);
+  }));
   assert.equal(stayedLive.takenOver, "stayed-live");
   assert.equal(stayedLive.watchdog.expected, target);
 
+  writeFileSync(statePath, watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261229", beforeState.deploy!, Date.now(), runDigest, join(root, "gone")));
+  const missingFolder = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "ROLLED-BACK" } }));
+  assert.equal(missingFolder.takenOver, undefined);
+  assert.equal(missingFolder.watchdog.deploy?.mode, "installing");
+
   writeFileSync(statePath, installing);
-  const unreadHost = takeOverLateReceipt(statePath, readFileSync(statePath), () => { throw new Error("ssh timed out"); }, runsRoot);
+  const unreadHost = takeOverLateReceipt(statePath, readFileSync(statePath), () => { throw new Error("ssh timed out"); });
   assert.equal(unreadHost.takenOver, undefined);
   assert.equal(unreadHost.watchdog.deploy?.mode, "installing");
 });

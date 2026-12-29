@@ -2262,23 +2262,26 @@ type ClaimOutcome = { exit: number } | { error: unknown } | { go?: Go; journal?:
 async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: number, mode: "dry" | "run" | undefined,
   receipt: Record<string, unknown>, heartbeatMs = JOURNAL_HEARTBEAT_MS): Promise<ClaimOutcome> {
   if (mode !== "run") return writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`) ? {} : { exit: 3 };
-  const resultFile = runResultPath(paths, digest);
-  const receiptFile = join(paths.receipts.run, `${digest}.json`);
-  if (existsSync(resultFile) && !existsSync(receiptFile)) {
-    const saved = readFileSync(resultFile, "utf8");
-    const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
-    const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
-    await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true });
-    writeOnce(receiptFile, saved);
-    retireGoFile(paths, digest);
-    return { exit: EXIT_CODES[outcome] };
-  }
-  if (!writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`)) return { exit: 3 };
-  try {
-    const go = parseGo(bytes, started);
-    await reconcileOpenJournals(paths, digest, receipt);
-    return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt, heartbeatMs) };
-  } catch (error) { return { error }; }
+  const claimed = await withRunLock(paths, async (): Promise<ClaimOutcome> => {
+    const resultFile = runResultPath(paths, digest);
+    const receiptFile = join(paths.receipts.run, `${digest}.json`);
+    if (existsSync(resultFile) && !existsSync(receiptFile)) {
+      const saved = readFileSync(resultFile, "utf8");
+      const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
+      const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
+      writeOnce(receiptFile, saved);
+      await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true });
+      retireGoFile(paths, digest);
+      return { exit: EXIT_CODES[outcome] };
+    }
+    if (!writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`)) return { exit: 3 };
+    try {
+      const go = parseGo(bytes, started);
+      await reconcileOpenJournals(paths, digest, receipt);
+      return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt, heartbeatMs) };
+    } catch (error) { return { error }; }
+  });
+  return claimed ?? { exit: 3 };
 }
 
 function requireNoUnfinishedRestores(paths: Paths): void {
@@ -2308,100 +2311,96 @@ function buildRunContext(go: Go, paths: Paths, digest: string, receipt: Record<s
 export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: Clock = WINDOWS_IO, options: { heartbeatMs?: number } = {}): Promise<number> {
   const started = clock.now(), waits = { waitedMs: 0 }, bytes = readFileSync(paths.go), digest = sha256(bytes);
   const { mode, track } = declared(bytes);
-  const heldLock = mode === "run" ? acquireRunLock(paths) : undefined;
-  if (mode === "run" && heldLock === undefined) return 3;
-  try {
-    for (const folder of [paths.claims, paths.receipts.run, paths.receipts.dry, paths.owned]) mkdirSync(folder, { recursive: true });
-    const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
-      ...(track === undefined ? {} : { track }) };
-    const claim = await claimRun(paths, bytes, digest, started, mode, receipt, options.heartbeatMs);
-    if ("exit" in claim) return claim.exit;
-    if ("error" in claim) return receiptWriter(paths, digest, mode, receipt).finish("REFUSED", message(claim.error));
-    const { go: parsedGo, journal: activeJournal } = claim;
-    let crossed = false, unpacked: string | undefined, checked: Checked | undefined, before: HerdrSnapshot | undefined;
-    let rollBack: (() => Promise<void>) | undefined, recoverRefusal: StoreBackup["recoverRefusal"];
-    const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal);
-    const finishFailure = async (error: unknown): Promise<number> => {
-      const held = canaryHoldOutcome(error);
-      if (held !== undefined) return finish(held, message(error));
-      const parts = [message(error)];
-      if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
-      // The first failure stays first; what Herdr looks like afterwards is appended to it.
-      if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
-      if (error instanceof InstallRefused && recoverRefusal !== undefined) {
-        const recovery = await recoverRefusal();
-        if (recovery.skip === undefined) {
-          if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
-          await error.freeTarget();
-          return finish("REFUSED", parts.filter(Boolean).join("; "));
-        }
-        parts.push(`refused restart skipped: ${recovery.skip}`);
+  for (const folder of [paths.claims, paths.receipts.run, paths.receipts.dry, paths.owned]) mkdirSync(folder, { recursive: true });
+  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
+    ...(track === undefined ? {} : { track }) };
+  const claim = await claimRun(paths, bytes, digest, started, mode, receipt, options.heartbeatMs);
+  if ("exit" in claim) return claim.exit;
+  if ("error" in claim) return receiptWriter(paths, digest, mode, receipt).finish("REFUSED", message(claim.error));
+  const { go: parsedGo, journal: activeJournal } = claim;
+  let crossed = false, unpacked: string | undefined, checked: Checked | undefined, before: HerdrSnapshot | undefined;
+  let rollBack: (() => Promise<void>) | undefined, recoverRefusal: StoreBackup["recoverRefusal"];
+  const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal);
+  const finishFailure = async (error: unknown): Promise<number> => {
+    const held = canaryHoldOutcome(error);
+    if (held !== undefined) return finish(held, message(error));
+    const parts = [message(error)];
+    if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
+    // The first failure stays first; what Herdr looks like afterwards is appended to it.
+    if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
+    if (error instanceof InstallRefused && recoverRefusal !== undefined) {
+      const recovery = await recoverRefusal();
+      if (recovery.skip === undefined) {
+        if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
+        await error.freeTarget();
+        return finish("REFUSED", parts.filter(Boolean).join("; "));
       }
-      let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
-      if (rollBack !== undefined) {
-        try { await rollBack(); outcome = "ROLLED-BACK"; }
-        catch (failure) { const result = recordRollbackFailure(receipt, failure); outcome = result.outcome; parts.push(result.reason); }
-      }
-      if (outcome === "ROLLED-BACK" && error instanceof InstallRefused) await error.freeTarget();
-      return finish(outcome, parts.filter(Boolean).join("; "));
-    };
-    let settled: { outcome: ReceiptOutcome; reason?: string } | undefined;
-    try {
-      const go = parsedGo ?? parseGo(bytes, started);
-      Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-      const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
-      const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
-        let current = ready;
-        while (await waitForJudges(run, current, waits, clock)) { step("preflight"); current = await steps.preflight(run, current.archiveBytes); }
-        return current;
-      };
-      requireNoUnfinishedRestores(paths);
-      step("preflight");
-      checked = await steps.preflight(run);
-      if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
-      step("unpack");
-      const { releaseDir, bin, staging } = await steps.unpack(run, checked);
-      unpacked = staging ?? releaseDir;
-      if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return await finish("DRY"); }
-      let backup: StoreBackup | undefined;
-      for (;;) {
-        before = await lastReadBeforeLine(run, checked);
-        requireTimeToSwitch(run);
-        step("crossing");
-        await activeJournal?.flush();
-        crossed = true;
-        backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
-          if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
-          throw error;
-        });
-        if (backup !== undefined) break;
-        crossed = false;
-        activeJournal?.setPastStop(false);
-        checked = await onceNoJudgeRuns(checked);
-      }
-      const saving = checked, { folder } = backup;
-      rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
-      recoverRefusal = backup.recoverRefusal;
-      const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
-      if (checked.readReviewHistory !== undefined) { step("review-history-read"); requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir)); }
-      await steps.canary(run, checked, bin, releaseDir);
-      if (trackPlan(go).driftCheck) { await requireHerdrUnchanged(receipt, before, checked.readHerdr, step); activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter }); }
-      else {
-        const problems = await checkResumes(run, checked, before);
-        receipt.herdrResumeProblems = problems;
-        if (problems.length > 0) settled = { outcome: "RESUME-UNCONFIRMED", reason: problems.join("; ") };
-      }
-      settled ??= resumeWarning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: resumeWarning };
-    } catch (error) {
-      activeJournal?.stopHeartbeat();
-      return await finishFailure(error);
+      parts.push(`refused restart skipped: ${recovery.skip}`);
     }
-    try {
-      const done = await finish(settled.outcome, settled.reason);
-      if (settled.outcome === "DONE") await dropOlderSets(paths, digest, receipt, () => finish("DONE", undefined, true));
-      return done;
-    } finally { activeJournal?.stopHeartbeat(); }
-  } finally { heldLock?.release(); }
+    let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
+    if (rollBack !== undefined) {
+      try { await rollBack(); outcome = "ROLLED-BACK"; }
+      catch (failure) { const result = recordRollbackFailure(receipt, failure); outcome = result.outcome; parts.push(result.reason); }
+    }
+    if (outcome === "ROLLED-BACK" && error instanceof InstallRefused) await error.freeTarget();
+    return finish(outcome, parts.filter(Boolean).join("; "));
+  };
+  let settled: { outcome: ReceiptOutcome; reason?: string } | undefined;
+  try {
+    const go = parsedGo ?? parseGo(bytes, started);
+    Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+    const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
+    const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
+      let current = ready;
+      while (await waitForJudges(run, current, waits, clock)) { step("preflight"); current = await steps.preflight(run, current.archiveBytes); }
+      return current;
+    };
+    requireNoUnfinishedRestores(paths);
+    step("preflight");
+    checked = await steps.preflight(run);
+    if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
+    step("unpack");
+    const { releaseDir, bin, staging } = await steps.unpack(run, checked);
+    unpacked = staging ?? releaseDir;
+    if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return await finish("DRY"); }
+    let backup: StoreBackup | undefined;
+    for (;;) {
+      before = await lastReadBeforeLine(run, checked);
+      requireTimeToSwitch(run);
+      step("crossing");
+      await activeJournal?.flush();
+      crossed = true;
+      backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
+        if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
+        throw error;
+      });
+      if (backup !== undefined) break;
+      crossed = false;
+      activeJournal?.setPastStop(false);
+      checked = await onceNoJudgeRuns(checked);
+    }
+    const saving = checked, { folder } = backup;
+    rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
+    recoverRefusal = backup.recoverRefusal;
+    const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
+    if (checked.readReviewHistory !== undefined) { step("review-history-read"); requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir)); }
+    await steps.canary(run, checked, bin, releaseDir);
+    if (trackPlan(go).driftCheck) { await requireHerdrUnchanged(receipt, before, checked.readHerdr, step); activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter }); }
+    else {
+      const problems = await checkResumes(run, checked, before);
+      receipt.herdrResumeProblems = problems;
+      if (problems.length > 0) settled = { outcome: "RESUME-UNCONFIRMED", reason: problems.join("; ") };
+    }
+    settled ??= resumeWarning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: resumeWarning };
+  } catch (error) {
+    activeJournal?.stopHeartbeat();
+    return await finishFailure(error);
+  }
+  try {
+    const done = await finish(settled.outcome, settled.reason);
+    if (settled.outcome === "DONE") await dropOlderSets(paths, digest, receipt, () => finish("DONE", undefined, true));
+    return done;
+  } finally { activeJournal?.stopHeartbeat(); }
 }
 
 /** Why a restore that stopped is no longer this program's to end. The restore itself refuses the changes only it can see. */
@@ -2448,58 +2447,53 @@ async function openResumeJournal(paths: Pick<Paths, "owned">, digest: string, re
  * Exits 0 when there is nothing to do or the host is back, and 1 when the restore stays unfinished.
  */
 export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, options: { heartbeatMs?: number } = {}): Promise<number> {
-  if (unfinishedRestores(paths)[0] === undefined) return 0;
-  const heldLock = acquireRunLock(paths);
-  if (heldLock === undefined) return 0;
+  const digest = unfinishedRestores(paths)[0];
+  if (digest === undefined) return 0;
+  const started = Date.now();
+  const left = (ceiling: number): number => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now());
+  const budget = (ceiling: number): number => {
+    if (left(ceiling) <= 0) throw new Error("no time left");
+    return left(ceiling);
+  };
+  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
+  mkdirSync(paths.receipts.run, { recursive: true });
+  let resumeJournal: Awaited<ReturnType<typeof openResumeJournal>>;
+  const writer = receiptWriter(paths, digest, "run", receipt);
+  const step = (name: string, fields?: Record<string, unknown>): void => { writer.step(name, fields); resumeJournal?.step(name); };
   try {
-    const digest = unfinishedRestores(paths)[0];
-    if (digest === undefined) return 0;
-    const started = Date.now();
-    const left = (ceiling: number): number => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now());
-    const budget = (ceiling: number): number => {
-      if (left(ceiling) <= 0) throw new Error("no time left");
-      return left(ceiling);
-    };
-    const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
-    mkdirSync(paths.receipts.run, { recursive: true });
-    let resumeJournal: Awaited<ReturnType<typeof openResumeJournal>>;
-    const writer = receiptWriter(paths, digest, "run", receipt);
-    const step = (name: string, fields?: Record<string, unknown>): void => { writer.step(name, fields); resumeJournal?.step(name); };
-    try {
-      const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
-      if (update === "Running") return 0;
-      resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
-      step("resume");
-      const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
-      const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
-      const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
-      Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-      const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
-      if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
-      step("rollback-stop");
-      const { stopped } = await stopTasks(io, list, budget(STOP_TASKS_MS), true);
-      await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
-      step("resumed");
-      await resumeJournal?.stop();
-      const first = join(paths.receipts.run, `${digest}.json`);
-      if (existsSync(first)) receipt.earlier = readJson(first);
-      const reason = "The restore went on after a restart of Windows";
-      try { await closeRunJournalUnlocked(paths, digest, "went-back", reason, { ignoreMissing: true, replaceEnded: true }); } catch (error) {
-        receipt.journalCloseProblem = {
-          file: runJournalPath(paths, digest),
-          error: message(error),
-          howToEnd: `node "${paths.runner}" close-journal ${digest} went-back`,
-        };
-      }
-      await writer.finish("ROLLED-BACK", reason, true);
-      return 0;
-    } catch (error) {
-      await resumeJournal?.stop();
-      receipt.reason = message(error);
-      step("resume-stopped", { reason: receipt.reason });
-      return 1;
+    const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
+    if (update === "Running") return 0;
+    resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
+    step("resume");
+    const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
+    const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
+    const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
+    Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+    const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
+    if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
+    step("rollback-stop");
+    const { stopped } = await stopTasks(io, list, budget(STOP_TASKS_MS), true);
+    await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
+    step("resumed");
+    await resumeJournal?.stop();
+    const first = join(paths.receipts.run, `${digest}.json`);
+    if (existsSync(first)) receipt.earlier = readJson(first);
+    const reason = "The restore went on after a restart of Windows";
+    try { await closeRunJournalUnlocked(paths, digest, "went-back", reason, { ignoreMissing: true, replaceEnded: true }); } catch (error) {
+      receipt.journalCloseProblem = {
+        file: runJournalPath(paths, digest),
+        error: message(error),
+        howToEnd: `node "${paths.runner}" close-journal ${digest} went-back`,
+      };
     }
-  } finally { heldLock.release(); }
+    await writer.finish("ROLLED-BACK", reason, true);
+    return 0;
+  } catch (error) {
+    await resumeJournal?.stop();
+    receipt.reason = message(error);
+    step("resume-stopped", { reason: receipt.reason });
+    return 1;
+  }
 }
 
 // SetAccessControl, because without admin rights Set-Acl fails on a folder that is protected already.

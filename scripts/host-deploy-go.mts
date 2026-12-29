@@ -9,7 +9,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -66,7 +66,7 @@ function readAsset(asset: AssetReading | undefined, sha: string): Asset {
   return { id: asset.id, digest, size: asset.size };
 }
 
-type WatchdogDeploy = { release: string; previous: string; stage: string; previousStage: string; mode: string; startedAt?: string; goDigest?: string };
+type WatchdogDeploy = { release: string; previous: string; stage: string; previousStage: string; mode: string; startedAt?: string; goDigest?: string; senderFolder?: string };
 export type WatchdogState = { expected: string; deploy: WatchdogDeploy | null };
 
 export type GateFacts = {
@@ -758,10 +758,10 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string)
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-/** The installing record names the go digest so the watchdog can find this attempt's claim and receipt. */
-export function watchdogRecord(mode: "installing" | "live", target: string, targetStage: string, live: WatchdogDeploy, at: number, goDigest: string): string {
+/** The installing record names the go digest and sender run folder so late takeover and watchdog can find them. */
+export function watchdogRecord(mode: "installing" | "live", target: string, targetStage: string, live: WatchdogDeploy, at: number, goDigest: string, senderFolder?: string): string {
   const deploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode, goDigest,
-    ...(mode === "installing" ? { startedAt: new Date(at).toISOString() } : {}) };
+    ...(mode === "installing" ? { startedAt: new Date(at).toISOString(), ...(senderFolder === undefined ? {} : { senderFolder }) } : {}) };
   return `${JSON.stringify({ expected: mode === "installing" ? live.release : target, deploy }, null, 2)}\n`;
 }
 
@@ -925,21 +925,18 @@ function deployArgs(args: string[]) {
   return { ...options, targetStage: options.targetStage ?? `cairn-stage-${options.target.slice(0, 8)}-ci-${day}` };
 }
 
-const defaultSenderRunsRoot = (): string => join(homedir(), ".local", "state", "cairn", "host-deploy");
-
-/** Finds the sender's run folder holding the go file of `digest` and its `watchdog-before.json`. */
-export function findSenderRunFolder(digest: string, runsRoot = defaultSenderRunsRoot()): string | undefined {
-  if (!existsSync(runsRoot)) return undefined;
-  const entries = readdirSync(runsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort().reverse();
-  for (const name of entries) {
-    const folder = join(runsRoot, name);
-    const goFile = join(folder, "go.json"), beforeFile = join(folder, "watchdog-before.json");
-    if (!existsSync(goFile) || !existsSync(beforeFile)) continue;
-    try {
-      if (sha256(readFileSync(goFile)) === digest) return folder;
-    } catch (error) { console.error(`Skipping unreadable sender folder ${folder}: ${errorMessage(error)}`); }
+/** Reads `watchdog-before.json` from the sender run folder recorded in the installing state, verifying `go.json` matches `digest`. */
+function readSenderBefore(senderFolder: string | undefined, digest: string): { folder: string; beforeBytes: Buffer } | undefined {
+  if (senderFolder === undefined) return undefined;
+  const goFile = join(senderFolder, "go.json"), beforeFile = join(senderFolder, "watchdog-before.json");
+  if (!existsSync(goFile) || !existsSync(beforeFile)) return undefined;
+  try {
+    if (sha256(readFileSync(goFile)) !== digest) return undefined;
+    return { folder: senderFolder, beforeBytes: readFileSync(beforeFile) };
+  } catch (error) {
+    console.error(`Could not read sender folder ${senderFolder}: ${errorMessage(error)}`);
+    return undefined;
   }
-  return undefined;
 }
 
 function previousDeployFrom(beforeBytes: Buffer | undefined, deploy: WatchdogDeploy): WatchdogDeploy {
@@ -998,7 +995,6 @@ export function takeOverLateReceipt(
   statePath: string,
   watchdogBytes: Buffer,
   readHost: (digest: string) => Record<string, unknown>,
-  runsRoot = defaultSenderRunsRoot(),
 ): { watchdogBytes: Buffer; watchdog: WatchdogState; takenOver?: string } {
   const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
   const deploy = watchdog.deploy;
@@ -1012,8 +1008,8 @@ export function takeOverLateReceipt(
     return { watchdogBytes, watchdog };
   }
   console.error(`Checked earlier update ${digest.slice(0, 12)} (${String(Math.round((Date.now() - began) / 1000))} s)`);
-  const senderFolder = findSenderRunFolder(digest, runsRoot);
-  const beforeBytes = senderFolder === undefined ? undefined : readFileSync(join(senderFolder, "watchdog-before.json"));
+  const sender = readSenderBefore(deploy.senderFolder, digest);
+  const beforeBytes = sender?.beforeBytes;
   const receipt = record(reading.receipt);
   let takenOver: string | undefined;
   if (receipt !== undefined) {
@@ -1023,12 +1019,12 @@ export function takeOverLateReceipt(
       replaceFile(statePath, watchdogRecord("live", deploy.release, basename(deploy.stage.replaceAll("\\", "/")), previousDeployFrom(beforeBytes, deploy), Date.now(), digest));
       takenOver = outcome;
     } else if (plan.watchdog === "restore") {
-      if (beforeBytes === undefined) { console.error(`Cannot restore watchdog record for ${digest}: sender folder with watchdog-before.json not found`); return { watchdogBytes, watchdog }; }
+      if (beforeBytes === undefined) { console.error(`Cannot restore watchdog record for ${digest}: sender folder ${deploy.senderFolder ?? "(missing)"} not found`); return { watchdogBytes, watchdog }; }
       replaceFile(statePath, beforeBytes);
       takenOver = outcome;
     } else if (plan.watchdog === "alert-only") {
-      if (senderFolder === undefined || beforeBytes === undefined) { console.error(`Cannot hold late receipt ${digest}: sender folder with watchdog-before.json and go.json not found`); return { watchdogBytes, watchdog }; }
-      applyWatchdogPlan(plan, { statePath, originalState: beforeBytes, outcome, target: deploy.release, digest, folder: senderFolder, receipt }, () => "");
+      if (sender === undefined) { console.error(`Cannot hold late receipt ${digest}: sender folder ${deploy.senderFolder ?? "(missing)"} not found`); return { watchdogBytes, watchdog }; }
+      applyWatchdogPlan(plan, { statePath, originalState: sender.beforeBytes, outcome, target: deploy.release, digest, folder: sender.folder, receipt }, () => "");
       takenOver = outcome;
     }
   } else {
@@ -1039,13 +1035,13 @@ export function takeOverLateReceipt(
   return { watchdogBytes: updatedBytes, watchdog: JSON.parse(updatedBytes.toString("utf8")) as WatchdogState, takenOver };
 }
 
-export function readDeployRequest(args: string[], readHost?: (alias: string, digest: string) => Record<string, unknown>, runsRoot?: string) {
+export function readDeployRequest(args: string[], readHost?: (alias: string, digest: string) => Record<string, unknown>) {
   const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
   const statePath = readMachine(request.machinePath).stateFile;
   const current = readFileSync(statePath);
   const { watchdogBytes, watchdog } = readHost === undefined
     ? { watchdogBytes: current, watchdog: JSON.parse(current.toString("utf8")) as WatchdogState }
-    : takeOverLateReceipt(statePath, current, (digest) => readHost(request.alias, digest), runsRoot);
+    : takeOverLateReceipt(statePath, current, (digest) => readHost(request.alias, digest));
   return { request, statePath, watchdogBytes, watchdog, live: requireLiveDeploy(statePath, watchdog) };
 }
 
@@ -1157,7 +1153,7 @@ async function main(): Promise<number> {
   const goBytes = Buffer.from(`${JSON.stringify(makeGo(Date.now()), null, 2)}\n`);
   const digest = sha256(goBytes);
   writeFileSync(join(folder, "go.json"), goBytes, { flag: "wx", mode: 0o600 });
-  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest);
+  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest, deployMode === "installing" ? folder : undefined);
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired, journalStatus?: JournalStatus): Promise<number> => {
     const plan = decide(mode, step, reading, outcome, checked.problems.length, journalStatus);
     journal(folder, { step: "unwind", reached: step, reading, outcome, plan, receipt, retired });
