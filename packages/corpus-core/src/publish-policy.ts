@@ -14,19 +14,19 @@ export const PUBLISH_FILE_BYTE_LIMIT = 8192;
 
 export interface DirectPublishAdmission {
 	readonly root: string;
-	readonly identity: Readonly<{dev: number; ino: number}>;
+	readonly identity: Readonly<{dev: bigint; ino: bigint}>;
 }
 
 const modeLine = /^[-d][rwxstST-]{9}[+@ ] /u;
 const denyAclLine = /^ +[0-9]+: (?:user|group):.+ (?:inherited )?deny [a-z_,]+$/u;
 
-async function policyPathIsPrivate(directory: string, owner: number, corpus: DirectPublishAdmission["identity"], file?: string): Promise<boolean> {
+async function policyPathIsPrivate(directory: string, owner: bigint, corpus: DirectPublishAdmission["identity"], file?: string): Promise<boolean> {
 	const paths = file === undefined ? [] : [file];
 	for (let ancestor = directory; ; ancestor = dirname(ancestor)) {
-		const access = await lstat(ancestor);
+		const access = await lstat(ancestor, {bigint: true});
 		if (access.dev === corpus.dev && access.ino === corpus.ino) return false;
-		if (!access.isDirectory() || (access.uid !== owner && access.uid !== 0)
-			|| ((access.mode & 0o022) !== 0 && (access.mode & 0o1000) === 0)) return false;
+		if (!access.isDirectory() || (access.uid !== owner && access.uid !== 0n)
+			|| ((access.mode & 0o022n) !== 0n && (access.mode & 0o1000n) === 0n)) return false;
 		paths.push(ancestor);
 		if (ancestor === parse(ancestor).root) break;
 	}
@@ -69,14 +69,14 @@ export type StoredPublishPolicy =
 export async function bindPublishPolicy(root: string, env: NodeJS.ProcessEnv = process.env,
 	privacy: PublishPrivacy = posixPublishPrivacy): Promise<PublishPolicyBinding> {
 	const authorizedRoot = await assertWriteAuthorized(root, env, await shortHostnameAsync());
-	const identity = await stat(authorizedRoot);
+	const identity = await stat(authorizedRoot, {bigint: true});
 	const directory = await realpath(dirname(corpusConfigPath(env)));
 	const fold = (path: string) => process.platform === "darwin" ? path.normalize("NFC").toLowerCase() : path;
 	const fromRoot = relative(fold(authorizedRoot), fold(directory));
 	if (fromRoot === "" || (!isAbsolute(fromRoot) && fromRoot !== ".." && !fromRoot.startsWith(".." + sep))) {
 		throw new Error("The policy directory must be outside the corpus");
 	}
-	const directoryIdentity = await lstat(directory);
+	const directoryIdentity = await lstat(directory, {bigint: true});
 	await privacy.assertDirectory(directory, identity);
 	return {root: authorizedRoot, identity, directory, directoryIdentity, privacy};
 }
@@ -92,22 +92,22 @@ async function hasInterruptedInstallLink(path: string, identity: FileIdentity): 
 	return false;
 }
 
-function posixOwner(): number {
+function posixOwner(): bigint {
 	const owner = process.getuid?.();
 	if (owner === undefined) throw new Error("The policy directory is unsafe");
-	return owner;
+	return BigInt(owner);
 }
 
 const posixPublishPrivacy: PublishPrivacy = {
 	async assertDirectory(directory, corpus) {
 		const owner = posixOwner();
-		const access = await lstat(directory);
-		if (access.uid !== owner || (access.mode & 0o022) !== 0
+		const access = await lstat(directory, {bigint: true});
+		if (access.uid !== owner || (access.mode & 0o022n) !== 0n
 			|| !await policyPathIsPrivate(directory, owner, corpus)) throw new Error("The policy directory is unsafe");
 	},
 	async assertFile(path, info, corpus) {
 		const owner = posixOwner();
-		if (info.uid !== BigInt(owner) || (info.mode & 0o022n) !== 0n) throw new Error("The policy file is unsafe");
+		if (info.uid !== owner || (info.mode & 0o022n) !== 0n) throw new Error("The policy file is unsafe");
 		if (info.nlink !== 1n && (info.nlink !== 2n || !await hasInterruptedInstallLink(path, info))) {
 			throw new Error("The policy file has an unexpected hard link");
 		}
@@ -118,7 +118,7 @@ const posixPublishPrivacy: PublishPrivacy = {
 
 export async function readPrivatePublishFile(binding: PublishPolicyBinding, path: string): Promise<PrivateFile | undefined> {
 	if (dirname(path) !== binding.directory) throw new Error("The policy file left its directory");
-	const directory = await lstat(binding.directory);
+	const directory = await lstat(binding.directory, {bigint: true});
 	if (directory.dev !== binding.directoryIdentity.dev || directory.ino !== binding.directoryIdentity.ino) {
 		throw new Error("The policy directory changed");
 	}
