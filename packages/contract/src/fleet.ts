@@ -124,6 +124,7 @@ export { AGENT_REPORT_UPLINK_VERSION, MAX_AGENT_REPORT_BYTES, type AgentReportFr
 export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
+  LANE_COPY_REFUSALS,
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,

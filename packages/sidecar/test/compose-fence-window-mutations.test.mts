@@ -6,9 +6,9 @@ import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 import {
+  LEASE_RENEW_CAPABILITY,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
-  SIDECAR_AUTH_SUBPROTOCOL,
   type ServerMessage,
 } from "@cairn/contract";
 import {
@@ -27,7 +27,8 @@ import { runClientHello } from "../src/handshake/hello.ts";
 import {
   ALLOWED_ORIGIN,
   closeWebSocket,
-  openWebSocket,
+  openLocalPage,
+  VALID_TOKEN,
   TEST_HANG_CEILING_MILLISECONDS,
 } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
@@ -66,7 +67,7 @@ function configFor(socketPath: string, statePath: string, credentialPath: string
       port: 0,
       helloTimeoutMilliseconds: 500,
       allowedOrigins: [ALLOWED_ORIGIN],
-      authToken: null,
+      authToken: VALID_TOKEN,
       uplink: {
         initialTransitAllowanceMs: 0,
         maximumTransitAllowanceMs: 1,
@@ -128,8 +129,6 @@ async function openProbe(context: TestContext, action: ProbeAction, readinessGat
   pendingTimers: number;
   trigger: () => void;
 }>) {
-  // Freeze incidental deadlines so only fence events decide these tests.
-  context.mock.timers.enable({ apis: ["setTimeout"] });
   await useTemporaryStateHome(context);
   const root = await mkdtemp(join(tmpdir(), "cairn-compose-fence-mutations-"));
   const credentialsDirectory = join(root, "credentials");
@@ -312,14 +311,14 @@ async function openProbe(context: TestContext, action: ProbeAction, readinessGat
     control.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
     await waitFor(() => uplinkFrames.some((frame) => frame.type === "connector.fence"), "initial control fence");
 
-    browser = await openWebSocket(sidecar, [SIDECAR_AUTH_SUBPROTOCOL]);
+    browser = await openLocalPage(sidecar.address.port, VALID_TOKEN);
     browser.on("message", (data: RawData) => {
       browserMessages.push(JSON.parse(decodeSocketText(data)) as ServerMessage);
     });
     const browserIdentity = await runClientHello(browser, {
       requestId: "fence-window-hello",
       protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-      capabilities: [],
+      capabilities: [LEASE_RENEW_CAPABILITY],
       timeoutMilliseconds: 500,
     });
     browser.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "fence-window-feed" }));
@@ -359,16 +358,18 @@ async function openProbe(context: TestContext, action: ProbeAction, readinessGat
       });
     }
 
-    otherBrowser = await openWebSocket(sidecar, [SIDECAR_AUTH_SUBPROTOCOL]);
+    otherBrowser = await openLocalPage(sidecar.address.port, VALID_TOKEN);
     otherBrowser.on("message", (data: RawData) => {
       otherBrowserMessages.push(JSON.parse(decodeSocketText(data)) as ServerMessage);
     });
     await runClientHello(otherBrowser, {
       requestId: "fence-window-barrier-hello",
       protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-      capabilities: [],
+      capabilities: [LEASE_RENEW_CAPABILITY],
       timeoutMilliseconds: 500,
     });
+    // Open both signed-in browsers before freezing incidental deadlines.
+    context.mock.timers.enable({ apis: ["setTimeout"] });
     otherBrowser.send(JSON.stringify({
       type: "lease.claim",
       requestId: "fence-window-local-lease",

@@ -1048,7 +1048,7 @@ void test("a start the ledger would have refused still starts, and the record sa
   open.push(starts);
   const judged = Promise.withResolvers<void>();
   starts.judgeWith(createStartJudge({ schedule: () => () => undefined, diagnostics: () => undefined, earlier: {} as EarlierWork,
-    reasons: () => () => Promise.resolve({ keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
+    reasons: () => () => Promise.resolve({ issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
       reasons: [{ kind: "wait", words: "a key", where: "description", holds: true }] }),
     save: (start, judgment) => { starts.judged(start, judgment); judged.resolve(); } }));
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), starts,
@@ -1435,6 +1435,40 @@ void test("automatic Muse bypass placement reports missing marks and picks a mac
     assert.partialDeepStrictEqual(refused, { status: "reusable",
       message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Cairn can't show its Bypass mark there.; "
         + "machine-b: Muse can't run in bypass on machine-b yet: Cairn can't show its Bypass mark there." });
+    supportedNode = "machine-b";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
+      { status: "confirm", offer: { nodeId: supportedNode } });
+  } finally { pool.close(); }
+});
+
+void test("automatic Muse orchestrator placement skips machines that do not read Muse and picks one that does", async () => {
+  const nodes = ["machine-a", "machine-b"];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const rechecked = new Set<string>();
+  const readOnce = new Set<string>();
+  let supportedNode: string | undefined;
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2, "machine-b": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] }, "machine-b": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    museReadFor: (node) => node === supportedNode || !rechecked.has(node),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => nodes, read: (node) => {
+      if (readOnce.has(node)) rechecked.add(node);
+      readOnce.add(node);
+      return { leg: route, daemonGeneration: 1, runtime: "1.0.0", route };
+    } } });
+  const message: AgentSpawnManagedMessage = {
+    type: "agent.spawn.managed", requestId: SPAWN_MESSAGE.requestId, name: SPAWN_MESSAGE.name, kind: "muse",
+    parentAgentId: null, workingDirectory: ".", orchestrator: true,
+    placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffce" },
+  };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "muse", profile: null, orchestrator: true } as const;
+  try {
+    const refused = await handler.handleManagedMessage(message, requester);
+    assert.partialDeepStrictEqual(refused, { status: "reusable",
+      message: "No eligible machine. machine-a: Muse can't be an orchestrator on machine-a yet.; "
+        + "machine-b: Muse can't be an orchestrator on machine-b yet." });
     supportedNode = "machine-b";
     assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
       { status: "confirm", offer: { nodeId: supportedNode } });

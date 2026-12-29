@@ -146,8 +146,8 @@ The director can make an agent an orchestrator without you, so a new crew's orch
 director inbox at once. It can give only **Orchestrator**, never to itself.
 
 - On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
-  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
-  still succeeds and says `started, role not set`.
+  with `--resume` or `--one-shot`, and for Muse it takes a Mac today. If the host could not record
+  the new agent's ID, the start still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
   command to run instead. The agent's rights change at once. Its hooks and MCP tools count it as its
@@ -532,8 +532,9 @@ arrive, the field reads `Agent decides` whenever no level is selected. When resu
 you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
-and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
-template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
+and no parent. The choice is off for a resumed conversation and a one-shot start, and a saved
+template keeps it; for Muse it takes a Mac today. An agent whose name ends in `-orch` starts as an
+orchestrator even while the form shows Lane.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
@@ -599,6 +600,11 @@ A copy is a separate Git worktree that Cairn makes for one lane, on its own `age
 never edits your main checkout. It lies under `paths.spawnRoot` on that machine, in
 `cairn-copies/<owner>/<repository>/`.
 
+Cairn checks its own copies hourly after their agents end. It removes a copy only after a merged pull
+request accounts for its work and at least an hour has passed since the last agent ended. An open
+terminal, a pending start or permission switch, or an agent still waiting to return keeps the copy.
+If you reopen a lane whose copy was removed, Cairn tells you it was removed after the merge.
+
 `cairn lane copies` lists the copies on every machine of the fleet, or on one with `--machine <node>`. Each
 copy shows its folder, agent, ticket, branch and why it is still there:
 
@@ -627,7 +633,7 @@ then removes the temporary ref.
 
 An agent that left while its terminal's shell stays open can still read as running.
 
-`Kept:` gives the reason from the last time Cairn tried to take the copy away and left it.
+`Kept:` shows why Cairn is waiting or why it kept the copy during cleanup.
 
 Where no agent runs, `Push it with:` shows the command that pushes the copy's branch. Run it on that
 machine: it pushes from the main checkout, because Cairn refuses your own push inside a copy. It sends
@@ -667,6 +673,11 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 - **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
   list the gateway's accounts and their sign-in state, and link to the balancer's own page, as the
   Usage page does.
+- **Models**: which providers take new lanes in order, and each provider's ordered line of model and
+  effort rows from cheapest to most capable. Add, remove or reorder rows, mark a row **Only by hand**,
+  and pick where helper work, normal tickets, hard tickets, crew leaders and automatic escalation sit.
+  Changes save at once with **Undo** for the last change; if settings changed elsewhere, the section
+  shows both versions so you can choose **Use mine** or **Keep theirs**.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
 - **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are

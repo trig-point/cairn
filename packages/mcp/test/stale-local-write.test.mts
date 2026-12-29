@@ -5,7 +5,7 @@ import {copyFile, link, lstat, mkdir, readFile, readdir, readlink, rename, rm, s
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
 
-import {CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, typedCorpusDocumentSchema} from "@cairn/contract";
+import {CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, corpusDocumentHref, typedCorpusDocumentSchema} from "@cairn/contract";
 import type {CairnConfigInput} from "@cairn/contract/config";
 import type {CorpusReadLocalReply, CorpusReadLocalRequest} from "@cairn/contract/fleet";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
@@ -233,7 +233,7 @@ void test("live document URLs appear in MCP text and resolve to the returned con
 	}
 });
 
-void test("MCP omits corpus URLs for HTML and when the HTTPS origin is missing, invalid or ambiguous", async context => {
+void test("MCP links local documents and omits URLs for HTML and invalid or ambiguous public origins", async context => {
 	const host = await fixture(context, "hardlink", BROWSER_ORIGIN);
 	const get = (relative_path: string) => host.client.callTool({name: "aidb_get", arguments: {relative_path, include_typed: true}});
 	const config = JSON.parse(await readFile(host.configPath, "utf8")) as CairnConfigInput;
@@ -245,19 +245,22 @@ void test("MCP omits corpus URLs for HTML and when the HTTPS origin is missing, 
 		assert.notEqual(result.isError, true, JSON.stringify(result));
 		assert.partialDeepStrictEqual(result.structuredContent, {path: htmlPath, content: html});
 		assert.equal(Object.hasOwn(result, "url"), false);
-		for (const [hostname, allowedOrigins] of [
-			[undefined, [BROWSER_ORIGIN]],
+		for (const [hostname, allowedOrigins, expectedUrl] of [
+			[undefined, [BROWSER_ORIGIN], `http://localhost:${config.sidecar.port}${corpusDocumentHref(SEED_PATH)}`],
 			[`${new URL(BROWSER_ORIGIN).hostname}/bad`, [BROWSER_ORIGIN]],
 			[config.tunnel.browserHostname, [`${BROWSER_ORIGIN}/bad`]],
 			[config.tunnel.browserHostname, [BROWSER_ORIGIN.replace("https:", "http:")]],
 			[config.tunnel.browserHostname, [BROWSER_ORIGIN, `${BROWSER_ORIGIN}:8443`]],
 		] as const) {
 			await writeFile(host.configPath, JSON.stringify({
-				...config, tunnel: {...config.tunnel, browserHostname: hostname}, sidecar: {...config.sidecar, allowedOrigins},
+				...config, tunnel: {...config.tunnel, browserHostname: hostname}, sidecar: {
+					...config.sidecar, allowedOrigins,
+					fleet: {machines: [{nodeId: config.daemon.nodeId, credentialPath: join(host.publisher.directory, "host-credential.json")}]},
+				},
 			}));
 			const read = await get(SEED_PATH);
 			assert.notEqual(read.isError, true, JSON.stringify(read));
-			assert.equal(Object.hasOwn(read, "url"), false, JSON.stringify({hostname, allowedOrigins, read}));
+			assert.equal(read.url, expectedUrl, JSON.stringify({hostname, allowedOrigins, read}));
 			// Only the connector's reader is told the memory size.
 			assert.equal(read._meta?.[CORPUS_READER_MEMORY_META_KEY], undefined);
 		}

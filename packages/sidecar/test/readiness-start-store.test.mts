@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { READINESS_START_LIMITS, ReadinessStartStore, resumeTicketLookup, type StartFacts, type ResumeTicketLookup } from "../src/readiness-start-store.ts";
+import { createStartJudge } from "../src/tracked-work-judge-start.ts";
 
 const FACTS: StartFacts = { startId: "start", requestId: "request", attemptId: "attempt", via: "command", requesterNode: "source",
   requesterName: "orch", nodeId: "machine-a", agentName: "lane", agentKind: "claude", resumeSessionId: undefined, ticket: undefined };
@@ -244,19 +245,69 @@ void test("a start still coming up when another was accepted is not earlier work
   const ask = (beforeMs: number) => store.workedOn({ startId: "second", attemptId: undefined, keys: ["CAI-1"], beforeMs });
   second.ended("failed");
   // The clock steps once per read: the first was accepted at 1002, the second at 1003, the first came up at 1004.
-  assert.deepEqual([ask(1_003), ask(1_005)], ["unread", "yes"]);
+  assert.deepEqual([ask(1_003), ask(1_005)], ["no", "yes"]);
   store.close();
 });
 
 void test("a start written before the judge is there is handed to it", async context => {
   const { open } = await world(context);
   const store = open();
-  store.accepted({ ...FACTS, startId: "early", ticket: "CAI-1" }).ended("started");
+  store.accepted({ ...FACTS, startId: "early", ticket: "CAI-1", resumeSessionId: "conv-1" }).ended("started");
   store.drain();
-  const asked: string[] = [];
-  store.judgeWith(start => asked.push(start.startId));
-  assert.deepEqual(asked, ["early"]);
+  const asked: [string, string | undefined][] = [];
+  store.judgeWith(start => asked.push([start.startId, start.resumeSessionId]));
+  assert.deepEqual(asked, [["early", "conv-1"]]);
   store.close();
+});
+
+void test("two starts at once on a held ticket in progress are both refused, while an open start from an earlier host still cannot tell", async context => {
+  const { open } = await world(context);
+  const store = open();
+  const judged: [string, string, boolean | null][] = [];
+  const done = Promise.withResolvers<void>();
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
+  store.judgeWith(createStartJudge({
+    reasons: () => () => Promise.resolve({
+      issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "started", factsAt: 1, unread: [],
+      reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9", holds: true }],
+    }),
+    earlier: {
+      attempts: none,
+      sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) },
+      starts: store,
+      pulls: () => Promise.resolve("no"),
+    },
+    save: (start, judgment) => {
+      judged.push([start.startId, judgment.answer, judgment.wouldRefuse]);
+      if (judged.length === 2) done.resolve();
+    },
+    schedule: () => () => undefined,
+    now: () => 1_000,
+    diagnostics: () => undefined,
+  }));
+  store.accepted({ ...FACTS, startId: "first", attemptId: "first", ticket: "CAI-1" });
+  store.accepted({ ...FACTS, startId: "second", attemptId: "second", ticket: "CAI-1" });
+  store.drain();
+  await done.promise;
+  assert.deepEqual(judged, [["first", "waits", true], ["second", "waits", true]]);
+  const next = open();
+  assert.equal(next.workedOn({ startId: "third", attemptId: undefined, keys: ["CAI-1"], beforeMs: Number.MAX_SAFE_INTEGER }), "unread");
+  next.close();
+  store.close();
+});
+
+void test("a start left open by an earlier host run and proved started after another start was accepted still cannot tell", async context => {
+  const { open } = await world(context);
+  const first = open();
+  first.accepted({ ...FACTS, startId: "old", attemptId: "old-att", ticket: "CAI-1" });
+  first.drain();
+  const next = open();
+  next.accepted({ ...FACTS, startId: "second", attemptId: "second-att", ticket: "CAI-1" });
+  next.settled("old-att", "started");
+  next.drain();
+  assert.equal(next.workedOn({ startId: "second", attemptId: undefined, keys: ["CAI-1"], beforeMs: 1_004 }), "unread");
+  next.close();
+  first.close();
 });
 
 void test("a ticket waits by its newest judged start, which retains its holds and lifts", async context => {

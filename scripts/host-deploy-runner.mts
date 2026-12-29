@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * The Windows host deploy runner (CAI-5655). Task Scheduler starts it by name as `Cairn-deploy-runner`, so the
- * only inputs are the go file the M5 published into the runner folder and the staged release. It imports
- * only Node built-ins because it is installed outside every release and must survive a deploy or rollback.
+ * only inputs are the go file the M5 published into the runner folder and the staged release. It and its journal module use
+ * Node built-ins because it is installed outside every release and must survive a deploy or rollback.
  * Flow: read-only checks (REFUSED), the line after which a failure is FAILED, task stop, save of the host's state, install,
  * task start, receipt. The herdr track passes --restart-herdr and the cairn track checks that Herdr's process and panes
  * survive. A failure after the save puts the saved state back, starts the old release and writes
@@ -12,10 +12,13 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { RUN_JOURNAL_FILENAME } from "./run-journal.mts";
+
+export { RUN_JOURNAL_FILENAME };
 
 export const TASK_NAME = "Cairn-deploy-runner";
 export const RESUME_TASK_NAME = "Cairn-deploy-resume";
@@ -547,6 +550,21 @@ export function rollbackRelease(releases: string, stage: string, sha: string): s
   if (entry === undefined) return join(stage, `cairn-${sha}`);
   if (!entry.isDirectory()) throw new Refused(`rollback release is not a real folder: ${installed}`);
   return installed;
+}
+
+export function combineRunnerHashes(runner: unknown, journal: unknown): string | null {
+  if (typeof runner !== "string" || typeof journal !== "string"
+    || !/^[0-9a-f]{64}$/u.test(runner) || !/^[0-9a-f]{64}$/u.test(journal)) return null;
+  return sha256(Buffer.from(runner + journal, "ascii"));
+}
+
+export function runnerBundleHash(runner = fileURLToPath(import.meta.url), journal = runnerJournalSource()): string {
+  return combineRunnerHashes(sha256(readFileSync(runner)), sha256(readFileSync(journal)))!;
+}
+
+export function runnerJournalSource(): string {
+  const checkoutSource = fileURLToPath(new URL("../packages/contract/src/run-journal.ts", import.meta.url));
+  return existsSync(checkoutSource) ? checkoutSource : fileURLToPath(new URL(RUN_JOURNAL_FILENAME, import.meta.url));
 }
 
 export function sha256(bytes: Buffer): string {
@@ -1204,6 +1222,7 @@ export async function deploy({ go, paths, digest, receipt, left, step }: Run, ch
   receipt.tasks = started.tasks;
   receipt.served = started.served;
   if (started.problem !== undefined) throw new Error(started.problem);
+  receipt.servedAt = new Date().toISOString();
   if (install.code === 5) return resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
 }
 
@@ -1321,6 +1340,50 @@ async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: st
   return result.stdout.trim().split(/\r?\n/u);
 }
 
+/** The sidecar reads this and tells open pages; a test keeps it equal to the product's name. */
+export const UPDATE_NOTICE_FILE = "update-notice.json";
+/** The page is still served while it gets the message. */
+const UPDATE_NOTICE_MS = 2_000;
+
+/** Median seconds from the task stop to the new build served, over the last five updates of this track. */
+export function usualUpdateSeconds(receipts: string, track: Track): number | undefined {
+  const past = readdirSync(receipts).filter((name) => name.endsWith(".json")).flatMap((name) => {
+    try {
+      const receipt = readJson(join(receipts, name));
+      if (receipt.outcome !== "DONE" || receipt.track !== track || typeof receipt.servedAt !== "string") return [];
+      const steps = readFileSync(join(receipts, name.replace(/\.json$/u, ".steps.jsonl")), "utf8").split("\n").filter(Boolean);
+      const stopped = steps.map((line) => JSON.parse(line) as { step?: string; at?: string }).find((line) => line.step === "stop-tasks");
+      const seconds = (Date.parse(receipt.servedAt) - Date.parse(stopped?.at ?? "")) / 1000;
+      return Number.isFinite(seconds) && seconds > 0 ? [{ at: receipt.servedAt, seconds }] : [];
+    } catch (error) {
+      // A receipt that can't be read only leaves the estimate, never stops the update.
+      console.error(`Skipped ${name} for the usual update time: ${message(error)}`);
+      return [];
+    }
+  }).sort((first, second) => second.at.localeCompare(first.at)).slice(0, 5).map((run) => run.seconds).sort((first, second) => first - second);
+  if (past.length === 0) return undefined;
+  const middle = Math.floor(past.length / 2);
+  return Math.max(1, Math.round(past.length % 2 === 1 ? past[middle]! : (past[middle - 1]! + past[middle]!) / 2));
+}
+
+/** Words for open pages only, so a failure is recorded and the update goes on. */
+async function announceUpdate({ go, paths, receipt }: Pick<Run, "go" | "paths" | "receipt">, io: DeployIo): Promise<void> {
+  try {
+    const notice = join(dirname(releasePaths(io, paths).recordPath), UPDATE_NOTICE_FILE);
+    const usualSeconds = usualUpdateSeconds(paths.receipts.run, go.track);
+    writeFileSync(notice, JSON.stringify({ writtenAt: new Date().toISOString(), ...(usualSeconds === undefined ? {} : { usualSeconds }) }));
+    receipt.updateNotice = notice;
+    await io.pause(UPDATE_NOTICE_MS);
+  } catch (error) { receipt.updateNoticeProblem = message(error); }
+}
+
+function clearUpdateNotice(receipt: Record<string, unknown>, keepPath = false): void {
+  if (typeof receipt.updateNotice !== "string") return;
+  const notice = receipt.updateNotice;
+  if (!keepPath) delete receipt.updateNotice;
+  try { rmSync(notice, { force: true }); } catch (error) { receipt.updateNoticeProblem = message(error); }
+}
+
 /**
  * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
  * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
@@ -1368,10 +1431,18 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   catch (error) { throw new Refused(`running tasks are unreadable: ${message(error)}`, { cause: error }); }
   // The reads may take their whole time. Outside the try, because no task has stopped yet.
   requireTimeToSwitch({ left, receipt });
-  const lookedAt = io.now();
-  if (liveJudges(checked) !== undefined) return undefined;
-  run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
-  try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
+  await announceUpdate({ go, paths, receipt }, io);
+  let lookedAt: number;
+  try {
+    requireTimeToSwitch({ left, receipt });
+    lookedAt = io.now();
+    if (liveJudges(checked) !== undefined) { clearUpdateNotice(receipt); return undefined; }
+    run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
+    try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
+  } catch (error) {
+    clearUpdateNotice(receipt);
+    throw error;
+  }
   let stopped = false;
   try {
     step("stop-tasks");
@@ -1794,6 +1865,8 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
         receipt.rollBackSkipped = reason ?? "Rollback did not start";
       }
     }
+    // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
+    clearUpdateNotice(receipt, true);
     const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     for (const folder of folders) (over ? replaceFile : writeOnce)(join(folder, `${digest}.json`), body);
     return EXIT_CODES[outcome];
@@ -1820,7 +1893,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   let before: HerdrSnapshot | undefined;
   let rollBack: (() => Promise<void>) | undefined;
   let recoverRefusal: StoreBackup["recoverRefusal"];
-  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: sha256(readFileSync(fileURLToPath(import.meta.url))), node: process.version },
+  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
     ...(track === undefined ? {} : { track }) };
   const { step, finish } = receiptWriter(paths, digest, mode, receipt);
   const finishFailure = async (error: unknown): Promise<number> => {
@@ -1992,20 +2065,24 @@ $task=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_TASK
 $second=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RUNNER_RESUME
 [pscustomobject]@{resume=$second.TaskName;resumeTriggers=@($second.Triggers | Where-Object { $_ }).Count;name=$task.TaskName;triggers=@($task.Triggers | Where-Object { $_ }).Count;runLevel=$task.Principal.RunLevel.ToString();logon=$task.Principal.LogonType.ToString();limit=$task.Settings.ExecutionTimeLimit;resumeLimit=$second.Settings.ExecutionTimeLimit} | ConvertTo-Json -Compress`;
 
-/** Copies this file outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
+/** Copies the runner and its journal module outside every release and registers both tasks. Node runs under `conhost.exe --headless` because an
  * Interactive Node task opens a terminal the operator could close mid-install; conhost drops the exit code, so the
  * receipt is the result. */
 async function register(paths: Paths): Promise<void> {
   if (process.execPath.toLowerCase().startsWith(STAGE_ROOT.toLowerCase())) throw new Error("register with a Node outside the stage root");
   mkdirSync(paths.owned, { recursive: true });
-  copyFileSync(fileURLToPath(import.meta.url), paths.runner);
+  const journal = join(paths.root, RUN_JOURNAL_FILENAME);
+  const journalSource = runnerJournalSource();
+  if (win32.resolve(journalSource) !== win32.resolve(journal)) copyFileSync(journalSource, journal);
+  const runnerSource = fileURLToPath(import.meta.url);
+  if (win32.resolve(runnerSource) !== win32.resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
   await makePrivate(paths.owned);
   const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME,
     CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES), CAIRN_RUNNER_RESUME_MINUTES: String(RESUME_TASK_MINUTES) }, 60_000);
-  console.log(JSON.stringify({ ...result, runnerSha256: sha256(readFileSync(paths.runner)), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
+  console.log(JSON.stringify({ ...result, runnerSha256: runnerBundleHash(paths.runner, journal), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 
-/** register() installs this file alone, so it repeats scripts/main-module.mts inline instead of importing it. */
+/** register() installs the runner outside the checkout, so it repeats scripts/main-module.mts inline instead of importing it. */
 function isEntryPoint(): boolean {
   const entry = process.argv[1];
   if (entry === undefined || entry === "") return false;

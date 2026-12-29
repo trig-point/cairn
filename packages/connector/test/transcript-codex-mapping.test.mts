@@ -238,6 +238,13 @@ void test("each mapped item kind renders as its row kind", async () => {
   assert.equal(divider?.kind === "divider" ? divider.reason : undefined, "compaction");
 });
 
+void test("a call that Codex records as failed or declined is marked as failed, and no other call is", async () => {
+  const entries = (["completed", "failed", "declined", "inProgress"] as const).map((state, at): VendorEntry => ({ turnId: "t", startedAtMs: at, completedAtMs: at,
+    item: { type: "mcpToolCall", id: `call_${state}`, server: "cairn-corpus", tool: "index_status", status: state, arguments: {}, result: null, error: null, durationMs: 1 } }));
+  const page = await readerOver(new FakeThread(entries)).reader.read(request({ direction: "after" }));
+  assert.deepEqual(items(page).map((item) => item.kind === "tool" ? item.failed : "not a call"), [undefined, true, true, undefined]);
+});
+
 void test("a follow opens one mask and masks each text once, however often it asks for an entry", async () => {
   const texts = Array.from({ length: 6 }, (_, index) => `message ${String(index)}`);
   const thread = new FakeThread(texts.slice(0, 2).map((text) => messageEntry("agentMessage", text, text)));

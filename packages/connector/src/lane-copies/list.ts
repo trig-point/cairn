@@ -1,14 +1,14 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { LaneCopyListed } from "@cairn/contract/fleet";
+import { LANE_COPY_REFUSALS, type LaneCopyListed } from "@cairn/contract/fleet";
 import { isInsideRoot } from "@cairn/herdr-client";
 import { quotePowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
-import { EMPTIED_LEFT, onlyEmptied } from "./emptied.ts";
+import { EMPTIED_LEFT, listedByGit, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { whatWouldBeLost, type Limits, type Loss } from "./holds-nothing.ts";
 import { mergedPullHolding, type FetchPull, type MergedPulls } from "./merge-proof.ts";
-import type { LaneCopy } from "./store.ts";
+import { copyWasUsed, type LaneCopy } from "./store.ts";
 
 export type PaneFolder = Readonly<{ folders: readonly string[]; agent: boolean }>;
 export type ListLimits = Readonly<{
@@ -23,11 +23,11 @@ type Machine = ListLimits & Readonly<{ panes: readonly PaneFolder[] | undefined;
 /** Where the terminals are; `proved` only if each agent has a folder and each of an agent's was resolved. */
 type Places = Readonly<{ agents: readonly string[]; all: readonly string[]; proved: boolean }>;
 
-const COPY_LOOK_MILLISECONDS = 5_000;
-const MERGE_QUESTION_MILLISECONDS = 10_000;
+export const COPY_LOOK_MILLISECONDS = 5_000;
+export const MERGE_QUESTION_MILLISECONDS = 10_000;
 const FOLDER_WALK_MILLISECONDS = 20_000;
 const REF_DELETE_MILLISECONDS = 5_000;
-const BRANCHES_PER_QUESTION = 50;
+export const BRANCHES_PER_QUESTION = 50;
 const UNSAVED = "It holds commits that exist nowhere else.";
 const COPIES_AT_A_TIME = 4;
 const TOO_SLOW = "Cannot tell what it holds: reading it took too long.";
@@ -43,7 +43,7 @@ function readLimit({ signal, until, limit }: Machine): AbortSignal {
 }
 
 /** A file read on a dead volume takes no signal, so the read is raced against its limit too. */
-async function within<Result>(ends: AbortSignal, read: () => Promise<Result>): Promise<Result> {
+export async function within<Result>(ends: AbortSignal, read: () => Promise<Result>): Promise<Result> {
   let release = (): void => undefined;
   const ended = new Promise<never>((_resolve, reject) => {
     const abort = (): void => { reject(ends.reason as Error); };
@@ -89,7 +89,8 @@ const readingOnly = (git: CopyGit, signal: AbortSignal): CopyGit =>
 async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limits: Limits): Promise<Contents> {
   const reading = readingOnly(git, signal);
   const found = await limits.read(async () => {
-    if (await missing(copy.root)) return { why: "Its folder is away." };
+    if (await missing(copy.root)) return await listedByGit(copy, reading)
+      ? { why: "Its folder is away." } : { why: "Its folder is gone.", gone: true as const };
     // Without this, Git would answer for a repository above the folder.
     if (await missing(join(copy.root, ".git"))) {
       return await onlyEmptied(copy, reading) ? { why: `${EMPTIED_LEFT} ${copy.root}`, gone: true as const } : { why: "Its folder is no longer a checkout." };
@@ -98,7 +99,7 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limit
   });
   if (found.why !== undefined) return found;
   const { head } = found;
-  const used = copy.used ?? (copy.kept === undefined);
+  const used = copyWasUsed(copy);
   const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used, limits });
   const branch = head === "HEAD" ? {} : { branch: head };
   if (lost.why !== undefined) return { why: lost.why, ...branch };
@@ -187,13 +188,18 @@ function pushLine(copy: LaneCopy, branch: string, windows: boolean): string {
   return `git -C ${quote(copy.mainCheckout)} push origin ${/^[\w./-]+$/u.test(branch) ? branch : quote(branch)}`;
 }
 
-type Described = Readonly<{ line: LaneCopyListed; waiting?: Omit<Waiting, "index"> }>;
+export const OTHER_BRANCH = "Its recorded branch is not checked out.";
+
+type Described = Readonly<{ line?: LaneCopyListed; waiting?: Omit<Waiting, "index"> }>;
 
 async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined, machine: Machine): Promise<Described> {
   const listed = { folder: copy.root, agent: copy.lane, ticket: copy.ticket, branch: copy.branch };
+  if (copy.removal !== undefined) {
+    return { line: { ...listed, folder: copy.removal.aside, why: copy.kept ?? LANE_COPY_REFUSALS.removing } };
+  }
   const inside = (folder: string) => isInsideRoot(copy.root, folder);
   if (places?.agents.some(inside) === true) return { line: { ...listed, why: "Its agent runs." } };
-  if (places?.proved !== true) return { line: { ...listed, why: UNTOLD } };
+  if (places?.proved !== true) return { line: { ...listed, why: copy.kept === undefined ? UNTOLD : `${UNTOLD} Kept: ${copy.kept}` } };
   const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
   if (copy.phase === "adding") {
     // Only a copy whose removal was tried can have been emptied; a start may still be making the others.
@@ -203,13 +209,19 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   }
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
   const { why, branch, unproved, gone } = await lookInto(copy, git, machine);
+  if (gone === true && why === "Its folder is gone.") return {};
   if (gone === true) return { line: { ...listed, why: `${why}${kept}` } };
   const line = { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
-  // An open terminal keeps it here, so GitHub is not asked.
-  if (unproved === undefined || terminal !== "") return { line };
+  return describeMerge(copy, line, { unproved, branch, terminal, why, kept });
+}
+
+function describeMerge(copy: LaneCopy, line: LaneCopyListed, { unproved, branch, terminal, why, kept }:
+  { unproved: Unproved | undefined; branch: string | undefined; terminal: string; why: string; kept: string }): Described {
+  const branchNote = (branch !== undefined || unproved !== undefined) && branch !== copy.branch && copy.kept !== OTHER_BRANCH ? ` ${OTHER_BRANCH}` : "";
+  if (unproved === undefined || terminal !== "") return { line: { ...line, why: line.why + branchNote } };
   const branches = [...new Set([copy.branch, ...(branch === undefined ? [] : [branch])])];
-  return { line, waiting: { copy, branches, lost: unproved, holds: why, kept } };
+  return { line, waiting: { copy, branches, lost: unproved, holds: why, kept: kept + branchNote } };
 }
 
 async function fourAtATime(count: number, run: (index: number) => Promise<void>): Promise<void> {
@@ -222,7 +234,7 @@ async function fourAtATime(count: number, run: (index: number) => Promise<void>)
 export async function describeCopies(copies: readonly LaneCopy[], git: CopyGit, machine: Machine): Promise<readonly LaneCopyListed[]> {
   if (copies.length === 0) return [];
   const places = await placesOf(machine);
-  const listed: LaneCopyListed[] = [];
+  const listed: (LaneCopyListed | undefined)[] = [];
   const waiting: Waiting[] = [];
   await fourAtATime(copies.length, async index => {
     const { line, waiting: merge } = await describe(copies[index]!, git, places, machine);
@@ -235,5 +247,5 @@ export async function describeCopies(copies: readonly LaneCopy[], git: CopyGit, 
     const words = await mergeWords(each, answers.get(each)!, git, machine);
     listed[each.index] = { ...listed[each.index]!, why: `No agent runs there. ${words}${each.kept}` };
   });
-  return listed;
+  return listed.filter(line => line !== undefined);
 }

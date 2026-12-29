@@ -12,7 +12,7 @@ for (const [cli, name, content, expected] of [
   ["claude", "a file without the server", JSON.stringify({ mcpServers: {} }), "missing"],
   ["claude", "an unreadable file", "{\"mcpServers\": secret-value", undefined],
   ["gemini", "a registered server", JSON.stringify({ mcpServers: { "cairn-corpus": { env: { KEY: "secret-value" }, disabled: false } } }), "registered"],
-  ["gemini", "a server that is switched off", JSON.stringify({ mcpServers: { "cairn-corpus": { disabled: true } } }), "missing"],
+  ["gemini", "a server that is switched off", JSON.stringify({ mcpServers: { "cairn-corpus": { disabled: true } } }), "disabled"],
   ["gemini", "an empty file", "", "missing"],
   ["gemini", "an unreadable file", "{\"mcpServers\": secret-value", undefined],
 ] as const) {

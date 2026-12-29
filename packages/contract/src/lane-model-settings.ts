@@ -1,18 +1,19 @@
 import { z } from "zod";
-import { agentKindAcceptsEffort, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
+import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 
 export const LANE_MODEL_SETTINGS_PATH = "/api/lanes/model-settings";
 export const LANE_MODEL_SETTINGS_FILE_NAME = "lane-model-settings.json";
 export const LANE_MODEL_SETTINGS_CACHE_PREFIX = "lane-model-settings-";
 export const LANE_MODEL_SETTINGS_UNSET = "unset";
+export const LANE_MODEL_SETTINGS_MAX_STEPS = 32;
 
 const provider = z.enum(SUPPORTED_AGENT_KINDS);
 const model = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/iu);
 const step = z.strictObject({ model, effort: z.string(), neverByItself: z.literal(true).optional() });
 const pointer = z.number().int().nonnegative();
 const line = z.strictObject({
-  steps: z.array(step).min(1).max(32),
+  steps: z.array(step).min(1).max(LANE_MODEL_SETTINGS_MAX_STEPS),
   starts: z.strictObject({ helper: pointer, normal: pointer, hard: pointer, orchestrator: pointer }),
   // Automatic retries skip any neverByItself step before this ceiling.
   workerRetryThrough: pointer,
@@ -70,5 +71,44 @@ export const laneModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
 ]);
 export const laneModelSettingsWriteSchema = z.strictObject({ revision, document: laneModelSettingsSchema.nullable() });
+export type LaneModelSettings = z.infer<typeof laneModelSettingsSchema>;
+export type LaneModelProviderLine = z.infer<typeof line>;
+export type LaneModelStep = z.infer<typeof step>;
+export type LaneModelStartRole = keyof LaneModelProviderLine["starts"];
 export type LaneModelSettingsAnswer = z.infer<typeof laneModelSettingsAnswerSchema>;
 export type LaneModelSettingsWrite = z.infer<typeof laneModelSettingsWriteSchema>;
+
+// Starting values shown in Settings before anything is saved on the host.
+export const DEFAULT_LANE_MODEL_SETTINGS: LaneModelSettings = laneModelSettingsSchema.parse({
+  version: 1,
+  providers: {
+    claude: {
+      steps: [
+        { model: "claude-sonnet-5-6", effort: "low" }, { model: "claude-sonnet-5-6", effort: "medium" },
+        { model: "claude-opus-5-6", effort: "low" }, { model: "claude-opus-5-6", effort: "medium" },
+        { model: "claude-opus-5-6", effort: "high" }, { model: "claude-opus-5-6", effort: "xhigh" },
+      ],
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 4 }, workerRetryThrough: 5,
+    },
+    codex: {
+      steps: [
+        { model: "gpt-6.2-sol", effort: "low" }, { model: "gpt-6.2-sol", effort: "medium" },
+        { model: "gpt-6.2-sol", effort: "high" }, { model: "gpt-6.2-sol", effort: "xhigh" }, { model: "gpt-6.2-sol", effort: "max" },
+      ],
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 2 }, workerRetryThrough: 4,
+    },
+    gemini: {
+      steps: [
+        { model: GEMINI_HELIUM_MODEL, effort: "minimal" }, { model: GEMINI_HELIUM_MODEL, effort: "low" },
+        { model: GEMINI_HELIUM_MODEL, effort: "medium" }, { model: GEMINI_HELIUM_MODEL, effort: "high" }, { model: GEMINI_HELIUM_MODEL, effort: "xhigh" },
+        { model: "gemini-4-neon", effort: "high" }, { model: "gemini-4-neon", effort: "xhigh", neverByItself: true },
+      ],
+      starts: { helper: 2, normal: 3, hard: 4, orchestrator: 5 }, workerRetryThrough: 4,
+    },
+    muse: {
+      steps: [{ model: "muse-wonder-full-1.0", effort: "high" }],
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 }, workerRetryThrough: 0,
+    },
+  },
+  newLanes: { providers: ["codex", "claude", "gemini", "muse"] },
+});

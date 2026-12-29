@@ -458,7 +458,7 @@ const DEFAULT_BUSY_RETRY_BACKOFF_MS = 10;
 function workingDirectoryFailureMessage(
   failure: Readonly<{ reason: string; detail?: string }>,
 ): string {
-  const detail = failure.detail === undefined ? "" : ` ${failure.detail}.`;
+  const detail = failure.detail === undefined ? "" : ` ${failure.detail.replace(/\.$/u, "")}.`;
   return `The working directory is invalid: ${failure.reason}.${detail} Nothing was created.`;
 }
 
@@ -561,7 +561,7 @@ export type SpawnHandlerOptions = Readonly<{
   readPaidModel?: (nodeId: string, payload: AgentPaidModelReadActionPayload) => Promise<AgentPaidModelReadResult>;
   /** What that machine's hello said about bypass; undefined means its connector cannot start one. */
   bypassFor?: (nodeId: string) => HelloBypass | undefined;
-  /** Whether the machine's connector reads Muse conversations, so a Muse row there can show Bypass. */
+  /** Whether the machine's connector reads Muse conversations, needed for Muse bypass and orchestrator roles. */
   museReadFor?: (nodeId: string) => boolean;
   /** Whether that machine's hello offered resume; one without it would start a new conversation. */
   resumeFor?: (nodeId: string) => boolean;
@@ -1032,7 +1032,7 @@ export class SpawnHandler {
         if (current !== undefined && "replay" in current) return await replay(current);
       }
       if (requester.isCurrent?.() === false) return response("reusable", { message: "Source disconnected" });
-      const selection = this.selectPlacement(selected.placement, eligible, pool, placementPort);
+      const selection = this.selectPlacement(selected.placement, eligible, pool, placementPort, requester);
       if ("message" in selection) return refusedPlacement(selection, requestId, response, onRefusal);
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
@@ -1065,7 +1065,7 @@ export class SpawnHandler {
     const { requestId } = candidate.message;
     let changedRoute: ManagedRoute | undefined;
     const checkPlacement = () => {
-      const current = this.currentPlacement(candidate, placementPort);
+      const current = this.currentPlacement(candidate, placementPort, requester);
       if (typeof current === "string") throw new ReservationRefused(current);
       if ("code" in current) throw new ReservationRefused(current.message);
       if (!sameManagedRoute(route, current.route)) {
@@ -1149,7 +1149,7 @@ export class SpawnHandler {
     }
   }
 
-  private currentPlacement(candidate: PlacementCandidate, placementPort: PlacementPort): PlacementReading | ErrorMessage | string {
+  private currentPlacement(candidate: PlacementCandidate, placementPort: PlacementPort, requester: SpawnRequester): PlacementReading | ErrorMessage | string {
     const { message, reading, preflight } = candidate;
     try {
       const current = placementPort.read(message.nodeId, message.kind);
@@ -1160,6 +1160,8 @@ export class SpawnHandler {
       if (current.runtime !== reading.runtime) return "Runtime changed";
       const bypassRefusal = this.bypassRefusal(message, message.permissionMode ?? "default");
       if (bypassRefusal !== undefined) return bypassRefusal;
+      const orchestratorRefusal = this.orchestratorRefusal(message, requester);
+      if (orchestratorRefusal !== undefined) return orchestratorRefusal;
       const resumeRefusal = this.resumeRefusal(message);
       if (resumeRefusal !== undefined) return resumeRefusal;
       const parent = this.resolveParent(message);
@@ -1173,10 +1175,10 @@ export class SpawnHandler {
   }
 
   private selectPlacement(placement: AgentSpawnManagedMessage["placement"], candidates: Awaited<ReturnType<SpawnHandler["preparePlacement"]>>,
-    pool: LaneReservations, placementPort: PlacementPort) {
+    pool: LaneReservations, placementPort: PlacementPort, requester: SpawnRequester) {
     const checked = candidates.map(({ candidate }) => {
       if (typeof candidate === "string" || "code" in candidate) return candidate;
-      const current = this.currentPlacement(candidate, placementPort);
+      const current = this.currentPlacement(candidate, placementPort, requester);
       return typeof current === "string" || "code" in current ? current : { candidate, route: current.route };
     });
     const ready = checked.filter(candidate => typeof candidate !== "string" && "candidate" in candidate);
@@ -1788,6 +1790,10 @@ export class SpawnHandler {
     if (bypassRefusal !== undefined) {
       return { kind: "error", response: this.preSendError(message, "validation-failed", bypassRefusal, "permissionMode") };
     }
+    const orchestratorRefusal = this.orchestratorRefusal(message, requester);
+    if (orchestratorRefusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", orchestratorRefusal, "orchestrator") };
+    }
     const resumeRefusal = this.resumeRefusal(message);
     if (resumeRefusal !== undefined) {
       return {
@@ -1848,13 +1854,21 @@ export class SpawnHandler {
     const bypass = this.#bypassFor?.(message.nodeId);
     if (bypass === "not-allowed") return `Bypass is not allowed on ${message.nodeId}.`;
     if (bypass !== "allowed") return `Update Cairn on ${message.nodeId} to use bypass.`;
-    if (this.lacksMuseMark(message)) {
+    if (this.lacksMuseRead(message)) {
       return `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`;
     }
     return undefined;
   }
 
-  private lacksMuseMark(message: AgentSpawnMessage): boolean {
+  private orchestratorRefusal(message: AgentSpawnMessage, requester: SpawnRequester): string | undefined {
+    const startsOrchestrator = message.orchestrator === true
+      || requester.orchestrator === true
+      || roleForAgentName(message.name) === "orchestrator";
+    if (!startsOrchestrator || !this.lacksMuseRead(message)) return undefined;
+    return `Muse can't be an orchestrator on ${message.nodeId} yet.`;
+  }
+
+  private lacksMuseRead(message: AgentSpawnMessage): boolean {
     return message.kind === "muse" && this.#museReadFor?.(message.nodeId) !== true;
   }
 

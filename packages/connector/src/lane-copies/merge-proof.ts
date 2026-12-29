@@ -6,7 +6,7 @@ export type MergedPulls = (repository: string, branches: readonly string[], sign
 /** Fetches a pull request's head into `ref`, for a head the checkout does not have. */
 export type FetchPull = (mainCheckout: string, repository: string, number: number, ref: string, signal: AbortSignal) => Promise<void>;
 
-type Proof = Readonly<{ holds: (commit: string) => Promise<boolean> }>;
+type Proof = Readonly<{ pull: MergedPullRequest; holds: (commit: string) => Promise<boolean> }>;
 
 /** Git answers 1 for "no"; anything else is a failed read. */
 const answered = (read: Promise<unknown>): Promise<boolean> => read.then(() => true, (error: unknown) => {
@@ -41,7 +41,7 @@ export async function mergedPullHolding(git: CopyGit, dropRef: CopyGit, copy: La
     const holds = (commit: string) => answered(git(copy.mainCheckout, ["merge-base", "--is-ancestor", commit, pull.head]));
     let all = true;
     for (const commit of needed) all &&= await holds(commit);
-    if (all) return { holds };
+    if (all) return { pull, holds };
   }
   return undefined;
 }

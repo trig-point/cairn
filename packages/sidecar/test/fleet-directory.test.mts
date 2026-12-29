@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
 import {
-  createRemoteDirectoryListing,
+  createRemoteDirectoryListing, createRemoteDirectoryResolver,
 } from "../src/directory/index.ts";
 
 function directoryRequest(relativePath: string, nodeId: string): {
@@ -104,6 +104,32 @@ void test("rejects traversal through the shared grammar before authority dispatc
       assert.equal(response.code, "path-outside-root");
     }
     assert.equal(harness.dispatcher.sentFrames.length, 0);
+  } finally {
+    await harness.stop();
+  }
+});
+
+void test("reports a removed lane copy when the spawn folder is resolved", async () => {
+  const harness = await fenceHarness();
+  try {
+    await harness.settle();
+    const remote = createRemoteDirectoryResolver({
+      authority: harness.authority,
+      capabilitiesFor: () => ["directory.resolve"],
+      callDeadlineMs: 5_000,
+      callerForNode: directoryReadCaller,
+      clock: harness.clock.now,
+    });
+    const requestId = "resolve-copy";
+    const response = remote.resolve({ type: "directory.resolve", requestId, nodeId: HARNESS_NODE_ID, path: "cairn-copies/owner/repo/lane" });
+    await harness.settle();
+    const frame = harness.dispatcher.sentFrames[0];
+    assert.ok(frame);
+    assert.equal(frame.action, "directory.resolve");
+    const cause = "Its copy was removed after the merge.";
+    harness.dispatcher.settle(HARNESS_NODE_ID, { requestId: frame.requestId, action: "directory.resolve", outcome: "refused",
+      cause: "reply", reason: { code: "source-held", cause } });
+    assert.deepEqual(await response, { type: "error", requestId, code: "not-found", message: cause, fieldPath: "workingDirectory" });
   } finally {
     await harness.stop();
   }

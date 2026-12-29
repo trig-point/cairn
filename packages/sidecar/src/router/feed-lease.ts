@@ -412,6 +412,7 @@ export class FeedLeaseRouterController {
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
       "agent.message.request": { kind: "unsupported" },
+      "agent.compact.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
       "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
@@ -2334,7 +2335,7 @@ function orchestratorOrigin(message: AgentSpawnMessage | AgentSpawnManagedMessag
   if (setup || isAutomationConnection(context) || !isLiveOperator(context)) {
     return { type: "error", requestId, code: "unauthorized", message: "Only your own page can start an orchestrator" };
   }
-  const never = orchestratorStartRefusal({ kind: message.kind, resumed: message.resumeSessionId !== undefined, oneShot: message.oneShot === true });
+  const never = orchestratorStartRefusal({ resumed: message.resumeSessionId !== undefined, oneShot: message.oneShot === true });
   return never === undefined ? undefined : { type: "error", requestId, code: "validation-failed", message: never, fieldPath: "orchestrator" };
 }
 

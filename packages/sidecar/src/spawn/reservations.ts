@@ -86,6 +86,8 @@ type Row = {
   cause?: string;
   /** The bound pane was proved gone before the start was confirmed. */
   paneGone?: { at: string };
+  /** The started agent was proved exited before a sighting was recorded. */
+  exited?: { at: string };
   fenced?: true;
   operatorRelease?: { by: string; at: string; legacyCleanup?: true };
   createdAt?: string;
@@ -129,6 +131,22 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
 /** Only such an attempt proves a start, knows its conversation and lends its ticket; asking to resume one proves nothing. */
 const answeredOrSeen = (row: Pick<Row, "reply" | "live">) =>
   row.reply !== undefined || (row.live?.confirmed === true && row.live.answerOutstanding !== true);
+
+/** True when the row holds proof that no agent got to work: never sent, or closed on proof that nothing was launched. */
+function neverWorked(row: Pick<Row, "phase" | "reply" | "live" | "start" | "operatorRelease" | "fenced" | "exited" | "paneGone">): boolean {
+  if (row.reply !== undefined || row.live !== undefined) return false;
+  if (row.exited !== undefined || row.paneGone !== undefined) return false;
+  return row.start === undefined || (row.phase === "done" && row.operatorRelease === undefined && row.fenced !== true);
+}
+
+function settlementOutcomeFields(row: Pick<Row, "placement">, failure: StartFailure | undefined): Partial<Pick<Row, "exited" | "paneGone" | "failure">> {
+  if (failure === undefined) return {};
+  if (failure.kind === "pane-gone") return { paneGone: { at: new Date().toISOString() } };
+  return {
+    ...(failure.kind === "exited" ? { exited: { at: new Date().toISOString() } } : {}),
+    ...(row.placement === undefined ? {} : { failure }),
+  };
+}
 
 export type AttemptProof = "started" | "failed" | "not-sent";
 /** "no-write" proves the agent start never reached the pane. */
@@ -873,19 +891,56 @@ export class LaneReservations {
     return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
   }
 
-  /** Whether an attempt got an agent working on these tickets before a start. One never confirmed can't tell. */
+  /** When an attempt's agent was up; the first line that fits decides. */
+  #attemptWorked(row: Row, beforeMs: number): Worked {
+    if (row.liveAt !== undefined) return Date.parse(row.liveAt) < beforeMs ? "yes" : "no";
+    if (row.exited !== undefined && Date.parse(row.exited.at) < beforeMs) return "yes";
+    if (row.exited === undefined && row.paneGone === undefined) {
+      if (neverWorked(row) || this.#active.has(keyOf(row))) return "no";
+    }
+    return Date.parse(row.createdAt ?? "") >= beforeMs ? "no" : "unread";
+  }
+
+  #sessionRowWorked(row: Row, keys: readonly string[], beforeMs: number): Worked | "skip" {
+    const ticket = row.namedTicket ?? row.ticket;
+    if (typeof ticket === "string" && keys.includes(ticket)) {
+      const worked = this.#attemptWorked(row, beforeMs);
+      if (worked === "yes" || worked === "unread") return worked;
+    }
+    if (!answeredOrSeen(row)) return "skip";
+    if (Date.parse(row.createdAt ?? "") >= beforeMs) return "skip";
+    // Only a fresh start without a ticket proves there is none; a resume without one says nothing.
+    if (typeof ticket !== "string" && row.start?.resumeSessionId !== undefined) return "skip";
+    return typeof ticket !== "string" && row.namedTicket !== null ? "unread" : "no";
+  }
+
+  /** Whether an earlier attempt for this conversation worked on these tickets. Undefined when no other attempt knows it. */
+  public sessionWorkedOn(sessionId: string, { keys, beforeMs, attemptId }: EarlierStart): Worked | undefined {
+    this.requireStorage();
+    let known = false;
+    let unread = false;
+    for (const row of this.#rows.values()) {
+      if (row.id === attemptId || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
+      const answer = this.#sessionRowWorked(row, keys, beforeMs);
+      if (answer === "skip") continue;
+      if (answer === "yes") return "yes";
+      known = true;
+      unread ||= answer === "unread";
+    }
+    if (unread) return "unread";
+    return known ? "no" : undefined;
+  }
+
+  /** Whether an attempt got an agent working on these tickets before a start. One still active here isn't up yet. */
   public workedOn({ keys, beforeMs, attemptId }: EarlierStart): Worked {
     this.requireStorage();
     let unread = false;
     for (const row of this.#rows.values()) {
       const ticket = row.namedTicket ?? row.ticket;
       if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
-      if (row.liveAt !== undefined) {
-        if (Date.parse(row.liveAt) < beforeMs) return "yes";
-        continue;
-      }
-      // A reply without a time it went live, or a start never answered, may or may not have been up by then.
-      unread ||= (row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row)) && Date.parse(row.createdAt ?? "") < beforeMs;
+      const answer = this.#attemptWorked(row, beforeMs);
+      if (answer === "yes") return "yes";
+      unread ||= answer === "unread";
     }
     return unread ? "unread" : "no";
   }
@@ -1580,8 +1635,7 @@ export class LaneReservations {
       ...(decision.kind === "released" && decision.cause === "fence" ? { fenced: true } : {}),
       ...(outcome.kind === "bound" ? { binding: row.binding ?? outcome.pane } : {}),
       ...(refusal === undefined ? {} : { refusal }),
-      ...(failure?.kind === "pane-gone" ? { paneGone: { at: new Date().toISOString() } }
-        : row.placement === undefined || failure === undefined ? {} : { failure }) }, endLaunch);
+      ...settlementOutcomeFields(row, failure) }, endLaunch);
     // Said here and not read back from the row: only a managed attempt saves its failure.
     this.proveFailure(row.id, failure);
   }

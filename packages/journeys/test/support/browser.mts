@@ -10,12 +10,12 @@ import { bounded, WORK_CEILING_MS } from "../../support/processes.mts";
 export async function openJourneyBrowser(harness: JourneyHarness) {
   if (harness.plane === undefined) throw new Error("Start the journey plane before the browser");
   harness.signal.throwIfAborted();
-  const server = await bounded(createServer({
+  const localOrigin = harness.localPageOrigin;
+  const server = localOrigin === undefined ? await bounded(createServer({
     root: fileURLToPath(new URL("../../../../apps/web/", import.meta.url)),
     envDir: harness.root,
     clearScreen: false,
-    // The Access path uses the same spawn and chat wire messages without a local token; a passphrase plane signs in locally.
-    define: harness.passphrase === undefined ? { "import.meta.env.VITE_CAIRN_TUNNEL_ORIGIN": "window.location.origin" } : {},
+    define: { "import.meta.env.VITE_CAIRN_TUNNEL_ORIGIN": "window.location.origin" },
     server: {
       host: "127.0.0.1", port: 0, hmr: false,
       proxy: { "/ws": { target: harness.plane.address, ws: true, headers: { origin: "http://127.0.0.1" },
@@ -25,7 +25,7 @@ export async function openJourneyBrowser(harness: JourneyHarness) {
         }),
       } },
     },
-  }), harness.signal);
+  }), harness.signal) : undefined;
   let browser: Browser | undefined;
   let browserClose: Promise<void> | undefined;
   const closeBrowser = (): Promise<void> => browser === undefined ? Promise.resolve() : browserClose ??= browser.close();
@@ -36,15 +36,20 @@ export async function openJourneyBrowser(harness: JourneyHarness) {
     harness.signal.removeEventListener("abort", abort);
     const results = await Promise.allSettled([
       closeBounded(closeBrowser()),
-      closeBounded(server.close()),
+      closeBounded(server?.close() ?? Promise.resolve()),
     ]);
     const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason as unknown] : []);
     if (errors.length > 0) throw new AggregateError(errors, "Journey browser cleanup failed");
   };
   try {
-    await bounded(server.listen(), harness.signal);
-    const address = server.httpServer?.address();
-    if (address === null || address === undefined || typeof address === "string") throw new Error("Journey web server has no TCP address");
+    let url = localOrigin;
+    if (server !== undefined) {
+      await bounded(server.listen(), harness.signal);
+      const address = server.httpServer?.address();
+      if (address === null || address === undefined || typeof address === "string") throw new Error("Journey web server has no TCP address");
+      url = `http://127.0.0.1:${address.port}`;
+    }
+    if (url === undefined) throw new Error("Journey page has no address");
     const launched = chromium.launch({ headless: true, timeout: WORK_CEILING_MS, env: { ...harness.environments[0], HOME: harness.root, CAIRN_JOURNEY_RUN: harness.processes.runMarker } }).then((launchedBrowser) => {
       browser = launchedBrowser;
       if (harness.signal.aborted) abort();
@@ -53,7 +58,6 @@ export async function openJourneyBrowser(harness: JourneyHarness) {
     browser = await bounded(launched, harness.signal);
     const page = await bounded(browser.newPage(), harness.signal);
     page.setDefaultTimeout(0);
-    const url = `http://127.0.0.1:${address.port}`;
     return { page, url, agent: new AgentPage(page), rail: new FleetRail(page), spawn: new SpawnPage(page, url), close };
   } catch (error) {
     try { await close(); } catch (cleanupError) { console.error("BROWSER CLEANUP", cleanupError); }

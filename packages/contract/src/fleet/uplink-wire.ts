@@ -636,7 +636,13 @@ export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
   resume: "Could not check whether that Muse conversation is running",
 } as const);
 
+export const LANE_COPY_REFUSALS = Object.freeze({
+  removing: "Its copy is being removed after the merge.",
+  removed: "Its copy was removed after the merge.",
+} as const);
+
 const START_REFUSAL_CAUSES = Object.freeze([
+  ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
@@ -1526,6 +1532,8 @@ type TranscriptToolItem = TranscriptItemBase & Readonly<{
   abandoned: boolean;
   /** The reader of this conversation serves no full output. */
   noFullOutput?: true;
+  /** The agent's own record says that the call failed, or was refused or canceled. */
+  failed?: true;
 }>;
 
 type TranscriptDividerItem = TranscriptItemBase & Readonly<{
@@ -4138,6 +4146,7 @@ function parseTranscriptItem(value: unknown): TranscriptItem {
         clip,
         abandoned: requiredBoolean(item, "abandoned"),
         ...(item.noFullOutput === true ? { noFullOutput: true as const } : {}),
+        ...(item.failed === true ? { failed: true as const } : {}),
       };
     }
     case "divider":
@@ -5621,7 +5630,10 @@ function isAllowedRefusalField(fieldName: string, action: UplinkActionName, code
 function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionName): UplinkRefusalReason {
   const reason = asRecord(record.reason, "Uplink refusal reason");
   const code = requiredString(reason, "code");
-  if (Object.keys(reason).some((fieldName) => !isAllowedRefusalField(fieldName, action, code, record.outcome))) {
+  const copyRefusal = code === "source-held" && (action === "directory.resolve" || action === "workspace.create")
+    && Object.values(LANE_COPY_REFUSALS).some(line => line === reason.cause);
+  if (Object.keys(reason).some((fieldName) => !(copyRefusal && fieldName === "cause")
+    && !isAllowedRefusalField(fieldName, action, code, record.outcome))) {
     throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
   }
   for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
