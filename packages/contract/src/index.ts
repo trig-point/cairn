@@ -316,12 +316,10 @@ export {
 export {
   AGENT_MESSAGE_ID_CONFLICT,
   AGENT_MESSAGE_MAX_BYTES,
-  agentSendToolInputSchema,
   checkAgentMessageText,
   formatAgentMessageAnswer,
   type AgentMessageAnswer,
   type AgentMessageText,
-  type AgentSendToolInput,
 } from "./agent-message.ts";
 export {
   READINESS_CHECK_NAMES,

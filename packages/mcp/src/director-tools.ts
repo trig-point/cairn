@@ -8,6 +8,7 @@ import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
+import {z} from "zod";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
@@ -16,7 +17,6 @@ import {
 	AGENT_COMMAND_REQUEST_MILLISECONDS,
 	AGENT_RESTARTS_REQUEST_MILLISECONDS,
 	type AgentMessageAnswer,
-	type AgentSendToolInput,
 	type ClientMessage,
 	type DesignDecisionRequestMessage,
 	type DesignDecisionToolInput,
@@ -39,7 +39,6 @@ import {
 	type WorkflowChangeToolInput,
 	agentCommandToolInputSchema,
 	agentRestartsRequestSchema,
-	agentSendToolInputSchema,
 	askMayStart,
 	checkAgentMessageText,
 	designDecisionResultLines,
@@ -330,6 +329,17 @@ async function commandAgent(options: SessionToolOptions, input: AgentCommandInpu
 	const said = sendId === undefined ? text : text.replace(/^\[[^\]]*\] (?:Not confirmed; )?/u, "not-confirmed: ");
 	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
 }
+
+const agentSendToolInputSchema = z.object({
+	agent: z.string().min(1).optional(),
+	parent: z.boolean().optional(),
+	machine: z.string().min(1).optional(),
+	question: z.boolean().optional(),
+	id: z.string().min(1).optional(),
+	text: z.string(),
+});
+
+type AgentSendToolInput = z.infer<typeof agentSendToolInputSchema>;
 
 const AGENT_SEND_FOLLOW_UP = {
 	pending: "To check where it stands, call agent_send with the same text, options and id.",

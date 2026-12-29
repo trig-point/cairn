@@ -1,18 +1,5 @@
-import { z } from "zod";
-
 export const AGENT_MESSAGE_ID_CONFLICT = "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
-
-export const agentSendToolInputSchema = z.object({
-  agent: z.string().min(1).optional(),
-  parent: z.boolean().optional(),
-  machine: z.string().min(1).optional(),
-  question: z.boolean().optional(),
-  id: z.string().min(1).optional(),
-  text: z.string(),
-});
-
-export type AgentSendToolInput = z.infer<typeof agentSendToolInputSchema>;
 
 export type AgentMessageAnswer = Readonly<{
   outcome: "delivered" | "refused" | "pending" | "not-confirmed";
