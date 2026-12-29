@@ -51,7 +51,8 @@ function fixture(context: TestContext, host = true, openStore = openOperatorRuli
   const statePath = join(directory, "fleet");
   let monotonicAt = at;
   context.mock.timers.enable({ apis: ["Date"], now: Date.parse(at) });
-  const disposition = operatorRulingDisposition(statePath, host, openStore);
+  const receipts = { database: () => undefined, identities: { keptWords: () => undefined }, onError: () => undefined };
+  const disposition = operatorRulingDisposition(statePath, host, receipts, openStore);
   const router = new MessageRouter({ nodeIdDefault: "host", diagnostics: () => undefined,
     monotonicNow: () => Date.parse(monotonicAt) - performance.timeOrigin,
     dispositions: { "operator.ruling.request": disposition } as RouterDispositionTable });
@@ -199,4 +200,23 @@ void test("other SQLite failures return an internal error without closing the la
   } finally {
     database.close();
   }
+});
+
+void test("a result sent with a ruling request is refused and nothing is written", { timeout: ceiling }, async context => {
+  const { connect, path } = fixture(context);
+  const send = connect();
+  const add = { action: "add", entry: ruling("claimed") } as const;
+  const source = { kind: "message", id: "5107de0a5286403ceab58c3f143e1296", machine: "jetragon" } as const;
+  for (const claimed of [
+    { ...add, receipts: { raw: { result: "found" } } },
+    { ...add, rawSource: { ...source, result: "found" } },
+  ]) {
+    const reply = await send(claimed);
+    assert.ok(reply.type === "error" && reply.code === "validation-failed", JSON.stringify(reply));
+  }
+  assert.equal(existsSync(path), false);
+  // This host knows no message, so the source is taken and stored as not checked.
+  const added = resultOf(await send({ ...add, rawSource: source }), "entry");
+  assert.deepEqual(added.receipts?.raw, { result: "not-checked" });
+  assert.equal(added.notes?.length, 1);
 });

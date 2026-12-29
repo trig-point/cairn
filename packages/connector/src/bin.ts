@@ -696,6 +696,7 @@ export async function buildConnector(
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+    mergedPulls: (repository, branches, signal) => connector.requestMergedPullRequests(repository, branches, signal),
     report: onDiagnostic,
   });
   const connector: FleetConnector = new FleetConnector({
@@ -898,6 +899,7 @@ export async function buildConnector(
       readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
+    codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
@@ -955,6 +957,7 @@ export async function buildConnector(
       readers: {
         codex: new CodexTranscriptReader({
           server: sharedCodexAppServer,
+          codexSkills: slashCommands.codexSkillNamesForThread.bind(slashCommands),
           threadListed: threadListedThroughDaemon(
             (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),
             monotonicNowMs,
@@ -979,6 +982,7 @@ export async function buildConnector(
     sessionLister: createSessionLister({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
+      codexSkills: slashCommands.readCodexSkillNames.bind(slashCommands),
       startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
       startMuseListServer: () => createMuseServeClient(homedir(), onDiagnostic, MUSE_LIST_LAUNCH),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
@@ -1005,6 +1009,7 @@ export async function buildConnector(
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
+      readMuse: museSessions !== undefined,
     }),
     ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),
