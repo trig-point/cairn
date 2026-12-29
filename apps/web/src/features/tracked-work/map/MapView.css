@@ -141,48 +141,21 @@ main:has(.tracked-map__canvas),
   cursor: pointer;
 }
 
-/* A card has room for one line of chips, so the last one is cut instead of wrapping out of sight. */
-.tracked-map .diagram-card-chips {
-  flex-wrap: nowrap;
-}
-
 .tracked-map .diagram-card-description {
   display: block;
   color: var(--diagram-ink);
   line-height: 1.3;
 }
 
-/* A box is measured from what it shows, so a long title or task takes up to three lines before it is cut. */
 .tracked-map .diagram-card-title,
-.tracked-map .diagram-card-line {
-  display: -webkit-box;
-  overflow: hidden;
+.tracked-map .diagram-card-line,
+.tracked-map .diagram-chip {
   overflow-wrap: anywhere;
   white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 
 .tracked-map .diagram-card-line[data-indent] {
   padding-left: 1ch;
-}
-
-.tracked-map .diagram-card[data-kind="group"] .diagram-card-chips {
-  flex-wrap: wrap;
-}
-
-.tracked-map .diagram-chip {
-  flex: none;
-}
-
-/* A ticket's own state can be long too, and an event chip may follow it. */
-.tracked-map .diagram-chip[data-tone="neutral"][title],
-.tracked-map .diagram-chip:last-child {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .tracked-map__state {

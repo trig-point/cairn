@@ -162,8 +162,7 @@ export function MapView({ input, notInKeel, freeLanes, onOpenTask, initialView =
         ? <p className="tracked-map__empty">Nothing linked to draw</p>
         : (
           <div ref={measure} className="tracked-map__canvas">
-            {/* Keyed on all done too, so a refresh that finishes the last open work fits what is left. */}
-            {stacked && width === 0 ? null : <Diagram key={`${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked} ${allDone}`} nodes={nodes} edges={edges} preset={preset} measureCards label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />}
+            {stacked && width === 0 ? null : <Diagram key={`${viewKey(choices[chosen]!.view)} ${finishedOpen} ${stacked}`} nodes={nodes} edges={edges} preset={preset} measureCards label="Keel map" onOpen={open} {...(map.focus === null ? {} : { focusId: map.focus })} />}
           </div>
         )}
     </div>

@@ -64,7 +64,7 @@ export const shownView = (chosen: View, mapUnavailable: string | null): View => 
 /** The selected project: its name, status, orchestrator and lanes, and the Issues and Map switch. */
 export function ProjectView({ entry, orchestrators, issues, map, nextSteps, mapUnavailable = "No keel", taskPanel, record, notSetUp = new Set(), notes = NO_NOTES }: ProjectViewProps): React.JSX.Element {
   const name = projectName(entry);
-  const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && notSetUp.has(section));
+  const waiting = TRACKED_WORK_SECTIONS.filter((section) => section !== "lanes" && section !== "keel" && notSetUp.has(section));
   const [chosen, setChosen] = useState<View>("issues");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();

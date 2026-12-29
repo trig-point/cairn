@@ -115,10 +115,11 @@ export function boardStopsText(list: BoardList | null, failed: boolean): Readonl
   if (list.unreadable.includes("projects")) return notRead;
   const named = list.projects.flatMap((project) => (project.named ? [project] : []));
   const over = list.projects.filter((project) => !project.named && project.overLimit);
-  if (named.length + over.length + list.skipped.length === 0) return null;
+  if (named.length + over.length + list.skipped.length === 0) return failed ? notRead : null;
   const basis = basisOf(list, undefined, failed);
   return {
     line: `${name}: ${standing(stopsFound(list.stops), "none seen", basis)}`,
+    ...(failed ? { notRead: true as const } : {}),
     detail: [
       ...list.stops.map(({ group, types }) => `${boardWords(BOARD_GROUP_WORDS, group)}: ${standing(types.length === 0 ? null : types.map(stopWords).join(", "), "none seen", basis)}`),
       ...named.map((project) => `${project.name}: ${boardRecordedText(project)}`),

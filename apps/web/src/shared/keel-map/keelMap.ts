@@ -204,7 +204,6 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
   const visible = [...tasks.values()].filter((task) => own.has(task.task) || neighbors.has(task.task)).sort((left, right) => left.wave - right.wave);
   const nodeId = (task: string): string => `task:${task}`;
   const state = (task: MapTask) => MAP_STYLE.states[task.state];
-  // The owner sits with the key because the card has room for one line of chips.
   const label = (task: MapTask): string => [task.task, task.ticket, task.title, task.elsewhere && `· ${task.elsewhere.owner}`].filter(Boolean).join(" ");
   const nodes = visible.map((task): DiagramNode => ({
     id: nodeId(task.task),
@@ -216,9 +215,7 @@ function taskShape(drawn: readonly MapTask[], links: readonly Link[], tasks: Rea
     chips: [...(reasonSaysWaiting(task) ? [] : [{ text: state(task).label, tone: state(task).tone }]), ...(task.warning === undefined ? [] : [{ text: MAP_STYLE.stalled.label, tone: MAP_STYLE.stalled.tone, title: MAP_STYLE.stalledReason(task.warning) }]), ...(task.part === undefined ? [] : [{ text: MAP_STYLE.waveLabel(task.wave, task.part), tone: "neutral" as const }]),
       ...[ticketState(task)].flatMap((text) => (text === null ? [] : [{ text, tone: "neutral" as const, title: text }])),
       ...unreadNotes(task).map((note) => ({ text: note, tone: "neutral" as const, title: note })),
-      // Titled, so the map cuts it before it cuts a chip the card had without it.
       ...(task.title === undefined ? [] : [{ text: MAP_STYLE.noTicket, tone: "neutral" as const, title: MAP_STYLE.noTicket }]),
-      // Last, because the map cuts the last chip to the card's width; the full text is its title.
       ...(task.waitsFor === undefined ? [] : [{ text: MAP_STYLE.waitsFor(task.waitsFor), tone: "neutral" as const, title: MAP_STYLE.waitsFor(task.waitsFor) }])],
     ...(neighbors.has(task.task) ? { muted: true } : {}),
   }));

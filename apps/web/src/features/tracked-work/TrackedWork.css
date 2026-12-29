@@ -35,7 +35,6 @@
 }
 
 .tracked-work__numbers > button {
-  min-height: 2rem;
   cursor: pointer;
 }
 
@@ -280,6 +279,10 @@
   min-width: 0;
 }
 
+[data-layout-range="desktop"] .tracked-work-project__orchestrator > span {
+  flex: none;
+}
+
 .tracked-work-project__warnings {
   flex: 1 1 7rem;
   min-width: 7rem;
@@ -326,9 +329,15 @@
 }
 
 .tracked-work-project__details-toggle {
-  min-height: 2rem;
   text-decoration: underline;
   cursor: pointer;
+}
+
+@media (pointer: fine) {
+  .tracked-work__numbers > button,
+  .tracked-work-project__details-toggle {
+    min-height: 2rem;
+  }
 }
 
 .tracked-work-project__details[hidden] {
@@ -448,7 +457,6 @@
 }
 
 .tracked-work-project__notes {
-  grid-column: 1 / -1;
   color: var(--color-caution);
   font-size: var(--step--1);
   overflow-wrap: anywhere;

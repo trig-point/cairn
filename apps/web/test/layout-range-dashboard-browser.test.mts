@@ -174,7 +174,8 @@ const selected = (page: TrackedWorkPage): ProjectDetail => (page.selection.kind 
 function unevenKeel(): ProjectDetail {
   const base = selected(webV1WorstCasePage).keel!.tasks[0]!;
   const task = (number: string, wave: number, title: string, dependsOn: string[]) => ({ ...base, task: number, section: 1, wave, title, dependsOn, state: "ready" as const, ticket: null });
-  const long = [1, 2, 3, 4].map((index) => task(`2.${index}`, 2, `Step ${index} reads every record again and says which one it could not read`, ["1.1"]));
+  const long = [1, 2, 3, 4].map((index) => task(`2.${index}`, 2,
+    `Step ${index} reads every field of the saved records again, compares each field with the last successful response, and names the records that the host could not read after the connection returned`, ["1.1"]));
   return { ...selected(trackedWorkSamplePage("antigravity")), keel: { sections: [{ section: 1, title: "Build" }], criticalPath: [], openCriticalPath: [], tasks: [task("1.1", 1, "Start", []), ...long] } };
 }
 
@@ -187,7 +188,7 @@ async function readUnevenMap(viewport: { readonly width: number; readonly height
     await page.locator(".react-flow__node .diagram-card").nth(1).waitFor();
     reading = await page.evaluate(() => {
       const drawn = [...document.querySelectorAll<HTMLElement>(".react-flow__node .diagram-card")];
-      const texts = [...document.querySelectorAll<HTMLElement>(".react-flow__node :is(.diagram-card, .diagram-card-title, .diagram-card-line)")];
+      const texts = [...document.querySelectorAll<HTMLElement>(".react-flow__node :is(.diagram-card, .diagram-card-title, .diagram-card-line, .diagram-chip)")];
       const boxes = drawn.map((card) => card.getBoundingClientRect()).sort((left, right) => left.height - right.height);
       return {
         cut: texts.filter((text) => text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1).map((text) => text.textContent),
@@ -209,7 +210,7 @@ void test("CAI-7813: on a wide screen the map starts high, each box is as tall a
 });
 
 void test("CAI-7813: on a phone the boxes are stacked, each as tall as its own text, and nothing is cut", ceiling, async () => {
-  const { below } = await readUnevenMap({ width: 412, height: 915 });
+  const { below } = await readUnevenMap({ width: 390, height: 844 });
   assert.ok(below, "the second box stands under the first");
 });
 
@@ -273,10 +274,58 @@ void test("CAI-7813: at 1280 a missing map keeps its own words beside the counte
       };
     });
     console.log(`NOTE ${JSON.stringify(reading)}`);
-    assert.deepEqual(reading, { said: ["Keel not set up", "2 warnings"], noteCut: false, nameCut: false, out: false });
-    // A screen reader hears the warnings once: the hidden full text and the folded Details are left out.
+    assert.deepEqual(reading, { said: ["Keel not set up", "1 warning"], noteCut: false, nameCut: false, out: false });
     const heard = await page.locator(".tracked-work-project__header").ariaSnapshot();
     assert.equal(heard.split("acme").length - 1, 0, heard);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: touch can reach the Numbers and Details buttons at 390 pixels", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await openDashboardPage(browser, { width: 390, height: 844 }, {
+      context: { hasTouch: true, isMobile: true }, trackedWork: true, route: "/tracked-work?project=antigravity",
+      trackedWorkDetail: { ...unevenKeel(), noAccess: ["acme"] }, trackedWorkNumbers: { directorWait: { state: "not-read" } },
+    });
+    const numbers = page.getByRole("button", { name: /^Numbers/u });
+    const details = page.getByRole("button", { name: "Details" });
+    await numbers.waitFor();
+    await details.waitFor();
+    for (const button of [numbers, details]) {
+      const box = await button.boundingBox();
+      assert.ok(box !== null && box.height >= 44, `${await button.innerText()} is ${String(box?.height)} px tall`);
+    }
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: finishing the last task preserves the map viewport with finished groups open", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const base = unevenKeel();
+    const keel = base.keel!;
+    const detail: ProjectDetail = {
+      ...base,
+      keel: { ...keel, tasks: keel.tasks.map((task, index) => ({ ...task, state: index === 0 ? "done" : "ready" })) },
+    };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail,
+    });
+    await page.getByRole("tab", { name: "Map" }).click();
+    await page.getByLabel("1 done, open to show the finished groups", { exact: true }).click();
+    await page.locator(".react-flow__node").nth(1).waitFor();
+    const viewport = page.locator(".react-flow__viewport");
+    const transform = () => viewport.evaluate((element) => (element as HTMLElement).style.transform);
+    const beforeZoom = await transform();
+    await page.getByRole("button", { name: "Zoom In" }).click();
+    await page.waitForFunction((before) => document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== before, beforeZoom);
+    const zoomed = await transform();
+    await page.evaluate((next) => window.refreshTrackedWork!(next), {
+      ...detail, keel: { ...keel, tasks: keel.tasks.map((task) => ({ ...task, state: "done" })) },
+    });
+    await page.getByText("All 5 tasks done").waitFor();
+    await page.getByRole("button", { name: "Fold 5 done" }).waitFor();
+    await page.locator(".react-flow__node").nth(1).waitFor();
+    assert.equal(await transform(), zoomed);
     await closeDashboardPage(page);
   });
 });

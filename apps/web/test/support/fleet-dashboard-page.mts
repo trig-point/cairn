@@ -96,6 +96,7 @@ declare global {
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
     /** Once set, the tracked work host keeps each page read here until the test answers or fails it. */
+    refreshTrackedWork?: (detail: ProjectDetail) => Promise<void>;
     heldReads?: { readonly project: string | null; readonly answer: () => Promise<void>; readonly fail: () => Promise<void> }[];
     /** While true, the tracked work host keeps the reply to a removal or an orchestrator choice until `releaseReply` runs. */
     holdReply?: boolean;
@@ -419,6 +420,7 @@ export async function openDashboardPage(
         initiativeTracked = true;
         return { type: "tracked-work.registered", requestId, itemId: "launch", created };
       };
+      let currentDetail = trackedWorkDetail;
       const answer = (message: { type: string; requestId: string; request?: string }) => {
         if (message.type === "tracked-work.register") {
           const { initiativeRef } = JSON.parse((message as unknown as { registration: string }).registration) as { initiativeRef?: { externalId: string } };
@@ -445,7 +447,7 @@ export async function openDashboardPage(
           { task: "1.1", section: 1, wave: 1, line: "Read the link", title: "Read the link", flag: null, complexity: "standard", dependsOn: [], state: "done" },
           { task: "1.2", section: 1, wave: 2, line: "Show the keel", title: "Show the keel", flag: null, complexity: "standard", dependsOn: ["1.1"], state: "ready" },
         ] };
-        const selection = trackedWorkDetail !== null && trackedWorkDetail.itemId === request.project ? { kind: "project", detail: trackedWorkDetail }
+        const selection = currentDetail !== null && currentDetail.itemId === request.project ? { kind: "project", detail: currentDetail }
           : sample.selection.kind === "project" && sample.selection.detail.itemId === "installer" ? { ...sample.selection, detail: { ...sample.selection.detail, keel } } : sample.selection;
         const page = { ...sample, rail, ...trackedWorkNumbers === null ? {} : { numbers: trackedWorkNumbers }, ...request.project === "antigravity" ? { notSetUp: ["keel"] } : {}, selection: tooLarge ? { kind: "too-large", itemId: "tracker" } : selection };
         return { type: "tracked-work.page.snapshot", requestId: message.requestId, page: JSON.stringify(page) };
@@ -461,6 +463,10 @@ export async function openDashboardPage(
         return true;
       });
       bridge.connect("test-host");
+      window.refreshTrackedWork = async (detail) => {
+        currentDetail = detail;
+        await harness.act(() => { bridge.reader.refresh(); });
+      };
       return bridge.reader;
     }) : undefined;
     const realSizeWork = realSize === null ? undefined : await import(`${harnessOrigin}/src/features/transport/tracked-work.ts`).then(async (module) => {
