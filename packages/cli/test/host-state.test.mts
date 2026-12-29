@@ -1152,6 +1152,48 @@ cases.push(suite.test("a save that cannot read a part stops, names it and leaves
   }
 }));
 
+cases.push(suite.test("retired corpus tasks may be missing at save, are saved when present, and never hide another missing task", async (context) => {
+  const recordWith = (names: readonly string[]) => JSON.stringify({
+    services: Object.fromEntries(names.map((taskName) => [taskName, { target: { kind: "windows-task", taskName }, recorded: [] }])),
+  });
+  const missingRetired = [
+    { recorded: ["cairn.herdr", "cairn.sidecar", "CAIRN.Corpus-Snapshot"], missing: ["CAIRN.Corpus-Snapshot"], line: "Retired task not there, not saved: CAIRN.Corpus-Snapshot" },
+    { recorded: ["cairn.herdr", "cairn.sidecar", "Cairn-Corpus-Sync-host"], missing: ["Cairn-Corpus-Sync-host"], line: "Retired task not there, not saved: Cairn-Corpus-Sync-host" },
+    { recorded: ["cairn.herdr", "cairn.sidecar", "cairn.corpus-snapshot", "cairn-corpus-sync-host"], missing: ["cairn.corpus-snapshot", "cairn-corpus-sync-host"], line: "Retired tasks not there, not saved: cairn.corpus-snapshot, cairn-corpus-sync-host" },
+  ];
+  for (const { recorded, missing, line } of missingRetired) {
+    const each = host(context), before = recordWith(recorded);
+    writeFileSync(each.live("install-record"), before);
+    assert.equal(await saveHostState(each.host, each.folder), 0, each.lines.join("\n"));
+    assert.equal(readFileSync(each.live("install-record"), "utf8"), before);
+    assert.equal(each.lines.includes(line), true, each.lines.join("\n"));
+    const set = JSON.parse(readFileSync(join(each.folder, "set.json"), "utf8")) as { tasks: Record<string, string> };
+    assert.deepEqual(Object.keys(set.tasks).sort(), ["cairn.herdr", "cairn.sidecar"]);
+    each.tasks.set("cairn.sidecar", "<Task>new</Task>");
+    assert.equal(await restoreHostState(each.host, each.folder), 0, each.lines.join("\n"));
+    assert.equal(each.tasks.get("cairn.sidecar"), "<Task>old</Task>");
+    for (const name of missing) assert.equal(each.tasks.has(name), false, name);
+  }
+  const presentRetired = host(context);
+  writeFileSync(presentRetired.live("install-record"), recordWith(["cairn.herdr", "cairn.sidecar", "cairn.corpus-snapshot"]));
+  presentRetired.tasks.set("cairn.corpus-snapshot", "<Task>snapshot</Task>");
+  assert.equal(await saveHostState(presentRetired.host, presentRetired.folder), 0, presentRetired.lines.join("\n"));
+  assert.equal(presentRetired.lines.some((line) => line.includes("Retired")), false, presentRetired.lines.join("\n"));
+  const saved = JSON.parse(readFileSync(join(presentRetired.folder, "set.json"), "utf8")) as { tasks: Record<string, string> };
+  assert.equal(saved.tasks["cairn.corpus-snapshot"], "<Task>snapshot</Task>");
+  const refused = [
+    { recorded: ["cairn.herdr", "cairn.sidecar", "cairn.relay"], drop: [], expected: "The install record names tasks that are not there: cairn.relay." },
+    { recorded: ["cairn.herdr", "cairn.sidecar", "cairn.corpus-snapshot"], drop: ["cairn.sidecar"], expected: "The install record names tasks that are not there: cairn.sidecar." },
+  ];
+  for (const { recorded, drop, expected } of refused) {
+    const each = host(context);
+    writeFileSync(each.live("install-record"), recordWith(recorded));
+    for (const name of drop) each.tasks.delete(name);
+    await assert.rejects(saveHostState(each.host, each.folder), (error: Error) => error.message === expected, expected);
+    assert.equal(existsSync(each.folder), false, expected);
+  }
+}));
+
 cases.push(suite.test("the command follows the config's own places and the release link", async (context) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "host-state-command-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
