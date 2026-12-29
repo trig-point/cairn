@@ -7784,7 +7784,7 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   client.enqueue("pane.read", { result: { read: { text: boxScreen(["half a draft"]) } } });
   client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
   const diagnostics: string[] = [];
-  const world = actionWorld(client, { diagnostics, commands: { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } } });
+  const world = actionWorld(client, { diagnostics, commands: { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined), compact: () => Promise.resolve({ state: "pending" }) } } });
 
   world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "/model", inputLineCheck: true,
     expectedAgent: { sessionId: "session-a", terminalId: "term-a" },

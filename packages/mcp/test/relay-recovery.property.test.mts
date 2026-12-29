@@ -26,7 +26,7 @@ void test("relay calls preserve sent state and recover without replay across arb
 				const operationId = `property:operation-${String(++operationNumber)}`;
 				const request: CorpusRelayLocalRequest = {relay: 1, operationId, canonicalNodeId: "canonical", payload: {kind: "write", relativePath: "probe.md", content: "probe"}};
 				const before = relay.requests.length;
-				const result = await exchangeCorpusRelay({socketPath: relay.socketPath, canonicalNodeId: "canonical", replyTimeoutMilliseconds: 30_000}, request);
+				const result = await exchangeCorpusRelay({socketPath: relay.socketPath, nodeId: "member-node", canonicalNodeId: "canonical", replyTimeoutMilliseconds: 30_000}, request);
 				assert.equal(relay.requests.length - before, state === "down" ? 0 : 1);
 				if (state === "healthy") {
 					assert.deepEqual(result, {ok: true, reply: {type: "error", code: "not-canonical-machine", message: "The fixture refused this write."}});
