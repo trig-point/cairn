@@ -1,5 +1,8 @@
 import type { ProviderAccountsResult } from "@cairn/contract";
-import { GEMINI_STALE_MS, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiLists, type GeminiUsage } from "@cairn/contract/fleet";
+import {
+  GEMINI_STALE_MS, GOOGLE_LIMITS_OLD_MS, type GeminiAccountReading, type GeminiAccountUsage, type GeminiKeyUsage, type GeminiLists,
+  type GeminiReadingWindow, type GeminiUsage, type GeminiUsageWindow,
+} from "@cairn/contract/fleet";
 import type { ReviewCapacityClock } from "./review-capacity.ts";
 
 /** The only request this sends. Nothing of the usage.get caller goes into it. */
@@ -9,6 +12,19 @@ const NOT_READ_MS = 15 * 60_000;
 
 type Failure = Extract<GeminiUsage, { status: "unavailable" }>["reason"];
 type Half<Row> = { last?: Readonly<{ rows: Row[]; at: number; readAt: string }> | undefined; failure?: Failure | undefined };
+function usageWindow(window: GeminiReadingWindow, now: number): GeminiUsageWindow {
+  if (window.status === "unavailable") return window;
+  const { percentUsed, resetAt, measuredAt, after } = window;
+  const stale = now - Date.parse(measuredAt) >= GOOGLE_LIMITS_OLD_MS || (resetAt !== null && Date.parse(resetAt) <= now);
+  if (stale && after !== null) return { status: "unavailable", reason: after };
+  return { status: "available", percentUsed, resetAt, measuredAt, stale };
+}
+
+function accountRow({ limits, ...row }: GeminiAccountReading, withLimits: boolean, now: number): GeminiAccountUsage {
+  if (!withLimits || limits === undefined) return row;
+  return { ...row, fiveHour: usageWindow(limits.fiveHour, now), weekly: usageWindow(limits.weekly, now) };
+}
+
 type Options = Readonly<{
   /** Whether the host has a Gemini gateway, and what that machine advertises now. */
   gateway: () => Readonly<{ capabilities: readonly string[] }> | undefined;
@@ -21,8 +37,8 @@ type Options = Readonly<{
 /** Answers from the cache at once; asking starts a read, at most once a minute. */
 export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => undefined,
   clock = () => ({ wallMs: Date.now(), monotonicMs: performance.now() }),
-}: Options): () => GeminiUsage {
-  const accounts: Half<GeminiAccountUsage> = {};
+}: Options): (asked?: Readonly<{ limits: boolean }>) => GeminiUsage {
+  const accounts: Half<GeminiAccountReading> = {};
   const keys: Half<GeminiKeyUsage> = {};
   let notInstalled = false;
   let startedAt: number | undefined;
@@ -70,23 +86,24 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
     return { status: "read" as const, rows: last.rows, readAt: last.readAt, stale };
   }
 
-  function answer(now: Failure | undefined): GeminiUsage {
-    const [first, second] = [view(accounts, now), view(keys, now)];
+  function answer(now: Failure | undefined, limits: boolean): GeminiUsage {
+    const [read, second] = [view(accounts, now), view(keys, now)];
+    const first = read.status === "not-read" ? read : { ...read, rows: read.rows.map(row => accountRow(row, limits, clock().wallMs)) };
     return first.status === "not-read" && second.status === "not-read"
       ? { status: "unavailable", reason: first.reason }
       : { status: "available", accounts: first, keys: second };
   }
 
-  return () => {
+  return ({ limits } = { limits: false }) => {
     const found = gateway();
     if (found === undefined) return { status: "not-installed" };
     // A machine that is away advertises nothing.
-    if (!found.capabilities.includes("balancer.accounts")) return answer(found.capabilities.length === 0 ? "unreachable" : "unsupported");
+    if (!found.capabilities.includes("balancer.accounts")) return answer(found.capabilities.length === 0 ? "unreachable" : "unsupported", limits);
     if (!reading && (startedAt === undefined || clock().monotonicMs - startedAt >= READ_AGAIN_MS)) {
       startedAt = clock().monotonicMs;
       reading = true;
       void read().finally(() => { reading = false; });
     }
-    return notInstalled ? { status: "not-installed" } : answer(reading ? "reading" : undefined);
+    return notInstalled ? { status: "not-installed" } : answer(reading ? "reading" : undefined, limits);
   };
 }

@@ -78,7 +78,7 @@ async function gateway(context: TestContext, secondKey?: string) {
       const verified = args.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}");
       return Promise.resolve({ exitCode: 0, stdout: verified
         ? `${CONTAINER_ID}|${IMAGE_ID}|true|bridge|/cliproxyapi`
-        : `${inspectedId}|/cliproxyapi|1|["ALL"]|["no-new-privileges"]|volume:cliproxyapi-data:/data:true|${state.running}` });
+        : `${inspectedId}|/cliproxyapi|1|["ALL"]|["no-new-privileges"]|volume:cliproxyapi-data:/data:true|${state.running}|2026-12-28T10:00:00.000000001Z` });
     },
     runWithInput: async (args, input, signal, output) => {
       dockerCalls += 1;
