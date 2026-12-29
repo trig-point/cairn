@@ -476,7 +476,7 @@ void test("the terminal view keeps Clear line under the terminal and shows no me
     // The box is taken out of sight by styles alone.
     await page.evaluate(async (origin) => { await import(`${origin}/src/styles.css`); }, sharedWebTestServerUrl());
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('[data-agent-surface-layout="phone"]').evaluate((surface) => { surface.style.height = "600px"; });
+    await page.addStyleTag({ content: '[data-agent-surface-layout="phone"] { height: 600px; }' });
     const region = () => page.locator("[data-terminal-region]").evaluate((element) => element.getBoundingClientRect().height);
     await page.getByRole("tab", { name: "Terminal" }).click();
     const measured = await region();
@@ -487,12 +487,20 @@ void test("the terminal view keeps Clear line under the terminal and shows no me
     await page.locator("[data-input-line]").waitFor();
     await page.getByRole("tab", { name: "Terminal" }).click();
     assert.equal(await region(), measured, "the strip takes no rows from the terminal");
-    const bottom = await page.locator("[data-terminal-view]").evaluate((element) => element.getBoundingClientRect().bottom);
-    const strip = await page.locator("[data-input-line]").evaluate((element) => element.getBoundingClientRect().top);
-    assert.ok(strip >= bottom - 1, "the strip stands under the terminal's last row");
+    const strip = page.locator("[data-terminal-region] [data-input-line]");
+    await strip.waitFor();
     assert.equal(await page.getByRole("combobox", { name: "Message to the agent" }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Send", exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Clear line" }).isVisible(), true);
+    await box.press("Go home");
+    await strip.waitFor({ state: "detached" });
+    await box.press("Open draft-agent-a");
+    await strip.waitFor();
+    assert.equal(await region(), measured, "reopening with a saved line keeps the measured height");
+    await box.press("Ask A a question");
+    await page.locator('[data-walk="agent-answer-composer"]').fill("Use this answer");
+    await page.locator('[data-walk="agent-answer-send"]').click();
+    await page.waitForFunction(() => document.querySelector("[data-story-sends]")?.textContent?.includes("answer:Use this answer"));
   });
 });
 

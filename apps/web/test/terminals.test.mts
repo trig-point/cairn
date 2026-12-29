@@ -458,7 +458,15 @@ void test("Kill confines input until it is dismissed or confirmed", async () => 
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
+    await page.getByRole("tab", { name: /^Chat/u }).click();
+    const composer = page.locator('[data-walk="agent-composer"]');
+    const composerBox = await composer.boundingBox();
+    assert.ok(composerBox);
     await kill.click();
+    await page.mouse.click(composerBox.x + composerBox.width / 2, composerBox.y + composerBox.height / 2);
+    assert.equal(await focused(composer), false);
+    await page.keyboard.type("blocked");
+    assert.equal(await composer.inputValue(), "");
     await cancel.click();
     await dialog.waitFor({ state: "hidden" });
     await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
@@ -751,8 +759,55 @@ void test("at phone width an open or collapsed header shows one Stop in either v
       assert.equal(await page.evaluate(() => localStorage.getItem("cairn.agent.headerCollapsed")), "true");
       assert.equal(await header(), 28, view + ", collapsed header height");
       assert.equal(await stop.count(), 1, view + ", header collapsed");
+      if (view === "Terminal") assert.equal((await stop.boundingBox())!.width, 44);
       await page.getByRole("button", { name: "Expand agent header" }).click();
     }
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    await page.evaluate(() => window.terminalPage.agentRows({ "session-invoice-retry": { paneSize: "unavailable" } }));
+    await page.locator("[data-agent-notices]").getByText("Not available on the host", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("checkbox", { name: "Fixed size" }).isVisible(), true);
+    assert.equal(await page.locator("[data-agent-controls]").getByText("Not available on the host", { exact: true }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("returning to the terminal with a saved input line keeps the pane geometry", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, agentKind: "claude", touch: true });
+  try {
+    const terminalTab = page.getByRole("tab", { name: "Terminal" });
+    const chatTab = page.getByRole("tab", { name: /^Chat/u });
+    await terminalTab.click();
+    const first = await nthSent(page, "pane.attach", 1);
+    const snapshot = async (attach: typeof first, geometry: unknown): Promise<void> => {
+      await emit(page, { type: "pane.snapshot", requestId: attach.requestId, paneId: attach.paneId, epoch: 1,
+        sequence: 0, truncated: false, full: true, epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+      await page.locator('[data-terminal-state="attached"]').waitFor();
+    };
+    await snapshot(first, first.geometry);
+    const fitted = await nthSent(page, "pane.resize", 1);
+    await chatTab.click();
+    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const prompt = await nthSent(page, "agent.prompt", 1);
+    await page.evaluate((requestId) => window.terminalPage.holdPromptOverInputLine(requestId), prompt.requestId);
+    await page.locator("[data-input-line]").waitFor();
+    await terminalTab.click();
+    await page.evaluate(() => window.terminalPage.agentRows({}, "/"));
+    await page.locator("[data-terminal-region]").waitFor({ state: "detached" });
+    await page.evaluate((path) => window.terminalPage.agentRows({}, path), qualifiedAgent);
+    await page.locator("[data-terminal-region] [data-input-line]").waitFor();
+    const reopened = await nthSent(page, "pane.attach", 2);
+    const before = (await sentOf(page, "pane.resize")).length;
+    await page.clock.install();
+    await snapshot(reopened, fitted.geometry);
+    await page.locator(".xterm").evaluate((element) => new Promise<void>((resolve) => {
+      new ResizeObserver((_entries, observer) => { observer.disconnect(); resolve(); }).observe(element);
+    }));
+    await page.clock.runFor(1_000);
+    const requests = (await sentOf(page, "pane.resize")).slice(before);
+    assert.ok(requests.length <= 1, "only the usual initial resize may be sent on a fresh attach");
+    for (const request of requests) assert.deepEqual(request.geometry, fitted.geometry);
   } finally {
     await page.close();
   }

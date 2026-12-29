@@ -1,4 +1,5 @@
 import { useContext, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AgentRow } from "../../../shared/fleet/model.ts";
 import { fixedSizeNotice, keepsSize, PaneSizeContext } from "../../../shared/paneSize.ts";
 import { cn, Tabs, TabsList, TabsTrigger } from "../../../shared/ui/index.ts";
@@ -7,6 +8,7 @@ export type AgentView = "terminal" | "chat";
 
 export interface AgentViewRowProps {
   readonly agent?: AgentRow | undefined;
+  readonly noticeTarget?: HTMLElement | null;
   /** Prefixes the tab and panel ids, so each tab names the panel it controls. */
   readonly switcherId: string;
   readonly view: AgentView;
@@ -28,7 +30,9 @@ export function AgentViewRow({
   toolCalls,
   onToolCallsChange,
   agent,
+  noticeTarget = null,
 }: AgentViewRowProps): React.JSX.Element {
+  const [chatTitle, ...chatDetails] = chatTabLabel.split(" · ");
   return (
     <div className={cn("flex shrink-0 items-center gap-2 in-data-[agent-header-compact]:max-w-full in-data-[agent-header-compact]:flex-wrap",
       view === "terminal" && "in-data-[agent-surface-layout=phone]:min-w-0 in-data-[agent-surface-layout=phone]:shrink in-data-[agent-surface-layout=phone]:flex-nowrap!")} data-agent-view-row="">
@@ -47,7 +51,7 @@ export function AgentViewRow({
               aria-controls={`${switcherId}-${tab}-view`}
               aria-label={tab === "terminal" ? "Terminal" : chatTabLabel}
               className={cn("h-6! px-2 font-mono text-step--1 in-data-[agent-header-compact]:h-[var(--spacing-5)]! in-data-[agent-header-compact]:min-w-[44px] in-data-[agent-header-compact]:flex-[1_0_auto] data-[state=active]:bg-accent data-[state=active]:text-surface after:hidden",
-                view === "terminal" && "in-data-[agent-surface-layout=phone]:shrink!")}
+                view === "terminal" && (tab === "terminal" ? "in-data-[agent-surface-layout=phone]:shrink-0!" : "in-data-[agent-surface-layout=phone]:shrink!"))}
               data-touch-exempt="agent-header"
               data-view-tab={tab}
               id={`${switcherId}-${tab}-tab`}
@@ -56,7 +60,12 @@ export function AgentViewRow({
               onClick={() => onSelect(tab)}
               value={tab}
             >
-              <span className="min-w-0 truncate">{tab === "terminal" ? "Terminal" : chatTabLabel}</span>
+              {tab === "terminal" ? "Terminal" : (
+                <span className="flex min-w-0">
+                  <span className="shrink-0">{chatTitle}</span>
+                  {chatDetails.length === 0 ? null : <span className="min-w-0 truncate whitespace-pre">{` · ${chatDetails.join(" · ")}`}</span>}
+                </span>
+              )}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -72,13 +81,13 @@ export function AgentViewRow({
         />
         Tool calls
       </label>
-      {agent === undefined ? null : <FixedSizeSwitch agent={agent} />}
+      {agent === undefined ? null : <FixedSizeSwitch agent={agent} noticeTarget={noticeTarget} />}
     </div>
   );
 }
 
 /** Keeps the agent's terminal at one size for every device; the host stores it. */
-function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | null {
+function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarget: HTMLElement | null }): React.JSX.Element | null {
   const send = useContext(PaneSizeContext);
   const { paneSize, cairnAgentId } = agent;
   const [notSavedFor, setNotSavedFor] = useState<string>();
@@ -88,7 +97,7 @@ function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | nu
   return (
     <>
       <label
-        className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)] in-data-[agent-surface-layout=phone]:min-w-0 in-data-[agent-surface-layout=phone]:shrink"
+        className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
         title="120x40 on every device"
       >
         <input
@@ -106,16 +115,18 @@ function FixedSizeSwitch({ agent }: { agent: AgentRow }): React.JSX.Element | nu
           }}
           type="checkbox"
         />
-        <span className="min-w-0 truncate">Fixed size</span>
+        Fixed size
       </label>
-      {notice === undefined ? null : (
+      {notice === undefined || noticeTarget === null ? null : createPortal(
         <span
           className="whitespace-nowrap text-step--1 text-ink"
           role="status"
+          data-outcome=""
           title={paneSize === "cannot-keep" ? "A Herdr window on that machine sets its own size" : undefined}
         >
           {notice}
-        </span>
+        </span>,
+        noticeTarget,
       )}
     </>
   );
