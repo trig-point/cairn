@@ -119,6 +119,20 @@ export const riskReadInput = z.strictObject({
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
 
+const riskLevel = z.enum(["none", "quick", "full"]);
+/** What review_risk_read answers, as `--panel auto` reads it. A level or state it doesn't know fails the parse. */
+export const riskReadReply = z.object({
+  state: z.enum(["calculating", "could-not-decide", "answered"]),
+  /** The host's switch; false means the full panel, whatever the level. */
+  picksPanel: z.boolean(),
+  level: riskLevel.optional(), reasons: z.array(text).optional(), mergeBase: text.nullable().optional(),
+  /** Judged at the pull request's present head, not at the asked commit. */
+  fromHead: z.literal(true).optional(),
+  pr: z.number().int().positive().nullable().optional(),
+  quickSeats: z.array(text).min(1).optional(), scoreVersion: count.optional(), rulesVersion: count.optional(),
+});
+export type RiskReadReply = z.output<typeof riskReadReply>;
+
 /** The operator's word that a risk decision was wrong, or taking it back. */
 export const riskWrongInput = z.strictObject({
   number: z.number().int().positive().describe("The change's number in the daily report."),
@@ -255,10 +269,18 @@ export const panelRunInput = z.strictObject({
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
   setUp: setUpReviewers.optional(),
   setUpAt: dateTime.optional(),
+  /** What the risk level said and which panel ran for it: code whose level was "none" gets the quick panel. */
+  panelChoice: z.strictObject({ panel: z.enum(["quick", "full"]), level: riskLevel, reasons: z.array(text),
+    scoreVersion: count, rulesVersion: count }).optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+/** Asks the host to store that a commit needs no panel. The level and its reasons come from the host's own answer, never from here. */
+export const noPanelInput = z.strictObject({ runId: storedRunId, repository: repositoryName, commit: commitId, targetBranch: text,
+  mergeBase: commitId, scoreVersion: count, rulesVersion: count });
+export type NoPanelRecord = z.output<typeof noPanelInput>;
 
 /** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
 export const companiesNowSchema = z.discriminatedUnion("state", [

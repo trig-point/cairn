@@ -690,7 +690,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runPanel: a parameter reaches prepareStart"
+      "reason": "runPanel: a parameter reaches preparePanelRequest"
     },
     "packages/cli/src/review-panel/command.ts#runReviewPanelCommand": {
       "value": [
@@ -723,6 +723,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "askRiskQuestion: a parameter reaches askHost"
+    },
+    "packages/cli/src/review-panel/risk-question.ts#readRiskAnswer": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readRiskAnswer: a parameter reaches askHost"
     },
     "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
       "value": [
@@ -3483,8 +3491,8 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 18,
-      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; prepareStart in runPanel; printCompanies in runPullRequestPanel; readCompaniesNow in printCompanies (4); recordFindings in runReviewPanelCommand; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; storeSavedRun in runReviewPanelCommand"
+      "count": 24,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; pickPanel in planAutomatic; planAutomatic in preparePanelRequest; preparePanelRequest in runPanel; prepareStart in preparePanelRequest; printCompanies in runPullRequestPanel; readCompaniesNow in printCompanies (4); readRiskAnswer in pickPanel; recordFindings in runReviewPanelCommand; recordNoPanel in planAutomatic; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; sendPanelRun in recordNoPanel; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/record-findings.ts": {
       "count": 7,
@@ -3495,8 +3503,8 @@
       "reason": "askSeat in checkRepair; checkRepair in run; openSeatLogins in askSeat; runPanel in runRepair; runRepair in runReviewRepairCommand"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
-      "count": 3,
-      "reason": "askHost in askRiskQuestion (2); requestLocalReviewHistory in askHost"
+      "count": 5,
+      "reason": "askHost in askRiskQuestion (2); askHost in readRiskAnswer (2); requestLocalReviewHistory in askHost"
     },
     "packages/cli/src/review-panel/seat-login.ts": {
       "count": 10,

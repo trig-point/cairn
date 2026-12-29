@@ -439,6 +439,17 @@ A Windows host prints the same checklist as a Mac, plus a step 9 that a Mac does
 9. Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token.
 ```
 
+## Review panel picked by risk
+
+`cairn review-panel --panel auto` lets the risk level of a commit pick its panel: none, the quick one
+or the full one. It does so only where the review data host's config has `riskPicksPanel` set to
+`true` under `reviewHistory`. Without it, `--panel auto` runs the full panel. No command and no page
+changes this setting. After you edit it, run `cairn-connector restart` on that host.
+
+No panel means that only text changed and no reviewer read it. The result then has
+`"panelStatus": "not-needed"`, which is not a passed review. Code always gets at least the quick
+panel. If the level can't be read within 10 seconds, the full panel runs.
+
 ## Windows WSL gateway
 
 If Docker on Windows itself is missing or not running, Cairn runs `wsl.exe --exec docker` instead, so
