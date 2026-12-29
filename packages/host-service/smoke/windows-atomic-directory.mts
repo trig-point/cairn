@@ -124,11 +124,14 @@ try {
       $actual=$nativeType.GetMethod('KnownFolder',$static).Invoke($null,@())
       Check ($actual -ceq $expected) 'known-folder selection changed'
       $cairn=Join-Path $expected 'Cairn';$parent=Join-Path $cairn 'atomic-sessions'
+      $before=if([IO.Directory]::Exists($cairn)){([IO.Directory]::GetAccessControl($cairn)).Sddl}else{$null}
       $lease=$null;$leaf=Join-Path $parent ([guid]::NewGuid().ToString('D'))
       try {
         $lease=[CairnAtomicFiles.DirectoryLease]::Open([IO.Path]::GetFileName($leaf))
         Check ($lease.Path -ceq $leaf) 'real known-folder leaf differs'
-        VerifyPrivate $cairn;VerifyPrivate $parent;VerifyPrivate $leaf
+        if($null -eq $before){VerifyPrivate $cairn}
+        else {Check (([IO.Directory]::GetAccessControl($cairn)).Sddl -ceq $before) 'existing Cairn ACL changed'}
+        VerifyPrivate $parent;VerifyPrivate $leaf
         Check ((Id $lease.ParentIdentity) -ceq [CairnDirectoryControl]::Identity($parent)) 'real parent identity differs'
         Check ((Id $lease.Identity) -ceq [CairnDirectoryControl]::Identity($leaf)) 'real leaf identity differs'
         $lease.Check()
@@ -165,10 +168,10 @@ try {
     $trustedInstaller='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
     $policy=$nativeType.GetMethod('AncestorAllowed',$static)
     $descriptor=[Security.AccessControl.RawSecurityDescriptor]::new(('O:'+ $trustedInstaller +'D:(A;;FR;;;WD)'))
-    Check ($policy.Invoke($null,@($descriptor,$true))) 'exact TrustedInstaller owner refused'
-    Check (-not $policy.Invoke($null,@($descriptor,$false))) 'non-system ancestor accepted TrustedInstaller owner'
+    Check ($policy.Invoke($null,@($descriptor,$true,$false))) 'exact TrustedInstaller owner refused'
+    Check (-not $policy.Invoke($null,@($descriptor,$false,$false))) 'non-system ancestor accepted TrustedInstaller owner'
     $descriptor.Owner=[Security.Principal.SecurityIdentifier]::new('S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478465')
-    Check (-not $policy.Invoke($null,@($descriptor,$true))) 'wrong service SID accepted'
+    Check (-not $policy.Invoke($null,@($descriptor,$true,$false))) 'wrong service SID accepted'
     @{exactOwnerAccepted=$true;wrongOwnerRefused=$true;nonSystemOwnerRefused=$true}
   }
   Case 'ancestor create-directory exception refuses every additional write bit' {
@@ -183,10 +186,10 @@ try {
         $acl=AccessAcl ($original+'(A;;0x'+$mask.ToString('X')+';;;WD)')
         [IO.Directory]::SetAccessControl($path,$acl)
         if($extra -eq 0) {
-          $nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$true))
-          $nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$false))
+          $nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$true,$false))
+          $nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$false,$false))
         } else {
-          [void](Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$true))} 'ancestor owner or grants rejected')
+          [void](Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$true,$false))} 'ancestor owner or grants rejected')
         }
       }
       @{createDirectoryAloneAccepted=$true;additionalWriteMasksRefused=9;knownFolderScopeAccepted=$true}
@@ -214,7 +217,7 @@ try {
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'CreateDirectories','Allow'))
     [IO.Directory]::SetAccessControl($path,$acl)
     $before=([IO.Directory]::GetAccessControl($path)).Sddl
-    $failure=Reject {OpenFixture $base ([guid]::NewGuid().ToString('D'))} 'DACL'
+    $failure=Reject {OpenFixture $base ([guid]::NewGuid().ToString('D'))} 'ancestor owner or grants rejected'
     Check (([IO.Directory]::GetAccessControl($path)).Sddl -ceq $before) 'Cairn ACL was repaired'
     Check (-not [IO.Directory]::Exists((Join-Path $path 'atomic-sessions'))) 'created below rejected Cairn folder'
     @{failure=$failure;unchanged=$true}
@@ -238,8 +241,8 @@ try {
     Check ($owner -ne $user.Value) 'wrong-owner fixture is user-owned'
     $handle=$nativeType.GetMethod('OpenRoot',$static).Invoke($null,@($foreign))
     try {
-      @{owner=$owner;readOnlyFixture=$foreign;failure=(Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$true,$false))} 'foreign owner');
-        ancestorFailure=(Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$false))} 'ancestor owner or grants rejected')}
+      @{owner=$owner;readOnlyFixture=$foreign;failure=(Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$true,$false,$false))} 'foreign owner');
+        ancestorFailure=(Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$false,$false))} 'ancestor owner or grants rejected')}
     }
     finally { $handle.Dispose() }
   }
@@ -254,7 +257,7 @@ try {
       [IO.Directory]::SetAccessControl($path,$acl)
       $arguments=[object[]]::new(1);$arguments[0]=[string]$path
       $handle=$nativeType.GetMethod('OpenRoot',$static).Invoke($null,$arguments)
-      try { $failures.Add(@{right=$right;failure=(Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$false))} 'ancestor owner or grants rejected')}) }
+      try { $failures.Add(@{right=$right;failure=(Reject {$nativeType.GetMethod('Validate',$static).Invoke($null,@($handle,$false,$false,$false))} 'ancestor owner or grants rejected')}) }
       finally { $handle.Dispose();[IO.Directory]::SetAccessControl($path,(AccessAcl $original)) }
     }
     Check (([IO.Directory]::GetAccessControl($path,$sections)).GetSecurityDescriptorSddlForm($sections) -ceq $original) 'scratch descriptor was not restored'
@@ -337,7 +340,7 @@ try {
       } finally {[IO.Directory]::SetAccessControl($ancestor,(AccessAcl $original))}
     }
   }
-  Case 'Cairn folder refuses an inherit-only foreign ACE without repair' {
+  Case 'Cairn folder accepts an inherit-only foreign ACE without repair' {
     $base=Join-Path $fixture 'own-inherit-only';Private $base
     $path=Join-Path $base 'Cairn';Private $path
     $sections=[Security.AccessControl.AccessControlSections]::Access
@@ -347,27 +350,56 @@ try {
     try {
       [IO.Directory]::SetAccessControl($path,$acl)
       $before=([IO.Directory]::GetAccessControl($path)).Sddl
-      $failure=Reject {OpenFixture $base ([guid]::NewGuid().ToString('D'))} 'DACL'
-      Check (([IO.Directory]::GetAccessControl($path)).Sddl -ceq $before) 'inherit-only Cairn ACL was repaired'
-      Check (-not [IO.Directory]::Exists((Join-Path $path 'atomic-sessions'))) 'created below inherit-only Cairn fixture'
-      @{failure=$failure;unchanged=$true}
+      $lease=OpenFixture $base ([guid]::NewGuid().ToString('D'))
+      try {
+        $lease.Check();VerifyPrivate $lease.ParentPath;VerifyPrivate $lease.Path
+        Check (([IO.Directory]::GetAccessControl($path)).Sddl -ceq $before) 'inherit-only Cairn ACL was repaired'
+        @{accepted=$true;unchanged=$true}
+      } finally {$lease.Dispose()}
     } finally {[IO.Directory]::SetAccessControl($path,(AccessAcl $original))}
   }
-  foreach($component in @('leaf','parent','ancestor')) {
+  Case 'Cairn folder accepts trusted inherited entries without repair' {
+    $base=Join-Path $fixture 'installer-folder';Private $base
+    $acl=[IO.Directory]::GetAccessControl($base)
+    foreach($sid in @('S-1-5-18','S-1-5-32-544')) {
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    [IO.Directory]::SetAccessControl($base,$acl)
+    $path=Join-Path $base 'Cairn'
+    [void][IO.Directory]::CreateDirectory($path)
+    $before=([IO.Directory]::GetAccessControl($path)).Sddl
+    $descriptor=[Security.AccessControl.RawSecurityDescriptor]::new($before)
+    foreach($sid in @('S-1-5-18','S-1-5-32-544',[Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) {
+      Check (@($descriptor.DiscretionaryAcl | Where-Object {$_.SecurityIdentifier.Value -eq $sid -and ([int]$_.AceFlags -band 16) -ne 0}).Count -gt 0) 'trusted inherited fixture grant missing'
+    }
+    $lease=OpenFixture $base ([guid]::NewGuid().ToString('D'))
+    try {
+      $lease.Check();VerifyPrivate $lease.ParentPath;VerifyPrivate $lease.Path
+      Check (([IO.Directory]::GetAccessControl($path)).Sddl -ceq $before) 'installer Cairn ACL was changed'
+      @{accepted=$true;unchanged=$true}
+    } finally {$lease.Dispose()}
+  }
+  foreach($component in @('leaf','parent','ancestor','Cairn')) {
     Case ('held '+$component+' ACL widening is refused after open') {
       $base=Join-Path $fixture ('held-acl-'+$component);Private $base
       $ancestor=Join-Path $base 'ancestor';Private $ancestor
+      $cairn=Join-Path $ancestor 'Cairn'
+      if($component -eq 'Cairn'){
+        [void][IO.Directory]::CreateDirectory($cairn)
+        Check (-not ([IO.Directory]::GetAccessControl($cairn)).AreAccessRulesProtected) 'Cairn fixture must inherit permissions'
+      }
       $lease=OpenFixture $base ([guid]::NewGuid().ToString('D')) @('ancestor')
-      $path=switch($component){'leaf'{$lease.Path};'parent'{$lease.ParentPath};'ancestor'{$ancestor}}
+      $path=switch($component){'leaf'{$lease.Path};'parent'{$lease.ParentPath};'ancestor'{$ancestor};'Cairn'{$cairn}}
       $sections=[Security.AccessControl.AccessControlSections]::Access
       $original=([IO.Directory]::GetAccessControl($path,$sections)).GetSecurityDescriptorSddlForm($sections)
       $identity=[CairnDirectoryControl]::Identity($path)
       try {
         $acl=AccessAcl $original
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),'WriteData','Allow'))
+        $right=if($component -eq 'Cairn'){'CreateDirectories'}else{'WriteData'}
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),$right,'Allow'))
         [IO.Directory]::SetAccessControl($path,$acl)
         Check ([CairnDirectoryControl]::Identity($path) -ceq $identity) 'ACL fixture changed identity'
-        $reason=if($component -eq 'ancestor'){'ancestor owner or grants rejected'}else{'DACL'}
+        $reason=if($component -in @('ancestor','Cairn')){'ancestor owner or grants rejected'}else{'DACL'}
         @{failure=(Reject {$lease.Check()} $reason);identityUnchanged=$true}
       } finally {
         try {
@@ -482,10 +514,12 @@ await withAtomicPackage(async (fixture) => {
       "substituted leaf is refused; both identities survive",
       "opened ancestor accepts inherit-only foreign Modify",
       "opened ancestor refuses effective foreign Modify",
-      "Cairn folder refuses an inherit-only foreign ACE without repair",
+      "Cairn folder accepts an inherit-only foreign ACE without repair",
+      "Cairn folder accepts trusted inherited entries without repair",
       "held leaf ACL widening is refused after open",
       "held parent ACL widening is refused after open",
       "held ancestor ACL widening is refused after open",
+      "held Cairn ACL widening is refused after open",
       "held owner change is refused after open when the token permits assignment",
       "held ancestor replaced by a junction is refused for reparse state",
       "malformed inputs and reset refuse or recover explicitly",

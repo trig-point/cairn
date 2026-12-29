@@ -372,12 +372,10 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
     checkQueueJobs(workflow.jobs);
     checkQueueBudget(workflow.jobs, checkMergifyConfig(mergifySource ?? readFileSync(MERGIFY_CONFIG_PATH, "utf8")));
   }
-  const draftSkipping = (status: string) => `\${{ ${status} && (${draftCondition(form)}) }}`;
-  // GitHub lets a skipped required check pass, so ci-result may carry no second condition that could skip it (CAI-4120).
-  // Both forms are accepted until ci.yml has the new one: always() keeps a cancelled run open until its result jobs ran (CAI-7812).
-  for (const [job, needs, conditions] of [["ci-result", ciNeeds, queue ? ["${{ !cancelled() }}"] : ["${{ always() }}", "${{ !cancelled() }}"]], ["platform-result", platformNeeds, queue ? [draftSkipping("!cancelled()")] : [draftSkipping("always()"), draftSkipping("!cancelled()")]]] as const) {
+  // An always() result job can keep a canceled run waiting for a runner.
+  for (const [job, needs, condition] of [["ci-result", ciNeeds, "${{ !cancelled() }}"], ["platform-result", platformNeeds, `\${{ !cancelled() && (${draftCondition(form)}) }}`]] as const) {
     if (JSON.stringify(workflow.jobs[job]?.needs) !== JSON.stringify(needs)) throw new Error(`${job} must need exactly its result jobs`);
-    if (!(conditions as readonly string[]).includes(workflow.jobs[job]?.if ?? "")) throw new Error(`${job} must run after failures, with exactly one of these conditions: ${conditions.join(" or ")}`);
+    if (workflow.jobs[job]?.if !== condition) throw new Error(`${job} must run after failures and end with a cancelled run: ${condition}`);
   }
   checkCiConcurrency(workflow.concurrency, queue);
   checkWindowsJob(workflow.jobs.windows, queue);
