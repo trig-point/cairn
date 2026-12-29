@@ -3058,6 +3058,20 @@ void test("after a review the person hears about the companies, also on a replay
   assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
 });
 
+void test("a replay skips the companies read when the stored-run lookup fails", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  await fixture.run("replay-offline");
+  fixture.errors.length = 0;
+  let storedLookups = 0, companiesLookups = 0;
+  Object.assign(fixture.execution, {
+    isRunStored: () => { storedLookups++; return Promise.reject(new Error("host down")); },
+    readCompanies: () => { companiesLookups++; return Promise.resolve({ state: "several" as const }); },
+  });
+  assert.equal((await fixture.run("replay-offline")).exitCode, 0);
+  assert.deepEqual([fixture.sent.length, storedLookups, companiesLookups], [1, 1, 0]);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
+});
+
 void test("ship run prints its result before the saved run is sent", posix, async context => {
   const fixture = await storedRunFixture(context);
   const printed: string[] = [];

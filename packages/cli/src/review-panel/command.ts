@@ -870,7 +870,7 @@ function addReviewerHere(): AddReviewer {
   catch (error) {
     // Without a readable config the line names Settings in words.
     console.error(`The web address could not be read: ${error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable"}`);
-    return { gateway: true };
+    return { gateway: false };
   }
 }
 
@@ -890,9 +890,9 @@ async function runPullRequestPanel(options: StartOptions & { promptFile: string 
   if (execution.artifactRoot === undefined) {
     execution.beforeDelivery?.(exitCode);
     const { kept, reached } = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
-    await nameRecordCommand(options.requestId, kept, execution.isRunStored);
+    const recordReachable = await nameRecordCommand(options.requestId, kept, execution.isRunStored);
     // After delivery, so that this run's own report counts.
-    await printCompanies(options.requestId, reached, execution);
+    await printCompanies(options.requestId, reached && recordReachable, execution);
   }
   return exitCode;
 }
