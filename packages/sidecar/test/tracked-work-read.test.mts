@@ -1499,10 +1499,10 @@ void test("CAI-5428: only a live operator names an orchestrator, and an unknown 
   const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
   assert.ok(registered.type === "tracked-work.registered" && initiative.kind === "registered");
   const { itemId } = registered;
-  const signedIn = (expiresAt: number) => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
+  const signedIn = (expiresAt: number) => ({ operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
   const refused = {
     lane: laneConnection(), "setup host": { ...operator, setupHostCurrent: () => true }, automation,
-    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": { accessRequired: true },
+    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": {},
   };
   for (const [who, connection] of Object.entries(refused)) assert.equal(code(name(itemId, "lane-1", connection)), "unauthorized", who);
   assert.equal(store.item(itemId)?.orchestratorName, undefined);

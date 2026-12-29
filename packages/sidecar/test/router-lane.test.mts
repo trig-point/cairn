@@ -55,7 +55,7 @@ function recordingTable(handled: ClientMessage[]): RouterDispositionTable {
 }
 
 function connect(router: MessageRouter, laneNodeId: string | undefined,
-  authority: Pick<SidecarConnection, "operatorAccess" | "accessRequired" | "setupHostCurrent" | "laneCredentialCurrent" | "revoked"> = {}): LaneTestSocket {
+  authority: Pick<SidecarConnection, "operatorAccess" | "setupHostCurrent" | "laneCredentialCurrent" | "revoked"> = {}): LaneTestSocket {
   const socket = new LaneTestSocket();
   router.onConnection({
     socket: socket as unknown as WebSocket,
@@ -142,7 +142,7 @@ void test("usage.get limits is refused from browsers, omitted without the flag e
     readUsageSnapshot: () => { snapshotReads += 1; return usage; },
     readGeminiUsage: readGemini,
   });
-  const operator = connect(router, undefined, { operatorAuthenticated: true });
+  const operator = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
   const lane = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
 
   sendUsage(operator, { ...usageGet, limits: true } as typeof usageGet);
@@ -216,7 +216,7 @@ void test("usage drops expired, backpressured and no longer admitted replies at 
   }
   const wallTime = Date.now();
   context.mock.timers.enable({ apis: ["Date"], now: wallTime });
-  const operator = connect(router, undefined, { accessRequired: true,
+  const operator = connect(router, undefined, {
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: wallTime + 1 } });
   afterRead = () => context.mock.timers.tick(1);
   sendUsage(operator);

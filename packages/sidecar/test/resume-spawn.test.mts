@@ -208,17 +208,21 @@ void test("the router says who is the live operator for a permission switch", as
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.restart"];
   assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
-    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
-  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS }]) {
-    controller.openConnection(sender);
-    await route.handle({ type: "agent.restart" } as never, sender);
-  }
-  assert.deepEqual(live, [false, true]);
+  controller.openConnection(page);
+  await route.handle({ type: "agent.restart", requestId: "unsigned" } as never, page);
+  assert.deepEqual(replies, [{ type: "error", requestId: "unsigned", code: "unauthorized", message: "Operator sign-in required" }]);
+  assert.deepEqual(live, []);
+  const signedIn = { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS };
+  controller.openConnection(signedIn);
+  await route.handle({ type: "agent.restart", requestId: "signed" } as never, signedIn);
+  assert.deepEqual(live, [true]);
 });
 
-void test("on a host without Access only a connection with the configured token starts as the operator", async (context) => {
+void test("on a host without Access only a signed-in connection starts as the operator", async (context) => {
   const marks: (true | undefined)[] = [];
   const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
     marks.push(requester.operator);
@@ -230,14 +234,16 @@ void test("on a host without Access only a connection with the configured token 
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.spawn"];
   assert.equal(route.kind, "handler");
+  const replies: ServerMessage[] = [];
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
-    peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
+    peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
   for (const sender of [page, { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS }]) {
     controller.openConnection(sender);
     await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
   }
-  assert.deepEqual(marks, [undefined, true]);
+  assert.deepEqual(marks, [true]);
+  assert.equal(replies[0]?.type === "error" && replies[0].code, "unauthorized");
 });
 
 void test("only the operator's own page starts an orchestrator, and its role is saved as the start is sent", async (context) => {
@@ -318,7 +324,7 @@ void test("a Muse orchestrator start or -orch resume from the page is refused be
     const route = controller.createDispositionTable()["agent.spawn"];
     assert.equal(route.kind, "handler");
     const replies: ServerMessage[] = [];
-    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
       nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: (reply) => replies.push(reply),
       sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
     controller.openConnection(operator);

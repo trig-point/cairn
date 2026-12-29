@@ -2516,7 +2516,7 @@ void test("another member directory request completes while a prompt waits for r
     onConnectionClose: (context) => controller.closeConnection(context),
   });
   const socket = new RouterTestSocket();
-  router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [] });
+  router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], operatorAccess: TEST_OPERATOR_ACCESS });
   const lease = leases.claim({ nodeId: "member-b", sessionId: "gap-session" }, "gap-owner", "gap-claim");
   assert.equal(lease.type, "lease.granted");
   if (lease.type !== "lease.granted") throw new Error("gap lease must be granted");
@@ -2617,7 +2617,7 @@ async function assertLateInputResponseIsSilent(
   });
   const closedMessages: ServerMessage[] = [];
   const siblingMessages: ServerMessage[] = [];
-  const closedContext = makeRouterTestContext("late-input-owner", closedMessages);
+  const closedContext = { ...makeRouterTestContext("late-input-owner", closedMessages), operatorAccess: TEST_OPERATOR_ACCESS };
   const siblingContext = makeRouterTestContext("late-input-owner", siblingMessages);
   const inputDisposition = controller.createDispositionTable()[messageType];
   if (inputDisposition.kind !== "handler") {
@@ -3116,7 +3116,7 @@ void test("a Cancel holds no other frame on its socket", async () => {
     onConnectionClose: (context) => controller.closeConnection(context),
   });
   const socket = new RouterTestSocket();
-  router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [] });
+  router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], operatorAccess: TEST_OPERATOR_ACCESS });
   const lease = leases.claim({ nodeId: "member-b", sessionId: "cancel-session" }, "cancel-owner", "cancel-claim");
   if (lease.type !== "lease.granted") throw new Error("cancel lease must be granted");
   const emit = (frame: object): void => { socket.emit("message", Buffer.from(JSON.stringify(frame)), false); };

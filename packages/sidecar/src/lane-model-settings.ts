@@ -96,7 +96,7 @@ export function laneModelSettingsRoute(
   return (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): boolean => {
     if (request.url !== LANE_MODEL_SETTINGS_PATH) return false;
     void (async () => {
-      const live = await verifySettingsOperator(request, config, verifier);
+      const live = await verifySettingsOperator(request, verifier);
       if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
       if (request.method === "GET") {
         const answer = await store.read();

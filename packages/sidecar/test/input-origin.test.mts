@@ -256,13 +256,13 @@ void test("pending joins reach only authenticated browser recipients after hello
       }
     }
     for (const [name, version, capabilities, socketOptions] of [
-      ["Access browser without join capability", PROTOCOL_VERSION_MIN, [], { accessRequired: true, operatorAccess: { email: OPERATOR_EMAIL, assertion, expiresAt: Date.now() + 60_000 } }],
+      ["Access browser without join capability", PROTOCOL_VERSION_MIN, [], { operatorAccess: { email: OPERATOR_EMAIL, assertion, expiresAt: Date.now() + 60_000 } }],
       ["lane", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { operatorAccess: TEST_OPERATOR_ACCESS, laneNodeId: "member" }],
       ["daemon feed", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { inputOrigin: "automation" }],
       ["MCP publication", PROTOCOL_VERSION_MIN, [], { inputOrigin: "automation" }],
       ["unauthenticated socket", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], {}],
       ["tokenless browser", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], {}],
-      ["Access token automation", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { inputOrigin: "automation" }],
+      ["Access token automation", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS }],
     ] as const) {
       const store = new PendingJoinStore(new StaticMachineRegistry([]));
       await store.submit("a".repeat(64), submission);

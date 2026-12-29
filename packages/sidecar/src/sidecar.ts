@@ -106,7 +106,6 @@ export type SidecarConnection = Readonly<{
   ownerId?: string;
   operatorAccess?: VerifiedOperatorAccess;
   automationExpiresAt?: number;
-  accessRequired?: boolean;
   operatorEmailMissing?: boolean;
   /** How the upgrade authenticated. Absent means automation. */
   inputOrigin?: InputOrigin;
@@ -192,7 +191,7 @@ export async function startSidecar(
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
+    { authToken: configuredToken, origin: () => local.host?.origin(), originProblem: () => local.host?.originProblem(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
@@ -204,13 +203,13 @@ export async function startSidecar(
     : createProviderEndpointsHandler(validatedConfig, options.providerEndpoints.dispatch, accessVerifier, options.providerEndpoints.onDiagnostic);
   const providerKeys = providerKeysRoute(validatedConfig, options.providerKeys, accessVerifier);
   const recentLanes = options.readRecentLanes === undefined ? undefined
-    : createRecentLanesHandler(validatedConfig, options.readRecentLanes, accessVerifier);
+    : createRecentLanesHandler(options.readRecentLanes, accessVerifier);
   const teamKeys = options.readTeamKeys === undefined ? undefined
-    : createLinearTeamKeysHandler(validatedConfig, options.readTeamKeys, accessVerifier);
+    : createLinearTeamKeysHandler(options.readTeamKeys, accessVerifier);
   const repositories = options.readRepositories === undefined ? undefined
-    : createRepositoryListHandler(validatedConfig, options.readRepositories, accessVerifier);
+    : createRepositoryListHandler(options.readRepositories, accessVerifier);
   const repositoryMap = options.readRepositoryMap === undefined ? undefined
-    : createRepositoryMapHandler(validatedConfig, options.readRepositoryMap, accessVerifier, message => process.stderr.write(`${message}\n`));
+    : createRepositoryMapHandler(options.readRepositoryMap, accessVerifier, message => process.stderr.write(`${message}\n`));
   const repositoryLayout = options.saveRepositoryLayout === undefined ? undefined
     : createRepositoryLayoutHandler(validatedConfig, options.saveRepositoryLayout, accessVerifier, message => process.stderr.write(`${message}\n`));
   const repositoryOnboarding = createRepositoryOnboardingHandler(validatedConfig, options.onboardingStarts, accessVerifier, message => process.stderr.write(`${message}\n`));
@@ -254,7 +253,6 @@ export async function startSidecar(
       ...(accessEmail === undefined ? {} : { accessEmail }),
       ...(operatorAccess === undefined ? {} : { operatorAccess }),
       ...(automationExpiresAt === undefined ? {} : { automationExpiresAt }),
-      accessRequired: true,
       ...signedInSocket(webSocket, localSignIn),
       localSignInHosted: localSignIns !== undefined,
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
@@ -353,7 +351,6 @@ export type BrowserSocketOptions = Readonly<{
   accessEmail?: string;
   operatorAccess?: VerifiedOperatorAccess;
   automationExpiresAt?: number;
-  accessRequired?: boolean;
   operatorEmailMissing?: boolean;
   inputOrigin: InputOrigin;
   browserSocket?: boolean;
@@ -404,8 +401,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       const supported = hello.capabilities.includes(GEMINI_KIND_CAPABILITY)
         ? [PROMPT_ATTACHMENTS_CAPABILITY, GEMINI_KIND_CAPABILITY]
         : [PROMPT_ATTACHMENTS_CAPABILITY];
-      if (options.laneNodeId === undefined && options.setupHostCurrent === undefined
-        && (options.accessRequired !== true || isLiveOperator(options))
+      if (isLiveOperator(options)
         && hello.capabilities.includes(LEASE_RENEW_CAPABILITY)) supported.push(LEASE_RENEW_CAPABILITY);
       if (options.sessionCommandsHosted === true && options.automationExpiresAt === undefined && isLiveOperator(options)) supported.push(SESSION_COMMAND_CAPABILITY);
       if (options.transportDropsHosted === true && canReportTransportDrop(options)
@@ -441,7 +437,6 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
         ownerId: helloResult.ownerId,
         ...(options.operatorAccess === undefined ? {} : { operatorAccess: options.operatorAccess }),
         ...(options.automationExpiresAt === undefined ? {} : { automationExpiresAt: options.automationExpiresAt }),
-        accessRequired: options.accessRequired === true,
         operatorEmailMissing: options.operatorEmailMissing === true,
         inputOrigin: options.inputOrigin,
         browserSocket: options.browserSocket === true,
@@ -514,7 +509,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "originProblem" | "address" | "claim">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });
@@ -551,7 +546,7 @@ function serveLocalRequest(
     return true;
   }
   const target = request.url;
-  if (navigation && origin !== undefined && request.headers.host?.startsWith("127.0.0.1:") === true
+  if (navigation && origin !== undefined && request.headers.host !== new URL(origin).host
     && target?.startsWith("/") === true && !target.startsWith("//") && !target.includes("\\")) {
     response.writeHead(307, { location: origin + target, "cache-control": "no-store" }).end();
     return true;
@@ -577,6 +572,7 @@ function localhostListeners(host: Readonly<{
 }>): Readonly<{
   claim: () => Promise<string | undefined>;
   origin: () => string | undefined;
+  originProblem: () => string | undefined;
   address: string | undefined;
   pending: () => Promise<unknown> | undefined;
   second: () => Server | undefined;
@@ -607,10 +603,12 @@ function localhostListeners(host: Readonly<{
     return undefined;
   };
   let taking: Promise<string | undefined> | undefined;
+  let originProblem: string | undefined;
   return {
     claim: () => host.closing() ? Promise.resolve("The host is stopping")
-      : taking ??= takeOther().finally(() => { taking = undefined; }),
+      : taking ??= takeOther().then(problem => { originProblem = problem; return problem; }).finally(() => { taking = undefined; }),
     origin: () => origin,
+    originProblem: () => originProblem,
     address,
     pending: () => taking,
     second: () => second,

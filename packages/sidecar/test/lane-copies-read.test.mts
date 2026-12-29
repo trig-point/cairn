@@ -7,7 +7,7 @@ import { laneCopiesDisposition } from "../src/lane-copies-read.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 
 const COPY = { folder: "/spawn/copy", agent: "lane-1", ticket: "ABC-1", branch: "agent/lane-1", why: "Its agent runs." };
-const operator = { accessRequired: true, inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: Date.now() + 60_000 } };
+const operator = { inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: Date.now() + 60_000 } };
 
 async function ask(nodeId?: string, caller: object = operator, fleetRead = true) {
   const dispatched: unknown[] = [];
@@ -45,7 +45,7 @@ void test("every machine is asked, and one that is not read is named apart from 
 });
 
 void test("the list is refused to a caller who is no operator, and for a machine that is not in the fleet", async () => {
-  const stranger = await ask(undefined, { accessRequired: true, inputOrigin: "operator" });
+  const stranger = await ask(undefined, { inputOrigin: "operator" });
   assert.deepEqual([stranger.reply.type, stranger.dispatched], ["error", []]);
   const unknown = await ask("nowhere");
   assert.partialDeepStrictEqual(unknown.reply, { type: "error", code: "not-found" });

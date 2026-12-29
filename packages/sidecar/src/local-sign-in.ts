@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH, type SignInReading } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
@@ -67,6 +67,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   authToken: SecretValue | undefined;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
+  originProblem?: (() => string | undefined) | undefined;
   /** The same address, known as soon as the host listens. */
   address: () => string | undefined;
   /** Tries again to take localhost; resolves to why not. */
@@ -216,7 +217,10 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (!authorized) return replySettings(response, 403, { error: "Sign-in code refused" });
     const reason = await options.claim();
     const origin = options.origin();
-    if (reason !== undefined || origin === undefined) return replySettings(response, 409, { error: reason ?? "Sign-in is unavailable" });
+    if (reason !== undefined || origin === undefined) return replySettings(response, 409, { error: reason ?? LOCAL_SIGN_IN_UNAVAILABLE });
+    if (readFailed === true && (await readStored(options.path)).readFailed === true) {
+      return replySettings(response, 503, { error: LOCAL_SIGN_IN_REPAIR });
+    }
     for (const [hash, expires] of codes) if (now() >= expires) codes.delete(hash);
     const code = secret();
     codes.set(digest(code), now() + LOCAL_SIGN_IN_CODE_MS);
@@ -227,8 +231,9 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   const answerHeld = (request: IncomingMessage, response: ServerResponse, path: string): void => {
     const asks = path === LOCAL_SIGN_IN_PATH && request.method === "GET";
     const reading = (person: boolean) => replySettings(response, 200, { mode: "local", person } satisfies SignInReading);
-    if (asks && request.headers[LOCAL_SIGN_IN_HEADER] === undefined) return reading(false);
     if (find(header(request)) === undefined) {
+      if (readFailed === true) return replySettings(response, 503, { error: LOCAL_SIGN_IN_REPAIR });
+      if (asks && request.headers[LOCAL_SIGN_IN_HEADER] === undefined) return reading(false);
       // Only 401 means that this sign-in ended: with an unreadable file nobody knows.
       return unreadable === undefined ? replySettings(response, 401, { error: LOCAL_SIGN_IN_ENDED_ERROR }) : replySettings(response, 503, { error: unreadable });
     }
@@ -271,6 +276,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     verifier: {
       localSignIn: true,
       ownOrigin: options.origin,
+      ...(options.originProblem === undefined ? {} : { ownOriginProblem: options.originProblem }),
       ownAddress: options.address,
       verify(headers) {
         const value = headers[LOCAL_SIGN_IN_HEADER];
@@ -284,7 +290,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       if (![LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_USE_PATH].includes(path)) return false;
       void route(request, response, path).catch((error: unknown) => {
         report(`Sign-in request failed: ${String(error)}`);
-        if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Sign-in unavailable" });
+        if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: readFailed === true ? LOCAL_SIGN_IN_REPAIR : "Sign-in unavailable" });
       });
       return true;
     },

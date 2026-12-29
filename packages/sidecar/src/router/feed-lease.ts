@@ -41,7 +41,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -721,8 +721,7 @@ export class FeedLeaseRouterController {
     if (isAutomationConnection(context)) {
       return this.isLiveConnection(context) && isLiveAutomation(context);
     }
-    return context.revoked?.aborted !== true
-      && context.setupHostCurrent === undefined && (context.accessRequired !== true || isLiveOperator(context));
+    return isLiveOperator(context);
   }
 
   private matchesSetupTarget(context: RouterHandlerContext, route: SetupRoute): boolean {
@@ -1827,7 +1826,7 @@ export class FeedLeaseRouterController {
    * not awaited: a wrap-up takes minutes, and the connection's queue must keep renewing its lease.
    */
   private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage, context: RouterHandlerContext): void {
-    const current = () => context.accessRequired === true ? isLiveOperator(context) : this.hasMutationCredential(context);
+    const current = () => isLiveOperator(context);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
       return;
@@ -2062,7 +2061,7 @@ export class FeedLeaseRouterController {
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
-    const operator = context.operatorAccess?.assertion === undefined ? `local:${context.ownerId}` : context.operatorAccess.email;
+    const operator = context.operatorAccess?.email ?? LOCAL_OPERATOR_NAME;
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);
     if (confirmed && launch?.management === 1 && requiresPaneProof) {

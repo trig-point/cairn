@@ -124,7 +124,7 @@ void test("only a live operator opens, closes or lists terminals, and no lane ma
   const callers: Partial<RouterHandlerContext>[] = [
     { laneNodeId: NODE, operatorAccess: TEST_OPERATOR_ACCESS },
     { inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS },
-    { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "expired", expiresAt: 0 } },
+    { operatorAccess: { email: "operator@example.invalid", assertion: "expired", expiresAt: 0 } },
     // A host with neither Access nor a token.
     {},
   ];
@@ -229,7 +229,7 @@ void test("close names the recorded pane and terminal, and the list then drops t
 void test("a queued close goes out only while the operator is live and the record names that terminal", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const operator = state.page({ accessRequired: true,
+  const operator = state.page({
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
   state.answer("terminal.open", ok(pane));
   await operator.open();
@@ -264,7 +264,7 @@ void test("a list follows the record and stops when operator access ends", async
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
   const operator = state.page();
-  const expiring = state.page({ accessRequired: true,
+  const expiring = state.page({
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
   const closed = state.page();
   for (const each of [operator, expiring, closed]) await each.send({ type: "terminal.list.subscribe" });
@@ -300,7 +300,7 @@ void test("subscribing lists what each recorded machine still runs", async (cont
 const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 const opening = { type: "terminal.open", id: "one", nodeId: NODE, workingDirectory: "repo" };
 /** A signed-in page whose sign-in expires at 2000 on the mocked clock. */
-const expiring = { accessRequired: true,
+const expiring = {
   operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
 
 void test("a machine that cannot be asked is named, not the folder", async (context) => {
@@ -666,7 +666,7 @@ void test("a write refused while the record still names its terminal is not sent
 void test("a sign-in that ends while a page is open tells that page at once", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const access = { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
+  const access = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
   const expiring = state.page(access);
   const gone = state.page(access);
   for (const each of [expiring, gone]) await each.send({ type: "terminal.list.subscribe" });
@@ -682,7 +682,7 @@ void test("a sign-in that ends while a page is open tells that page at once", as
 void test("a sign-in that outlasts the longest timer is armed again, not ended", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const page = state.page({ accessRequired: true,
+  const page = state.page({
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 1_000 + 2 ** 31 + 5_000 } });
   await page.send({ type: "terminal.list.subscribe" });
   page.take();

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import {
-  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
+  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS,
   UPDATE_NOTICE_CAPABILITY,
@@ -224,6 +224,8 @@ void test("sign-ins are kept owner-only across a restart, without the token, and
   await writeFile(world.path, "{");
   await world.start(port);
   assert.deepEqual(await world.check(token), { status: 503, body: { error: "The sign-in file could not be read (not valid)" } });
+  assert.equal((await world.check(await world.signIn())).status, 200);
+  assert.equal((await world.check(token)).status, 401);
 });
 
 void test("no code is given while another program listens on [::1] at the port, and one is once it is gone", async context => {
@@ -240,7 +242,14 @@ void test("no code is given while another program listens on [::1] at the port, 
     }
   };
   const { other, world } = await beside();
-  assert.equal((await world.mint()).status, 409);
+  const profileReview = () => world.call("/cairn/profile/control?action=review&value=x", {
+    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` },
+  });
+  const refused = await profileReview();
+  const blocked = await world.mint();
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(blocked.body, { error: "Another program answers on this port at localhost" });
+  assert.deepEqual([refused.status, await refused.json()], [409, blocked.body]);
   assert.equal((await world.mint()).status, 409);
   const localhost = `Origin: http://localhost:${String(world.handle.address.port)}`;
   const credential = `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${credentialSubprotocol(new SecretValue(VALID_TOKEN))}`;
@@ -249,12 +258,25 @@ void test("no code is given while another program listens on [::1] at the port, 
   assert.equal(world.diagnostics.filter(message => message.startsWith("Local sign-in is off")).length, 1);
   await new Promise(resolve => other.close(resolve));
   assert.equal((await world.mint()).status, 200);
+  const ready = await profileReview();
+  assert.deepEqual([ready.status, await ready.json()], [200, { url: world.local + "/cairn/profile/proposal?digest=x" }]);
 });
 
 void test("a host bound to ::1 signs in too, and one bound elsewhere says why not", async context => {
   const onSix = await host(context, { bindHost: "::1" });
   assert.equal((await onSix.mint()).body.origin, onSix.local);
   assert.equal((await fetch(`http://[::1]:${onSix.handle.address.port}${SIDECAR_HEALTHZ_PATH}`)).status, 200);
+  const page = await new Promise<{ status: number | undefined; location: string | undefined }>((resolve, reject) => {
+    const navigation = httpRequest(`http://[::1]:${onSix.handle.address.port}/`, { headers: {
+      "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
+    } }, response => {
+      response.resume();
+      resolve({ status: response.statusCode, location: response.headers.location });
+    });
+    navigation.once("error", reject);
+    navigation.end();
+  });
+  assert.deepEqual(page, { status: 307, location: onSix.local + "/" });
   assert.ok(await onSix.signIn());
   const everywhere = await host(context, { bindHost: "0.0.0.0" });
   assert.deepEqual(await everywhere.mint(), { status: 409, body: { error: "Sign-in needs the host on 127.0.0.1 or ::1" } });
@@ -453,8 +475,12 @@ void test("a file that could not be read at the start is read again before it is
   await closeTestSidecar(world.handle);
   await chmod(world.path, 0o000);
   await world.start(world.handle.address.port);
-  assert.match((await world.check(token)).body.error!, /could not be read \(EACCES\)/u);
-  assert.equal((await world.redeem((await world.mint()).body.code!)).status, 503);
+  assert.ok(world.diagnostics.some(message => message.includes("EACCES")));
+  const repair = { status: 503, body: { error: LOCAL_SIGN_IN_REPAIR } };
+  assert.deepEqual(await world.check(token), repair);
+  assert.deepEqual(await world.mint(), repair);
+  const freshPage = await world.call(LOCAL_SIGN_IN_PATH);
+  assert.deepEqual([freshPage.status, await freshPage.json()], [repair.status, repair.body]);
   await chmod(world.path, 0o600);
   const added = await world.signIn();
   assert.equal((await world.check(token)).status, 200, "the old sign-in was replaced");
@@ -565,11 +591,20 @@ void test("the profile program can request a local review link", async () => {
   const sidecar = sidecarConfig({ authToken: VALID_TOKEN, port: 4319 });
   const config = { sidecar, tunnel: {} } as unknown as CairnConfig;
   const profile = new AgentProfileRoutes(config, { readProposal: () => Promise.resolve({}) } as never);
-  const answered = Promise.withResolvers<string>();
-  const response = { writeHead: () => response, setHeader: () => undefined, end: (body: string) => { answered.resolve(body); }, destroyed: false, headersSent: false };
-  const request = { url: "/cairn/profile/control?action=review&value=x", method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` }, socket: { remoteAddress: "127.0.0.1" } };
-  assert.ok(profile.handleHttp(request as never, response as never, { localSignIn: true, verify: () => Promise.resolve({ kind: "absent" }) }));
-  assert.deepEqual(JSON.parse(await withTestDeadline(answered.promise, "the profile answers")), { url: "http://localhost:4319/cairn/profile/proposal?digest=x" });
+  for (const own of [undefined, "http://localhost:4320", "http://localhost:4319"]) {
+    const good = own === "http://localhost:4319";
+    for (const action of good ? ["review"] : ["review", "publish", "rollback", "restore"]) {
+      const answered = Promise.withResolvers<string>();
+      const response = { writeHead: () => response, setHeader: () => undefined, end: (body: string) => { answered.resolve(body); }, destroyed: false, headersSent: false };
+      const request = { url: `/cairn/profile/control?action=${action}&value=x`, method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` }, socket: { remoteAddress: "127.0.0.1" } };
+      assert.ok(profile.handleHttp(request as never, response as never, {
+        localSignIn: true, ownOrigin: () => own, verify: () => Promise.resolve({ kind: "absent" }),
+      }));
+      assert.deepEqual(JSON.parse(await withTestDeadline(answered.promise, "the profile answers")), good
+        ? { url: "http://localhost:4319/cairn/profile/proposal?digest=x" }
+        : { error: LOCAL_SIGN_IN_UNAVAILABLE }, action);
+    }
+  }
 });
 
 void test("a sign-in that fails to save twice costs none of the others", async context => {

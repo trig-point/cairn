@@ -21,6 +21,11 @@ A host without Cloudflare Access signs your browser in itself.
 
 Programs running under your computer account can request a sign-in code too.
 
+A damaged sign-in file is replaced when you sign in again. If Cairn cannot open
+`local-sign-ins.json` in the host's state folder, restore the host account's
+read and write access to the file, then run `cairn open`. If a directory took
+the file's place, move the directory aside first.
+
 The browser keeps the sign-in, and every tab uses it. It ends when you choose **Sign out**, or after
 30 days without a click or a key press in Cairn. Then the page says "Signed out. Run cairn open."
 

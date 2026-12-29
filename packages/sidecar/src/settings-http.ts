@@ -6,7 +6,6 @@ import type { CredentialVault } from "./credential-vault.ts";
 
 export async function verifySettingsOperator(
   request: IncomingMessage,
-  _config: CairnConfig["sidecar"],
   verifier: AccessAssertionVerifier | undefined,
 ): Promise<() => boolean> {
   const authorization = request.headers.authorization;
@@ -88,7 +87,7 @@ export function serveSettingsRoute<Change>(request: IncomingMessage, response: S
 }
 
 async function runSettingsRoute<Change>(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined, route: SettingsRoute<Change>): Promise<void> {
-  const live = await verifySettingsOperator(request, route.config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
   if (request.method === "GET") return route.list(response, live);
   const vault = route.vault;

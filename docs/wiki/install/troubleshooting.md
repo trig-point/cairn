@@ -200,7 +200,7 @@ Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnam
 | No answer from the host. Check that Cairn is running. | Start the Cairn host service if it has stopped. The page keeps trying. |
 | This browser can't keep the sign-in | Allow the page to store data, or leave the private window. |
 | Host unavailable. Sign-out finishes when it’s back. | This browser has signed out. Leave the page open or reopen it after the host recovers so it can finish signing out. |
-| The host can't read its sign-ins | Use your passphrase to continue. The host log names the reason. |
+| The host can't read its sign-ins | Restore the host account's read and write access to `local-sign-ins.json` in the host state folder, then run `cairn open`. If a directory took the file's place, move it aside first. |
 
 ## Fleet and service checks
 

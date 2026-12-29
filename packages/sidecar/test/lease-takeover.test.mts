@@ -286,7 +286,7 @@ function routerFixture(): RouterFixture {
         version,
         peerCapabilities: [LEASE_RENEW_CAPABILITY],
         inputOrigin: "operator",
-        ...(operatorAccess === undefined ? {} : { accessRequired: true, operatorAccess }),
+        ...(options?.inputOrigin === "automation" || options?.setupHostCurrent !== undefined ? {} : { operatorAccess: operatorAccess ?? TEST_OPERATOR_ACCESS }),
         send: (message) => frames.push(message),
         sendWithCompletion: () => Promise.resolve(),
         terminate: () => undefined,

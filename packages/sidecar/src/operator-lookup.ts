@@ -106,7 +106,7 @@ async function serve<Asked>(
   request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
   route: OperatorLookupRoute<Asked>, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   const signIn = () => replySettings(response, 403, { error: "Operator sign-in required" });
   if (!live()) return signIn();
   if (request.method !== "POST") return replySettings(response, 405, { error: "Method not allowed" });

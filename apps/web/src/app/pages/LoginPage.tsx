@@ -3,6 +3,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
+import { readLocalSignIn } from "../../features/transport/localSignIn.ts";
+import { signOut } from "../signOut.ts";
 import { Panel } from "../../shared/index.ts";
 import {
   clearAccessRefusal,
@@ -154,6 +156,7 @@ export function LoginPage({
     if (signedInLocally) void navigate({ to: loginRedirectTarget(redirect ?? "/") as never, replace: true });
   }, [navigate, redirect, signedInLocally]);
 
+  const localFlow = auth?.signInMode === "local" || auth?.signInMode === "local-unavailable";
   const saysNotAccess = auth?.signInMode !== undefined && auth.signInMode !== "access";
   const tunnelReading: TunnelOriginReading = servedLocation === undefined || saysNotAccess
     ? "not-tunnel"
@@ -276,8 +279,13 @@ export function LoginPage({
       <Panel>
         <p className="eyebrow">{PRODUCT_NAME} access</p>
         <h1>Sign in to {PRODUCT_NAME}</h1>
-        <p className="lede">Run {LOCAL_SIGN_IN_COMMAND} on the host computer</p>
+        <p className="lede">{localFlow ? `Run ${LOCAL_SIGN_IN_COMMAND} on the host computer` : "Enter your passphrase."}</p>
         {auth?.signInNotice === undefined ? null : <p role="alert">{auth.signInNotice}</p>}
+        {localFlow ? null : passphraseForm}
+        {localFlow ? null : <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>}
+        {auth?.signInMode === "local-unavailable" && readLocalSignIn() !== undefined
+          ? <button type="button" onClick={() => signOut(auth)}>Sign out</button>
+          : null}
       </Panel>
     </main>
   );

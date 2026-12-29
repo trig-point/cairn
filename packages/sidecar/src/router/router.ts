@@ -47,7 +47,6 @@ export type RouterHandlerContext = Readonly<{
   connectionId?: string;
   operatorAccess?: VerifiedOperatorAccess;
   automationExpiresAt?: number;
-  accessRequired?: boolean;
   browserSocket?: boolean;
   /** Set from the authenticated upgrade, never from a frame; absent means automation. */
   inputOrigin?: "operator" | "automation";
@@ -221,7 +220,6 @@ export class MessageRouter {
       connectionId: randomUUID(),
       ...(connection.operatorAccess === undefined ? {} : { operatorAccess: connection.operatorAccess }),
       ...(connection.automationExpiresAt === undefined ? {} : { automationExpiresAt: connection.automationExpiresAt }),
-      accessRequired: connection.accessRequired === true,
       browserSocket: connection.browserSocket === true,
       inputOrigin: connection.inputOrigin ?? (connection.operatorAccess === undefined ? "automation" : "operator"),
       ...(connection.setupHostCurrent === undefined ? {} : { setupHostCurrent: connection.setupHostCurrent }),

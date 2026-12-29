@@ -46,6 +46,7 @@ export interface AccessAssertionVerifier {
   readonly localSignIn?: true;
   /** The local verifier: this host's own page address, absent while another program may answer there. */
   readonly ownOrigin?: () => string | undefined;
+  readonly ownOriginProblem?: () => string | undefined;
   /** The local verifier: the same address, known even while another program may answer there. */
   readonly ownAddress?: () => string | undefined;
   verify(headers: IncomingHttpHeaders): Promise<AccessVerificationOutcome>;

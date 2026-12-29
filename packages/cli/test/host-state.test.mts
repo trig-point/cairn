@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -923,9 +923,25 @@ async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: read
     send({ type: "connector.feed.status", status: "feed-available" });
     await until(done);
     await act?.(async (who, operation) => {
-      const [port, path, protocols] = who === "lane" ? [sidecar.connectorUplink!.address().port, LANE_UPLINK_PATH, machineSubprotocols(machines[1]!.secret)]
-        : [sidecar.address.port, "/ws", [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from("a".repeat(43)).toString("base64url")]];
-      const socket = new WebSocket(`ws://127.0.0.1:${String(port)}${path}`, [...protocols], { origin: "https://127.0.0.1" });
+      const url = who === "lane" ? `ws://127.0.0.1:${String(sidecar.connectorUplink!.address().port)}${LANE_UPLINK_PATH}`
+        : `ws://localhost:${String(sidecar.address.port)}/ws`;
+      let protocols: readonly string[] = machineSubprotocols(machines[1]!.secret);
+      let origin = "https://127.0.0.1";
+      if (who === "operator") {
+        const minted = await fetch(`http://127.0.0.1:${String(sidecar.address.port)}${LOCAL_SIGN_IN_CODE_PATH}`, {
+          method: "POST", headers: { authorization: `Bearer ${"a".repeat(43)}` },
+        });
+        assert.equal(minted.status, 200);
+        const code = await minted.json() as { code: string; origin: string };
+        origin = code.origin;
+        const redeemed = await fetch(origin + LOCAL_SIGN_IN_PATH, {
+          method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code: code.code }),
+        });
+        assert.equal(redeemed.status, 200);
+        const { signIn } = await redeemed.json() as { signIn: string };
+        protocols = [SIDECAR_AUTH_SUBPROTOCOL, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX + signIn];
+      }
+      const socket = new WebSocket(url, [...protocols], { origin });
       try {
         await once(socket, "open");
         await runClientHello(socket, { requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MAX, max: PROTOCOL_VERSION_MAX }, capabilities: [], timeoutMilliseconds: BACKUP_TEST_HANG_CEILING_MILLISECONDS });

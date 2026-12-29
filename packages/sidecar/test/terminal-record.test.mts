@@ -324,7 +324,7 @@ void test("an operator is told of a departure this connection never saw", (conte
 void test("an expired sign-in takes back no row that was sent to an operator", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const access = connection({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
+  const access = connection({ operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
   const page = watch(state.protection, access);
   const feed = consumer(state, page);
   feed.status(online);

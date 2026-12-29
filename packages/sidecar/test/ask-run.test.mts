@@ -183,7 +183,7 @@ void test("CAI-6526: only a live operator runs a command, and only an open uncha
     ["a lane", { laneNodeId: NODE, operatorAccess: TEST_OPERATOR_ACCESS }],
     ["automation", { inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS }],
     ["the setup host", { setupHostCurrent: () => true, operatorAccess: TEST_OPERATOR_ACCESS }],
-    ["an ended sign-in", { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } }],
+    ["an ended sign-in", { operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } }],
   ];
   for (const [name, caller] of callers) assert.equal((await sidecar.run(posted, randomUUID(), caller)).message, "Operator sign-in required", name);
   const plain = await sidecar.post({});
@@ -576,7 +576,7 @@ async function finishRun(state: Awaited<ReturnType<typeof clicked>>) {
 }
 
 const otherMember = { laneNodeId: "other", laneAskOwner: "other-owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
-const endedSignIn = { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } };
+const endedSignIn = { operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } };
 
 /** A run whose command has exited with SECRET-OUTPUT. */
 async function exited(context: TestContext, before: (state: Awaited<ReturnType<typeof clicked>>) => Promise<unknown> = () => Promise.resolve()) {
