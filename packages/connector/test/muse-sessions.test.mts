@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,9 +20,10 @@ const posix = { skip: process.platform === "win32", timeout: timeoutMs };
 const lsofPath = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
 
 /** A real Muse data folder, with this process standing for the Muse in one pane. */
-async function world(context: test.TestContext) {
+async function world(context: test.TestContext, useProcFixture = false) {
   const dataHome = await mkdtemp(join(tmpdir(), "muse-sessions-"));
   const conversations = museConversations(dataHome);
+  const procRoot = join(dataHome, "proc");
   await mkdir(conversations.folder, { recursive: true });
   const handles = new Map<string, Awaited<ReturnType<typeof open>>>();
   context.after(async () => {
@@ -43,7 +44,7 @@ async function world(context: test.TestContext) {
     await close(id);
     await rm(join(conversations.folder, `${id}.json`));
   };
-  const state = { inFront: true, dead: false, pid: process.pid, startedAtMs: 1 as number | undefined, refreshes: 0,
+  const state = { inFront: true, dead: false, pid: process.pid, otherPid: undefined as number | undefined, startedAtMs: 1 as number | undefined, refreshes: 0,
     onRefresh: () => undefined as void, lsofPath,
     diagnostics: [] as string[] };
   const muse = new MuseSessions(() => !state.dead, dataHome);
@@ -56,10 +57,11 @@ async function world(context: test.TestContext) {
     { open: () => undefined, closed: () => undefined, error: () => undefined });
   const listed = () => { emit({ event: "agent.list", agents: [row] } as unknown as RawFeedEvent); return shown; };
   const sync = createMuseSessionSync(muse, {
-    dataHome, get lsofPath() { return state.lsofPath; },
+    dataHome, ...(useProcFixture ? { platform: "linux" as const, procRoot } : {}), get lsofPath() { return state.lsofPath; },
     read: (method) => Promise.resolve(method === "pane.get" ? muse.answer(method, { pane: { ...row } })
       : { process_info: { foreground_processes: state.inFront
-        ? [{ pid: 2, argv: ["bash", "/opt/muse/bin/muse"] }, { pid: state.pid, argv: ["/opt/muse/bin/muse-bin-1.5.5-R11585.1"] }]
+        ? [{ pid: 2, argv: ["bash", "/opt/muse/bin/muse"] }, { pid: state.pid, argv: ["/opt/muse/bin/muse-bin-1.5.5-R11585.1"] },
+          ...(state.otherPid === undefined ? [] : [{ pid: state.otherPid, argv: ["/opt/muse/bin/muse-bin-child"] }])]
         : [{ pid: 3, argv: ["zsh"] }] } }),
     startedAt: () => Promise.resolve(state.startedAtMs),
     refresh: () => { state.refreshes += 1; state.onRefresh(); },
@@ -77,7 +79,7 @@ async function world(context: test.TestContext) {
     assert.equal(new Set(values).size, 1);
     return values[0];
   };
-  return { muse, sync, state, enter, close, leave, look, list, listed, single, row, conversations };
+  return { muse, sync, state, enter, close, leave, look, list, listed, single, row, conversations, procRoot };
 }
 
 void test("a Muse row answers with the conversation its muse-bin holds, on the three reads and no other", posix, async context => {
@@ -282,3 +284,50 @@ void test("a change of the sessions folder alone makes the next list read the pa
   assert.equal(listed().agent_session?.value, SECOND);
 });
 
+
+void test("a direct Muse reply validates the registry against the child that held it", posix, async context => {
+  const { muse, state, enter, single, listed, conversations } = await world(context);
+  await enter(FIRST);
+  const wrapper = state.pid + 1;
+  muse.front("w1:p1", "term-1", wrapper, 1);
+  muse.report("w1:p1", FIRST, [state.pid]);
+  assert.equal(single(), FIRST);
+  assert.equal(listed().agent_session?.value, FIRST);
+  await writeFile(join(conversations.folder, `${FIRST}.json`), JSON.stringify({ process_generation_hint: `pid=${wrapper}` }));
+  assert.equal(single(), undefined);
+});
+
+async function foregroundFixture(context: test.TestContext, childParent: number) {
+  const fixture = await world(context, true);
+  const { state, enter, conversations, procRoot } = fixture;
+  const child = 81;
+  state.pid = child;
+  await enter(FIRST);
+  state.pid = 80;
+  state.otherPid = child;
+  const uid = process.geteuid?.() ?? 501;
+  for (const [pid, parent] of [[state.pid, 1], [child, childParent]]) {
+    const folder = join(procRoot, String(pid));
+    await mkdir(join(folder, "fd"), { recursive: true });
+    await writeFile(join(folder, "status"), `PPid:\t${parent}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
+  }
+  await symlink(await realpath(join(conversations.folder, `${FIRST}.json`)), join(procRoot, String(child), "fd", "3"));
+  return fixture;
+}
+
+void test("Muse resolves one foreground subtree with the wrapper alone or alongside its child", posix, async context => {
+  const { state, look, listed, single } = await foregroundFixture(context, 80);
+  await look();
+  assert.equal(single(), FIRST);
+  state.otherPid = undefined;
+  await look();
+  assert.equal(listed().agent_session?.value, FIRST);
+  assert.equal(single(), FIRST);
+});
+
+void test("two unrelated Muse foreground processes leave the pane unread", posix, async context => {
+  const { look, listed, state } = await foregroundFixture(context, 1);
+  await look();
+  assert.equal(listed().agent_session, undefined);
+  assert.deepEqual(state.diagnostics, ["Muse pane w1:p1: processes not read."]);
+});
