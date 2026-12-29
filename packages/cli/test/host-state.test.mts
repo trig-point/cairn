@@ -290,7 +290,7 @@ cases.push(suite.test("a saved set of another machine, a damaged one and an unkn
   const setFile = join(folder, "set.json"), whole = readFileSync(setFile, "utf8");
   const refusal = async (machine = saved.machine): Promise<string> => {
     lines.length = 0;
-    assert.equal(await restoreHostState({ ...saved, machine }, folder), 1);
+    assert.equal(await restoreHostState({ ...saved, machine }, folder), 4);
     assert.equal(readFileSync(`${live("config")}.original`, "utf8"), "aside");
     return lines.join("\n");
   };
@@ -334,7 +334,7 @@ cases.push(suite.test("a restore that finds a held file, or a set with a part mi
   const setFile = join(folder, "set.json"), whole = JSON.parse(readFileSync(setFile, "utf8")) as Record<string, unknown>;
   for (const part of ["paths", "machine", "files", "tasks", "variables", "release", "absent", "registered", "unlisted"]) {
     writeFileSync(setFile, JSON.stringify({ ...whole, [part]: undefined }));
-    assert.equal(await restoreHostState(saved, folder), 1, part);
+    assert.equal(await restoreHostState(saved, folder), 4, part);
     assert.equal(lines.at(-1), "The folder holds no complete saved set.", part);
   }
   assert.deepEqual([readFileSync(live("config"), "utf8"), tasks.get("cairn.sidecar"), [...off], existsSync(join(folder, "restore-plan.json"))], ["new config", "<Task>new</Task>", [], false]);
@@ -347,7 +347,7 @@ cases.push(suite.test("a restore that finds a held file, or a set with a part mi
   assert.deepEqual(lines, ["config is held by another program.", ...afterwards]);
   writeFileSync(setFile, JSON.stringify({ ...whole, version: 2 }));
   lines.length = 0;
-  assert.equal(await restoreHostState(saved, folder), 1);
+  assert.equal(await restoreHostState(saved, folder), 4);
   assert.deepEqual(lines, ["The folder holds no complete saved set.", afterwards[0], `Keep "${folder}" as it is and get help.`]);
   writeFileSync(setFile, JSON.stringify(whole));
   rmSync(live("credentials"));
@@ -461,7 +461,7 @@ cases.push(suite.test("the way that a stopped restore names over changed files e
       writeFileSync(live("install-record"), withService("cairn.third"));
       tasks.set("cairn.third", "<Task>third</Task>");
       lines.length = 0;
-      assert.equal(await restoreHostState(saved, folder), 1, String(when));
+      assert.equal(await restoreHostState(saved, folder), 3, String(when));
       assert.equal(lines.at(-1), over(folder));
       // The way itself can stop too, also at its first change.
       assert.equal(await restoreHostState(stopping(each, when % 2 === 0 ? 1 : 4, false).host, folder, true), 1);
@@ -504,7 +504,7 @@ cases.push(suite.test("a restore that goes on over changes watches every file th
   assert.equal(lines.at(-1), `Run it again: cairn host-state restore "${folder}" --replace-changed`);
   writeFileSync(templates, "my words");
   lines.length = 0;
-  assert.equal(await restoreHostState(saved, folder), 1, lines.join("\n"));
+  assert.equal(await restoreHostState(saved, folder), 3, lines.join("\n"));
   assert.equal(lines[0], `Changed since this restore stopped: ${templates}`);
   assert.equal(await restoreHostState(stoppingAfter(saved, config), folder, true), 1);
   writeFileSync(config, "second");
@@ -625,7 +625,7 @@ cases.push(suite.test("a stopped restore does not go on over what somebody did s
     const files = () => readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).map((path) => [path, readFileSync(path, "hex")]);
     const before = [files(), Object.fromEntries(tasks), link.release];
     lines.length = 0;
-    assert.equal(await restoreHostState(saved, folder), 1, name);
+    assert.equal(await restoreHostState(saved, folder), 3, name);
     assert.match(lines.join("\n"), /^Changed since this restore stopped: .+\nAn earlier run of this restore stopped\. Nothing more was changed, and Cairn's tasks may be off\.\nTo put .+ --replace-changed$/u, name);
     assert.deepEqual([files(), Object.fromEntries(tasks), link.release], before, name);
     lines.length = 0;
@@ -633,6 +633,44 @@ cases.push(suite.test("a stopped restore does not go on over what somebody did s
     assert.deepEqual([[...each.off], link.release, readFileSync(live("config"), "utf8"), existsSync(live("credentials"))], [[], "cairn-old", "old config.json", true], name);
     assert.match(lines.join("\n"), / was changed since\. | was deleted since\. /u, name);
   }
+}));
+
+cases.push(suite.test("a finished restore leaves the kept store and its result for a later invocation", async (context) => {
+  const { live, lines, folder, host: saved } = smallHost(context, ["terminals"]), store = live("terminals");
+  assert.equal(await saveHostState({ ...saved, forUpdate: true }, folder), 0);
+  const command = live("command"), oldCommand = readFileSync(command, "utf8");
+  writeFileSync(command, "new command");
+  reshape(store);
+  const putTasks: HostSystem["putTasks"] = (put, gone, off) => {
+    if (off.length > 0) writeFileSync(store + "-wal", "side file");
+    if (Object.keys(put).length > 0) assert.equal(readFileSync(command, "utf8"), oldCommand);
+    return saved.system.putTasks(put, gone, off);
+  };
+  assert.equal(await restoreHostState({ ...saved, system: { ...saved.system, putTasks } }, folder), 0, lines.join("\n"));
+  const kept = store + ".changed-1";
+  const done = JSON.parse(readFileSync(join(folder, "restore-done.json"), "utf8")) as { completedLines: string[] };
+  assert.ok(done.completedLines.some((line) => line.includes(kept)));
+  assert.equal(readFileSync(kept + "-wal", "utf8"), "side file");
+  lines.length = 0;
+  writeFileSync(live("config"), "edited after the restore");
+  assert.equal(await restoreHostState(saved, folder), 0);
+  assert.deepEqual(lines, ["This restore is already done."]);
+  assert.equal(readFileSync(live("config"), "utf8"), "edited after the restore");
+  writeFileSync(join(folder, "restore-done.json"), "{}");
+  assert.equal(await restoreHostState(saved, folder), 4);
+  assert.equal(readFileSync(live("config"), "utf8"), "edited after the restore");
+}));
+
+cases.push(suite.test("restore retries one task-list read before making any changes", async (context) => {
+  const { folder, host: saved } = smallHost(context, []);
+  assert.equal(await saveHostState(saved, folder), 0);
+  let reads = 0;
+  const readTasks: HostSystem["readTasks"] = (names) => {
+    reads += 1;
+    return reads === 1 ? Promise.reject(new Error("task disappeared")) : saved.system.readTasks(names);
+  };
+  assert.equal(await restoreHostState({ ...saved, system: { ...saved.system, readTasks } }, folder), 0);
+  assert.equal(reads, 2);
 }));
 
 cases.push(suite.test("a restore whose files are back only switches the tasks on, also while Cairn runs again", async (context) => {
@@ -644,7 +682,7 @@ cases.push(suite.test("a restore whose files are back only switches the tasks on
   writeFileSync(live("config"), "new config");
   assert.equal(await restoreHostState(stopping(each, counted.done(), false).host, folder), 1);
   link.release = "cairn-third";
-  assert.equal(await restoreHostState(saved, folder), 1);
+  assert.equal(await restoreHostState(saved, folder), 3);
   assert.deepEqual(lines.slice(-3), ["cairn-third was installed after this restore, and it counts.", "An earlier run of this restore stopped. Nothing more was changed, and Cairn's tasks may be off.",
     `If Cairn is off, run that install again. Then delete "${join(folder, "restore-plan.json")}"`]);
   assert.deepEqual([...off], ["cairn.sidecar"]);
@@ -875,7 +913,7 @@ cases.push(suite.test("a store that is open, empty or cannot be compared stops t
         lines.length = 0;
         if (reason === undefined) await assert.rejects(restoreHostState(saved, folder, replaceChanged), /operator-asks is still open in another program\. Stop Cairn's tasks first\.$/u, name);
         else {
-          assert.equal(await restoreHostState(saved, folder, replaceChanged), 1, name);
+          assert.equal(await restoreHostState(saved, folder, replaceChanged), 4, name);
           assert.deepEqual(lines, [reason, "Nothing was changed.", `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".`]);
         }
       }
