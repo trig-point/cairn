@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import type { RawFeedEvent } from "@cairn/contract/fleet";
+
+import { stampFeedEvent } from "../src/agent-identity-binder.ts";
+import type { AgentIdentityStoreRead } from "../src/agent-identities.ts";
+import { readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
+import { museTuple } from "../src/muse-session-stamp.ts";
+import { createMuseSessionSync, museConversations, MuseSessions } from "../src/muse-sessions.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
+
+const FIRST = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+const SECOND = "01a2b7ac-9104-7b20-8901-1bdac5ecd239";
+const posix = { skip: process.platform === "win32", timeout: timeoutMs };
+const lsofPath = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
+
+/** A real Muse data folder, with this process standing for the Muse in one pane. */
+async function world(context: test.TestContext) {
+  const dataHome = await mkdtemp(join(tmpdir(), "muse-sessions-"));
+  const conversations = museConversations(dataHome);
+  await mkdir(conversations.folder, { recursive: true });
+  const handles = new Map<string, Awaited<ReturnType<typeof open>>>();
+  context.after(async () => {
+    for (const handle of handles.values()) await handle.close();
+    await rm(dataHome, { recursive: true, force: true });
+  });
+  const enter = async (id: string) => {
+    const file = join(conversations.folder, `${id}.json`);
+    await writeFile(file, JSON.stringify({ process_generation_hint: `pid=${state.pid}` }));
+    handles.set(id, await open(file, "r"));
+  };
+  const close = async (id: string) => {
+    await handles.get(id)?.close();
+    handles.delete(id);
+  };
+  /** As /new does it: Muse lets go of the file and removes it. */
+  const leave = async (id: string) => {
+    await close(id);
+    await rm(join(conversations.folder, `${id}.json`));
+  };
+  const state = { inFront: true, dead: false, pid: process.pid, startedAtMs: 1 as number | undefined, refreshes: 0,
+    onRefresh: () => undefined as void, lsofPath,
+    diagnostics: [] as string[] };
+  const muse = new MuseSessions(() => !state.dead, dataHome);
+  const row = { agent: "muse", pane_id: "w1:p1", terminal_id: "term-1", workspace_id: "w1" };
+  type Row = typeof row & { agent_session?: { value: string } };
+  let emit: (event: RawFeedEvent) => void = () => undefined;
+  const tapped = muse.tapFeed({ nodeId: "node", subscribe: (listener) => { emit = listener; return () => undefined; } });
+  let shown: Row = row;
+  tapped.subscribe((event) => { if (event.event === "agent.list") shown = event.agents[0] as unknown as Row; },
+    { open: () => undefined, closed: () => undefined, error: () => undefined });
+  const listed = () => { emit({ event: "agent.list", agents: [row] } as unknown as RawFeedEvent); return shown; };
+  const sync = createMuseSessionSync(muse, {
+    dataHome, get lsofPath() { return state.lsofPath; },
+    read: (method) => Promise.resolve(method === "pane.get" ? muse.answer(method, { pane: { ...row } })
+      : { process_info: { foreground_processes: state.inFront
+        ? [{ pid: 2, argv: ["bash", "/opt/muse/bin/muse"] }, { pid: state.pid, argv: ["/opt/muse/bin/muse-bin-1.5.5-R11585.1"] }]
+        : [{ pid: 3, argv: ["zsh"] }] } }),
+    startedAt: () => Promise.resolve(state.startedAtMs),
+    refresh: () => { state.refreshes += 1; state.onRefresh(); },
+    onDiagnostic: (message) => { state.diagnostics.push(message); },
+  });
+  const look = async () => {
+    sync.statusChanged("w1:p1");
+    await sync.observe([{ paneId: "w1:p1", terminalId: "term-1", session: listed().agent_session?.value }]);
+  };
+  const list = async () => { await sync.observe([{ paneId: "w1:p1", terminalId: "term-1", session: listed().agent_session?.value }]); };
+  // The connector's own list and both single reads must agree.
+  const single = () => {
+    const values = [(muse.answer("agent.get", { agent: row }).agent as Row), (muse.answer("pane.get", { pane: row }).pane as Row),
+      muse.answer("agent.list", { agents: [row] }).agents[0] as Row].map((answered) => answered.agent_session?.value);
+    assert.equal(new Set(values).size, 1);
+    return values[0];
+  };
+  return { muse, sync, state, enter, close, leave, look, list, listed, single, row, conversations };
+}
+
+void test("a Muse row answers with the conversation its muse-bin holds, on the three reads and no other", posix, async context => {
+  const { muse, state, enter, look, listed, row } = await world(context);
+  await enter(FIRST);
+  assert.equal(listed().agent_session, undefined);
+  await look();
+  const session = { agent: "muse", source: "herdr:muse", kind: "id", value: FIRST };
+  assert.deepEqual(listed().agent_session, session);
+  assert.ok(state.refreshes > 0);
+  assert.deepEqual((muse.answer("agent.get", { agent: row }).agent as { agent_session?: unknown }).agent_session, session);
+  assert.deepEqual((muse.answer("pane.get", { pane: row }).pane as { agent_session?: unknown }).agent_session, session);
+  const other = { agents: [{ ...row, agent: "claude" }] };
+  assert.deepEqual(muse.answer("agent.list", other), other);
+  assert.deepEqual(muse.answer("pane.list", { panes: [row] }), { panes: [row] });
+});
+
+void test("after a swap the list goes from one conversation to the next without a gap, and a single answer between has none", posix, async context => {
+  const { state, enter, leave, look, listed, single } = await world(context);
+  await enter(FIRST);
+  await look();
+  const seen: (string | undefined)[] = [];
+  state.onRefresh = () => { seen.push(listed().agent_session?.value); };
+  // /new and /clear go to another conversation, /resume back to an earlier one; all three remove the old file.
+  for (const [from, to] of [[FIRST, SECOND], [SECOND, FIRST]] as const) {
+    await leave(from);
+    assert.equal(single(), undefined);
+    await look();
+    assert.equal(listed().agent_session?.value, from, "a reading that finds no file changes no list row");
+    await enter(to);
+    assert.equal(single(), undefined);
+    assert.equal(listed().agent_session?.value, from);
+    await look();
+    assert.equal(listed().agent_session?.value, to);
+    assert.equal(single(), to);
+  }
+  assert.equal(seen.includes(undefined), false);
+});
+
+void test("another Muse that starts, says /new and quits changes nothing in this row", posix, async context => {
+  const { enter, leave, look, listed, single, state } = await world(context);
+  await enter(FIRST);
+  await look();
+  const other = ["01a2b7ad-0000-7000-8000-000000000001", "01a2b7ad-0000-7000-8000-000000000002"] as const;
+  const mine = state.pid;
+  for (const step of [() => enter(other[0]), () => leave(other[0]), () => enter(other[1]), () => leave(other[1])]) {
+    state.pid = 7;
+    await step();
+    state.pid = mine;
+    assert.equal(listed().agent_session?.value, FIRST);
+    assert.equal(single(), FIRST);
+  }
+  // Its file for this conversation names the other process now.
+  state.pid = 7;
+  await enter(FIRST);
+  assert.equal(single(), undefined);
+  assert.equal(listed().agent_session?.value, FIRST);
+});
+
+void test("an unreadable Muse file gives no conversation in a single answer, and one line in the diagnostics", posix, async context => {
+  const { state, enter, leave, look, listed, single, conversations } = await world(context);
+  await enter(FIRST);
+  await look();
+  await leave(FIRST);
+  assert.equal(single(), undefined);
+  assert.deepEqual(state.diagnostics, [], "no file is not a failure");
+  // A folder where the file should be cannot be read, by root either.
+  await mkdir(join(conversations.folder, `${FIRST}.json`));
+  assert.equal(single(), undefined);
+  assert.equal(single(), undefined);
+  assert.deepEqual(state.diagnostics, ["A Muse conversation file could not be read."]);
+  assert.equal(listed().agent_session?.value, FIRST);
+});
+
+void test("a sessions folder that cannot be looked at stops no list, and is said once for each Herdr", posix, async context => {
+  const home = await mkdtemp(join(tmpdir(), "muse-loop-"));
+  context.after(async () => { await rm(home, { recursive: true, force: true }); });
+  // A link to itself cannot be followed, by root either.
+  await symlink("muse", join(home, "muse"));
+  const muse = new MuseSessions(() => true, home);
+  const said: string[] = [];
+  muse.diagnose = (message) => { said.push(message); };
+  muse.herdr("first");
+  assert.deepEqual([muse.folderStamp(), muse.folderStamp(), said.length], ["0", "0", 1]);
+  muse.herdr("second");
+  assert.deepEqual([muse.folderStamp(), said.length], ["0", 2]);
+});
+
+void test("a failed or unclear reading changes no list row", posix, async context => {
+  const { state, enter, leave, look, listed, single } = await world(context);
+  await enter(FIRST);
+  await look();
+  await enter(SECOND);
+  await look();
+  assert.equal(listed().agent_session?.value, FIRST, "two held");
+  await leave(SECOND);
+  state.lsofPath = "/nonexistent/lsof";
+  await look();
+  assert.equal(listed().agent_session?.value, FIRST, "no lsof");
+  assert.equal(single(), FIRST);
+});
+
+void test("a Muse row without a conversation is read again at the next list, also after one that came during a pass", posix, async context => {
+  const { sync, state, enter, look, list, listed } = await world(context);
+  await enter(FIRST);
+  await look();
+  // Ctrl+Z, long enough that the pane is no longer read for being empty.
+  state.inFront = false;
+  for (let reading = 0; reading < 6; reading += 1) await list();
+  state.inFront = true;
+  await list();
+  assert.equal(listed().agent_session?.value, FIRST, "after fg");
+  state.inFront = false;
+  for (let reading = 0; reading < 6; reading += 1) await list();
+  const before = state.refreshes;
+  const running = list();
+  void sync.observe([{ paneId: "w1:p1", terminalId: "term-1", session: undefined }]);
+  await running;
+  assert.equal(state.refreshes, before + 1);
+});
+
+void test("a row loses its conversation when its Muse leaves the front, dies or its Herdr is another", posix, async context => {
+  const { muse, state, enter, look, listed, single } = await world(context);
+  await enter(FIRST);
+  await look();
+  muse.herdr("socket-1");
+  muse.herdr(undefined);
+  assert.equal(listed().agent_session?.value, FIRST);
+  muse.herdr("socket-2");
+  assert.equal(listed().agent_session, undefined);
+  muse.report("w1:p1", FIRST);
+  assert.equal(listed().agent_session, undefined, "the old Herdr's pane is not known either");
+  await look();
+  state.inFront = false;
+  await look();
+  assert.equal(listed().agent_session, undefined, "suspended");
+  state.inFront = true;
+  await look();
+  state.dead = true;
+  assert.equal(listed().agent_session, undefined, "killed, its file stays");
+  assert.equal(single(), undefined);
+});
+
+void test("Muse's held file is read as agy's lock is: held, closed, two at once, and by conversation", posix, async context => {
+  const { enter, close, conversations } = await world(context);
+  const options = { conversations, lsofPath, platform: "darwin" as const };
+  const held = async () => (await readHeldConversations([process.pid], options)).get(process.pid);
+  assert.equal(await held(), "none");
+  assert.equal(await readLockHeld(FIRST, options), false, "no file");
+  await enter(FIRST);
+  // Another file that nobody holds does not make the reading unsure.
+  await writeFile(join(conversations.folder, "index.json"), "{}");
+  // Nor does one that is held: its name is no conversation ID.
+  await enter("index");
+  assert.deepEqual(await held(), { conversation: FIRST });
+  await enter(SECOND);
+  assert.equal(await held(), "unknown");
+  await close(SECOND);
+  // The closed file stays on disk, as after a kill, and holds nothing.
+  assert.deepEqual(await held(), { conversation: FIRST });
+  assert.equal(await readLockHeld(FIRST, { ...options, lsofPath: "/nonexistent/lsof" }), undefined);
+});
+
+void test("a Muse record binds its row where Muse is read, and gets no mark of where it was", { timeout: timeoutMs }, () => {
+  const store: AgentIdentityStoreRead = { kind: "ok", records: [{ cairnAgentId: "01a2b7ab-0000-7000-8000-000000000001",
+    herdrSession: "default", agentKind: "muse", tuple: museTuple(FIRST) }] };
+  const event = { event: "agent.list" as const, agents: [{ agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1",
+    terminal_id: "term-1", workspace_id: "w1", tab_id: "t1", focused: false, cwd: "/srv/work", agent_session: museTuple(FIRST) }] };
+  const view = { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: undefined, counts: { since: new Map() }, nowMs: 0 };
+  const stamp = (museRead: boolean) => stampFeedEvent(event, store, "default", undefined, view, undefined, museRead);
+  const status = (stamped: ReturnType<typeof stamp>) => stamped.event.event === "agent.list"
+    ? stamped.event.agents[0]?.cairn_agent_id_status : undefined;
+  assert.equal(status(stamp(true)), "bound");
+  assert.deepEqual(stamp(true).attachments.filter((update) => "attached" in update), []);
+  assert.equal(status(stamp(false)), "none");
+});
+
+void test("another process in front, or a terminal without a Muse, takes the conversation away", posix, async context => {
+  const trust = await world(context);
+  await trust.enter(FIRST);
+  await trust.look();
+  // At the trust dialog a Muse has no file, so its number alone ends the pair, start time or not.
+  trust.state.pid = 99_999_999;
+  trust.state.startedAtMs = undefined;
+  await trust.look();
+  assert.equal(trust.listed().agent_session, undefined);
+  const gone = await world(context);
+  await gone.enter(FIRST);
+  await gone.look();
+  gone.muse.listed(new Set());
+  assert.equal(gone.listed().agent_session, undefined);
+});
+
+void test("a change of the sessions folder alone makes the next list read the pane again", posix, async context => {
+  const { enter, close, look, list, listed } = await world(context);
+  await enter(FIRST);
+  await look();
+  await list();
+  await close(FIRST);
+  await enter(SECOND);
+  await list();
+  assert.equal(listed().agent_session?.value, SECOND);
+});
+

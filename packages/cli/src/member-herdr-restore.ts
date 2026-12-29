@@ -187,8 +187,9 @@ function expectedFrom(record: AgentIdentityRecord, listed: readonly RawAgentSnap
 }
 
 function isRecorded(agent: RawAgentSnapshot, records: readonly AgentIdentityRecord[]): boolean {
-  return records.some(record => record.tuple.value === agent.agent_session?.value
-    || record.lastBoundPaneId === agent.pane_id && record.lastBoundTerminalId === agent.terminal_id);
+  // The restart leaves Muse out, so a recorded Muse still comes back as a shell.
+  return records.some(record => record.agentKind !== "muse" && (record.tuple.value === agent.agent_session?.value
+    || record.lastBoundPaneId === agent.pane_id && record.lastBoundTerminalId === agent.terminal_id));
 }
 
 function isListed(expected: Expected, agents: readonly RawAgentSnapshot[]): boolean {

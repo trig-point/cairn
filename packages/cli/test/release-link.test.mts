@@ -4,7 +4,7 @@ import "../../../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import test from "node:test";
 import type { Stats } from "node:fs";
 import {
@@ -562,10 +562,13 @@ void test("upgrade prune: a release a process still runs from stays, and a folde
 });
 
 void test("upgrade prune: a release a file names stays", async (context) => {
-  const { root, first, run } = upgraded(context);
-  writeFileSync(join(root, ".claude.json"), JSON.stringify({ mcpServers: { "cairn-corpus": { args: [join(first, "server.mjs")] } } }));
-  assert.deepEqual(await run(psLine(1, "node unrelated.mjs")), []);
-  assert.equal(existsSync(first), true);
+  for (const file of [[".claude.json"], [".gemini", "config", "mcp_config.json"]]) {
+    const { root, first, run } = upgraded(context);
+    mkdirSync(dirname(join(root, ...file)), { recursive: true });
+    writeFileSync(join(root, ...file), JSON.stringify({ mcpServers: { "cairn-corpus": { args: [join(first, "server.mjs")], disabled: true } } }));
+    assert.deepEqual(await run(psLine(1, "node unrelated.mjs")), []);
+    assert.equal(existsSync(first), true, file.join("/"));
+  }
 });
 
 void test("upgrade prune: a linked folder inside the Codex profile is not read", async (context) => {

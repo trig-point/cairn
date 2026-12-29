@@ -68,11 +68,12 @@ void test("the built page and manifest and the dev server's manifest carry the p
   const dist = join(root, "dist");
   const page = readFileSync(join(dist, "index.html"), "utf8");
   assert.ok(page.includes(`<title>${PRODUCT_NAME}</title>`));
+  assert.ok(page.includes(`<meta name="description" content="${PRODUCT_NAME} web control plane"`));
   const link = /<link rel="manifest" href="([^"]+)"/u.exec(page)?.[1] ?? "";
   const served = await (await fetch(new URL(link, server.resolvedUrls!.local[0]))).text();
   for (const text of [readFileSync(join(dist, link), "utf8"), served]) {
-    const { name, short_name: shortName } = JSON.parse(text) as { name: string; short_name: string };
-    assert.deepEqual([name, shortName], [PRODUCT_NAME, PRODUCT_NAME]);
+    const { name, short_name: shortName, description } = JSON.parse(text) as { name: string; short_name: string; description: string };
+    assert.deepEqual([name, shortName, description], [PRODUCT_NAME, PRODUCT_NAME, `${PRODUCT_NAME} web control plane`]);
   }
   for (const entry of readdirSync(dist, { recursive: true, withFileTypes: true })) {
     if (entry.isFile()) assert.ok(!readFileSync(join(entry.parentPath, entry.name), "utf8").includes("%PRODUCT_NAME%"), entry.name);

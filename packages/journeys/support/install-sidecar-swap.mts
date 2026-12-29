@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { createServer } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig, resolveDispatchRosterPath } from "@cairn/contract/config";
@@ -192,9 +193,10 @@ export async function sidecarProcessNeedles(entryPath: string): Promise<string[]
   return resolvedPath === entryPath ? [entryPath] : [entryPath, resolvedPath];
 }
 
-type Run = (program: string, args: string[]) => Promise<{ code: number; output: string }>;
-const run: Run = (program, args) => new Promise((resolve, reject) => {
-  const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], timeout: COMMAND_CEILING_MS, windowsHide: true });
+type RunOptions = { env?: NodeJS.ProcessEnv; signal?: AbortSignal | undefined };
+type Run = (program: string, args: string[], options?: RunOptions) => Promise<{ code: number; output: string }>;
+const run: Run = (program, args, options = {}) => new Promise((resolve, reject) => {
+  const child = spawn(program, args, { env: options.env, signal: options.signal, stdio: ["ignore", "pipe", "pipe"], timeout: COMMAND_CEILING_MS, windowsHide: true });
   const output: Buffer[] = [];
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
   child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
@@ -226,8 +228,20 @@ async function readInstalled(configPath: string, environment: NodeJS.ProcessEnv)
   return { config, text, configPath, logPath: join(paths.logDirectory, "sidecar.log"), tunnelPath: paths.tunnelConfigPath, rosterPath, definitionPath, definition };
 }
 
-function powershell(script: string): Promise<{ code: number; output: string }> {
-  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; ${script}`]);
+function powershell(script: string, options: RunOptions = {}, execute = run): Promise<{ code: number; output: string }> {
+  return execute("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; ${script}`], options);
+}
+
+/** Stops a lane with the installed command, which signs in as this machine. The passphrase alone may not stop one, and only a swapped copy knows the run's operator. */
+export async function stopLaneFromHost(name: string, nodeId: string, signal?: AbortSignal, execute = run): Promise<void> {
+  const args = ["lane", "stop", name, "--machine", nodeId], env = { ...process.env };
+  // The command checks the agent whose pane this names; without one it acts for the person at this machine.
+  delete env.HERDR_PANE_ID;
+  const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const { code, output } = process.platform === "win32"
+    ? await powershell(`& ${[join(env.LOCALAPPDATA ?? "", "Cairn", "bin", "cairn.cmd"), ...args].map(quote).join(" ")}; exit $LASTEXITCODE`, { env, signal }, execute)
+    : await execute(join(homedir(), ".local", "bin", "cairn"), args, { env, signal });
+  if (code !== 0) throw new Error(`Lane ${name} not stopped (exit ${code}): ${output.trim()}`);
 }
 async function checked(result: Promise<{ code: number; output: string }>, what: string): Promise<string> {
   const { code, output } = await result;
@@ -282,12 +296,7 @@ function machineHost(installed: Installed): SwapHost {
         await plane.wait(message => message.type === "agent.feed.status" && message.nodeId === nodeId && message.status === "feed-available", "feed missing");
         // A pane that is still starting has no session yet, so recovery waits for it to run or go rather than passing over it.
         await plane.wait(() => readSwapLane(plane.messages, nodeId, name).status !== "starting", `Swap lane ${name} is still starting and was not removed`);
-        const reading = readSwapLane(plane.messages, nodeId, name);
-        if (reading.status !== "running") return;
-        const target = reading.target;
-        plane.send({ type: "agent.kill", requestId: "swap-lane", nodeId, sessionId: target.sessionId!, agentId: target.agentId, occurrenceId: target.occurrenceId, paneId: target.paneId, epoch: 1, takeover: true });
-        const killed = await plane.wait(message => "requestId" in message && message.requestId === "swap-lane" && ["agent.kill.report", "agent.kill.stalled", "error"].includes(message.type), "lane stop unconfirmed");
-        if (killed.type !== "agent.kill.report" || !killed.fullyRemoved) throw new Error(`Swap lane ${name} not removed: ${JSON.stringify(killed)}`);
+        if (readSwapLane(plane.messages, nodeId, name).status === "running") await stopLaneFromHost(name, nodeId);
       } finally { plane.close(); }
     },
   };
