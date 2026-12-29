@@ -163,7 +163,7 @@ export function offeredLaunchRoute(offer: SpawnRouteOffer, machineFeed: MachineF
   const reported = agentKind === undefined ? undefined : live?.launchRoutes?.[agentKind];
   const matches = preview?.routeState === "cli-login" && offer.route.label === "Own login"
     || preview?.routeState === "configured" && reported?.route === "configured" && offer.route.label === reported.label;
-  const view: LaunchRouteView = matches ? preview : {
+  const view: LaunchRouteView = matches ? { ...preview, route: { ...preview.route, value: offer.route.label } } : {
     routeState: "unknown",
     route: { value: offer.route.label, detail: `Route offered by ${offer.nodeId}.` },
     billing: { value: "Unknown", detail: "Billing was not reported for the offered route." },
