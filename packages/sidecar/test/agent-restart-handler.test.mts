@@ -416,6 +416,7 @@ void test("what the machine refuses a model switch for reaches the page as its o
     ["end", AGENT_SWITCH_REFUSALS.input, "screen-unread"],
     ["end", AGENT_SWITCH_REFUSALS.modelsUnread, "models-unread"],
     ["end", AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
+    ["save", AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
     ["save", AGENT_SWITCH_REFUSALS.bypass, "bypass-not-allowed"],
   ] as const;
   // Totality: every outcome is a machine's words above, or one the host decides by itself.
@@ -822,9 +823,10 @@ void test("a model switch's end waits its turn behind input already on its way",
   } });
   switching(target.port);
   const reply = target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
-  await waiting;
-  assert.deepEqual(switchSteps(target.port), ["save", "save"]);
+  const first = await Promise.race([waiting.then(() => "queued"), reply.then(() => "replied")]);
   release();
+  assert.equal(first, "queued");
+  assert.deepEqual(switchSteps(target.port), ["save", "save"]);
   await reply;
   assert.deepEqual(switchSteps(target.port), ["save", "save", "end"]);
 });

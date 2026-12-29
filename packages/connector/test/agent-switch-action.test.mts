@@ -925,28 +925,6 @@ void test("a model switch refuses an effort agy does not take, and saves nothing
   assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
 });
 
-void test("a restart for the mode or the role brings a Gemini agent back on the model it answers with", async (context) => {
-  const changed = { pair: { model: "gemini-4-neon", effort: "high" }, atMs: 200 } as const;
-  const before = { model: "gemini-4-neon", effort: "low", permissionMode: "default" } as const;
-  for (const [name, asked, answer, pair] of [
-    ["permission", { ...save, sessionId: switchSession }, changed, changed.pair],
-    ["role", { ...save, sessionId: switchSession, forRole: true }, changed, changed.pair],
-    ["an earlier process's answer", { ...save, sessionId: switchSession }, { ...changed, atMs: 50 }, before],
-  ] as const) {
-    const { path, deps } = await scratch(context, { ...geminiProcess("--model", "gemini-4-neon-low"),
-      model: { ...quiet, newestAnswer: () => Promise.resolve(answer) } });
-    await recordAgentIdentity(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default",
-      agentKind: "gemini", tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: switchSession },
-      launchSettings: before }, []);
-    await runAgentSwitch(asked, deps);
-    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
-    const stored = await readAgentIdentities(path);
-    assert.ok(stored.kind === "ok");
-    const kept = stored.records[0]?.launchSettings;
-    assert.deepEqual([kept?.model, kept?.effort], [pair.model, pair.effort], name);
-  }
-});
-
 void test("the record keeps the old pair until a model switch is confirmed, then takes the new one", async (context) => {
   for (const to of [{ model: "gemini-4-neon", effort: "high" }, { model: "gemini-3.8-flash", effort: null }] as const) {
     const { path, deps } = await scratch(context, { ...geminiProcess(), model: quiet });

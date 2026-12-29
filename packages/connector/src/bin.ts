@@ -460,6 +460,7 @@ export async function buildConnector(
     prepareClaudeResume = prepareMemberClaudeResume,
     onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
+  const geminiHome = connectorConfig.transcript.geminiHome ?? agyHome();
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
   const credential = await readMachineCredential(connectorConfig.uplink.credentialPath);
@@ -894,7 +895,7 @@ export async function buildConnector(
       && (await modelGateway?.probe("claude", waitMs))?.reachable === true,
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
     geminiModels: async () => await launchModelProbe.freshGeminiModels(),
-    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome: connectorConfig.transcript.geminiHome ?? agyHome() }),
+    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome }),
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
@@ -944,7 +945,7 @@ export async function buildConnector(
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
-      geminiHome: connectorConfig.transcript.geminiHome,
+      geminiHome,
     },
     sessionTokens: createSessionTokensReader({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,

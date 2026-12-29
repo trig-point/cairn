@@ -19,12 +19,6 @@ function namedMode({ permissionMode, forRole, keptMode }: SavedSwitch): Pick<Loc
   return keptMode === undefined ? {} : { keptMode };
 }
 
-/** A model switch's new pair, else the pair a Gemini agent ran; neither leaves the record's. */
-function startPair({ launch, keptPair }: SavedSwitch): Pick<LocalResume, "launch"> {
-  const pair = launch?.to ?? keptPair;
-  return pair === undefined ? {} : { launch: pair };
-}
-
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
 
 export type SwitchStartOptions = Readonly<{
@@ -301,11 +295,11 @@ export class SwitchStarts {
   /** A start names its agent only once it confirms it, so one cut short by a connector restart has no name. */
   private async nameAgain(saved: SavedSwitch, paneId: string, listed: string | null | undefined, name: string | undefined): Promise<void> {
     if (listed || name === undefined) return;
-    const read = async () => await this.sweep.switches.listedAgent(paneId);
     try {
       // The lists are old by now: only a reading taken here says whose pane this is and whether it has a name.
-      await renameUnnamed({ stillThat: async () => (await read())?.sessionId === saved.sessionId,
-        listedName: async () => (await read())?.name, rename: async () => await this.sweep.switches.rename(paneId, name) });
+      const current = await this.sweep.switches.listedAgent(paneId);
+      await renameUnnamed({ stillThat: () => Promise.resolve(current?.sessionId === saved.sessionId),
+        listedName: () => Promise.resolve(current?.name), rename: async () => await this.sweep.switches.rename(paneId, name) });
     } catch (error: unknown) {
       this.sweep.log(`switch ${saved.id}: name not restored`, error);
     }
@@ -346,7 +340,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
-        ...startPair(saved),
+        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
         // No list proves what is in a terminal now; only this reading, right before each line, does.

@@ -378,7 +378,7 @@ export class AgentRestartHandler {
       inAgentOrder: this.#inAgentOrder,
       schedule: this.#schedule,
       wrapUpWaitMs: this.#options.wrapUpWaitMs,
-      beforeModelEnd: () => this.#options.forgetLaunchModel?.(message.nodeId, target.record.paneId),
+      forgetModelAfterEnd: () => this.#options.forgetLaunchModel?.(message.nodeId, target.record.paneId),
       onDiagnostic: (text, error) => this.#options.onDiagnostic?.(error === undefined ? text : new Error(text, { cause: error })),
       ...(admission === undefined ? {} : { canWrite: () => admission.canWrite() }),
     });

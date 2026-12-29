@@ -61,7 +61,7 @@ export type SavedSwitchDependencies = Readonly<{
   /** False once a move holds the machine, or its Herdr or connection is another one. */
   canWrite?: () => boolean;
   /** Told right before a model switch asks for the end. */
-  beforeModelEnd?: () => void;
+  forgetModelAfterEnd?: () => void;
 }>;
 
 type SavedSwitchStop =
@@ -344,7 +344,7 @@ async function endAtOnce(run: Pick<Run, "deps" | "request" | "target" | "link">)
   if (sent.kind === "stopped") return sent;
   const { ended } = sent;
   // A refused or cancelled end leaves the agent running on the model its row names.
-  if (ended.kind === "end-requested" || ended.reason === "left" || ended.reason === "end-unconfirmed") deps.beforeModelEnd?.();
+  if (ended.kind === "end-requested") deps.forgetModelAfterEnd?.();
   return ended;
 }
 

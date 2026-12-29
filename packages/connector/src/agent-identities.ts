@@ -1,9 +1,9 @@
-import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute, type ModelPair } from "@cairn/contract/fleet";
+import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, AGENT_EFFORT_LEVELS, isAgentEffortLevel, isAgentRole, isSafeLaneSkillName, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isSafeLaneSkillName, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -93,8 +93,6 @@ export type SavedSwitch = AgentSwitch & Readonly<{
   deadlineAtMs: number;
   expectedRoute?: ManagedRoute;
   paidKey?: string;
-  /** The model a Gemini agent ran at a restart for its mode or role; absent keeps the record's. */
-  keptPair?: ModelPair;
   /** The role the start takes; null is none, absent leaves the record's own. */
   agentRole?: AgentRole | null;
   /** What Claude's records said before a restart for the role; absent where unread. Never bypass. */
@@ -647,9 +645,9 @@ export function without<T extends object, K extends keyof T>(value: T, ...keys: 
 export type SwitchedLaunch = Readonly<{ paneId: string; terminalId: string; process: ProcessIdentity }>;
 
 /** A confirmed model switch's pair replaces the record's, effort and all. */
-function switchedSettings(settings: SavedLaunchSettings | undefined, pair: SavedSwitch["keptPair"]) {
-  if (pair === undefined) return settings;
-  const { model, effort } = pair;
+function switchedSettings(settings: SavedLaunchSettings | undefined, launch: SavedSwitch["launch"]) {
+  if (launch === undefined) return settings;
+  const { model, effort } = launch.to;
   return { ...(settings === undefined ? {} : without(settings, "model", "effort", "effortAuto")), model,
     ...(effort === null ? {} : { effort }) };
 }
@@ -659,7 +657,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
-    const { permissionMode, launch, keptPair } = found[1].switch;
+    const { permissionMode, launch } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     // Only Claude takes its default mode by name, so only its record says that it was chosen.
     const named = record.agentKind === "claude" ? defaultChoice(found[1], found[1].switch) : {};
@@ -668,7 +666,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch?.to ?? keptPair), permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
+      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }
@@ -973,8 +971,7 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     || (paidKey !== undefined && !isText(paidKey)) || (endSentAtMs !== undefined && !isTime(endSentAtMs))
     || (goneAtMs !== undefined && !isTime(goneAtMs))) return undefined;
   const role = storedSwitchRole(value);
-  const pair = storedKeptPair(value.keptPair);
-  if (role === undefined || pair === undefined) return undefined;
+  if (role === undefined) return undefined;
   let shown: AgentSwitch;
   try { shown = parseAgentSwitch(value); }
   catch (error: unknown) {
@@ -986,21 +983,12 @@ function storedSwitch(value: unknown): Pick<AgentIdentityRecord, "switch"> | und
     ...(route === undefined ? {} : { expectedRoute: route.data }),
     ...(paidKey === undefined ? {} : { paidKey }),
     ...role,
-    ...pair,
     ...(endSentAtMs === undefined ? {} : { endSentAtMs }),
     ...(value.endSettled === true && endSentAtMs !== undefined ? { endSettled: true as const } : {}),
     ...(goneAtMs === undefined ? {} : { goneAtMs }),
     ...(value.written === true ? { written: true as const } : {}),
     ...(value.byPerson === true ? { byPerson: true as const } : {}),
   } };
-}
-
-/** Undefined where the pair is malformed. */
-function storedKeptPair(value: unknown): Pick<SavedSwitch, "keptPair"> | undefined {
-  if (value === undefined) return {};
-  if (!isRecord(value) || !isText(value.model)) return undefined;
-  const effort = AGENT_EFFORT_LEVELS.find((level) => level === value.effort);
-  return effort === undefined && value.effort !== null ? undefined : { keptPair: { model: value.model, effort: effort ?? null } };
 }
 
 /** Undefined where either field is malformed. */

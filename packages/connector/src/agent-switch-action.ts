@@ -248,9 +248,6 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     : await modelAim(deps, wanted.to, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
   const { permissionMode, mode, keptMode } = await switchModes(deps, payload,
     { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode });
-  // A restart for the mode or the role comes back on the model that runs, not the older one on record.
-  const keptPair = kind === "gemini" && launch === undefined
-    ? await answeredPair(deps, sessionId, process.startedAtMs, harnessArgv(info) ?? []) : undefined;
   const route = kind === "claude" ? expectedRoute : geminiSavedRoute(deps, paneId, sessionId);
   return {
     cairnAgentId: deps.newAgentId(),
@@ -265,7 +262,6 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     switch: { id: switchId, permissionMode, state: "waiting", sessionId, process,
       ...(mode === undefined ? { detail: "Previous mode unread" } : {}),
       ...(launch === undefined ? {} : { launch }),
-      ...(keptPair === undefined ? {} : { keptPair }),
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(route === undefined ? {} : { expectedRoute: route }),
@@ -292,20 +288,6 @@ async function switchModes(deps: AgentSwitchDependencies, payload: Extract<Agent
   return { permissionMode, mode, keptMode: running?.keptMode };
 }
 
-/** The model the running process last answered with, which `/model` in agy may have changed. */
-async function answeredPair(deps: AgentSwitchDependencies, sessionId: string, startedAtMs: number, argv: readonly string[]): Promise<ModelPair | undefined> {
-  const answer = await deps.model?.newestAnswer(sessionId).catch((error: unknown) => {
-    deps.onError?.("Could not read the newest answer's model", error);
-    return undefined;
-  });
-  // An answer older than the process came from an earlier launch.
-  if (answer === undefined || answer.atMs < startedAtMs) return undefined;
-  const started = geminiLaunch(argv);
-  // An answer's model name does not always say the effort, which the start's arguments then do.
-  const effort = answer.pair.effort ?? (started.model === answer.pair.model ? started.effort ?? null : null);
-  return { model: answer.pair.model, effort };
-}
-
 const MODEL_REFUSAL_WORDS = {
   working: WORDS.busy, question: WORDS.question, draft: WORDS.draft, queued: WORDS.queued,
   "background-task": WORDS.backgroundTask, "screen-unread": WORDS.input,
@@ -323,7 +305,12 @@ async function modelAim(deps: AgentSwitchDependencies, to: ModelPair, agent: Rea
   if (argv === undefined) throw refuse("launch-precondition-failed", WORDS.modeUnread);
   const refusal = await model.refusal(agent.paneId, agent.status);
   if (refusal !== undefined) throw refuse("busy", MODEL_REFUSAL_WORDS[refusal]);
-  const from = await answeredPair(deps, agent.sessionId, agent.startedAtMs, argv) ?? geminiPair(geminiLaunch(argv));
+  const answer = await model.newestAnswer(agent.sessionId).catch((error: unknown) => {
+    deps.onError?.("Could not read the newest answer's model", error);
+    return undefined;
+  });
+  // An answer older than the process came from an earlier launch.
+  const from = answer !== undefined && answer.atMs >= agent.startedAtMs ? answer.pair : geminiPair(geminiLaunch(argv));
   if (from !== undefined && sameGeminiPair(from, to)) throw refuse("busy", WORDS.sameModel);
   return { to, ...(from === undefined ? {} : { from }) };
 }

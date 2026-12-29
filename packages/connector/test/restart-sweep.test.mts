@@ -1752,14 +1752,6 @@ void test("a proved-gone switch is started once with its own mode and route, and
   assert.deepEqual([(atCall as SavedSwitch).state, (atCall as SavedSwitch).written], ["starting", true]);
 });
 
-void test("a saved switch starts a Gemini agent on the pair it ran", async (context) => {
-  const keptPair = { model: "gemini-4-neon", effort: "high" } as const;
-  const made = await switchRig(context, goneSwitch({ keptPair }));
-  await made.list([shellPane()]);
-  await made.list([shellPane()]);
-  assert.deepEqual(made.state.started[0]?.launch, keptPair);
-});
-
 void test("a machine that restarts nothing after Herdr still starts a saved switch, and no other agent", async (context) => {
   const made = await switchRig(context, goneSwitch(), { gate: undefined },
     [record(1, { lastBoundTerminalId: "new-1" }), record(2)]);
