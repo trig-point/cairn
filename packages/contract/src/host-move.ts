@@ -67,6 +67,14 @@ export const MOVE_PIPE_MESSAGE_BYTES = 64 * 1024;
 /** Carries the receiver's key. The tunnel writes addresses into its log, so the key stays out of the address. */
 export const MOVE_PIPE_KEY_HEADER = "x-cairn-move-key";
 
+export const MOVE_SEAL_KEY_BYTES = 32;
+export const MOVE_SEAL_CHUNK_BYTES = 1024 ** 2;
+export const MOVE_SEAL_TAG_BYTES = 16;
+export const MOVE_SEAL_CHUNK_HEADER_BYTES = 5;
+export const MOVE_SEAL_FRAME_BYTES = MOVE_SEAL_CHUNK_BYTES + MOVE_SEAL_CHUNK_HEADER_BYTES + MOVE_SEAL_TAG_BYTES;
+export const MOVE_SEAL_CHECKPOINT_BYTES = 8 + MOVE_SEAL_KEY_BYTES;
+export const MOVE_SEAL_VERSION = "cairn-move-seal-v1";
+
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();
 const entriesSchema = z.array(hostRecordEntrySchema);

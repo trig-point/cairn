@@ -1,5 +1,28 @@
 /** The framing of a packed gateway: one byte of kind, four of length, then the bytes. */
+import { createReadStream } from "node:fs";
 import type { Readable } from "node:stream";
+import { sendMoveItems, type MoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
+
+const GATEWAY_PACK_ITEM = "gateway-pack";
+
+export const sendGatewayMove = (options: MoveTransferOptions, input: Readable): Promise<void> =>
+  sendMoveItems(options, [{ name: GATEWAY_PACK_ITEM, chunks: input }]);
+
+/** Opens the packed gateway only after the receiver has verified it. */
+export async function receiveGatewayMove<Result>(
+  options: MoveTransferOptions,
+  receiver: MoveReceiver,
+  privateRoot: string,
+  use: (input: Readable) => Promise<Result>,
+): Promise<Result> {
+  return receiver.receive(options, [GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
+    const input = createReadStream(item!.path);
+    try { return await use(input); } finally {
+      input.destroy();
+      if (!input.closed) await new Promise<void>(resolve => { input.once("close", resolve); });
+    }
+  });
+}
 
 export const FRAME = { manifest: 1, item: 2, data: 3, itemEnd: 4, end: 5 } as const;
 type FrameKind = (typeof FRAME)[keyof typeof FRAME];

@@ -44,6 +44,10 @@
       "types": "./dist/move-pipe-client.d.ts",
       "import": "./dist/move-pipe-client.js"
     },
+    "./move-transfer": {
+      "types": "./dist/move-transfer.d.ts",
+      "import": "./dist/move-transfer.js"
+    },
     "./plane-client": {
       "types": "./dist/plane-client.d.ts",
       "import": "./dist/plane-client.js"
@@ -124,6 +128,7 @@
     "@cairn/agent-environment": "workspace:*",
     "@cairn/contract": "workspace:*",
     "@cairn/herdr-client": "workspace:*",
+    "@hpke/core": "1.10.1",
     "bcryptjs": "3.0.3",
     "jose": "6.2.12",
     "ws": "8.21.3",
