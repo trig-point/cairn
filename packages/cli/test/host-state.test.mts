@@ -14,7 +14,7 @@ import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOC
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
-import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
+import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, unlistedHostState } from "@cairn/contract/host-state-list";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
@@ -1147,6 +1147,67 @@ cases.push(suite.test("a path on neither list is named, and one that stays alone
   const said = lines.find((line) => line.includes("not put back"))!.replaceAll(`${root.replaceAll("\\", "/")}/`, "");
   assert.deepEqual(said.replace("Not on Cairn's list, not put back: ", "").split(", ").sort(),
     ["connector/new-folder (changed)", "launcher/tools/newtool (unchanged)", "state/fleet-revocation.json.new-store (unchanged)", "state/later (new)", "state/new-store.sqlite (changed)"]);
+}));
+
+cases.push(suite.test("review files from a completed or running review are listed and strangers beside them are still reported", (context) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "host-state-review-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const roots = {
+    state: join(root, "state"),
+    account: join(root, "account"),
+    connector: join(root, "connector"),
+    config: join(root, "config"),
+    launcher: join(root, "launcher"),
+  };
+  const reviewFiles = [
+    "account/review-admission/admission.sqlite",
+    "account/review-admission/installation.json",
+    "account/review-admission/launch.lock",
+    "account/review-admission/seat-credentials-conventions.json",
+    "account/review-admission/seat-credentials-opus.json",
+    "account/review-admission/seat-credentials-sonnet.json",
+    "account/review-admission/seat-credentials-codex-gpt-6.2-sol.json",
+    "account/review-admission/seat-credentials-sonnet.json.11111111-1111-4111-8111-111111111111.tmp",
+    "account/review-admission/fleet-review-token",
+    "account/review-admission/review-11111111-1111-4111-8111-111111111111.lock",
+    "account/review-admission/recovery-step-1.json",
+    "account/review-admission/recovery-step-1.json.11111111-1111-4111-8111-111111111111.tmp",
+    "account/review-admission/calibration-results/step-1/plan.json",
+    "account/review-scratch/cairn-review-seat-123-abc/committed-view/file",
+    "account/review-credentials/seat-abc/authorization.header",
+    "account/review-credentials/seat-abc/route.json",
+    "account/.review-admission-abc123/admission.sqlite",
+    "account/review-runs/run-1/run.json",
+    "account/review-adapter-yo-login.json",
+    "account/review-adapter-ask-abc123/body.txt",
+    "state/review-runs/run-2/run.json",
+    "state/review-unsent/run-2.json",
+    "state/.approach-run-abc123/run.json",
+    "connector/judge-handoff/seat-xyz/authorization.header",
+    "launcher/atomic-sessions/11111111-1111-4111-8111-111111111111/guardian.exe",
+    "config/review/adapter.json",
+  ];
+  for (const relativePath of reviewFiles) {
+    mkdirSync(dirname(join(root, relativePath)), { recursive: true });
+    writeFileSync(join(root, relativePath), "fixture");
+  }
+  mkdirSync(join(root, "state", "no-checkout"), { recursive: true });
+  assert.deepEqual(unlistedHostState(roots), []);
+  const strangers = [
+    "account/review-admission/stranger.json",
+    "account/review-admission/seat-credentials-sonnet.txt",
+    "account/review-admission/other.lock",
+    "account/stranger-review",
+    "state/stranger-dir/file",
+    "launcher/stranger-sessions/file",
+    "config/review/stranger.json",
+  ];
+  for (const relativePath of strangers) {
+    mkdirSync(dirname(join(root, relativePath)), { recursive: true });
+    writeFileSync(join(root, relativePath), "stranger");
+  }
+  const expected = strangers.map((path) => `${root.replaceAll("\\", "/")}/${path.replace(/\/file$/u, "")}`).sort();
+  assert.deepEqual(unlistedHostState(roots).sort(), expected);
 }));
 
 cases.push(suite.test("no file has two answers", () => {
