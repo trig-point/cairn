@@ -55,7 +55,7 @@ import {
 } from "../surfaceState.js";
 import { lineageLabel, machineLabel } from "../identityText.js";
 import { markedRole } from "../../../shared/fleet/roleMarks.ts";
-import { agentWord, isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
+import { agentWord, isReadyWithoutSession, StatusWordBadge, unsaidText } from "../../fleet/index.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
 import { stopsWithInterrupt } from "../../../shared/fleet/inputReading.ts";
 import {
@@ -603,6 +603,7 @@ function StatusReadings({ agent, quietLabel: quiet }: { agent: AgentRow; quietLa
   const status = agentWord(agent, ownCard);
   // A waiting run shows its own age, not how long the terminal has been quiet.
   const quietLabel = status.run === undefined ? quiet : status.run.age;
+  const detail = unsaidText(status, true);
   return (
     <Popover>
       <PopoverTrigger className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left" data-ui-button="">
@@ -610,7 +611,8 @@ function StatusReadings({ agent, quietLabel: quiet }: { agent: AgentRow; quietLa
         {renderQuietLabel(quietLabel, agent.feed)}
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="Agent status" className="whitespace-normal wrap-break-word p-2 text-step--1">
-        <p className="m-0 font-mono">{[status.title, status.run === undefined ? quiet : ""].filter(Boolean).join(", ")}</p>
+        <p className="m-0 font-mono">{[status.word, quietLabel].filter(Boolean).join(", ")}</p>
+        {detail === null ? null : <p className="m-0 text-ink-2">{detail}</p>}
       </PopoverContent>
     </Popover>
   );

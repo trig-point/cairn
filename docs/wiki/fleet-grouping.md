@@ -151,8 +151,8 @@ every browser sees the same ones. When the host can't save groups, **New group**
 its tooltip says why.
 
 The Fleet page shows the same groups, in the rail's order of groups and members, with the agents in
-no group after them. A group with no agents says `No agents`. It shows a group's agents even when the group is closed in the rail. Make,
-rename and move groups in the rail.
+no group after them. On the wide Fleet page, a group with no agents says `No agents`. The Fleet page
+shows a group's agents even when the group is closed in the rail. Make, rename and move groups in the rail.
 
 An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 

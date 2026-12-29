@@ -356,6 +356,16 @@ void test("the hover on an agent's name words it as the rail's word function doe
   assert.deepEqual(worded.map((row) => linked.get(row.name)?.state), worded.map(wordOf));
   assert.equal(linked.get("orch-1")?.doing, "idle · 1 lane working");
   assert.equal(linked.get("run-1")?.doing, "web tests, 12m");
+
+  const runningHead = createRow("orch-1", "orch-1", {
+    role: "orchestrator", liveness: "idle", activeRun: { label: "web tests", elapsedSeconds: 720 },
+  });
+  const workingLanes = ["busy-1", "busy-2"].map((name) => createRow(name, name, { ...under("orch-1"), assignment: "working" }));
+  renderToStaticMarkup(createElement(page.LiveAgents, {
+    snapshot: { agents: [runningHead, ...workingLanes], feeds },
+  }, createElement(Read)));
+  assert.equal(linked.get("orch-1")?.state, "waiting on run");
+  assert.equal(linked.get("orch-1")?.doing, "web tests, 12m · 2 lanes working");
 });
 
 void test("an empty group on the wide page says No agents under its name", ceiling, async () => {

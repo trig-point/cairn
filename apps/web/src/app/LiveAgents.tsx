@@ -16,11 +16,11 @@ function pageOf(row: AgentRow): string | undefined {
   return target === null ? undefined : agentsViewHref(target);
 }
 
-// What an agent link's hover says the agent is doing: its state, then its run, its lanes or its age.
+// A running task can appear beside the count of working lanes.
 function doingOf(row: AgentRow, lanes: readonly AgentRow[] | undefined): string {
   const status = agentWord(row, lanes !== undefined);
   const lanesStatus = workingLanesStatus(row, lanes ?? []);
-  if (status.run !== undefined) return unsaidText(status) ?? "";
+  if (status.run !== undefined) return [unsaidText(status), lanesStatus?.word].filter(Boolean).join(" · ");
   const age = row.liveness === "starting" ? startingAgeText(row)
     : row.feed !== "live" ? feedAsOfText(row.asOf)
     : row.quietSeconds === null ? "" : formatQuietAge(row.quietSeconds);

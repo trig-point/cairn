@@ -31,7 +31,7 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
   is waiting on.
 
 The narrow rail shows a lane's word and age like a wider one, without the permission. A wider rail
-drops the permission too when the line has no room for the whole of it. Every page uses the rail's
+drops the permission too when the line has no room for the whole of it. Agent rows and cards use the rail's
 words: a row whose machine stopped reporting reads `stale` (hover for what was last seen), and a
 lane with an open pull request reads `in PR` (hover for its number).
 
