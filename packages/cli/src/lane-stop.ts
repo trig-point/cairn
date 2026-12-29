@@ -4,29 +4,31 @@ import { isValidAgentName, type AgentKillMessage, type AgentKillReportMessage } 
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { callerIsLane, isUnpanedLane, LANE_EXIT, LaneRefusal, messageOf, OFFLINE_CODES, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
-import type { PlaneConnection } from "@cairn/host-service/plane-client";
+import { callerPane, createPaneCheck, type PaneCheck, type PlaneConnection } from "@cairn/host-service/plane-client";
 
-export const LANE_STOP_USAGE = "  cairn lane stop <lane> [--machine <node>]\n"
+export const LANE_STOP_USAGE = "  cairn lane stop <agent> [--machine <node>] [--with-lanes-left]\n"
   + "  Closes a lane's pane on any machine. Only its parent orchestrator, the director or the operator may.\n"
-  + "  --machine picks the lane's machine when its name is on several.\n"
+  + "  The named director can stop an orchestrator it directs. --with-lanes-left leaves its lanes running.\n"
+  + "  --machine picks the agent's machine when its name is on several.\n"
   + "  Exit: 0 closed, 3 processes survived, 4 not confirmed, 5 machine offline, 1 refused, 2 usage.";
 
-const COMMAND = { name: "stop", action: "stop a lane", budgetMilliseconds: 60_000 };
+const COMMAND = { name: "stop", action: "stop a lane", budgetMilliseconds: 60_000, includeOrchestrators: true };
 const LANES_REFUSED = "stop refused: lanes do not stop lanes";
 /** Past the report's due time, how long the command still waits for it. */
 const REPORT_MARGIN_MILLISECONDS = 5_000;
 const EXIT = { ...LANE_EXIT, closed: LANE_EXIT.done, survivors: 3 } as const;
 
-export type LaneStopRuntime = LaneCommandRuntime & Readonly<{ reportMarginMilliseconds?: number }>;
+export type LaneStopRuntime = LaneCommandRuntime & Readonly<{ reportMarginMilliseconds?: number; checkPane?: PaneCheck | undefined }>;
 
-export function parseLaneStopRequest(args: readonly string[]): LaneRequest | undefined {
+export function parseLaneStopRequest(args: readonly string[]): (LaneRequest & Readonly<{ withLanesLeft: boolean }>) | undefined {
   let parsed;
-  try { parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true, options: { machine: { type: "string" } } }); }
+  try { parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true,
+    options: { machine: { type: "string" }, "with-lanes-left": { type: "boolean", default: false } } }); }
   catch { return undefined; }
   const [lane] = parsed.positionals;
   if (parsed.positionals.length !== 1 || lane === undefined || !isValidAgentName(lane)) return undefined;
   if (parsed.values.machine !== undefined && parsed.values.machine.trim().length === 0) return undefined;
-  return { lane, machine: parsed.values.machine };
+  return { lane, machine: parsed.values.machine, withLanesLeft: parsed.values["with-lanes-left"] };
 }
 
 export async function runLaneStopCommand(args: readonly string[], runtime: LaneStopRuntime): Promise<number> {
@@ -39,15 +41,23 @@ export async function runLaneStopCommand(args: readonly string[], runtime: LaneS
     runtime.warn(`cairn: ${LANES_REFUSED}`);
     return EXIT.refused;
   }
-  return await runOnLane(COMMAND, request, runtime, (target, signal) => stop(target, signal, runtime));
+  return await runOnLane(COMMAND, request, runtime, (target, signal) => stop(target, request.withLanesLeft, signal, runtime));
 }
 
-async function stop({ plane, lane, caller }: LaneTarget, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
-  if (callerIsLane(caller, runtime.environment)) throw new LaneRefusal(LANES_REFUSED);
+async function stop({ plane, lane, caller, role }: LaneTarget, withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
+  let directorStop: Pick<AgentKillMessage, "callerPaneId" | "withLanesLeft"> = {};
+  if (role === "orchestrator") {
+    const pane = callerPane(runtime.environment);
+    if ("refusal" in pane) throw new LaneRefusal("stop refused: run from the named director's pane");
+    const failure = await installWait({ ...runtime, elapsed: true }, "checking the pane", installProgressClock,
+      () => (runtime.checkPane ?? createPaneCheck(runtime.environment))(pane.paneId));
+    if (failure !== undefined) throw new LaneRefusal("stop refused: could not verify your pane");
+    directorStop = { callerPaneId: pane.paneId, ...(withLanesLeft ? { withLanesLeft } : {}) };
+  } else if (callerIsLane(caller, runtime.environment)) throw new LaneRefusal(LANES_REFUSED);
   const kill: AgentKillMessage = { type: "agent.kill", requestId: `lane-stop-${randomUUID()}`, nodeId: lane.nodeId,
     sessionId: lane.sessionId ?? occurrenceLeaseKey(lane.nodeId, lane.occurrenceId).sessionId, agentId: lane.agentId,
     // The schema needs epoch >= 1; with takeover the plane uses the epoch it claims instead.
-    occurrenceId: lane.occurrenceId, paneId: lane.paneId, epoch: 1, takeover: true };
+    occurrenceId: lane.occurrenceId, paneId: lane.paneId, epoch: 1, takeover: true, ...directorStop };
   const where = `${lane.name} on ${lane.nodeId}`;
   return await installWait({ ...runtime, elapsed: true }, `stopping ${where}`, installProgressClock,
     async () => await closeAndReport(plane, kill, where, signal, runtime));

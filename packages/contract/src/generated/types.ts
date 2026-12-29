@@ -2818,6 +2818,8 @@ export type AgentKillMessage = {
   paneId: string;
   epoch: number;
   takeover?: boolean | undefined;
+  callerPaneId?: string | undefined;
+  withLanesLeft?: boolean | undefined;
 };
 
 export type AgentParentSetMessage = {

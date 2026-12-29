@@ -36,6 +36,10 @@ chat before sending it again.
 A page you have left keeps the agent for at most a minute, or longer while that agent is restarting.
 If `cairn lane stop` reads `Open or restarting in Cairn Web. Retry a minute after that ends.`, do that.
 
+The named director can run `cairn lane stop <agent> [--machine <node>]` from its own pane to close an
+orchestrator it directs. If the command lists running lanes, add `--with-lanes-left` to close the
+orchestrator and leave those lanes running. The closed orchestrator appears in **Recently closed**.
+
 A lease also ends when its session leaves the feed: the pane closes, the agent is killed, or a new
 session replaces it in the same pane, for example after `/clear`. The sidecar releases it and
 refuses any claim or renewal on that session afterwards. The lease never moves to the new session on

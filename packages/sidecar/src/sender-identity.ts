@@ -461,8 +461,13 @@ export class SenderIdentityStore {
       + "ON CONFLICT DO NOTHING").run(nodeId, cairnAgentId, JSON.stringify(director), new Date(this.#nowMs()).toISOString());
   }
 
-  public startedByDirector(nodeId: string, cairnAgentId: string): boolean {
-    return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?").get(nodeId, cairnAgentId) !== undefined;
+  public startedByDirector(nodeId: string, cairnAgentId: string, director?: AgentRoleRef): boolean {
+    if (director === undefined) {
+      return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?").get(nodeId, cairnAgentId) !== undefined;
+    }
+    return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ? "
+      + "AND json_extract(director_json, '$.ref.kind') = ? AND json_extract(director_json, '$.ref.node') = ? "
+      + "AND json_extract(director_json, '$.ref.value') = ?").get(nodeId, cairnAgentId, director.kind, director.node, director.value) !== undefined;
   }
 
   public primaryDirectorKey(): string | undefined {

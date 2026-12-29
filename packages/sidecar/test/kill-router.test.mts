@@ -1,12 +1,17 @@
 import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import type { ServerMessage } from "@cairn/contract";
+import type { AgentKillMessage, ServerMessage } from "@cairn/contract";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { SessionKillHandler } from "../src/kill/index.ts";
+import type { OrchestratorStop } from "../src/kill/agent-permission.ts";
 import { FeedLeaseRouterController } from "../src/router/index.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
 import {
   acceptClose,
   FakeKillPort,
@@ -26,7 +31,8 @@ type RouterFixture = Readonly<{
   controller: FeedLeaseRouterController;
   clock: ManualClock;
   port: FakeKillPort;
-  killAgent(context: RouterHandlerContext, requestId: string, epoch: number): Promise<void>;
+  killAgent(context: RouterHandlerContext, requestId: string, epoch: number,
+    stop?: Pick<AgentKillMessage, "callerPaneId" | "withLanesLeft" | "takeover">): Promise<void>;
   close(): void;
 }>;
 
@@ -43,7 +49,8 @@ function makeContext(ownerId: string, messages: ServerMessage[]): RouterHandlerC
   };
 }
 
-function createRouterFixture(behaviours: readonly CloseBehaviour[] = []): RouterFixture {
+function createRouterFixture(behaviours: readonly CloseBehaviour[] = [], agents = [rawAgent("a")],
+  orchestratorStop?: OrchestratorStop, diagnostics: (value: unknown) => void = () => undefined): RouterFixture {
   const source = new ScriptedFeedSource(NODE_ID);
   const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
   const leases = new LeaseRegistry({ ttlMs: 60_000 });
@@ -57,11 +64,12 @@ function createRouterFixture(behaviours: readonly CloseBehaviour[] = []): Router
     clock: clock.now,
     timer: clock.schedule,
   });
-  const controller = new FeedLeaseRouterController(consumer, leases, () => undefined, {
+  const controller = new FeedLeaseRouterController(consumer, leases, diagnostics, {
     killHandler,
+    ...(orchestratorStop === undefined ? {} : { orchestratorStop }),
   });
   source.open(1);
-  source.list([rawAgent("a")]);
+  source.list(agents);
   const dispositionTable = controller.createDispositionTable();
   const killDisposition = dispositionTable["agent.kill"];
   if (killDisposition.kind !== "handler") {
@@ -73,7 +81,7 @@ function createRouterFixture(behaviours: readonly CloseBehaviour[] = []): Router
     controller,
     clock,
     port,
-    killAgent: async (context, requestId, epoch) => {
+    killAgent: async (context, requestId, epoch, stop) => {
       const record = consumer.lookupKillTarget(NODE_ID, "terminal-a");
       if (record?.sessionId === undefined) {
         throw new Error("the fixture agent has no session");
@@ -87,6 +95,7 @@ function createRouterFixture(behaviours: readonly CloseBehaviour[] = []): Router
         occurrenceId: record.occurrenceId,
         paneId: record.paneId,
         epoch,
+        ...stop,
       }, context);
     },
     close: () => {
@@ -165,5 +174,93 @@ void test("the same wait still reports when its own connection is the current on
     assert.equal(report.evidence, "departure-timeout");
   } finally {
     fixture.close();
+  }
+});
+
+void test("a bare agent kill cannot close an orchestrator even with its lease", async context => {
+  const fixture = createRouterFixture([], [rawAgent("a", { name: "own-orch" })]);
+  context.after(fixture.close);
+  const messages: ServerMessage[] = [];
+  const lane = { ...makeContext(OWNER, messages), inputOrigin: "automation" as const, laneNodeId: NODE_ID,
+    laneAskOwner: OWNER, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+  fixture.controller.openConnection(lane);
+  await fixture.killAgent(lane, "bare-kill", claim(fixture));
+  assert.equal(fixture.port.writeCount, 0);
+  assert.equal(messages.at(-1)?.type, "error");
+});
+
+const directorRef = { kind: "session", node: NODE_ID, value: JSON.stringify(["claude", "session-director"]) } as const;
+const namedDirector = { ref: directorRef, label: "cairn-director", updatedAt: "2026-12-29T00:00:00.000Z" };
+const directorRow = rawAgent("director", { name: namedDirector.label });
+const crewRow = rawAgent("crew", { name: "own-orch" });
+const targetRow = rawAgent("a", { name: "crew-leader", role: "orchestrator" });
+const childRow = rawAgent("child", { name: "live-lane", parent_agent_id: targetRow.terminal_id });
+
+void test("the host limits orchestrator stops to the named director and its crews", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-kill-router-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const fromDirector = { ...targetRow, cairn_agent_id: "cairn-start", cairn_agent_id_status: "bound" as const };
+  identities.recordDirectorStart(NODE_ID, fromDirector.cairn_agent_id, { ref: directorRef, name: namedDirector.label });
+
+  const cases = [
+    { target: rawAgent("a", { name: crewRow.name }), ownCrew: true },
+    { target: { ...targetRow, parent_agent_id: crewRow.terminal_id } },
+    { target: fromDirector },
+    { target: targetRow, reason: "you do not direct this orchestrator" },
+    { target: { ...targetRow, role: "director" as const }, reason: "cannot stop a director" },
+    { target: { ...targetRow, role: "lane" as const }, targetWasNamed: true, lane: true, reason: "cannot stop a director" },
+    { target: targetRow, pane: targetRow.pane_id, reason: "cannot stop yourself" },
+    { target: targetRow, pane: crewRow.pane_id, reason: "only the director named on the Operator asks page can do this" },
+    { target: targetRow, badDirector: true, reason: "the director record could not be read" },
+    { target: fromDirector, badCrews: true, reason: "the directed crew list could not be read" },
+    { target: fromDirector, child: true, reason: `running lanes: live-lane on ${NODE_ID}` },
+    { target: fromDirector, child: true, withLanesLeft: true },
+    { target: fromDirector, losesCrews: true, reason: "the directed crew list could not be read" },
+    { target: targetRow, operator: true },
+    { target: rawAgent("a"), lane: true },
+  ] as const;
+  for (const entry of cases) {
+    const options = { ownCrew: false, operator: false, pane: directorRow.pane_id, lane: false, badDirector: false,
+      badCrews: false, losesCrews: false, child: false, withLanesLeft: false, targetWasNamed: false, reason: undefined, ...entry };
+    let unavailable = options.badCrews;
+    const diagnostics: unknown[] = [];
+    const fixture = createRouterFixture([close => {
+      if (options.losesCrews) unavailable = true;
+      return acceptClose(close);
+    }], [options.target, directorRow, ...(options.ownCrew ? [] : [crewRow]), ...(options.child ? [childRow] : [])], {
+      identities,
+      asks: {
+        readDirectorDesignation: () => {
+          if (options.badDirector) throw new Error("director record unreadable");
+          return options.targetWasNamed ? { ...namedDirector, ref: { ...directorRef, value: JSON.stringify(["claude", "session-a"]) } } : namedDirector;
+        },
+        readDirectedCrews: () => {
+          if (unavailable) throw new Error("crew list unreadable");
+          return ["own-orch"];
+        },
+      },
+    }, value => diagnostics.push(value));
+    try {
+      const messages: ServerMessage[] = [];
+      const operator = { ...makeContext(OWNER, messages), browserSocket: options.operator };
+      const connection = options.operator ? operator : { ...operator, inputOrigin: "automation" as const, laneNodeId: NODE_ID,
+        laneAskOwner: OWNER, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+      fixture.controller.openConnection(connection);
+      await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
+        : { callerPaneId: options.pane, withLanesLeft: options.withLanesLeft, takeover: true });
+      const answer = messages.at(-1);
+      if (options.reason === undefined) {
+        assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(entry));
+        assert.equal(fixture.port.writeCount, 1);
+        if (!options.operator && !options.lane) assert.ok(diagnostics.some(value => String(value).includes(`"actor":"${namedDirector.label}"`)));
+        if (options.child) assert.ok(fixture.consumer.lookupKillTarget(NODE_ID, childRow.terminal_id));
+      } else {
+        assert.deepEqual(answer, { type: "error", code: "unauthorized", requestId: "orchestrator-stop", message: options.reason });
+        assert.equal(fixture.port.writeCount, 0);
+      }
+    } finally {
+      fixture.close();
+    }
   }
 });

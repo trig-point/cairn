@@ -3,7 +3,7 @@ import { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentComman
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 
-import { herdrName, listedAgents, parentChain, roleOf } from "./agent-chain.ts";
+import { isDirectedCrew, listedAgents, parentChain, roleOf } from "./agent-chain.ts";
 import type { AuthorityCaller, MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { SessionInputHandler } from "./input/index.ts";
@@ -54,12 +54,7 @@ function mayCommand(options: AgentCommandOptions, context: RouterHandlerContext,
   const chain = parentChain(agents, at);
   if (caller >= 0 && roleOf(agents[caller]!) === "orchestrator" && chain.indexOf(caller) > 0) return true;
   if ("refused" in checkNamedDirector(context, message.senderRef.value, options)) return false;
-  // The asks page lists a crew by its orchestrator's Herdr name, as Tracked work does (`findOrchestrator`).
-  const crews = new Set(options.asks.readDirectedCrews().flatMap((name) => {
-    const named = roster.flatMap((entry, index) => (herdrName(entry) === name ? [index] : []));
-    return named.length === 1 && roleOf(agents[named[0]!]!) === "orchestrator" ? named : [];
-  }));
-  return chain.some((index) => crews.has(index));
+  return isDirectedCrew(agents, chain, options.asks.readDirectedCrews());
 }
 
 /** The record of who sent: the resolved name and machine, with the role the permission was read from. */

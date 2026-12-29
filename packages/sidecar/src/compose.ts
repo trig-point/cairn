@@ -2133,6 +2133,10 @@ async function composeStartedSidecar(
     lacksTeam,
     startRole: () => operatorStartRole(directorRoleOptions),
     killHandler,
+    orchestratorStop: { identities: senderIdentity, asks: {
+      readDirectorDesignation: () => asks.readDirectorDesignation(),
+      readDirectedCrews: () => asks.readDirectedCrews(),
+    } },
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),
     checkStartPane,
