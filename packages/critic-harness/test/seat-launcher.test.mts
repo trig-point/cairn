@@ -1311,6 +1311,34 @@ void test("Codex keeps a failed turn fatal after an error and a later completion
   });
 });
 
+void test("Codex does not retry when a later failure supersedes a reconnect error", () => {
+  let retries = 0;
+  const capture = captureSeatOutput("codex", "fixture", "", [], false, () => { retries += 1; });
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion)"}');
+  capture.record('{"type":"turn.failed","error":{"message":"Connection refused"}}');
+  const outcome = capture.finish({ code: 1, diagnostic: "", droppedRow: false });
+  assert.equal(retries, 0);
+  assert.deepEqual(outcome, { status: "harness_error", reason: "Codex review failed (connection lost)" });
+});
+
+void test("Codex preserves the account reset time when completion is followed by a nonzero exit", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record(JSON.stringify({ type: "error", message: "You’ve hit your usage limit. Try again at 3:05 PM." }));
+  capture.record('{"type":"turn.completed"}');
+  assert.deepEqual(capture.finish({ code: 1, diagnostic: "", droppedRow: false }), {
+    status: "unavailable", reason: "Account limit is used up, resets 3:05 PM",
+  });
+});
+
+void test("Codex rejects an error without a message after turn completion", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"turn.completed"}');
+  capture.record('{"type":"error"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "harness_error", reason: "Codex review failed (other)",
+  });
+});
+
 async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "snapshot") {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-preparation-drain-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
