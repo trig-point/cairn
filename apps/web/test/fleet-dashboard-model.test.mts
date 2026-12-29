@@ -122,13 +122,14 @@ void test("a card shows its one status word and its age", () => {
 
 // Test contract corrected because: CAI-2685, the operator ruled that a row with no assignment on a
 // stopped feed reads unknown in the needs-human colour, never its last liveness word.
-void test("a waiting card on a machine whose feed stopped reads unknown, never idle, with the rail's as-of time", () => {
+// Test contract corrected because: CAI-7168, the operator ruled that every page uses the rail's words, so a stopped feed reads stale.
+void test("a waiting card on a machine whose feed stopped reads stale, never idle, with the rail's as-of time", () => {
   const frozen = agent("frozen", { machine: "beehive", feed: "dropped", quietSeconds: null, asOf: "2026-10-10T13:05:00.000Z" });
   const unknownSince = agent("frozen-unknown", { machine: "beehive", feed: "dropped", quietSeconds: null, asOf: null });
   const status = readingOf(frozen);
-  assert.deepEqual([status.word, status.tone, status.time, status.stale], ["unknown", "needs-human", "as of 13:05", true]);
+  assert.deepEqual([status.word, status.tone, status.time, status.stale], ["stale", "caution", "as of 13:05", true]);
   const unknown = readingOf(unknownSince);
-  assert.deepEqual([unknown.word, unknown.time, unknown.stale], ["unknown", "as of time unavailable", true]);
+  assert.deepEqual([unknown.word, unknown.time, unknown.stale], ["stale", "as of time unavailable", true]);
 });
 
 void test("an operator's named group is a box of its own, ahead of the ungrouped boxes", () => {

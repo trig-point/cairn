@@ -522,7 +522,11 @@ why. A failed start removes its copy only while the copy holds no work.
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
-shows the model and effort Muse itself recorded.
+shows the model and effort Muse itself recorded. For Codex, **effort** offers the levels the chosen model
+accepts on the selected machine. **Automatic** offers the levels shared by the eligible machines
+that have reported model effort levels. All levels are available until effort levels arrive. Once they
+arrive, the field reads `Agent decides` whenever no level is selected. When resuming without a model,
+you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
 and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
@@ -541,7 +545,8 @@ template keeps it. An agent whose name ends in `-orch` starts as an orchestrator
   templates, and `cairn lane start --template <id>` uses one.
 - Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
-  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
+  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal. Claude, Codex and Gemini conversations that ran while the host was running can appear after they end.
+  The host keeps up to 200 ended agents per machine for 30 days.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
 - A Muse resume needs the gateway. On Linux and Windows, Cairn cannot tell that a Muse conversation
@@ -595,12 +600,27 @@ never edits your main checkout. It lies under `paths.spawnRoot` on that machine,
 copy shows its folder, agent, ticket, branch and why it is still there:
 
 - `Its agent runs.`
-- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `No agent runs there.`, then what would be lost if the copy went away, or that its folder is away.
+  Changed, untracked and ignored files count. If an agent started in the copy, Cairn skips ignored
+  files in rebuildable folders such as `node_modules`, `dist`, `build` and `coverage` when the commit
+  contains no files there. It also skips ignored `.DS_Store` and `Thumbs.db` files in those copies.
+  - `It holds another checkout or repository.`
+  - `Merged, nothing would be lost.`: a pull request made after the copy was merged into its base
+    branch and holds its commits.
+  - `It holds commits that exist nowhere else.`: no other branch, tag, remote ref or merged pull
+    request holds them.
+  - `No merged pull request holds it.`
+  - `Merged, but it holds commits that exist nowhere else.`
+  - `Merge not read.`: the merge check could not finish, for example when GitHub had more results
+    for the branch than Cairn read.
 - `Half made: its start did not finish making it.`
 - `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
   removal was just refused, the line reads `its empty folder is still open in a program:`: close that
   program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
+
+The list may fetch a merged pull request's head into the main checkout to check its commits. Cairn
+then removes the temporary ref.
 
 An agent that left while its terminal's shell stays open can still read as running.
 

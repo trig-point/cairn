@@ -696,6 +696,7 @@ export async function buildConnector(
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+    mergedPulls: (repository, branches, signal) => connector.requestMergedPullRequests(repository, branches, signal),
     report: onDiagnostic,
   });
   const connector: FleetConnector = new FleetConnector({
@@ -898,6 +899,7 @@ export async function buildConnector(
       readRegistrations: codexMcpRegistrationReader(probeOptions),
     }),
     launchModels: () => launchModelProbe.current(),
+    codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
