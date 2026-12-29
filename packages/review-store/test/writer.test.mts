@@ -2469,6 +2469,7 @@ void test("the board's read answers a head commit from the count of its stored r
   assert.deepEqual(round(10, { head: pushed }), round(10));
   const earlier = "4".repeat(40), laterCommit = "7".repeat(40);
   const laterRound = { roundVerdict: "HOLD", census: [{ seatId: "sonnet", inspected: [], startedAt: "2030-01-01T00:00:00.000Z",
+    durationMs: 1, durationSource: "measured", timedOut: false,
     outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }] };
   record(10, laterCommit, "pr:10 later", laterRound);
   assert.equal(round(10)!.commit, laterCommit);
