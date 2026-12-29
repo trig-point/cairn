@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   geminiModelMismatch,
   parseGeminiModelAndEffort,
+  readGeminiFooterModel,
   readGeminiNewestAnswer,
   readGeminiSubstitutedModel,
   sameGeminiPair,
@@ -147,4 +148,30 @@ void test("gemini model mismatch flags the captured wrapped warning, ignores har
   ].join("\n");
   assert.equal(geminiModelMismatch(cleanNeonMedium, { model: "gemini-4-neon", effort: "medium" }), undefined);
   assert.equal(geminiModelMismatch(cleanHeliumLow, { model: "gemini-helium", effort: "low" }), undefined);
+  assert.equal(geminiModelMismatch(capturedMismatch, {}), undefined);
+
+  // Even without a warning, a ready frame's footer catches a substituted model, while an unparseable footer does not refuse.
+  const footerOnlyMismatch = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                             Gemini 4 Neon · high",
+  ].join("\n");
+  assert.deepEqual(readGeminiFooterModel(footerOnlyMismatch), {
+    label: "Gemini 4 Neon · high",
+    pair: { model: "gemini-4-neon", effort: "high" },
+  });
+  assert.deepEqual(geminiModelMismatch(footerOnlyMismatch, { model: "gemini-3.1-flash-lite-preview" }), {
+    requestedModel: "gemini-3.1-flash-lite-preview",
+    actualModel: "Gemini 4 Neon · high",
+  });
+  assert.equal(geminiModelMismatch(footerOnlyMismatch.replace("Gemini 4 Neon · high", "unrecognized footer text"), {
+    model: "gemini-3.1-flash-lite-preview",
+  }), undefined);
+
+  // An earlier launch's warning above a clean restart in the same pane must not fail the new launch.
+  const oldWarningThenCleanStart = `${capturedMismatch}\n${cleanNeonMedium}`;
+  assert.equal(readGeminiSubstitutedModel(oldWarningThenCleanStart), undefined);
+  assert.equal(geminiModelMismatch(oldWarningThenCleanStart, { model: "gemini-4-neon", effort: "medium" }), undefined);
 });

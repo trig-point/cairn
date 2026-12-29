@@ -18,6 +18,9 @@ const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|max
 const SLUG_EFFORT_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/iu;
 const HORIZONTAL_RULE_PATTERN = /^[─━═]{8,}$/u;
 const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
+const GEMINI_FOOTER_PATTERN = /^\? for shortcuts\s{2,}(.+)$/u;
+const FOOTER_DOT_EFFORT_PATTERN = /^(.+?)\s*·\s*(none|minimal|low|medium|high|xhigh|max)$/iu;
+const LAUNCH_BANNER_PATTERN = /\bAntigravity CLI\b/u;
 
 /** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
 export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
@@ -86,10 +89,76 @@ function parseWarningModel(label: string): ModelPair | undefined {
   return geminiPair(parseGeminiModelAndEffort(label.trim().toLowerCase().replace(/\s+/gu, "-")));
 }
 
+function parseFooterModelLabel(label: string): ModelPair | undefined {
+  const dotted = FOOTER_DOT_EFFORT_PATTERN.exec(label);
+  if (dotted !== null) {
+    const slug = (dotted[1] ?? "").trim().toLowerCase().replace(/\s+/gu, "-");
+    const model = plausibleModel(slug);
+    if (model === undefined) return undefined;
+    return geminiPair({ model, effort: acceptedGeminiEffort(dotted[2]) });
+  }
+  return geminiPair(parseGeminiModelAndEffort(label));
+}
+
 function formatRequestedGeminiModel(requested: Readonly<{ model: string; effort?: AgentEffortLevel | undefined }>): string {
   const parsed = parseGeminiModelAndEffort(requested.model);
   if (requested.effort !== undefined && parsed.effort === undefined) return `${requested.model} (${requested.effort})`;
   return requested.model;
+}
+
+function matchesRequestedPair(requested: ModelPair, actual: ModelPair): boolean {
+  if (requested.effort === null) {
+    const requestedBase = parseGeminiModelAndEffort(requested.model).model ?? requested.model;
+    const actualBase = parseGeminiModelAndEffort(actual.model).model ?? actual.model;
+    return requestedBase === actualBase;
+  }
+  return sameGeminiPair(requested, actual);
+}
+
+/** Finds the lowest composer's upper rule index, or the end of rows when none is drawn. */
+function lowestComposerTopRule(rows: readonly string[]): number {
+  let bottomRule = -1;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (HORIZONTAL_RULE_PATTERN.test((rows[index] ?? "").trim())) {
+      bottomRule = index;
+      break;
+    }
+  }
+  if (bottomRule < 0) return rows.length;
+  for (let index = bottomRule - 1; index >= 0; index -= 1) {
+    if (HORIZONTAL_RULE_PATTERN.test((rows[index] ?? "").trim())) return index;
+  }
+  return bottomRule;
+}
+
+/** Slices only the rows belonging to this launch above the lowest composer, excluding earlier launches. */
+function currentLaunchRows(rows: readonly string[]): readonly string[] {
+  const upperRule = lowestComposerTopRule(rows);
+  let start = 0;
+  for (let index = upperRule - 1; index >= 0; index -= 1) {
+    const trimmed = (rows[index] ?? "").trim();
+    if (LAUNCH_BANNER_PATTERN.test(trimmed)) {
+      start = index;
+      break;
+    }
+    if (HORIZONTAL_RULE_PATTERN.test(trimmed) || GEMINI_FOOTER_PATTERN.test(trimmed)) {
+      start = index + 1;
+      break;
+    }
+  }
+  return rows.slice(start, upperRule);
+}
+
+/** Reads the model label and parsed pair from agy's idle footer; unparseable footers return undefined. */
+export function readGeminiFooterModel(screen: string): Readonly<{ label: string; pair: ModelPair }> | undefined {
+  const rows = stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n");
+  const footer = rows.findLast((row) => row.trim().length > 0)?.trim();
+  if (footer === undefined) return undefined;
+  const matched = GEMINI_FOOTER_PATTERN.exec(footer);
+  const label = matched?.[1]?.trim();
+  if (label === undefined || label.length === 0) return undefined;
+  const pair = parseFooterModelLabel(label);
+  return pair === undefined ? undefined : { label, pair };
 }
 
 function collectWarningBlock(rows: readonly string[], startIndex: number, fromBranch: boolean): Readonly<{ text: string; nextIndex: number }> {
@@ -117,12 +186,11 @@ function collectWarningBlock(rows: readonly string[], startIndex: number, fromBr
 
 /** The model agy's startup warning states it used instead, or undefined when none was stated. */
 export function readGeminiSubstitutedModel(screen: string): string | undefined {
-  const rows = stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n");
+  const rows = currentLaunchRows(stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n"));
   let substituted: string | undefined;
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index] ?? "";
     const trimmed = row.trim();
-    if (HORIZONTAL_RULE_PATTERN.test(trimmed)) break;
     const fromBranch = /^\s*⎿\s+(.+)$/u.test(row);
     if (!/^⚠\s*Warning\b/iu.test(trimmed) && !fromBranch) continue;
     const block = collectWarningBlock(rows, index, fromBranch);
@@ -133,22 +201,27 @@ export function readGeminiSubstitutedModel(screen: string): string | undefined {
   return substituted;
 }
 
-/** Whether agy's startup warning states it ran another model than the one asked for. */
+/** Whether agy's current-launch warning or footer states it ran another model than the one asked for. */
 export function geminiModelMismatch(
   screen: string,
   requested: Readonly<{ model?: string | undefined; effort?: AgentEffortLevel | undefined }>,
 ): Readonly<{ requestedModel: string; actualModel: string }> | undefined {
   if (requested.model === undefined || requested.model.trim().length === 0) return undefined;
-  const actualModel = readGeminiSubstitutedModel(screen);
-  if (actualModel === undefined) return undefined;
   const requestedParsed = parseGeminiModelAndEffort(requested.model);
   const requestedPair = geminiPair({
     model: requestedParsed.model ?? requested.model.trim(),
     effort: requested.effort ?? requestedParsed.effort,
   });
-  const actualPair = parseWarningModel(actualModel);
-  if (requestedPair !== undefined && actualPair !== undefined && sameGeminiPair(requestedPair, actualPair)) return undefined;
-  return { requestedModel: formatRequestedGeminiModel({ model: requested.model.trim(), effort: requested.effort }), actualModel };
+  const formattedRequested = formatRequestedGeminiModel({ model: requested.model.trim(), effort: requested.effort });
+  const actualModel = readGeminiSubstitutedModel(screen);
+  if (actualModel !== undefined) {
+    const actualPair = parseWarningModel(actualModel);
+    if (requestedPair !== undefined && actualPair !== undefined && matchesRequestedPair(requestedPair, actualPair)) return undefined;
+    return { requestedModel: formattedRequested, actualModel };
+  }
+  const footer = readGeminiFooterModel(screen);
+  if (footer === undefined || requestedPair === undefined) return undefined;
+  return matchesRequestedPair(requestedPair, footer.pair) ? undefined : { requestedModel: formattedRequested, actualModel: footer.label };
 }
 
 export function geminiSettingsLaunch(settings: unknown): SettingsLaunch {
