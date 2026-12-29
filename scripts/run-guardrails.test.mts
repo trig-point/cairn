@@ -156,6 +156,11 @@ void test("CI layout accepts the test-results upload job and its first timing en
   assert.doesNotThrow(() => uploadLayout());
   assert.doesNotThrow(() => checkTargetEdits(timing(undefined, undefined, "test-results"), timing(10, 2, "test-results")));
 });
+void test("CI layout accepts the pinned report download and refuses an unapproved version", () => {
+  const download = (uses: string) => uploadLayout(({ jobs }) => { jobs["test-results"]!.steps[0]!.uses = uses; });
+  assert.doesNotThrow(() => download("actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"));
+  assert.throws(() => download("actions/download-artifact@v5"), /unapproved action/u);
+});
 void test("CI layout keeps the upload of test results apart from every result", () => {
   const testStep = (workflow: UploadLayout, job: string) => workflow.jobs[job]!.steps.find((step) => step.name === "Root script tests")!;
   const cases: [string, (workflow: UploadLayout) => void, RegExp][] = [

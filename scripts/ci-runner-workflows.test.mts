@@ -1012,6 +1012,27 @@ void test("a ready PR keeps the full job set when either quick switch is off", a
   }
 });
 
+void test("test-results skips fork pull requests", async () => {
+  const { workflow } = await readWorkflow("ci.yml");
+  const github = sameRepoPullRequest(false);
+  github.event.pull_request.head.repo.full_name = "fork/cairn";
+  assert.equal(evaluateJob(workflow.jobs["test-results"], { github, needs: { route: { result: "success" } } }), false);
+});
+
+async function testResultsOnDispatch(branch: string): Promise<unknown> {
+  const { workflow } = await readWorkflow("ci.yml");
+  const github = { event_name: "workflow_dispatch", ref: `refs/heads/${branch}`, event: {} };
+  return evaluateJob(workflow.jobs["test-results"], { github, needs: { route: { result: "success" } } });
+}
+
+void test("test-results runs on a manual main run", async () => {
+  assert.equal(await testResultsOnDispatch("main"), true);
+});
+
+void test("test-results skips a manual run off main", async () => {
+  assert.equal(await testResultsOnDispatch("feature"), false);
+});
+
 void test("six macOS shards partition the package test files exactly once", () => {
   const suites = readPackages(process.cwd()).filter(({ directory }) => directory.startsWith("packages/") && directory !== "packages/journeys")
     .map(({ directory }) => globSync("{src,test,build,eval}/**/*.test.{mts,ts}", { cwd: directory }));
