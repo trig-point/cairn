@@ -481,7 +481,8 @@ function installCheckProblem(help: { stdout: string }, mode: Go["mode"]): string
 }
 
 /** The runner saves the host's state and puts it back with the target's own commands. */
-export function storeCommandProblem(help: { code: number | null; stdout: string }): string | undefined {
+export function storeCommandProblem(help: { code: number | null; stdout: string }, recoverable = false): string | undefined {
+  if (recoverable && !/^\s*cairn host-state save .*\[--for-update\]/mu.test(help.stdout)) return "target cannot save state for update recovery";
   const listed = ["cairn host-state save <", "cairn host-state restore <"].every((line) => help.stdout.includes(line));
   if (help.code !== 0 || !listed) return "target cannot save and restore the host's state";
   const lines = help.stdout.split(/\r?\n/u).map(line => line.trim());
@@ -1236,8 +1237,7 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
     const reported = version.stdout.trim();
     if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const { reply: help, problem: helpless } = await ask("target --help", bin, "--help", releaseDir);
-    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help) ?? installCheckProblem(help, go.mode)
-      ?? (run.recoverable && !/^\s*cairn host-state save .*\[--for-update\]/mu.test(help.stdout) ? "target cannot save state for update recovery" : undefined);
+    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help, run.recoverable) ?? installCheckProblem(help, go.mode);
     if (problem !== undefined) throw new Refused(problem);
     const { keepRunning, hostStateFile } = await checkTargetInstall(run, managedHerdr, bin, releaseDir, io);
     run.updateFacts?.({ releaseDir, bin, ...(warning === undefined ? {} : { warning }) });
@@ -1352,7 +1352,17 @@ export async function deploy({ go, paths, digest, receipt, left, step, updateFac
     const residual = await io.powershell(String.raw`[pscustomobject]@{count=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CAIRN_RUNNER_BIN) }).Count} | ConvertTo-Json -Compress`, { CAIRN_RUNNER_BIN: bin }, left(RESIDUAL_CHECK_MS));
     throw new Error(`install timed out; ${String(residual.count)} installer processes left after taskkill`);
   }
-  const freeTarget = () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha }));
+  requireInstallResult(install, receipt, () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha })));
+  step("start-tasks");
+  const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable }, io), go, checked, cairnTasks(go), go.target.sha, left(START_TASKS_MS), false, [], checkStarts);
+  receipt.tasks = started.tasks;
+  receipt.served = started.served;
+  if (started.problem !== undefined) throw new Error(started.problem);
+  receipt.servedAt = new Date().toISOString();
+  if (install.code === 5) return resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
+}
+
+function requireInstallResult(install: ChildResult, receipt: Record<string, unknown>, freeTarget: () => Promise<void>): void {
   if (install.code === HOST_STATE_CHANGED_EXIT_CODE) {
     const stderr = install.stderr ?? "";
     const drift = hostStateChangedRefusal(stderr);
@@ -1368,13 +1378,6 @@ export async function deploy({ go, paths, digest, receipt, left, step, updateFac
     receipt.installRefusal = { code: refusal.code, cause: refusal.cause };
     throw new InstallRefused(`${refusal.line}; install exited ${String(install.code)}; a release that changes Herdr needs --track herdr`, freeTarget);
   }
-  step("start-tasks");
-  const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable }, io), go, checked, cairnTasks(go), go.target.sha, left(START_TASKS_MS), false, [], checkStarts);
-  receipt.tasks = started.tasks;
-  receipt.served = started.served;
-  if (started.problem !== undefined) throw new Error(started.problem);
-  receipt.servedAt = new Date().toISOString();
-  if (install.code === 5) return resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
 }
 
 const cairnEnv = (paths: Paths): NodeJS.ProcessEnv => ({ ...process.env, XDG_CONFIG_HOME: win32.join(paths.profile, ".config") });
@@ -1424,6 +1427,10 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
   const remaining = (ceiling = timeoutMs) => Math.max(1, Math.min(ceiling, began + timeoutMs - io.now()));
   const startTasks = (names: string[], budget: number) => names.length === 0 ? Promise.resolve({ skipped: [] })
     : io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: names.join(",") }, budget);
+  const announceFirstServing = () => {
+    firstServing?.();
+    firstServing = undefined;
+  };
   const first = await startTasks(start, timeoutMs);
   let skipped = partialStop ? (first.skipped as string[]).filter((name) => !keepRunning.includes(name)) : [];
   const taskLimit = Math.min(timeoutMs, TASKS_RUNNING_MS);
@@ -1431,10 +1438,7 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
     const healthy = served.served === sha && served.health === "ok";
-    if (healthy && firstServing !== undefined) {
-      firstServing();
-      firstServing = undefined;
-    }
+    if (healthy) announceFirstServing();
     const missing = () => go.expectedTasks.filter((name) => tasks?.[name] !== "Running");
     if (healthy || skipped.length > 0 || missing().length > 0) {
       tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: go.expectedTasks.join(",") }, remaining())).tasks as Record<string, string>;
@@ -1670,10 +1674,7 @@ function changedNothing({ paths, receipt }: WayBack, error: unknown, releaseDir:
   }
 }
 
-async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPath">, bin: string, releaseDir: string, backup: string, stopped: string[],
-  budget: Run["left"], io: DeployIo, recoverable = false): Promise<string[]> {
-  const { go, paths, step, receipt } = run;
-  step("rollback-restore");
+function finishedRestoreLines(backup: string): string[] | undefined {
   const finished = join(backup, RESTORE_DONE_FILE);
   if (existsSync(finished)) {
     const plan = readJson(finished);
@@ -1682,16 +1683,27 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
     }
     return plan.completedLines;
   }
+  return undefined;
+}
+
+function recordRestoreRefusal(error: unknown, receipt: Record<string, unknown>): void {
+  if (!(error instanceof HostStateFailure) || ![2, 3, 4].includes(error.exitCode ?? 0)) throw error;
+  receipt.restoreRefusal = error.lines;
+  const command = error.lines.find((line) => / --replace-changed$/u.test(line));
+  if (command !== undefined) receipt.restoreCommand = command;
+  if (error.exitCode !== 2) throw new RollbackUnsafe(message(error), { cause: error });
+}
+
+async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPath">, bin: string, releaseDir: string, backup: string, stopped: string[],
+  budget: Run["left"], io: DeployIo, recoverable = false): Promise<string[]> {
+  const { go, paths, step, receipt } = run;
+  step("rollback-restore");
+  const finished = finishedRestoreLines(backup);
+  if (finished !== undefined) return finished;
   try {
     return await hostState(io, paths, bin, releaseDir, ["restore", backup], budget(HOST_STATE_MS), recoverable ? run.digest : undefined);
   } catch (error) {
-    if (recoverable) {
-      if (!(error instanceof HostStateFailure) || ![2, 3, 4].includes(error.exitCode ?? 0)) throw error;
-      receipt.restoreRefusal = error.lines;
-      const command = error.lines.find((line) => / --replace-changed$/u.test(line));
-      if (command !== undefined) receipt.restoreCommand = command;
-      if (error.exitCode !== 2) throw new RollbackUnsafe(message(error), { cause: error });
-    }
+    if (recoverable) recordRestoreRefusal(error, receipt);
     if (changedNothing(run, error, releaseDir, backup, io)) {
       step("rollback-refused-restart");
       try {
@@ -1916,7 +1928,7 @@ class CanaryFailure extends Error {
 }
 
 /** Only a fault outside Cairn keeps the new release; an uncertain check goes back like a failed one. */
-function canaryHoldOutcome(error: unknown): ReceiptOutcome | undefined {
+function canaryHoldOutcome(error: unknown): "EXTERNAL-OUTAGE" | undefined {
   return error instanceof CanaryFailure && error.disposition === "external" ? "EXTERNAL-OUTAGE" : undefined;
 }
 
@@ -2538,6 +2550,34 @@ function buildRunContext(go: Go, paths: Paths, digest: string, receipt: Record<s
   };
 }
 
+async function finishUnchangedInstallRefusal(error: unknown, recover: StoreBackup["recoverRefusal"], parts: string[],
+  finish: ReturnType<typeof receiptWriter>["finish"]): Promise<number | undefined> {
+  if (!(error instanceof InstallRefused) || recover === undefined) return undefined;
+  const recovery = await recover(error.bothTracks);
+  if (recovery.skip !== undefined) { parts.push(`refused restart skipped: ${recovery.skip}`); return undefined; }
+  if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
+  await error.freeTarget();
+  return finish("REFUSED", parts.filter(Boolean).join("; "));
+}
+
+function startUpdatePhase(run: Run, clock: Clock, limit: number): void {
+  if (!run.recoverable) return;
+  const started = clock.now();
+  run.left = (ceiling) => Math.min(ceiling, started + limit - clock.now());
+}
+
+async function recordSwitchIntent(run: Run, folder: string, clock: Clock): Promise<void> {
+  if (!run.recoverable) return;
+  const { paths, digest, go } = run;
+  run.updateFacts?.({ backupFolder: folder });
+  savedRestore(paths, digest, go.target.sha, readJson(runFactsPath(paths, digest)), WINDOWS_IO);
+  await writeRunJournalAtomically(join(runDir(paths, digest), "switch-intent.json"), JSON.stringify({ digest }));
+  run.checkStarts = () => {
+    startUpdatePhase(run, clock, CHECK_RUN_MS);
+    run.updateFacts?.({ checkStartedAt: new Date(clock.now()).toISOString() });
+  };
+}
+
 /**
  * Runs one go file to a receipt. Exits 0 for DONE or DRY, 1 for failures and held outcomes, 2 for REFUSED,
  * 3 when already claimed, and 5 for RESUME-UNCONFIRMED.
@@ -2572,21 +2612,13 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       return recoverUpdate(paths, digest);
     }
     const held = canaryHoldOutcome(error);
-    if (held === "EXTERNAL-OUTAGE") return settle(held, message(error));
-    if (held !== undefined) return finish(held, message(error));
+    if (held !== undefined) return settle(held, message(error));
     const parts = [message(error)];
     if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
     // The first failure stays first; what Herdr looks like afterwards is appended to it.
     if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
-    if (error instanceof InstallRefused && recoverRefusal !== undefined) {
-      const recovery = await recoverRefusal(error.bothTracks);
-      if (recovery.skip === undefined) {
-        if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
-        await error.freeTarget();
-        return finish("REFUSED", parts.filter(Boolean).join("; "));
-      }
-      parts.push(`refused restart skipped: ${recovery.skip}`);
-    }
+    const refused = await finishUnchangedInstallRefusal(error, recoverRefusal, parts, finish);
+    if (refused !== undefined) return refused;
     let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
     if (rollBack !== undefined) {
       receipt.reason = message(error);
@@ -2627,10 +2659,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       for (;;) {
         before = await lastReadBeforeLine(run, checked);
         requireTimeToSwitch(run);
-        if (run.recoverable) {
-          const forwardStarted = clock.now();
-          run.left = (ceiling) => Math.min(ceiling, forwardStarted + FORWARD_RUN_MS - clock.now());
-        }
+        startUpdatePhase(run, clock, FORWARD_RUN_MS);
         step("crossing");
         await activeJournal?.flush();
         crossed = true;
@@ -2648,16 +2677,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
         run.hostStateFile = refreshed.hostStateFile;
       }
       const saving = checked, { folder } = backup;
-      if (run.recoverable) {
-        activeJournal?.updateFacts({ backupFolder: folder });
-        savedRestore(paths, digest, go.target.sha, readJson(runFactsPath(paths, digest)), WINDOWS_IO);
-        await writeRunJournalAtomically(join(runDir(paths, digest), "switch-intent.json"), JSON.stringify({ digest }));
-        run.checkStarts = () => {
-          const checking = clock.now();
-          run.left = (ceiling) => Math.min(ceiling, checking + CHECK_RUN_MS - clock.now());
-          run.updateFacts?.({ checkStartedAt: new Date(checking).toISOString() });
-        };
-      }
+      await recordSwitchIntent(run, folder, clock);
       rollBack = () => run.recoverable ? updateRollback(run, saving, bin, releaseDir, folder, steps.rollBack) : steps.rollBack(run, saving, bin, releaseDir, folder);
       recoverRefusal = backup.recoverRefusal;
       const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
@@ -2819,6 +2839,33 @@ function savedRestore(paths: Paths, digest: string, target: string, facts: Recor
   return { bin, releaseDir, backup };
 }
 
+async function interruptedRestoreInputs(paths: Paths, digest: string, journal: RunJournal | undefined,
+  stopList: Record<string, unknown>, tasks: string[], io: DeployIo) {
+  const facts = readJson(runFactsPath(paths, digest));
+  if (facts.digest !== digest || journal === undefined) throw new Error("The update facts do not match the journal");
+  const go = parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(journal.startedAt));
+  if (go.rollback.sha !== stopList.rollback || go.target.sha !== stopList.target) throw new Error("The update releases do not match the stop list");
+  const { bin, releaseDir, backup } = savedRestore(paths, digest, go.target.sha, facts, io);
+  go.expectedTasks = tasks;
+  const plan = join(backup, RESTORE_PLAN_FILE);
+  if (existsSync(plan)) {
+    const current = await readTwice({}, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, FACTS_READ_MS));
+    const byHand = repairedByHand(plan, releasePaths(io, paths).recordPath, current.tasks as Record<string, string>, tasks);
+    if (byHand !== undefined) throw new RollbackUnsafe(byHand);
+  }
+  return { go, bin, releaseDir, backup, facts };
+}
+
+function interruptedResult(word: UpdateDecision | undefined, saved: Record<string, unknown> | undefined): {
+  outcome: ReceiptOutcome; reason: string; receipt: Record<string, unknown> | undefined;
+} {
+  if (saved !== undefined && typeof saved.outcome === "string" && Object.hasOwn(EXIT_CODES, saved.outcome)) {
+    return { outcome: saved.outcome as ReceiptOutcome, reason: typeof saved.reason === "string" ? saved.reason : "The update ended", receipt: saved };
+  }
+  if (word?.word === "open") return { outcome: word.outcome, reason: word.reason ?? "The update passed its checks", receipt: word.receipt };
+  throw new Error("The ended update has no readable result");
+}
+
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO): Promise<number> {
   const journalPath = runJournalPath(paths, digest);
   const reading = await readRunJournal(journalPath);
@@ -2850,15 +2897,9 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     if (action === "wait") return 0;
     if (action === "fail" || action === "refuse" && journal === undefined) throw new Error("The update journal or switch intent cannot be verified");
     if (action === "settle") {
-      if (saved !== undefined && typeof saved.outcome === "string" && Object.hasOwn(EXIT_CODES, saved.outcome)) {
-        Object.assign(receipt, saved);
-        return finish(saved.outcome as ReceiptOutcome, typeof saved.reason === "string" ? saved.reason : "The update ended");
-      }
-      if (word?.word === "open") {
-        Object.assign(receipt, word.receipt);
-        return finish(word.outcome, word.reason ?? "The update passed its checks");
-      }
-      throw new Error("The ended update has no readable result");
+      const outcome = interruptedResult(word, saved);
+      Object.assign(receipt, outcome.receipt);
+      return finish(outcome.outcome, outcome.reason);
     }
     if (action === "refuse") return finish("REFUSED", "The update broke off before it stopped Cairn");
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
@@ -2872,19 +2913,8 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
       if (started.problem !== undefined) throw new Error(started.problem);
       return finish("REFUSED", "The interrupted update restarted the old version");
     }
-    const facts = readJson(runFactsPath(paths, digest));
-    if (facts.digest !== digest || journal === undefined) throw new Error("The update facts do not match the journal");
-    const go = parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(journal.startedAt));
-    if (go.rollback.sha !== stopList.rollback || go.target.sha !== stopList.target) throw new Error("The update releases do not match the stop list");
-    const { bin, releaseDir, backup } = savedRestore(paths, digest, go.target.sha, facts, io);
-    go.expectedTasks = tasks;
-    const plan = join(backup, RESTORE_PLAN_FILE);
-    if (existsSync(plan)) {
-      const current = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, FACTS_READ_MS));
-      const byHand = repairedByHand(plan, releasePaths(io, paths).recordPath, current.tasks as Record<string, string>, tasks);
-      if (byHand !== undefined) throw new RollbackUnsafe(byHand);
-    }
-    const phase = programRunProgress(journal).step?.replaceAll("-", " ") ?? "installation";
+    const { go, bin, releaseDir, backup, facts } = await interruptedRestoreInputs(paths, digest, journal, stopList, tasks, io);
+    const phase = programRunProgress(journal!).step?.replaceAll("-", " ") ?? "installation";
     const reason = word?.reason ?? `the update broke off during ${phase}`;
     receipt.reason = reason;
     resumed = await openResumeJournal(paths, digest, receipt);

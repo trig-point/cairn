@@ -173,20 +173,25 @@ export function gateProblems(facts: GateFacts): string[] {
   if (facts.track === "herdr") problems.push(...agentProblems(allowFrom(facts.agents), facts.agents));
   if (!(Math.abs(facts.skewMs) <= MAX_SKEW_MS)) problems.push(`host clock is ${String(Math.round(facts.skewMs / 1000))} s off`);
   if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push(`installed runner differs: check host-deploy-runner.mts and ${RUN_JOURNAL_FILENAME}. Run this checkout's file on the host: node scripts/host-deploy-runner.mts register`);
-  if (facts.recoveryRegistered === false) problems.push("Register the update runner to install its sign-in and minute triggers");
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
   if (limitMinutes(facts.runnerLimit) < RUN_TASK_MINUTES) {
     problems.push(`runner task limit is ${facts.runnerLimit || "missing"}, less than ${String(RUN_TASK_MINUTES)} min; run this checkout's file on the host: node scripts/host-deploy-runner.mts register`);
   }
   // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
-  if (facts.resumeState === "Running") problems.push(`${RESUME_TASK_NAME} is Running`);
-  else if (facts.resumeState !== (facts.recoveryRegistered ? "Disabled" : "Ready")) problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
+  problems.push(...recoveryRegistrationProblems(facts));
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
   try { herdrFromLauncher(facts.launcher); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
   return problems;
+}
+
+function recoveryRegistrationProblems({ recoveryRegistered, resumeState }: GateFacts): string[] {
+  if (recoveryRegistered === false) return ["Register the update runner to install its sign-in and minute triggers"];
+  if (resumeState === "Running") return [`${RESUME_TASK_NAME} is Running`];
+  const expected = recoveryRegistered ? "Disabled" : "Ready";
+  return resumeState === expected ? [] : [`${RESUME_TASK_NAME} is ${resumeState || "missing"}; run the runner's register on the host`];
 }
 
 /** Only agents the host can resume (a session id) are named; the runner refuses any agent left out. */
