@@ -989,6 +989,10 @@ export function createRoleGuideNotifier(options: Readonly<{
           options.diagnostics(`Role guide notice for ${targetRole} on ${event.refs[0].node} not sent: agent is not running.`);
           return;
         }
+        // An agent whose start brief already carried this role's guide line needs no second notice.
+        if (!retryAfterFailure && event.previousRole === undefined && resolved.message.startedRole === targetRole) {
+          return;
+        }
         if (resolved.message.sessionId === null) {
           markUndelivered(keys);
           options.diagnostics(`Role guide notice for ${targetRole} on ${resolved.nodeId} not sent: agent has no session yet.`);

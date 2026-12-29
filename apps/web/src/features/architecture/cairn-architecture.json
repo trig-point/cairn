@@ -750,7 +750,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads tracked Linear projects, outside plan tickets, tickets' approach requirements, imports initiatives, follows renamed repos, stores PRs, review rounds, approach checks, review tokens (data host), merges, started or ready tickets' checks, ready waits. Reads a PR fresh. Machines give build tokens. A loopback listener checks webhooks; a tracked project's starts a read. Settings adds, deletes, lists off. The director adds projects, initiatives, sets orchestrators, board settings; stores its projects' next steps, PR agents, end reasons, ready orders, commits. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements, initiatives, renamed repos; stores PRs, review rounds, approach checks, review tokens, merges, checks, ready waits. Reads PRs fresh. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1555,6 +1555,23 @@
         {
           "path": "packages/sidecar/src/daily-review-line.ts",
           "symbol": "options.reports.submitNotice(target, line.text, {"
+        }
+      ]
+    },
+    {
+      "id": "tracked-tells-role",
+      "from": "sidecar-tracked-work",
+      "to": "sidecar-input",
+      "kind": "call",
+      "label": "Types a role guide notice into a newly named orchestrator",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/director-role.ts",
+          "symbol": "export function createBoardOrchestratorRoleHandler("
+        },
+        {
+          "path": "packages/sidecar/src/sender-identity.ts",
+          "symbol": "options.reports.submitNotice("
         }
       ]
     },

@@ -91,7 +91,7 @@ void test("CAI-5428: the rail shows a stored name with its state or machine, and
 
 void test("CAI-5428: the page's orchestrator state and save tables hold exactly these words", () => {
   assert.deepEqual(ORCHESTRATOR_STATE_TEXT, { ambiguous: "More than one running", unknown: "Status unknown", "not-running": "Not running" });
-  assert.deepEqual(SAVE_TEXT, { refused: "Could not save", unknown: "Not known if saved" });
+  assert.deepEqual(SAVE_TEXT, { refused: "Could not save", unknown: "Not known if saved", "saved-role-missing": "Saved, but its role isn't Orchestrator" });
 });
 
 void test("CAI-5523: a rail entry names its Linear workspace only while the rail holds two", () => {

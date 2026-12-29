@@ -1818,7 +1818,7 @@ void test("board orchestrator writes save Orchestrator and notify one running un
   const dir = mkdtempSync(join(tmpdir(), "tracked-work-board-role-"));
   const identities = new SenderIdentityStore({ path: join(dir, "identity.sqlite") });
   context.after(() => { identities.close(); rmSync(dir, { recursive: true, force: true }); });
-  const running = (agentName: string, options: Readonly<{ nodeId?: string; sessionId?: string | null; cairnId?: string; suffix?: string }> = {}) => {
+  const running = (agentName: string, options: Readonly<{ nodeId?: string; sessionId?: string | null; cairnId?: string; cairnStatus?: string; suffix?: string }> = {}) => {
     const nodeId = options.nodeId ?? DEFAULT_NODE;
     const tag = options.suffix ?? agentName;
     const base = agent({ id: `agent-${tag}`, name: agentName, nodeId });
@@ -1830,7 +1830,8 @@ void test("board orchestrator writes save Orchestrator and notify one running un
         occurrenceId: `occ-${tag}`,
         agentKind: "claude",
         sessionId: options.sessionId === undefined ? `session-${tag}` : options.sessionId,
-        ...(options.cairnId === undefined ? {} : { cairnAgentId: options.cairnId, cairnAgentIdStatus: "bound" }),
+        ...(options.cairnId === undefined ? {} : { cairnAgentId: options.cairnId, cairnAgentIdStatus: options.cairnStatus ?? "bound" }),
+        ...(options.cairnId === undefined && options.cairnStatus !== undefined ? { cairnAgentIdStatus: options.cairnStatus } : {}),
       },
     };
   };
@@ -1842,19 +1843,24 @@ void test("board orchestrator writes save Orchestrator and notify one running un
     running("twin", { suffix: "twin-1", cairnId: "cairn-twin-1" }),
     running("twin", { suffix: "twin-2", nodeId: "member-b", cairnId: "cairn-twin-2" }),
     running("starting-orch", { sessionId: null, cairnId: "cairn-starting-orch" }),
+    running("unproven-agent", { cairnId: "cairn-unproven", cairnStatus: "unproven" }),
+    running("no-ref-agent", { sessionId: null, cairnStatus: "none" }),
+    running("retry-agent", { cairnId: "cairn-retry-agent" }),
+    running("store-fail-agent", { cairnId: "cairn-store-fail" }),
   ];
   const fleet = (): FleetReading => ({ roster, stamping: new Set([DEFAULT_NODE, "member-b"]), notReporting: new Map() });
   const notices: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
   const roleDiagnostics: string[] = [];
   let published = 0;
+  let noticeOutcome: "written" | "not-written" = "written";
   const notifier = createRoleGuideNotifier({
     identities,
     roster: () => roster,
     reports: {
       submitNotice: (target, text, receipts?: NoticeReceipts) => {
         notices.push({ target, text });
-        receipts?.written();
-        receipts?.settled("written");
+        if (noticeOutcome === "written") { receipts?.written(); receipts?.settled("written"); }
+        else receipts?.settled("not-written");
       },
     },
     diagnostics: (message) => { roleDiagnostics.push(message); },
@@ -1919,17 +1925,46 @@ void test("board orchestrator writes save Orchestrator and notify one running un
   assert.deepEqual(direct({ action: "set-orchestrator", itemId: "gone", name: "lead-a" }), { kind: "error", code: "project-not-found" });
   assert.equal(notices.length, 2);
 
-  // Same name again changes nothing even after an unroled agent with that name appears.
+  // Naming the same project orchestrator again once that agent is running still saves Orchestrator and notifies it.
   roster = [...roster, running("absent-lead", { cairnId: "cairn-absent-lead" })];
   assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "absent-lead" }),
     { kind: "orchestrator-set", itemId: second.itemId, state: "running" });
-  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-absent-lead" }), undefined);
-  assert.equal(notices.length, 2);
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-absent-lead" }), "orchestrator");
+  assert.equal(notices.length, 3);
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "absent-lead" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running" });
+  assert.equal(notices.length, 3);
+
+  // Naming an agent whose previous notice failed retries the notice when named again on the board.
+  noticeOutcome = "not-written";
+  assert.deepEqual(name(first.itemId, "retry-agent"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(notices.length, 4);
+  noticeOutcome = "written";
+  assert.deepEqual(name(first.itemId, "retry-agent"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(notices.length, 5);
+  assert.deepEqual(name(first.itemId, "retry-agent"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(notices.length, 5);
 
   // Clearing writes no role and sends nothing; bound sessionless agent saves Orchestrator and logs one diagnostic.
+  const diagnosticsCount = () => roleDiagnostics.length;
   assert.deepEqual(name(first.itemId, null), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  const beforeSessionless = diagnosticsCount();
   assert.deepEqual(name(first.itemId, "starting-orch"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
   assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-starting-orch" }), "orchestrator");
-  assert.equal(notices.length, 2);
-  assert.equal(roleDiagnostics.length, 1);
+  assert.equal(notices.length, 5);
+  assert.equal(diagnosticsCount(), beforeSessionless + 1);
+
+  // Unconfirmed ID, sessionless without Cairn ID, and role-store write failure each return roleMissing.
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "unproven-agent" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running", roleMissing: true });
+  const afterUnproven = diagnosticsCount();
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "unproven-agent" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running", roleMissing: true });
+  assert.equal(diagnosticsCount(), afterUnproven, "unchanged name logs no repeat diagnostic");
+  assert.deepEqual(name(first.itemId, "no-ref-agent"),
+    { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId, roleMissing: true });
+  identities.close();
+  assert.deepEqual(name(first.itemId, "store-fail-agent"),
+    { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId, roleMissing: true });
+  assert.equal(notices.length, 5);
 });

@@ -1058,3 +1058,58 @@ void test("web role menu sends one orchestrator guide notice to the right agent,
   assert.equal(store.roleForRef(cairnRef(offlineCairn)), "orchestrator");
   assert.equal(diagnosticCount(), diagnosticsBefore + 2);
 });
+
+void test("an agent whose startedRole is already orchestrator gets no second notice, while a hand-started agent with no startedRole is notified", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "sender-started-role-notice-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const [startedOrchId, manualOrchId] = [randomUUID(), randomUUID()];
+  const roster = [
+    {
+      nodeId: "worker-a",
+      message: {
+        type: "agent.state", agentId: "agent-started", occurrenceId: "occ-started", paneId: "pane-started",
+        name: "started-orch", agentName: "started-orch", agentKind: "claude", sessionId: "session-started",
+        cairnAgentId: startedOrchId, cairnAgentIdStatus: "bound", startedRole: "orchestrator",
+      } as unknown as AgentStateMessage,
+    },
+    {
+      nodeId: "worker-a",
+      message: {
+        type: "agent.state", agentId: "agent-manual", occurrenceId: "occ-manual", paneId: "pane-manual",
+        name: "manual-orch", agentName: "manual-orch", agentKind: "claude", sessionId: "session-manual",
+        cairnAgentId: manualOrchId, cairnAgentIdStatus: "bound",
+      } as unknown as AgentStateMessage,
+    },
+  ];
+  const sent: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
+  const notifier = createRoleGuideNotifier({
+    identities: store,
+    roster: () => roster,
+    reports: {
+      submitNotice: (target, text, receipts) => {
+        sent.push({ target, text });
+        receipts?.written();
+        receipts?.settled("written");
+      },
+    },
+    diagnostics: () => undefined,
+  });
+  const roles = createAgentRolesDisposition(store, () => roster, (event) => notifier.onRoleChanged(event));
+  const operatorContext = makeContext({ sent: [], operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
+  const setRole = async (cairnId: string, role: "orchestrator" | "lane") => {
+    if (roles.disposition.kind === "handler") {
+      await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref: { kind: "cairn", node: "worker-a", value: cairnId }, role } }, operatorContext);
+    }
+  };
+  await setRole(startedOrchId, "orchestrator");
+  assert.equal(sent.length, 0);
+  await setRole(manualOrchId, "orchestrator");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.target.sessionId, "session-manual");
+  // Changing a started orchestrator to Lane and back to Orchestrator notifies it again.
+  await setRole(startedOrchId, "lane");
+  await setRole(startedOrchId, "orchestrator");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]?.target.sessionId, "session-started");
+});

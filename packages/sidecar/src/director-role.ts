@@ -187,13 +187,20 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
 
 export type BoardOrchestratorRoleOutcome = Readonly<{ roleMissing?: true }>;
 
-/** Saves Orchestrator for a uniquely named running agent with no stored role; a saved Lane stays and reports missing. */
+/** Saves Orchestrator for a uniquely named running agent with no stored role; otherwise returns roleMissing. */
 export function createBoardOrchestratorRoleHandler(options: Readonly<{
   identities: Pick<SenderIdentityStore, "effectiveStoredRole" | "setOrchestratorRoleIfUnset">;
   published: () => void;
   onRoleChanged?: ((event: RoleChangeEvent) => void) | undefined;
   diagnostics: (message: string) => void;
 }>) {
+  const notify = (event: RoleChangeEvent): void => {
+    try { options.onRoleChanged?.(event); }
+    catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      options.diagnostics(`Board orchestrator role guide notice failed: ${detail}`);
+    }
+  };
   return (agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter): BoardOrchestratorRoleOutcome => {
     try {
       const { cairnAgentIdStatus } = agent.message;
@@ -201,34 +208,35 @@ export function createBoardOrchestratorRoleHandler(options: Readonly<{
         if (changed) {
           options.diagnostics(`Board orchestrator role for ${agent.message.name} on ${agent.nodeId} not saved: agent ID is not confirmed yet.`);
         }
-        return {};
+        return { roleMissing: true };
       }
       const [first, ...rest] = agentRefs(toGroupable(agent));
       if (first === undefined) {
         if (changed) {
           options.diagnostics(`Board orchestrator role for ${agent.message.name} on ${agent.nodeId} not saved: agent has no session yet.`);
         }
-        return {};
+        return { roleMissing: true };
       }
       const refs = [first, ...rest] as const;
-      if (!changed) {
-        return options.identities.effectiveStoredRole(refs) === "lane" ? { roleMissing: true } : {};
-      }
       const saved = options.identities.setOrchestratorRoleIfUnset(refs, director);
       if (saved.outcome === "existing") {
-        return saved.role === "lane" ? { roleMissing: true } : {};
+        if (saved.role === "orchestrator") {
+          notify({ refs, previousRole: "orchestrator", effectiveRole: "orchestrator", explicitChoice: true, agent });
+          return {};
+        }
+        return { roleMissing: true };
       }
       try { options.published(); }
       catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
         options.diagnostics(`Board orchestrator role was saved but open pages were not told: ${detail}`);
       }
-      options.onRoleChanged?.({ refs, previousRole: undefined, effectiveRole: "orchestrator", explicitChoice: false, agent });
+      notify({ refs, previousRole: undefined, effectiveRole: "orchestrator", explicitChoice: false, agent });
       return {};
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error);
       options.diagnostics(`Board orchestrator role update failed: ${detail}`);
-      return {};
+      return { roleMissing: true };
     }
   };
 }
