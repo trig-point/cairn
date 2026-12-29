@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -294,7 +295,7 @@ void test("a session that ended in a terminal stays closed to all but the operat
   const underTest = world({ listed: [] });
   underTest.reader.noteDeparture(MACHINE, "pane-1", LISTED_SESSION, true);
   assertError(await underTest.reader.read(readRequest(), {}), "not-found");
-  assertServed(await underTest.reader.read(readRequest(), { operatorAuthenticated: true }));
+  assertServed(await underTest.reader.read(readRequest(), { operatorAccess: TEST_OPERATOR_ACCESS }));
 });
 
 void test("property: a read is dispatched exactly when its session is listed on the machine or departed within the grace, and 500 ms have passed since that connection's previous read of it", async () => {
@@ -362,7 +363,7 @@ void test("a canceled prompt without its sends never leaves the host, even when 
 void test("only a live operator's page names the sends waiting at the agent", async () => {
   const { reader, settleWith } = world();
   settleWith({ outcome: "ok", result: { ...SAMPLE_PAGE, waiting: ["waiting-send"] } });
-  const mine = await reader.read(readRequest(), { operatorAuthenticated: true });
+  const mine = await reader.read(readRequest(), { operatorAccess: TEST_OPERATOR_ACCESS });
   const other = await reader.read(readRequest(), {});
   assert.deepEqual([mine, other].map((page) => page.type === "transcript.page" ? page.waiting : page.type), [["waiting-send"], undefined]);
 });

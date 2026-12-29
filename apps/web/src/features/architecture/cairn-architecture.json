@@ -529,7 +529,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 if the host is unready or Access has no operator email. Routes serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists and PR lookup, maps, layouts, onboarding, provider, GitHub and Linear settings, /api/lanes/model-settings, sent images, sign-in, move plans and approvals, lifted stops, and workflow changes and their approval. Static files come only from the built page's folder. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 when the host is unready or Access has no operator email. HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access, HTTP and WebSocket require direct loopback. Browser navigation from the numeric loopback addresses goes to localhost, where a local sign-in grants operator access. Leases and confirmations use the sign-in ID. Starts belong to the operator. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1123,6 +1123,10 @@
           "symbol": "queryFn: async ("
         },
         {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "function createGitHubAccessRoutes("
+        },
+        {
           "path": "apps/web/src/features/lifted-stops/requests.ts",
           "symbol": "const response = await fetch(path"
         }
@@ -1150,7 +1154,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Checks, starts, reports use and ends local sign-ins",
+      "label": "Local sign-in, sign-out, and file recovery guidance",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -2343,8 +2347,12 @@
       "from": "cli",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Asks for a one-time sign-in code",
+      "label": "Requests a code and reports sign-in file errors",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/lane-count-http.ts",
+          "symbol": "export function directLoopbackRequest("
+        },
         {
           "path": "packages/cli/src/open-command.ts",
           "symbol": "export async function runOpenCommand("

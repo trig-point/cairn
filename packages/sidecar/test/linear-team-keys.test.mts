@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import test from "node:test";
 import { LINEAR_TEAM_KEYS_PATH, linearTeamKeysResponseSchema, type LinearTeamKeysResponse } from "@cairn/contract";
 import { LinearTeamKeys, type TeamKeysRead } from "../src/linear-team-keys.ts";
-import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { startLocalSignInTestSidecar, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
 
 void test("team keys answer only an operator's GET, matched on the pathname", async (context) => {
   const sample: LinearTeamKeysResponse = { teams: [{ key: "CAI", workspace: "cairn", shared: false }], incomplete: "unread" };
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { readTeamKeys: () => sample });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${LINEAR_TEAM_KEYS_PATH}`;
-  const headers = { authorization: `Bearer ${VALID_TOKEN}` };
+  const handle = await startLocalSignInTestSidecar(context, { readTeamKeys: () => sample });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + LINEAR_TEAM_KEYS_PATH;
+  const headers = { [LOCAL_SIGN_IN_HEADER]: signIn };
   assert.equal((await fetch(url)).status, 403);
   assert.equal((await fetch(url, { method: "POST", headers })).status, 405);
   const ok = await fetch(`${url}?fresh`, { headers });

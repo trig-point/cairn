@@ -12,7 +12,7 @@ yours takes over silently, and the other tab takes it back the same way when som
 other tab keeps its live view.
 
 If your fleet uses Cloudflare Access, sign in with the email configured for the operator. On a
-fleet without Access, the passphrase grants operator access. A lane started by `cairn lane start`
+fleet without Access, sign in with `cairn open` on the host. A lane started by `cairn lane start`
 can claim a session nobody holds.
 
 Automation can take a session from you for one message. When an operator's browser view holds the

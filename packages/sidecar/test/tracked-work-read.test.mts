@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +42,7 @@ import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.m
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
-const operator = { operatorAuthenticated: true };
+const operator = { operatorAccess: TEST_OPERATOR_ACCESS };
 const automation = { inputOrigin: "automation", automationExpiresAt: Date.now() + 3_600_000 };
 /** A lane socket as compose admits it: a current credential check and a live revocation signal, and no automation expiry. */
 const laneConnection = (current: () => boolean = () => true, revoked: AbortSignal = new AbortController().signal) =>
@@ -1461,7 +1462,7 @@ void test("CAI-5803: a lane that would pass the operator check is refused regist
   const { register, remove, store, refreshed, cancelled } = harness(t);
   const first = register(registration());
   assert.ok(first.type === "tracked-work.registered");
-  const disguised = { ...laneConnection(), operatorAuthenticated: true, inputOrigin: "operator" };
+  const disguised = { ...laneConnection(), operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" };
   const denied = (message: string) => ({ type: "error", requestId: "r1", code: "unauthorized", message });
   assert.deepEqual(register(registration({ words: "Lane words", keelSource: source }), disguised), denied("Tracked work registration denied"));
   assert.deepEqual(register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }), disguised), denied("Tracked work registration denied"));
@@ -1636,10 +1637,10 @@ void test("CAI-5428: only a live operator names an orchestrator, and an unknown 
   const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
   assert.ok(registered.type === "tracked-work.registered" && initiative.kind === "registered");
   const { itemId } = registered;
-  const signedIn = (expiresAt: number) => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
+  const signedIn = (expiresAt: number) => ({ operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
   const refused = {
     lane: laneConnection(), "setup host": { ...operator, setupHostCurrent: () => true }, automation,
-    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": { ...operator, accessRequired: true },
+    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": {},
   };
   for (const [who, connection] of Object.entries(refused)) assert.equal(code(name(itemId, "lane-1", connection)), "unauthorized", who);
   assert.equal(store.item(itemId)?.orchestratorName, undefined);

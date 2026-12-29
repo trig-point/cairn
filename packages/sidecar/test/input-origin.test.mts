@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import {
   JOIN_REQUESTS_CAPABILITY,
   LEASE_RENEW_CAPABILITY,
+  LOCAL_SIGN_IN_CAPABILITY,
   PROMPT_ATTACHMENTS_CAPABILITY,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -39,12 +40,13 @@ import { MessageRouter } from "../src/router/router.ts";
 import { serveBrowserSocket, type SidecarHandle } from "../src/sidecar.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { agentList, createQuestionHarness, rawAgent } from "./feed-question-harness.mts";
-import {
+import { TEST_OPERATOR_ACCESS,
   ACCESS_AUDIENCE_TAG,
   ACCESS_TEAM_DOMAIN,
   ALLOWED_ORIGIN,
   closeTestSidecar,
   closeWebSocket,
+  openLocalPage,
   sidecarConfig,
   startHandshakeTestSidecar,
   TEST_HANG_CEILING_MILLISECONDS,
@@ -174,7 +176,7 @@ class Client {
   }
 }
 
-async function connect(handle: SidecarHandle, credential: Readonly<{ token?: string; assertion?: string }>, version = PROTOCOL_VERSION_MAX, capabilities: string[] = []): Promise<Client> {
+async function connect(handle: SidecarHandle, credential: Readonly<{ token?: string; assertion?: string; signIn?: boolean }>, version = PROTOCOL_VERSION_MAX, capabilities: string[] = []): Promise<Client> {
   const socketUrl = new URL("/ws", "ws://127.0.0.1");
   socketUrl.hostname = handle.address.host;
   socketUrl.port = String(handle.address.port);
@@ -185,11 +187,13 @@ async function connect(handle: SidecarHandle, credential: Readonly<{ token?: str
   const headers: Record<string, string> = credential.assertion === undefined
     ? {}
     : { "Cf-Access-Jwt-Assertion": credential.assertion };
-  const socket = new WebSocket(socketUrl, protocols, { origin: ALLOWED_ORIGIN, headers });
-  await withTestDeadline(new Promise<void>((resolve, reject) => {
-    socket.once("open", () => resolve());
-    socket.once("error", reject);
-  }), "upgrade");
+  const socket = credential.signIn === true ? await openLocalPage(handle.address.port, VALID_TOKEN) : new WebSocket(socketUrl, protocols, { origin: ALLOWED_ORIGIN, headers });
+  if (credential.signIn !== true) {
+    await withTestDeadline(new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    }), "upgrade");
+  }
   const client = new Client(socket);
   const acknowledgement = await client.request({
     type: "hello",
@@ -205,6 +209,8 @@ void test("pending joins reach only authenticated browser recipients after hello
   const keys = await buildAssertionKeys();
   const assertion = await signOperatorAssertion(keys);
   const other = await signOperatorAssertion(keys, "viewer@cairn.invalid");
+  const stateDirectory = await mkdtemp(join(tmpdir(), "cairn-join-sign-in-"));
+  context.after(() => rm(stateDirectory, { recursive: true, force: true }));
   const access = { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: OPERATOR_EMAIL };
   const harness = createQuestionHarness();
   const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined });
@@ -216,18 +222,20 @@ void test("pending joins reach only authenticated browser recipients after hello
   try {
     for (const [name, config, credential] of [
       ["Access browser", { ...sidecarConfig({ access: true }), access }, { assertion }],
-      ["local token browser", sidecarConfig({ authToken: VALID_TOKEN }), { token: VALID_TOKEN }],
+      ["local signed-in browser", sidecarConfig({ authToken: VALID_TOKEN }), { signIn: true }],
     ] as const) {
       const store = new PendingJoinStore(new StaticMachineRegistry([]));
       await store.submit("a".repeat(64), submission);
       const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: NODE_ID, pendingJoins: store,
         onConnectionOpen: (context) => controller.openConnection(context), onConnectionClose: (context) => controller.closeConnection(context) });
       routers.push(router);
-      const handle = await startHandshakeTestSidecar(config, { accessKeySet: keys.keySet, onConnection: (connection) => router.onConnection(connection) });
+      const handle = await startHandshakeTestSidecar(config, { accessKeySet: keys.keySet,
+        localSignIns: { path: join(stateDirectory, "sign-ins.json") }, onConnection: (connection) => router.onConnection(connection) });
       handles.push(handle);
       const client = await connect(handle, credential, PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY]);
       clients.push(client);
-      assert.deepEqual(client.helloCapabilities(), [PROMPT_ATTACHMENTS_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, JOIN_REQUESTS_CAPABILITY], name);
+      assert.deepEqual(client.helloCapabilities(), [PROMPT_ATTACHMENTS_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY,
+        ...(name === "local signed-in browser" ? [LOCAL_SIGN_IN_CAPABILITY] : []), JOIN_REQUESTS_CAPABILITY], name);
       await client.request({ type: "hello", requestId: "barrier-initial", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MIN }, capabilities: [] });
       assert.equal(client.joinFrames().length, 1, name);
       assert.deepEqual((client.joinFrames()[0]?.requests as Array<Record<string, unknown>>).map(({ machineName, os, comparisonValue }) => ({ machineName, os, comparisonValue })), [{ machineName: "New Machine", os: "darwin", comparisonValue: "aaaa-aaaa-aaaa-aaaa" }]);
@@ -248,13 +256,13 @@ void test("pending joins reach only authenticated browser recipients after hello
       }
     }
     for (const [name, version, capabilities, socketOptions] of [
-      ["Access browser without join capability", PROTOCOL_VERSION_MIN, [], { accessRequired: true, operatorAccess: { email: OPERATOR_EMAIL, assertion, expiresAt: Date.now() + 60_000 } }],
-      ["lane", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { operatorAuthenticated: true, laneNodeId: "member" }],
-      ["daemon feed", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { operatorAuthenticated: true, inputOrigin: "automation" }],
-      ["MCP publication", PROTOCOL_VERSION_MIN, [], { operatorAuthenticated: true }],
+      ["Access browser without join capability", PROTOCOL_VERSION_MIN, [], { operatorAccess: { email: OPERATOR_EMAIL, assertion, expiresAt: Date.now() + 60_000 } }],
+      ["lane", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { operatorAccess: TEST_OPERATOR_ACCESS, laneNodeId: "member" }],
+      ["daemon feed", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { inputOrigin: "automation" }],
+      ["MCP publication", PROTOCOL_VERSION_MIN, [], { inputOrigin: "automation" }],
       ["unauthenticated socket", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], {}],
-      ["tokenless browser", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { operatorAuthenticated: false }],
-      ["Access token automation", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { operatorAuthenticated: false, inputOrigin: "automation" }],
+      ["tokenless browser", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], {}],
+      ["Access token automation", PROTOCOL_VERSION_MIN, [JOIN_REQUESTS_CAPABILITY], { inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS }],
     ] as const) {
       const store = new PendingJoinStore(new StaticMachineRegistry([]));
       await store.submit("a".repeat(64), submission);
@@ -514,7 +522,7 @@ const BROWSER_LOOKALIKE_FIELDS = {
 type Upgrade = Readonly<{
   name: string;
   access?: "configured" | "missing";
-  credential: "token" | "assertion";
+  credential: "token" | "assertion" | "empty";
   agentState: "unknown" | "waiting";
   expected: "refused" | "typed";
 }>;
@@ -524,7 +532,8 @@ const UPGRADES: readonly Upgrade[] = [
   { name: "an Access-verified upgrade without an operator email configured", access: "missing", credential: "assertion", agentState: "waiting", expected: "refused" },
   { name: "an Access-verified upgrade", access: "configured", credential: "assertion", agentState: "unknown", expected: "typed" },
   { name: "an Access-verified upgrade", access: "configured", credential: "assertion", agentState: "waiting", expected: "typed" },
-  { name: "a token upgrade on a sidecar with no Access configured", credential: "token", agentState: "unknown", expected: "typed" },
+  { name: "a token upgrade on a sidecar with no Access configured", credential: "token", agentState: "unknown", expected: "refused" },
+  { name: "an empty upgrade on a sidecar with no password configured", credential: "empty", agentState: "unknown", expected: "refused" },
 ];
 
 for (const upgrade of UPGRADES) {
@@ -542,7 +551,7 @@ void test(`${upgrade.name} ${upgrade.expected === "refused" ? "cannot" : "can"} 
     onConnectionClose: (context) => controller.closeConnection(context),
   });
   const handle = await startHandshakeTestSidecar(
-    { ...sidecarConfig({ authToken: VALID_TOKEN, access: upgrade.access !== undefined }),
+    { ...sidecarConfig({ ...(upgrade.credential === "empty" ? {} : { authToken: VALID_TOKEN }), access: upgrade.access !== undefined }),
       ...(upgrade.access === "configured" ? { access: { ...sidecarConfig({ access: true }).access!, operatorEmail: OPERATOR_EMAIL } } : {}) },
     { accessKeySet: keys.keySet, onConnection: (connection) => router.onConnection(connection) },
   );
@@ -550,7 +559,7 @@ void test(`${upgrade.name} ${upgrade.expected === "refused" ? "cannot" : "can"} 
   try {
     client = await connect(handle, upgrade.credential === "token"
       ? { token: VALID_TOKEN }
-      : { assertion: await signOperatorAssertion(keys) }, PROTOCOL_VERSION_MAX, [LEASE_RENEW_CAPABILITY]);
+      : upgrade.credential === "assertion" ? { assertion: await signOperatorAssertion(keys) } : {}, PROTOCOL_VERSION_MAX, [LEASE_RENEW_CAPABILITY]);
     const sessionLease = await client.request({ type: "lease.claim", requestId: "claim-session", nodeId: NODE_ID, sessionId: SESSION_ID });
     const occurrenceLease = await client.request({ type: "lease.claim", requestId: "claim-occurrence", nodeId: NODE_ID, occurrenceId: OCCURRENCE_ID });
     const claimType = upgrade.expected === "typed" ? "lease.granted" : "error";

@@ -33,7 +33,7 @@ import {
   type SpawnHarness,
 } from "./fleet-spawn-harness.mts";
 import { pinnedWorkspace } from "./pinned-workspace.mts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const workspace = await pinnedWorkspace();
 after(() => workspace.dispose());
@@ -1696,7 +1696,7 @@ for (const [kind, herdrKind, resumeSessionId] of [["gemini", "agy", undefined], 
     const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("a direct spawn must not read a managed profile")) });
     context.after(() => { controller.close(); consumer.close(); });
     const replies: ServerMessage[] = [];
-    const browser: RouterHandlerContext = { ownerId: "browser-op", inputOrigin: "operator", operatorAuthenticated: true, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+    const browser: RouterHandlerContext = { ownerId: "browser-op", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
     controller.openConnection(browser);
     const spawn = controller.createDispositionTable()["agent.spawn"];
     assert.equal(spawn.kind, "handler");

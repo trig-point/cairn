@@ -1,20 +1,21 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { LANE_TEMPLATES_PATH, laneTemplatesResponseSchema, parseLaneTemplatesText, toSavedLaneTemplates } from "@cairn/contract";
-import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+import { startLocalSignInTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
 
 void test("lane templates HTTP route enforces operator auth, refuses other methods, handles missing file as empty, serves valid templates, and rejects malformed files", async (context) => {
   const dir = await mkdtemp(join(tmpdir(), "cairn-templates-http-"));
   context.after(() => rm(dir, { recursive: true, force: true }));
   const templatesPath = join(dir, "lane-templates.json");
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { laneTemplatesPath: templatesPath });
-  context.after(() => closeTestSidecar(handle));
+  const handle = await startLocalSignInTestSidecar(context, { laneTemplatesPath: templatesPath });
 
-  const url = `http://${handle.address.host}:${handle.address.port}${LANE_TEMPLATES_PATH}`;
-  const headers = { authorization: `Bearer ${VALID_TOKEN}` };
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + LANE_TEMPLATES_PATH;
+  const headers = { [LOCAL_SIGN_IN_HEADER]: signIn };
 
   assert.equal((await fetch(url)).status, 403);
   assert.equal((await fetch(url, { method: "PUT", headers })).status, 405);
@@ -63,11 +64,11 @@ void test("saving a lane template adds it beside the others, refuses a foreign o
   const dir = await mkdtemp(join(tmpdir(), "cairn-templates-save-"));
   context.after(() => rm(dir, { recursive: true, force: true }));
   const templatesPath = join(dir, "lane-templates.json");
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { laneTemplatesPath: templatesPath });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${LANE_TEMPLATES_PATH}`;
-  const save = (body: unknown, origin = ALLOWED_ORIGIN) => fetch(url, {
-    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin, "content-type": "application/json" }, body: JSON.stringify(body),
+  const handle = await startLocalSignInTestSidecar(context, { laneTemplatesPath: templatesPath });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + LANE_TEMPLATES_PATH;
+  const save = (body: unknown, sentOrigin = origin) => fetch(url, {
+    method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin: sentOrigin, "content-type": "application/json" }, body: JSON.stringify(body),
   });
 
   await writeFile(templatesPath, JSON.stringify({ "box-b-dev": { machine: "box-b", kind: "codex", folder: "D:\\work" } }), "utf8");
@@ -82,7 +83,7 @@ void test("saving a lane template adds it beside the others, refuses a foreign o
     { id: "m5-dev", machine: "box-a", kind: "claude", folder: "/work/dev", effort: "medium" },
   ];
   assert.deepEqual(laneTemplatesResponseSchema.parse(await saved.json()).templates, expected);
-  const listed = await fetch(url, { headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+  const listed = await fetch(url, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } });
   assert.deepEqual(laneTemplatesResponseSchema.parse(await listed.json()).templates, expected);
 
   const risky = await save({ id: "risky", kind: "codex", folder: "/dev", bypass: true });
@@ -99,14 +100,14 @@ void test("renaming and deleting a saved lane template changes what the next rea
   const dir = await mkdtemp(join(tmpdir(), "cairn-templates-edit-"));
   context.after(() => rm(dir, { recursive: true, force: true }));
   const templatesPath = join(dir, "lane-templates.json");
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { laneTemplatesPath: templatesPath });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${LANE_TEMPLATES_PATH}`;
-  const send = (method: string, body: unknown, origin = ALLOWED_ORIGIN) => fetch(url, {
-    method, headers: { authorization: `Bearer ${VALID_TOKEN}`, origin, "content-type": "application/json" }, body: JSON.stringify(body),
+  const handle = await startLocalSignInTestSidecar(context, { laneTemplatesPath: templatesPath });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + LANE_TEMPLATES_PATH;
+  const send = (method: string, body: unknown, sentOrigin = origin) => fetch(url, {
+    method, headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin: sentOrigin, "content-type": "application/json" }, body: JSON.stringify(body),
   });
   const listed = async () => laneTemplatesResponseSchema.parse(
-    await (await fetch(url, { headers: { authorization: `Bearer ${VALID_TOKEN}` } })).json(),
+    await (await fetch(url, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).json(),
   ).templates.map((template) => template.id);
   // A file as it is stored today, read and rewritten without losing a field.
   const stored = {

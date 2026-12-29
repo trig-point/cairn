@@ -4,7 +4,7 @@ import { createServer, type RequestListener } from "node:http";
 import { extname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
+import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { chromium, type Page } from "playwright";
 import { signOut } from "../src/app/signOut.ts";
 import { signedInAs, startSignIn } from "../src/app/startSignIn.ts";
@@ -321,6 +321,12 @@ async function browserAtHost(context: TestContext) {
   let heldReading: { seen: () => void; release: Promise<void> } | undefined;
   const requests: { path: string; signIn: string | undefined; authorization: string | undefined }[] = [];
   const sockets: string[][] = [];
+  const unreadable = () => ({ status: 503, json: { error: LOCAL_SIGN_IN_REPAIR } });
+  const endSignIn = () => {
+    if (mode === "unreadable") return unreadable();
+    live = false;
+    return { json: {} };
+  };
   await session.routeWebSocket(/./u, (socket) => { sockets.push(socket.protocols()); });
   await session.route(`${ORIGIN}/**`, async (route) => {
     const request = route.request();
@@ -346,10 +352,10 @@ async function browserAtHost(context: TestContext) {
         await held.release;
         return route.fulfill({ status: 401, json: { error: "Signed out" } });
       }
-      if (mode === "unreadable") return route.fulfill({ status: 503, json: { error: "Unreadable" } });
+      if (mode === "unreadable") return route.fulfill(unreadable());
       return route.fulfill({ json: { mode, person: mode === "local" && signIn !== undefined } });
     }
-    if (at === `POST ${LOCAL_SIGN_IN_END_PATH}`) live = false;
+    if (at === `POST ${LOCAL_SIGN_IN_END_PATH}`) return route.fulfill(endSignIn());
     if (path === SIDECAR_HEALTHZ_PATH) return versionHeld ? undefined : route.fulfill({ json: { version: "1.2.3" } });
     return route.fulfill({ json: {} });
   });
@@ -373,6 +379,7 @@ const REFUSED_SOCKET = { content: `window.WebSocket = class {
 };` };
 const signedOut = (tab: Page) => tab.getByRole("alert").getByText("Signed out. Run cairn open.");
 const menu = (tab: Page) => tab.getByRole("button", { name: "Menu" });
+const recoveryPage = (tab: Page) => tab.getByRole("heading", { name: /Sign in to/u });
 
 async function advanceUntil(tab: Page, observed: () => boolean | Promise<boolean>, failure: string): Promise<void> {
   const stepMs = 1_000;
@@ -405,19 +412,20 @@ void test("a sign-out resumes after a reload and sends the old sign-in only to e
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.pending-sign-outs")), null);
 });
 
-void test("the first unreadable sign-in response opens the passphrase form and keeps the sign-in", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+void test("the first unreadable sign-in response shows recovery and keeps the sign-in", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const played = await browserAtHost(context);
   const tab = await played.tab();
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).waitFor();
   played.setMode("unreadable");
   await tab.reload();
-  await tab.getByText("The host can't read its sign-ins").waitFor();
-  assert.equal(await tab.getByLabel("Passphrase").isVisible(), true);
+  await recoveryPage(tab).waitFor();
+  assert.equal(await tab.getByRole("alert").textContent(), LOCAL_SIGN_IN_REPAIR);
+  assert.equal(await tab.getByLabel("Passphrase").count(), 0);
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), SIGN_IN);
 });
 
-void test("an open page offers the passphrase when the host cannot read its sign-ins", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+void test("an open page shows recovery when the host cannot read its sign-ins", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const played = await browserAtHost(context);
   const tab = await played.tab();
   await tab.clock.install();
@@ -426,27 +434,33 @@ void test("an open page offers the passphrase when the host cannot read its sign
   await menu(tab).waitFor();
   const previouslyRead = played.sent(`GET ${LOCAL_SIGN_IN_PATH}`);
   played.setMode("unreadable");
-  const passphrase = tab.getByLabel("Passphrase");
-  await advanceUntil(tab, async () => await passphrase.isVisible() || played.sent(`GET ${LOCAL_SIGN_IN_PATH}`) > previouslyRead + 1, "the page never rechecked the host");
-  assert.equal(await passphrase.isVisible(), true);
+  await advanceUntil(tab, () => recoveryPage(tab).isVisible(), "the page never showed recovery");
+  assert.equal(await tab.getByRole("alert").textContent(), LOCAL_SIGN_IN_REPAIR);
+  assert.ok(played.sent(`GET ${LOCAL_SIGN_IN_PATH}`) > previouslyRead);
+  assert.equal(await tab.getByLabel("Passphrase").count(), 0);
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), SIGN_IN);
 });
 
-void test("a passphrase user can sign out the local sign-in the host cannot read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+void test("the recovery page can sign out a local sign-in the host cannot read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const played = await browserAtHost(context);
   const tab = await played.tab();
+  await tab.clock.install();
   await tab.goto(`${ORIGIN}/signin#code=one-time`);
   await menu(tab).waitFor();
-  await tab.evaluate(() => sessionStorage.setItem("cairn.auth.token", "passphrase"));
   played.setMode("unreadable");
   await tab.reload();
-  await menu(tab).click();
+  await recoveryPage(tab).waitFor();
+  assert.equal(await tab.getByRole("alert").textContent(), LOCAL_SIGN_IN_REPAIR);
+  const signOutButton = tab.getByRole("button", { name: "Sign out" });
+  assert.equal(await signOutButton.count(), 1);
   const ended = tab.waitForResponse(`**${LOCAL_SIGN_IN_END_PATH}`);
-  await tab.getByRole("menuitem", { name: "Sign out" }).click();
-  await ended;
-  await tab.getByLabel("Passphrase").waitFor();
+  await signOutButton.click();
+  assert.equal((await ended).status(), 503);
+  await tab.getByText("Host unavailable. Sign-out finishes when it’s back.").waitFor();
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
+  assert.deepEqual(await tab.evaluate(() => JSON.parse(localStorage.getItem("cairn.pending-sign-outs") ?? "[]") as string[]), [SIGN_IN]);
   played.setMode("local");
+  await advanceUntil(tab, () => tab.evaluate(() => localStorage.getItem("cairn.pending-sign-outs") === null), "the pending sign-out never finished");
   await tab.reload();
   await tab.getByLabel("Code").waitFor();
   assert.equal(await menu(tab).isVisible(), false);
@@ -460,7 +474,7 @@ void test("an unreadable local sign-in recovers in the open page", { timeout: WE
   await menu(tab).waitFor();
   played.setMode("unreadable");
   await tab.reload();
-  await tab.getByLabel("Passphrase").waitFor();
+  await tab.getByText(LOCAL_SIGN_IN_REPAIR).waitFor();
   played.setMode("local");
   await advanceUntil(tab, () => menu(tab).isVisible(), "the open page never recovered its sign-in");
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), SIGN_IN);

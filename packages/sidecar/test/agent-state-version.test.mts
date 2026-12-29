@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
@@ -174,7 +175,7 @@ void test(`a non-browser connection naming the operator is refused; the operator
         assert.equal(harness.consumer.current("machine-a", "terminal-a")?.inputState, "unknown");
       }
 
-      router.onConnection({ socket: operator as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "operator" });
+      router.onConnection({ socket: operator as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "operator", operatorAccess: TEST_OPERATOR_ACCESS });
       // The sidecar knows this connection as the MCP forwarder it accepted; what its frame claims is ignored.
       router.onConnection({ socket: forwarder as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "mcp-forwarder" });
       const answer = {
@@ -219,14 +220,15 @@ void test("the approval epoch is visible only to current operator connections", 
   assert.equal("corpusApprovalEpoch" in serverMessageForPeer(status, false), false);
 });
 
-void test("every live operator gets the update command, by Access or by the host's passphrase, and no lane or automation does", () => {
+void test("only a live Access or local sign-in gets the update command", () => {
   const status = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update", updateBuild: "new", updateBlocked: "updating" } as const;
   const operatorAccess = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER, assertion: "signed" };
   const passphrase = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
   const connections = {
-    access: { operatorAccess, accessRequired: true }, passphrase,
-    expired: { operatorAccess: { ...operatorAccess, expiresAt: 0 }, accessRequired: true },
-    automation: { ...passphrase, inputOrigin: "automation" }, lane: { ...passphrase, laneNodeId: "member" }, unsigned: {},
+    access: { operatorAccess },
+    local: { operatorAccess: { email: "local operator", expiresAt: Number.MAX_SAFE_INTEGER } }, passphrase,
+    expired: { operatorAccess: { ...operatorAccess, expiresAt: 0 } },
+    automation: { operatorAccess, inputOrigin: "automation" }, lane: { operatorAccess, laneNodeId: "member" }, unsigned: {},
   } as const;
   const router = new MessageRouter({ dispositions: {} as never, nodeIdDefault: "host", onConnectionOpen: (context) => { context.send(status); } });
   const received = Object.entries(connections).map(([name, connection]) => {
@@ -236,5 +238,5 @@ void test("every live operator gets the update command, by Access or by the host
   });
   router.close();
   const [sent, none] = [["sh update", "new", "updating"], [undefined, undefined, undefined]];
-  assert.deepEqual(Object.fromEntries(received), { access: [sent], passphrase: [sent], expired: [none], automation: [none], lane: [none], unsigned: [none] });
+  assert.deepEqual(Object.fromEntries(received), { access: [sent], local: [sent], passphrase: [none], expired: [none], automation: [none], lane: [none], unsigned: [none] });
 });

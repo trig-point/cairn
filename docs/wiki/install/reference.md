@@ -111,7 +111,7 @@ and the gateway member repeats `--model-gateway`.
 | `--uplink-url <wss url>` | member | The host's uplink, `wss://<uplink hostname>/connector`. Required on the first install. |
 | `--tunnel-name <name>` | host | The Cloudflare tunnel name. Defaults to `cairn`. |
 | `--tunnel-id <uuid>` and `--tunnel-credentials-file <absolute path>` | host | The tunnel you created, given together. |
-| `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Your Cloudflare Access application, given together. Optional. |
+| `--access-team-domain <host>` and `--access-audience-tag <64 hex>` | host | Required together to serve the browser at its public address. |
 | `--access-operator-email <email>` | host | Set the operator sign-in email. Requires both Access flags. A rerun keeps the saved address. Replacing it needs `--overwrite`. |
 | `--model-gateway-machine <node>` and `--relay-hostname <host>` | host | Use a model gateway on that machine, given together. Leave both out for own logins. |
 | `--model-gateway-kinds <kinds>` | both | A comma-separated list of `claude`, `codex` and `gemini`. On the host, only with `--model-gateway-machine`; without it, an install in an interactive terminal asks, and any other run uses the saved kinds, or all three on a first install and when an installed host adds its first gateway. On a member, only with `--model-gateway`, and only to delete Gemini: it must name the host's kinds. See [Gemini on the gateway](#gemini-on-the-gateway). |

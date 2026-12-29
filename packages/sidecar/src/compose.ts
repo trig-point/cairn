@@ -1082,8 +1082,13 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
   if (vault === undefined) return undefined;
   const routes = new GitHubAccessRoutes(config.sidecar, vault, fetch,
-    configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname));
-  uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
+    configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname));
+  uplink?.useGitHubAccess(async (owner, nodeId) => {
+    const token = await routes.readToken(owner);
+    return token.kind === "missing" && nodeId !== config.daemon.nodeId
+      ? { kind: "missing", browserOrigin: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname) }
+      : token;
+  }, admittedGeneration);
   return routes;
 }
 
@@ -2518,7 +2523,7 @@ async function composeStartedSidecar(
       localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: publicPageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
       }),

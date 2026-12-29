@@ -1,7 +1,8 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
-import { PROTOCOL_VERSION_MAX } from "@cairn/contract";
+import { LEASE_RENEW_CAPABILITY, PROTOCOL_VERSION_MAX } from "@cairn/contract";
 import {
   FeedConsumer,
   type DaemonFeedSource,
@@ -152,9 +153,10 @@ function openHarness(): DepartureHarness {
       const messages: ServerMessage[] = [];
       const context: RouterHandlerContext = {
         ownerId,
+        inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
         nodeIdDefault: NODE_ID,
         version: PROTOCOL_VERSION_MAX,
-        peerCapabilities: [],
+        peerCapabilities: [LEASE_RENEW_CAPABILITY],
         send: (message) => messages.push(message),
         sendWithCompletion: (message) => {
           messages.push(message);

@@ -15,7 +15,9 @@ export type LaneHistoryOptions = ProgressContext & Readonly<{
   loadRelayIdentity?: () => Promise<{ key: Buffer }>;
 }>;
 
-export async function loadSavedLaneAttempts(config: CairnConfig, options: LaneHistoryOptions): Promise<LaneAttempts | { error: string }> {
+type SavedLaneAttempts = (LaneAttempts & { source: "local" | "relay" }) | { error: string };
+
+export async function loadSavedLaneAttempts(config: CairnConfig, options: LaneHistoryOptions): Promise<SavedLaneAttempts> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
   try {
@@ -46,12 +48,14 @@ async function laneHistorySource(config: CairnConfig, environment: NodeJS.Proces
   return recordedHost || configuredHost ? "local" : "relay";
 }
 
-async function readSavedLaneAttempts(config: CairnConfig, options: LaneHistoryOptions): Promise<LaneAttempts | { error: string }> {
+async function readSavedLaneAttempts(config: CairnConfig, options: LaneHistoryOptions): Promise<SavedLaneAttempts> {
   const source = await laneHistorySource(config, options.environment);
   if (source === "local") {
-    return readLaneAttempts(`${resolveFleetStatePath(config.sidecar.fleet?.statePath, options.environment)}.lane-attempts.sqlite`);
+    return { ...readLaneAttempts(`${resolveFleetStatePath(config.sidecar.fleet?.statePath, options.environment)}.lane-attempts.sqlite`), source };
   }
-  return source === "relay" ? readRelayedLaneAttempts(config, options) : source;
+  if (source !== "relay") return source;
+  const attempts = await readRelayedLaneAttempts(config, options);
+  return "error" in attempts ? attempts : { ...attempts, source };
 }
 
 async function readRelayedLaneAttempts(config: CairnConfig, options: LaneHistoryOptions): Promise<LaneAttempts | { error: string }> {
