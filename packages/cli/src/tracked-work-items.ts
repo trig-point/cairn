@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, normalizePullRequestAnswer, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_READ_UNREACHABLE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
+import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, normalizePullRequestAnswer, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestNotRead, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
   BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
@@ -9,7 +9,7 @@ import { admissionClock } from "./admission-probe.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { escapeUnprintable } from "./setup/cloudflare-client.ts";
 import { loadHostPlaneEndpoint, NotHostError } from "./setup-plane-client.ts";
-import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, sendAndWait, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, planeConnectFailure, sendAndWait, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work list [--json]",
@@ -315,12 +315,19 @@ async function printMayStart(context: ItemsContext, key: string, json: boolean, 
 async function readPullRequest({ environment, warn }: ItemsContext, repository: string, number: number, clock: MayStartClock): Promise<PullRequestReadAnswer> {
   const signal = clock.deadline(PULL_REQUEST_READ_DEADLINE_MS);
   const report = (error: unknown) => { warn(`cairn tracked-work: ${printable(error instanceof Error ? error.message : String(error))}`); };
-  let plane: PlaneConnection;
+  let endpoint: PlaneEndpoint;
   try {
-    plane = await openPlaneConnectionWithRetry(await loadEndpoint(environment, signal, PULL_REQUEST_MAX_REPLY_BYTES), signal, { clock: { now: () => admissionClock.now(), wait: clock.wait } });
+    endpoint = await loadEndpoint(environment, signal, PULL_REQUEST_MAX_REPLY_BYTES);
   } catch (error) {
     report(error);
-    return PULL_REQUEST_READ_UNREACHABLE;
+    return pullRequestNotRead(pullRequestConnectReason("not-configured"));
+  }
+  let plane: PlaneConnection;
+  try {
+    plane = await openPlaneConnectionWithRetry(endpoint, signal, { clock: { now: () => admissionClock.now(), wait: clock.wait } });
+  } catch (error) {
+    report(error);
+    return pullRequestNotRead(pullRequestConnectReason(planeConnectFailure(error)));
   }
   try {
     return await askPullRequestRead(
@@ -373,9 +380,10 @@ function pullTicketLines(ticket: Extract<PullRequestReadAnswer, { kind: "reading
   if (ticket.kind === "not-read") return [`Ticket: not read (${printable(ticket.reason)})`];
   if (ticket.value.kind === "no-stored-link") return [`Ticket: no stored link (read ${formatEastern(ticket.readAt)})`];
   const { link, state, otherLinksNotRead } = ticket.value;
+  const storedKey = state.kind === "read" && state.value.key !== link.key ? ` (linked as ${printable(link.key)})` : "";
   const first = state.kind === "not-read"
     ? `Ticket: ${printable(link.key)} (link read ${formatEastern(link.readAt)}), not read (${printable(state.reason)})`
-    : `Ticket: ${printable(state.value.key)} ${printable(state.value.status.name)} (${state.value.status.category}), ${printable(state.value.title)} (link read ${formatEastern(link.readAt)}, state read ${formatEastern(state.readAt)})`;
+    : `Ticket: ${printable(state.value.key)}${storedKey} ${printable(state.value.status.name)} (${state.value.status.category}), ${printable(state.value.title)} (link read ${formatEastern(link.readAt)}, state read ${formatEastern(state.readAt)})`;
   return otherLinksNotRead === undefined ? [first] : [first, `  Other ticket links not read: ${printable(otherLinksNotRead)}`];
 }
 

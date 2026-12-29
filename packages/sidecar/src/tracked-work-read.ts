@@ -1,7 +1,7 @@
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
-import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
@@ -490,15 +490,35 @@ export function createTrackedWorkDispositions(
     return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
   }
 
-  /** The caller is checked again at the end, because its credential can end while the fresh read runs. */
+  /** Checks repository access before any source read and again before replying, alongside credential checks. */
   async function readPullRequest(requestId: string, repository: string, number: number, context: RouterHandlerContext): Promise<Reply> {
     if (!mayRead(context)) return denied(requestId);
     if (overLaneBudget(context)) return tooSoon(requestId);
     if (access?.readPullNow === undefined) return unavailable(requestId, access);
-    const reading = await access.readPullNow(repository, number, meterFor(context));
+    const meter = meterFor(context);
+    if (!meter(() => repositoryAllowed(repository))) {
+      return { type: "tracked-work.pull-request.result", requestId, answer: pullRequestNotRead(PULL_REQUEST_REPOSITORY_NOT_CONNECTED) };
+    }
+    const reading = await access.readPullNow(repository, number, meter);
     if (!mayRead(context)) return denied(requestId);
+    if (!meter(() => repositoryAllowed(repository))) {
+      return { type: "tracked-work.pull-request.result", requestId, answer: pullRequestNotRead(PULL_REQUEST_REPOSITORY_NOT_CONNECTED) };
+    }
     if (reading.kind === "not-read" && reading.reason === "busy") return tooSoon(requestId);
     return { type: "tracked-work.pull-request.result", requestId, answer: wirePullReading(reading) };
+  }
+
+  /** Uses the same repository gate as the other host lookups; an unreadable store denies rather than leaking. */
+  function repositoryAllowed(repository: string): boolean {
+    const key = normalizeRepositoryKey(repository);
+    if (key === undefined) return false;
+    try {
+      const fleetReading = readFleet();
+      return allowsRepository(key, { fleet: () => fleetReading ?? NO_FLEET, tracked: () => access });
+    } catch (error) {
+      diagnostics(`Tracked work repository check failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
   }
 
   /** A `ready` answer, with the ticket the page's next step names when that is not the asked one. */

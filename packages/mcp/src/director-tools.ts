@@ -28,7 +28,7 @@ import {
 	type MayStartAnswer,
 	PULL_REQUEST_READ_DEADLINE_MS,
 	PULL_REQUEST_READ_NOTICE,
-	PULL_REQUEST_READ_UNREACHABLE,
+	type PullRequestConnectFailure,
 	type PullRequestReadAnswer,
 	PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS,
 	PROVIDER_ENDPOINTS_REASON_TEXT,
@@ -62,6 +62,7 @@ import {
 	githubPullRequestRequestSchema,
 	githubRepositoryNameSchema,
 	mayStartNotRead,
+	pullRequestConnectReason,
 	pullRequestNotRead,
 	pullRequestReadPayload,
 	providerEndpointChangeSchema,
@@ -101,7 +102,7 @@ import {
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, PlaneConnectionError, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -180,10 +181,8 @@ const modelSettingsResult = (answer: LaneModelSettingsAnswer) => ({
 });
 const failure = (code: HostCode | LocalCode) => ({...line(`[${code}] ${FAILURE[code]}`), isError: true as const});
 
-function connectFailure(error: unknown): LocalCode {
-	const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
-	const denied = cause !== undefined && "status" in cause && [401, 403].includes(cause.status);
-	return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
+function connectFailure(error: unknown): "refused" | "host-unreachable" {
+	return planeConnectFailure(error);
 }
 
 function answer(reply: ServerMessage, lost: LocalCode) {
@@ -211,8 +210,9 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: string}>;
 
 /** The caller closes the connection it gets. A string names why there is none. */
-async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number): Promise<Link | LocalCode> {
-	const signal = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+async function connectHost({environment, clock}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number, callerSignal?: AbortSignal): Promise<Link | PullRequestConnectFailure> {
+	const timeout = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
+	const signal = callerSignal === undefined ? timeout : AbortSignal.any([timeout, callerSignal]);
 	let endpoint: PlaneEndpoint;
 	try { endpoint = await loadLanePlaneEndpoint(environment, signal, maxReplyBytes); }
 	catch (error) {
@@ -764,11 +764,14 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 }
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
-async function readPullRequest(options: DirectorToolOptions, repository: string, number: number) {
+async function readPullRequest(options: DirectorToolOptions, repository: string, number: number, callerSignal?: AbortSignal) {
 	const normalized = repository.toLowerCase();
 	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
-	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS);
-	if (typeof link === "string") return answerWith(link === "host-unreachable" ? PULL_REQUEST_READ_UNREACHABLE : pullRequestNotRead(FAILURE[link]));
+	if (callerSignal?.aborted === true) return answerWith(pullRequestNotRead("No answer in time"));
+	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS, callerSignal);
+	if (typeof link === "string") {
+		return answerWith(callerSignal?.aborted === true ? pullRequestNotRead("No answer in time") : pullRequestNotRead(pullRequestConnectReason(link)));
+	}
 	try {
 		return answerWith(await askPullRequestRead(
 			() => sendAndWait(link.connection, {type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository: normalized, number}, link.signal),
@@ -1397,5 +1400,5 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",
 		inputSchema: githubPullRequestRequestSchema,
 		annotations: {readOnlyHint: true},
-	}, ({repository, number}) => readPullRequest(options, repository, number));
+	}, ({repository, number}, extra) => readPullRequest(options, repository, number, extra.signal));
 }

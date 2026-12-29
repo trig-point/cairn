@@ -34,6 +34,13 @@ export class PlaneConnectionError extends Error {
   constructor(message: string, connectCause: ConnectCause | undefined) { super(message); this.connectCause = connectCause; }
 }
 
+/** Classifies a failed plane connection as refused or unreachable, shared by CLI and MCP callers. */
+export function planeConnectFailure(error: unknown): "refused" | "host-unreachable" {
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  const denied = cause !== undefined && "status" in cause && (cause.status === 401 || cause.status === 403);
+  return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
+}
+
 function connectFailure(diagnostic: string, cause: ConnectCause | undefined): PlaneConnectionError {
   return new PlaneConnectionError(cause === undefined ? diagnostic : `${diagnostic} (${describeConnectCause(cause)})`, cause);
 }

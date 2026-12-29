@@ -6,7 +6,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage } from "@cairn/contract";
+import { PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { decodeTrackedWorkSummary, encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
@@ -258,6 +258,21 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   assert.equal(plain.out.at(-1), PULL_REQUEST_READ_NOTICE);
   const json = await pullRequestRead(context, [pullAnswered(reading)], ["--json"]);
   assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [0, pullRequestReadPayload("acme/app", 42, reading)]);
+  const movedTicket: PullRequestReadAnswer = {
+    ...reading,
+    ticket: {
+      kind: "read",
+      readAt: stamp,
+      value: {
+        kind: "linked",
+        link: { key: "OLD-1", readAt: stamp },
+        state: { kind: "read", readAt: stamp, value: { key: "CAI-1", title: "Moved ticket", status: { name: "In Progress", category: "started" }, project: null, updatedAt: stamp } },
+      },
+    },
+  };
+  const movedTicketPlain = await pullRequestRead(context, [pullAnswered(movedTicket)]);
+  assert.equal(movedTicketPlain.code, 0);
+  assert.match(movedTicketPlain.out.join("\n"), /Ticket: CAI-1 \(linked as OLD-1\) In Progress \(started\), Moved ticket/u);
   const changed: PullRequestReadAnswer = { kind: "changed", firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "release" };
   const movedPlain = await pullRequestRead(context, [pullAnswered(changed)]);
   assert.equal(movedPlain.code, MAY_START_NOT_READ_EXIT);
@@ -268,7 +283,7 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   assert.equal((JSON.parse(movedJson.out[0]!) as { message: string }).message, PULL_REQUEST_READ_CHANGED);
 });
 
-void test("tracked-work pr-read translates points-budget without retrying, shows progress and reaches a real host", SOCKET, async context => {
+void test("tracked-work pr-read translates quota limits without retrying, stops on abort during retry pause, reports connection failures and reaches a real host", SOCKET, async context => {
   const steps: string[] = [];
   const budget = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: "points-budget" })], [],
     { isTerminal: false, write: text => { steps.push(text); } });
@@ -276,14 +291,48 @@ void test("tracked-work pr-read translates points-budget without retrying, shows
   assert.equal(budget.out[0], `acme/app#42  not read: ${PULL_REQUEST_POINTS_BUDGET_TEXT}`);
   assert.equal(budget.out.at(-1), PULL_REQUEST_READ_NOTICE);
   assert.equal(steps[0], "cairn: Reading the pull request (0s)\n");
-  const budgetJson = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: "points-budget" })], ["--json"]);
-  assert.deepEqual([budgetJson.code, budgetJson.asked.length, budgetJson.waits.length], [MAY_START_NOT_READ_EXIT, 1, 0]);
-  assert.deepEqual(JSON.parse(budgetJson.out[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT }));
+  for (const code of ["rate-limited", "rate-limited-sent", "request-budget"] as const) {
+    const limited = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: code })], ["--json"]);
+    assert.deepEqual([limited.code, limited.asked.length, limited.waits.length], [MAY_START_NOT_READ_EXIT, 1, 0], code);
+    assert.deepEqual(JSON.parse(limited.out[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }), code);
+  }
+  // Abort during the 4s pause after too-soon sends no second request.
+  const secret = randomBytes(32).toString("base64url");
+  const pausePlane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "error", requestId: message.requestId, code: "too-soon", message: "Busy" } as ServerMessage] });
+  context.after(pausePlane.close);
+  const pauseMember = await member(context, pausePlane.endpoint.url, secret);
+  const pauseOut: string[] = [];
+  const abortController = new AbortController();
+  const pauseCode = await runTrackedWorkItems(["pr-read", "acme/app#42", "--json"], { environment: pauseMember.environment, progress: undefined, print: line => pauseOut.push(line), warn: () => undefined },
+    { deadline: () => abortController.signal, wait: () => { abortController.abort(); return Promise.resolve(); } });
+  assert.equal(pauseCode, MAY_START_NOT_READ_EXIT);
+  assert.deepEqual(JSON.parse(pauseOut[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: "No answer in time" }));
+  assert.equal(pausePlane.received.filter(message => message.type === "tracked-work.pull-request.get").length, 1);
+
+  // Connection failures match the MCP tool: not-configured, refused, unreachable.
+  const broken = await member(context, "ws://127.0.0.1:1", "unused");
+  const brokenConfig = JSON.parse(await readFile(resolveConfigFilePath(broken.environment), "utf8")) as { connector: { uplink: { credentialPath: string } } };
+  await writeFile(brokenConfig.connector.uplink.credentialPath, "not-json", { mode: 0o600 });
+  const notConfigured = await broken("pr-read", "acme/app#42", "--json");
+  assert.deepEqual([notConfigured.code, JSON.parse(notConfigured.out[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: pullRequestConnectReason("not-configured") })]);
+  const refusedPlane = await startFakePlane({ statuses: [], protocols: machineSubprotocols("e".repeat(43)), path: "/lane", unauthorized: () => true });
+  context.after(refusedPlane.close);
+  const refusedMember = await member(context, refusedPlane.endpoint.url, "w".repeat(43));
+  const refusedOut: string[] = [];
+  const refusedCode = await runTrackedWorkItems(["pr-read", "acme/app#42", "--json"], { environment: refusedMember.environment, progress: undefined, print: line => refusedOut.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: () => Promise.resolve() });
+  assert.deepEqual([refusedCode, JSON.parse(refusedOut[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: pullRequestConnectReason("refused") })]);
+  const unreachableMember = await member(context, "ws://127.0.0.1:1", "w".repeat(43));
+  const unreachableOut: string[] = [];
+  const unreachableCode = await runTrackedWorkItems(["pr-read", "acme/app#42", "--json"], { environment: unreachableMember.environment, progress: undefined, print: line => unreachableOut.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: () => Promise.resolve() });
+  assert.deepEqual([unreachableCode, JSON.parse(unreachableOut[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: pullRequestConnectReason("host-unreachable") })]);
+
   const { cairn } = await hostWithItem(context);
   const live = await cairn("pr-read", "acme/app#42", "--json");
   assert.equal(live.code, MAY_START_NOT_READ_EXIT, live.err.join("\n"));
-  const parsed = JSON.parse(live.out[0]!) as { repository: string; number: number; notice: string; kind: string };
-  assert.deepEqual([parsed.repository, parsed.number, parsed.notice, parsed.kind], ["acme/app", 42, PULL_REQUEST_READ_NOTICE, "not-read"]);
+  assert.deepEqual(JSON.parse(live.out[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED }));
   assert.equal((await cairn("pr-read", "not-a-pr")).code, 64);
 });
 

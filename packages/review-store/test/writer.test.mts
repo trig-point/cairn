@@ -2535,6 +2535,40 @@ void test("the board's read answers a head commit from the count of its stored r
   assert.deepEqual([lacking.length, Math.max(...lacking.map((entry) => entry.length))], [20, 200]);
 });
 
+void test("queryLastRounds dates a requested target branch from that branch's counted run, leaving unbranched reads unchanged", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "review-store-branch-at-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const writer = ReviewStoreWriter.open(join(dir, "reviews.sqlite"));
+  context.after(() => writer.close());
+  let operation = 0;
+  const call = (name: ReviewHistoryOperation["name"], sent: Record<string, unknown>) => {
+    const reader = ReviewStoreReader.open(join(dir, "reviews.sqlite"));
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const head = "d".repeat(40);
+  const mainAt = "2026-12-27T10:00:00.000Z";
+  const releaseAt = "2026-12-28T15:00:00.000Z";
+  const seatsAt = (startedAt: string) => [
+    panelSeat(sol, "VERDICT: SHIP", { startedAt }),
+    panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt }),
+  ];
+  call("review_run_record", panelRun({ runId: "on-main", commit: head, targetBranch: "main", seats: seatsAt(mainAt), setUp: [{ seatId: sol, state: "set-up" }] }));
+  call("review_run_record", panelRun({ runId: "on-release", commit: head, targetBranch: "release", seats: seatsAt(releaseAt), setUp: [{ seatId: sol, state: "set-up" }] }));
+  const round = (at: object = {}) => (call("host_reviews", { pullRequests: [{ repository: "owner/repo", number: 15, ...at }], tickets: [] })
+    .pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round!;
+  assert.deepEqual([round({ head, targetBranch: "main" }).at, round({ head, targetBranch: "main" }).targetBranch], [mainAt, "main"]);
+  assert.deepEqual([round({ head, targetBranch: "release" }).at, round({ head, targetBranch: "release" }).targetBranch], [releaseAt, "release"]);
+  assert.deepEqual([round({ head }).at, round({ head }).targetBranch], [releaseAt, undefined]);
+});
+
 void test("each company that reviews alone is named, with the others that have a vote offered", () => {
   const at = "2026-12-28T00:00:00.000Z";
   for (const [seat, line] of [

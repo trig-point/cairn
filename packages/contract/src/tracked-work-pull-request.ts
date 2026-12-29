@@ -4,11 +4,14 @@ import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
 
 /** One pull request's fresh reading from the host. */
 export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"];
+export type PullRequestConnectFailure = "not-configured" | "refused" | "host-unreachable";
 
 export const PULL_REQUEST_READ_NOTICE = "A reading, not permission to merge.";
 export const PULL_REQUEST_READ_CHANGED = "Changed, ask again";
-export const PULL_REQUEST_REVIEW_NO_TARGET_BRANCH = "The review result has no stored review run, so its target branch is not known.";
+export const PULL_REQUEST_REVIEW_NO_TARGET_BRANCH = "Review target branch not known.";
+export const PULL_REQUEST_REPOSITORY_NOT_CONNECTED = "Repository is not connected";
 export const PULL_REQUEST_POINTS_BUDGET_TEXT = "GitHub's hourly share for single reads is used up. Try again later.";
+export const PULL_REQUEST_GITHUB_LIMIT_TEXT = "GitHub's limit is reached. Try again later.";
 export const PULL_REQUEST_READ_DEADLINE_MS = MAY_START_DEADLINE_MS;
 const PULL_REQUEST_READ_RETRY_MS = 4_000;
 const PULL_REQUEST_NUMBER = /^[1-9][0-9]{0,9}$/u;
@@ -17,9 +20,22 @@ export const pullRequestNotRead = (reason: string): Extract<PullRequestReadAnswe
 
 export const PULL_REQUEST_READ_UNREACHABLE = pullRequestNotRead("Cannot reach the host");
 
+/** Shared reason text for CLI and MCP when no connection to the host comes about. */
+export function pullRequestConnectReason(failure: PullRequestConnectFailure): string {
+  switch (failure) {
+    case "not-configured": return "This machine has no working Cairn connection.";
+    case "refused": return "The host refused the request.";
+    case "host-unreachable": return "Cannot reach the host";
+  }
+}
+
 /** Translates internal failure codes that callers read directly into plain text. */
 export function pullRequestReasonText(reason: string): string {
-  return reason === "points-budget" ? PULL_REQUEST_POINTS_BUDGET_TEXT : reason;
+  if (reason === "points-budget") return PULL_REQUEST_POINTS_BUDGET_TEXT;
+  if (reason === "rate-limited" || reason === "rate-limited-sent" || reason === "request-budget") {
+    return PULL_REQUEST_GITHUB_LIMIT_TEXT;
+  }
+  return reason;
 }
 
 /** Parses `<owner/repo#number>` and returns lowercase `owner/repo` with a valid GitHub PR number. */
@@ -37,7 +53,7 @@ function normalizeFact<Value>(fact: { kind: "not-read"; reason: string } | { kin
   return fact.kind === "not-read" ? pullRequestNotRead(pullRequestReasonText(fact.reason)) : fact;
 }
 
-/** Applies plain wording for points-budget and missing review target branch across wire, CLI and MCP answers. */
+/** Applies plain wording for quota limits and missing review target branch across wire, CLI and MCP answers. */
 export function normalizePullRequestAnswer(answer: PullRequestReadAnswer): PullRequestReadAnswer {
   if (answer.kind === "not-read") return pullRequestNotRead(pullRequestReasonText(answer.reason));
   if (answer.kind === "changed") return answer;
@@ -97,10 +113,12 @@ export async function askPullRequestRead(
   signal: AbortSignal,
   report: (error: unknown) => void,
 ): Promise<PullRequestReadAnswer> {
+  if (signal.aborted) return pullRequestNotRead("No answer in time");
   try {
     const reply = await ask();
     if (reply.type !== "error" || reply.code !== "too-soon") return pullRequestAnswerOf(reply);
     await wait(PULL_REQUEST_READ_RETRY_MS, signal);
+    if (signal.aborted) return pullRequestNotRead("No answer in time");
     return pullRequestAnswerOf(await ask());
   } catch (error) {
     report(error);
