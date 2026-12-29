@@ -1,4 +1,8 @@
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
 import { connect } from "node:net";
 import assert from "node:assert/strict";
 import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_WEBSOCKET_PATH } from "@cairn/contract";
@@ -130,6 +134,24 @@ export async function startHandshakeTestSidecar(
   options: StartSidecarOptions,
 ): Promise<SidecarHandle> {
   return await withTestDeadline(startSidecar(config, options), "sidecar startup");
+}
+
+export async function startLocalSignInTestSidecar(context: TestContext, options: StartSidecarOptions, config = sidecarConfig({ authToken: VALID_TOKEN })): Promise<SidecarHandle> {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-test-sign-in-"));
+  try {
+    const handle = await startHandshakeTestSidecar(config, { ...options, localSignIns: { path: join(directory, "sign-ins.json") } });
+    context.after(async () => {
+      try {
+        await closeTestSidecar(handle);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+    return handle;
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 export async function closeTestSidecar(handle: SidecarHandle): Promise<void> {
