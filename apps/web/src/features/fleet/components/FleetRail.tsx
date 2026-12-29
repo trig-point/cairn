@@ -377,7 +377,7 @@ function renderCardDot(row: AgentRow, word: StatusWord, spare: boolean): React.J
       <span className="fleet-rail__state-dot" aria-hidden="true" />
       {spare ? null : (
         <span className="fleet-rail__hidden-text">
-          {word.word === "unknown" || (row.assignment === "unknown" && row.feed === "live") ? word.title : word.word}
+          {word.word === "unknown" || (row.assignment === "unknown" && row.feed === "live") ? word.title : unsaidText(word) ?? word.word}
         </span>
       )}
     </span>
@@ -402,7 +402,7 @@ function renderCardHead(card: CardReading): React.JSX.Element {
         </span>
       )}
       {word !== null && orchestrator !== null && full ? (
-        <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}{renderUnreadReason(orchestrator, word)}</span>
+        <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}{renderUnsaid(orchestrator, word)}</span>
       ) : null}
       {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
     </RailFittedLine>

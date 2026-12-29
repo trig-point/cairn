@@ -306,7 +306,7 @@ async function component<Props>(path: string, name: string): Promise<ComponentTy
 }
 
 void test("the wide Fleet page words each agent as the rail's word function does", ceiling, async () => {
-  const page = await component<object>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
+  const page = await component<Record<string, unknown>>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
   const markup = renderToStaticMarkup(createElement(page, { ...pageProps, railGroups: noGroups }));
   assert.deepEqual(worded.map((row) => printed(markup, row.name, "data-status-word")?.trim()), worded.map(wordOf));
   assert.match(markup, /title="stale: the feed stopped, last seen: question">stale<span class="sr-only">: stale: the feed stopped, last seen: question</u);
@@ -315,7 +315,7 @@ void test("the wide Fleet page words each agent as the rail's word function does
 });
 
 void test("the phone and tablet Fleet page words each agent as the rail's word function does", ceiling, async () => {
-  const page = await component<object>("/src/features/fleet/dashboard/FleetDashboard.tsx", "FleetDashboard");
+  const page = await component<Record<string, unknown>>("/src/features/fleet/dashboard/FleetDashboard.tsx", "FleetDashboard");
   const markup = renderToStaticMarkup(createElement(page, {
     ...pageProps, variant: "list", creatingGroup: false, onCreatingGroupChange: () => undefined, railGroups: { snapshot: noGroups },
   }));
@@ -355,8 +355,20 @@ void test("the hover on an agent's name words it as the rail's word function doe
 });
 
 void test("an empty group on the wide page says No agents under its name", ceiling, async () => {
-  const page = await component<object>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
+  const page = await component<Record<string, unknown>>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
   const document = { version: 2, revision: 1, groups: [{ id: "away", name: "All away", memberIds: [], expanded: true }] };
   const markup = renderToStaticMarkup(createElement(page, { ...pageProps, railGroups: { ...noGroups, read: { kind: "valid", document } } }));
   assert.match(markup, />All away<\/h2><p class="fleet-overview__group-empty">No agents<\/p><\/section>/u);
+});
+
+void test("the rail's card head says what a stopped feed last saw, as a word and as a dot", ceiling, async () => {
+  const rail = await component<Record<string, unknown>>("/src/features/fleet/components/FleetRail.tsx", "FleetRail");
+  const rows = [
+    createRow("orch-3", "orch-3", { role: "orchestrator", assignment: "question", feed: "dropped" }),
+    createRow("lane-3", "lane-3", under("orch-3")),
+  ];
+  const [wide, narrow] = [560, 180].map((railWidth) =>
+    renderToStaticMarkup(createElement(rail, { rows, machineFeeds: feeds, railWidth })));
+  assert.match(wide!, />stale<span class="fleet-rail__hidden-text">: stale: the feed stopped, last seen: question</u);
+  assert.match(narrow!, /class="fleet-rail__hidden-text">stale: the feed stopped, last seen: question</u);
 });
