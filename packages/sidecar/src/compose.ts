@@ -1547,24 +1547,8 @@ async function composeStartedSidecar(
     }
     return roles;
   };
-  const hostWritesApproval = config.sidecar.access === undefined && config.corpus.canonicalNodeId === hostNodeId;
-  const corpusApprovalEpochFor = (nodeId: string) => {
-    if (nodeId !== config.corpus.canonicalNodeId) return undefined;
-    if (config.sidecar.access === undefined) return hostWritesApproval ? sidecarIncarnation : undefined;
-    return uplink?.corpusApprovalEpochFor(nodeId);
-  };
-  const localApproval = hostWritesApproval ? {
-    writer: createCorpusApprovalWriter({
-      environment: options.stateEnvironment ?? process.env,
-      logPrefix: "[cairn-sidecar]",
-      stillAllowed(current) {
-        if (current.sidecar.access !== undefined || current.corpus.canonicalNodeId !== hostNodeId) {
-          throw new Error("Host is no longer the canonical approval writer");
-        }
-      },
-    }),
-    onDiagnostic: diagnostics,
-  } : undefined;
+  const { corpusApprovalEpochFor, localApproval } = composedCorpusApproval(config, hostNodeId, sidecarIncarnation,
+    uplink, options.stateEnvironment ?? process.env, diagnostics);
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
     roleForRef: (ref) => {
       try {
@@ -2905,6 +2889,29 @@ function composedPaneSizing(options: Readonly<{
       }
     },
   };
+}
+
+function composedCorpusApproval(config: CairnConfig, hostNodeId: string, sidecarIncarnation: string,
+  uplink: ConnectorUplinkServer | undefined, environment: NodeJS.ProcessEnv, diagnostics: (error: unknown) => void) {
+  const hostWritesApproval = config.sidecar.access === undefined && config.corpus.canonicalNodeId === hostNodeId;
+  const corpusApprovalEpochFor = (nodeId: string) => {
+    if (nodeId !== config.corpus.canonicalNodeId) return undefined;
+    if (config.sidecar.access === undefined) return hostWritesApproval ? sidecarIncarnation : undefined;
+    return uplink?.corpusApprovalEpochFor(nodeId);
+  };
+  const localApproval = hostWritesApproval ? {
+    writer: createCorpusApprovalWriter({
+      environment,
+      logPrefix: "[cairn-sidecar]",
+      stillAllowed(current) {
+        if (current.sidecar.access !== undefined || current.corpus.canonicalNodeId !== hostNodeId) {
+          throw new Error("Host is no longer the canonical approval writer");
+        }
+      },
+    }),
+    onDiagnostic: diagnostics,
+  } : undefined;
+  return { corpusApprovalEpochFor, localApproval };
 }
 
 /** Both corpus routes exist only when the config names a canonical machine; otherwise the router answers no-corpus. */
