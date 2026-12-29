@@ -18,6 +18,7 @@ import { keepDraftTexts, takeDraftTexts } from "./keptDrafts.ts";
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
 import { useFleetSource } from "../../shared/fleet/source.js";
+import { registerUnsentWork } from "../../shared/unsentWork.ts";
 
 /** A sent message, kept until the machine says whether it refused it. */
 export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }> & {
@@ -250,10 +251,6 @@ try {
   console.warn("kept drafts not read", error);
 }
 
-export function composerDraftsHoldUncarried(): boolean {
-  return pageComposerDrafts.holdsUncarried();
-}
-
 export function keepComposerDrafts(storage: Pick<Storage, "setItem">): void {
   pageComposerDrafts.keep(storage);
 }
@@ -293,5 +290,6 @@ export function ComposerDraftReleaser(): null {
     release();
     return source.subscribe(release);
   }, [source]);
+  useEffect(() => registerUnsentWork(() => pageComposerDrafts.holdsUncarried()), []);
   return null;
 }

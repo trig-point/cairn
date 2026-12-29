@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { RAIL_GROUP_NAME_MAX_LENGTH } from "../railGroups.ts";
 
 export interface RailGroupNameFieldProps {
@@ -13,6 +14,7 @@ export interface RailGroupNameFieldProps {
 export function RailGroupNameField({ initialName, onSubmit, onCancel }: RailGroupNameFieldProps): React.JSX.Element {
   const [draft, setDraft] = useState(initialName);
   const input = useRef<HTMLInputElement | null>(null);
+  useUnsentWork(draft.trim() !== "" && draft !== initialName);
 
   useEffect(() => {
     input.current?.focus();

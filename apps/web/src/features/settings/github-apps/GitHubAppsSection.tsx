@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import {
   GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppBeginSchema, githubAppListSchema, githubAppSavedSchema, githubAppStatusListSchema,
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
+import { useFormUnsentWork, useUnsentWork } from "../../../shared/unsentWork.ts";
 import {
   ChangeNotice, CredentialSection, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
@@ -82,8 +83,10 @@ function ReturnNote({ sending, returned, apps, statuses, onRetry }: Readonly<{
 function CreateForm({ kind, disabled, onSubmit }: Readonly<{
   kind: GitHubApp["kind"]; disabled: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }>): React.JSX.Element {
+  const form = useRef<HTMLFormElement>(null);
+  useFormUnsentWork(form);
   return (
-    <form aria-label={kindText[kind]} onSubmit={onSubmit} className="grid gap-3 border-t border-border pt-4">
+    <form ref={form} aria-label={kindText[kind]} onSubmit={onSubmit} className="grid gap-3 border-t border-border pt-4">
       <div>
         <p className="m-0 font-medium">{kindText[kind]}</p>
         {kind === "workflow-push" ? <p className="m-0 text-step--1 text-ink-2">{INSTALL_HINT}</p> : null}
@@ -151,6 +154,7 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
     queryKey, known: knownErrors, fallback: "Could not change GitHub apps", reload: "Reload GitHub apps",
   });
   const [starting, setStarting] = useState(false);
+  useUnsentWork(starting || pending);
   const notice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : saveNotice;
 
   async function create(kind: GitHubApp["kind"], event: FormEvent<HTMLFormElement>): Promise<void> {

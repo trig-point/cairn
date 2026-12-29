@@ -665,6 +665,12 @@ export class SpawnStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while a spawn request waits for a reply, confirmation, or lost its connection. */
+  public hasUnanswered(): boolean {
+    const record = this.latest === null ? undefined : this.records.get(this.latest);
+    return record !== undefined && (record.status === "pending" || record.status === "confirm" || record.status === "reusable" || record.status === "unknown");
+  }
+
   public get activeRequestId(): string | null {
     const record = this.latest === null ? undefined : this.get(this.latest);
     if (record === undefined || record.status === "acknowledged" || record.status === "failed") return null;

@@ -41,7 +41,7 @@ import {
 } from "../../features/fleet/index.ts";
 import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
-import { formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
@@ -372,7 +372,9 @@ export function SettingsPage(): React.JSX.Element {
   }
 
   const attentionItems = needsYouItems(fleetQuery.data);
-  const transportNotice = formatTransportNotice(snapshot.transport);
+  const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
+    ? formatTransportNotice(snapshot.transport)
+    : null;
 
   return (
     <Shell

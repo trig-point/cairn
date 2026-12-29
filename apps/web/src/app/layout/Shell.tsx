@@ -1,5 +1,5 @@
 import { Link, useRouter, type AnyRouter } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
 
 import { useOptionalAuth } from "../auth.js";
@@ -8,6 +8,8 @@ import { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH } from "@cairn/contract";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 import { useOptionalBuildRevisionNotice } from "../BuildRevisionProvider.tsx";
+import { useOptionalFleetSource } from "../../shared/fleet/source.js";
+import { formatHostUpdateNotice } from "../../shared/fleet/transport.js";
 import { webConfig } from "../config.ts";
 import { BuildRevisionNotice } from "../components/BuildRevisionNotice.tsx";
 import { canSignOut, signOut } from "../signOut.ts";
@@ -74,6 +76,7 @@ export function Shell({
   backToAgents = false,
 }: ShellProps): React.JSX.Element {
   const buildRevisionBanner = useBuildRevisionBanner();
+  const hostUpdateBanner = useHostUpdateBanner();
   useSettleAgentsViewTarget();
   // Storybook renders the shell on its own, so the router links degrade to plain
   // anchors there without requiring each story to mount a router. Outside a
@@ -146,6 +149,7 @@ export function Shell({
       )}
 
       <div className="min-w-0">
+        {hostUpdateBanner}
         {buildRevisionBanner}
         {chrome.topStrip}
       </div>
@@ -290,6 +294,18 @@ function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMen
 const NO_CHROME = { topStrip: null, rail: null, bottomStrip: null } as const;
 
 const HOME_CLASS_NAME = "cairn-app-bar__home text-step-2 font-semibold tracking-tight";
+
+function useHostUpdateBanner(): ReactNode {
+  const source = useOptionalFleetSource();
+  const subscribe = useCallback((listener: () => void) => source?.subscribe(listener) ?? (() => undefined), [source]);
+  const read = useCallback(() => (source === null ? null : formatHostUpdateNotice(source.snapshot().transport)), [source]);
+  const notice = useSyncExternalStore(subscribe, read, read);
+  return notice === null ? null : (
+    <div aria-live="polite" className="border-b border-caution bg-bg-sunk px-5 py-2 text-step--1 text-caution" data-host-update-notice="" role="status">
+      {notice}
+    </div>
+  );
+}
 
 function useBuildRevisionBanner(): ReactNode {
   const buildRevisionContext = useOptionalBuildRevisionNotice();

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { SavedLaneTemplate } from "@cairn/contract";
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { templateStartable } from "../state.ts";
 
 export interface SavedLaneTemplatesProps {
@@ -83,6 +84,7 @@ export function TemplateActions({ id, step, disabled, onStep, onRename, onDelete
 
 function TemplateRowActions(props: Readonly<Omit<Parameters<typeof TemplateActions>[0], "step" | "onStep">>): React.JSX.Element {
   const [step, setStep] = useState<TemplateStep>({ kind: "idle" });
+  useUnsentWork(step.kind === "rename" && step.to !== props.id);
   return <TemplateActions {...props} step={step} onStep={setStep} />;
 }
 
@@ -90,6 +92,7 @@ function SaveTemplateField({ disabled, isSaving, saveError, onSave }: Readonly<{
   disabled: boolean; isSaving: boolean; saveError: string | null; onSave: (id: string) => void;
 }>): React.JSX.Element {
   const [id, setId] = useState("");
+  useUnsentWork(id.trim() !== "" || isSaving);
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (id.trim() !== "") onSave(id.trim());

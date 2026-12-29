@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 
 import type { FleetSnapshot } from "../../../shared/fleet/model.js";
 import { needsTerminalUpdate, useTerminalClient } from "../../../shared/fleet/terminals.ts";
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { machineSupportsDirectoryListing, missingDirectoryCapability } from "../capabilities.js";
 import { listSpawnMachineOptions } from "../state.js";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.js";
@@ -24,6 +25,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
   const feed = machines.find((option) => option.machine === draft.nodeId)?.feed;
   const opening = status === "opening";
   const ready = feed?.feed === "live" && feed.terminals === true;
+  useUnsentWork(opening || (status !== "opened" && (draft.nodeId !== "" || draft.workingDirectory.trim() !== "" || draft.label.trim() !== "")));
 
   const update = (fields: Partial<TerminalDraft>): void => {
     setDraft((current) => ({ ...current, ...fields }));

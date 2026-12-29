@@ -6,6 +6,7 @@ import {
 } from "@cairn/contract";
 import { formatEastern } from "../../../shared/easternTime.ts";
 import { Button } from "../../../shared/ui/button.tsx";
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import {
   ChangeNotice, CredentialSection, EditorButtons, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
@@ -78,6 +79,7 @@ function LinearAccessEditor({ accessToken }: { readonly accessToken?: string | u
   const { editor, setEditor, removing, setRemoving, pending, locked, notice: saveNotice, setNotice, save: saveChange, reloadListing } = useCredentialChanges<
     LinearConnectionsResponse, { name?: string }, string
   >({ queryKey, known: shownErrors, fallback: "Could not save Linear connection", reload: "Reload Linear connections", outcomes: saveOutcomes });
+  useUnsentWork(editor !== undefined || pending);
   // A failed reload hides the rows it no longer vouches for, and its error outranks an earlier save notice.
   const notice = access.isError
     ? loadErrors.has(access.error.message) ? access.error.message : "Could not load Linear connections"

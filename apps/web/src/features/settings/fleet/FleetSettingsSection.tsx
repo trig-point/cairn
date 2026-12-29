@@ -19,6 +19,7 @@ import {
   type MachineSettingRow,
 } from "./model.ts";
 import { Input } from "../../../shared/ui/input.tsx";
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import "./FleetSettingsSection.css";
 
 export const MachineNameSaveContext = createContext<SaveMachineName | undefined>(undefined);
@@ -54,6 +55,7 @@ interface ValueEditorProps {
 
 function ValueEditor({ label, initialValue, onSave, onCancel }: ValueEditorProps): React.JSX.Element {
   const [draft, setDraft] = useState(initialValue);
+  useUnsentWork(draft !== initialValue);
   return (
     <form
       className="flex flex-wrap items-center gap-2"
@@ -401,6 +403,7 @@ function MachineNameForm({ machine, saveName }: {
     }
     if (submittedName !== "" && publishedName === submittedName) setSubmittedName(undefined);
   }
+  useUnsentWork(submittedName !== undefined || draft.trim() !== publishedName);
 
   return (
     <form className="flex flex-wrap items-end gap-2" onSubmit={event => {

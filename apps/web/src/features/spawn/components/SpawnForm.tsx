@@ -4,6 +4,7 @@ import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
 import type { FleetSnapshot, MachineFeed } from "../../../shared/fleet/model.js";
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import {
   machineSupportsDirectoryListing,
   missingDirectoryCapability,
@@ -862,6 +863,9 @@ export function SpawnForm({
       agentId: parentResolution.draft.parentAgentId,
     });
   const isPending = pendingRecord?.status === "pending";
+  const draftHasWork = [draft.machine, draft.name, draft.kind, draft.model, draft.effort, draft.workingDirectory, draft.ticket ?? ""].some((value) => value.trim() !== "")
+    || draft.parentAgentId !== null || draft.orchestrator === true || draft.bypass === true || draft.oneShot === true || draft.paidKey !== undefined || draft.resumeSessionId !== undefined;
+  useUnsentWork((pendingRecord?.status !== "acknowledged" && draftHasWork) || bypassToConfirm !== null || isPending);
   const { label: submitLabel, retryArgs } = spawnSubmitDetails(pendingRecord);
   const formLocked = isFormLocked(pendingRecord);
   const recentFolders = recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents);

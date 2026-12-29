@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useUnsentWork } from "../../shared/unsentWork.ts";
 import type { TrackedWorkRegisterOutcome } from "../transport/index.ts";
 import { registerText } from "./railText.ts";
 import "./TrackedWork.css";
@@ -11,17 +12,21 @@ export interface TrackProjectFormProps {
 /** One Linear project or initiative URL (or a project slug), one button and one line for the outcome; the rail shows and selects the item. */
 export function TrackProjectForm({ onRegister }: TrackProjectFormProps): React.JSX.Element {
   const [draft, setDraft] = useState("");
+  const [registered, setRegistered] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [line, setLine] = useState<string | null>(null);
+  useUnsentWork(adding || (draft.trim() !== "" && draft !== registered));
   return (
     <form
       aria-label="Track a Linear project or initiative"
       className="tracked-work-rail__track"
       onSubmit={(event) => {
         event.preventDefault();
+        const submitted = draft;
         setAdding(true);
         setLine("Adding");
-        void onRegister(draft).then((outcome) => {
+        void onRegister(submitted).then((outcome) => {
+          if (outcome.kind === "registered") setRegistered(submitted);
           setLine(registerText(outcome));
           setAdding(false);
         });

@@ -10,6 +10,7 @@ import { PromptContent } from "@cairn/chat-view/sentImages";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
+import { useUnsentWork } from "../../shared/unsentWork.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
@@ -429,6 +430,9 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
   const disabled = connection === 0 || ask === undefined || answer.isPending || changed;
+  const replyOpen = draftAsk?.status === "open" && draftAsk.startup === undefined;
+  const hasPickedOption = selectedOption !== undefined && selectedOption.updatedAt === draftAsk?.updatedAt;
+  useUnsentWork(replyOpen && (reply.trim().length > 0 || hasPickedOption || imageDraft.drafts.length > 0 || imageDraft.reading || answer.isPending));
   return <AskPage back={OPERATOR_ASKS_PATH} title={ask?.title ?? "Operator ask"}>
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : ask === undefined ? detail.isError ? <p role="alert">{detail.error.message}</p> : <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />

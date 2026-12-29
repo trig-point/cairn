@@ -66,6 +66,11 @@ export class AnswerStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while a sent answer has no reply, including one whose connection dropped. */
+  public hasUnanswered(): boolean {
+    return [...this.records.values()].some((record) => record.status === "sent" || record.status === "unknown");
+  }
+
   public latest(
     nodeId: string,
     sessionId: string,

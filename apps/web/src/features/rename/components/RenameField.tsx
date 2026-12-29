@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
+import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { useAgentRename, type RenameSubject } from "../hooks/useRenameState.ts";
 import { AGENT_NAME_RULE } from "../state.ts";
 import "./RenameField.css";
@@ -27,6 +28,7 @@ export function RenameField({ subject, currentName, onClose, className, initialD
   const field = useRef<HTMLSpanElement | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
   const { record, reset, confirmFromFeed, busy } = rename;
+  useUnsentWork(busy || draft !== (currentName ?? ""));
 
   useEffect(() => {
     onDraftChange?.(draft);

@@ -61,6 +61,40 @@ export function createReconnectBuildCheck(
   };
 }
 
+/** Serializes build checks without losing a reconnect that lands while a regular check is in flight. */
+export function createBuildRevisionRunner(options: Readonly<{
+  check: () => Promise<BuildRevisionCheckResult>;
+  onReconnectUpdate: (revision: string) => boolean;
+  onResult: (result: BuildRevisionCheckResult) => void;
+}>): (reconnected?: boolean) => Promise<void> {
+  let running: Promise<void> | null = null;
+  let reconnectQueued = false;
+  const run = async (reconnected: boolean): Promise<void> => {
+    for (let allowReload = reconnected; ;) {
+      const result = await options.check();
+      if (result.kind === "update" && (allowReload || reconnectQueued)) {
+        reconnectQueued = false;
+        if (options.onReconnectUpdate(result.revision)) return;
+        options.onResult(result);
+        return;
+      }
+      options.onResult(result);
+      if (!reconnectQueued) return;
+      reconnectQueued = false;
+      allowReload = true;
+    }
+  };
+  return (reconnected = false): Promise<void> => {
+    if (running !== null) {
+      if (reconnected) reconnectQueued = true;
+      return running;
+    }
+    const next = run(reconnected).finally(() => { if (running === next) running = null; });
+    running = next;
+    return next;
+  };
+}
+
 export function applyBuildRevisionResult(
   currentNotice: BuildRevisionNoticeState,
   result: BuildRevisionCheckResult,

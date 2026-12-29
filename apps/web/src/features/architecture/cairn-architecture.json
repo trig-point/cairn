@@ -412,7 +412,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, design decisions, the director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, design decisions, the director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds, update notices and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -567,7 +567,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every browser message arrives here after the hello. The router parses the JSON, checks it against the shared message schema, and looks up which handler owns that message type in a table, answering with an error for an unknown or unsupported type. Messages from one connection run one at a time in order, so a later frame cannot overtake an earlier one. Sockets that belong to lanes may only send a limited set of message types. It also sends replies and state updates back. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
+      "details": "Every browser message arrives here after the hello. The router parses JSON against the shared schema and dispatches each message type to its handler, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only a limited set of types. It also sends replies, state updates and host update notices from the host's notice file. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1231,6 +1231,19 @@
         {
           "path": "packages/sidecar/src/compose.ts",
           "symbol": "const corpusReaderPort = createConfiguredCorpusReader("
+        }
+      ]
+    },
+    {
+      "id": "router-reads-update-notice",
+      "from": "sidecar-router",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Watches host update notice file for open pages",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/host-update-notice.ts",
+          "symbol": "export class HostUpdateNotice {"
         }
       ]
     },

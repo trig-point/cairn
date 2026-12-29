@@ -121,6 +121,11 @@ export class SendStateStore {
     return this.records.get(requestId);
   }
 
+  /** True while a sent prompt has no reply, including one whose connection dropped. */
+  public hasUnanswered(): boolean {
+    return [...this.records.values()].some((record) => record.kind === "prompt" && (record.status === "sent" || record.status === "delivered" || record.status === "unknown"));
+  }
+
   public attachmentsFor(requestId: string): readonly EncodedPromptAttachment[] | undefined {
     return this.attachmentBatches.get(requestId);
   }

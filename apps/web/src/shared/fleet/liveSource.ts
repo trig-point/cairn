@@ -282,7 +282,17 @@ export class LiveFleetSource implements FleetSource {
     }
   }
 
-  public setTransportState(state: FleetTransportState, reason?: string | null): void {
+  public clearUpdateNotice(): void {
+    this.cancelLate?.();
+    this.cancelLate = undefined;
+    if (this.currentSnapshot.transport.update !== undefined) this.setUpdate(undefined);
+  }
+
+  public setTransportState(
+    state: FleetTransportState,
+    reason?: string | null,
+    options?: Readonly<{ clearUpdate?: boolean }>,
+  ): void {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
       if (
@@ -294,7 +304,10 @@ export class LiveFleetSource implements FleetSource {
       }
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
-      if (update === undefined) this.cancelLate?.();
+      if (update === undefined) {
+        this.cancelLate?.();
+        this.cancelLate = undefined;
+      }
       this.currentSnapshot = {
         ...this.currentSnapshot,
         transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }) },
@@ -305,10 +318,17 @@ export class LiveFleetSource implements FleetSource {
 
     const since = currentTransport.since ?? this.now();
     const nextReason = reason === undefined ? currentTransport.reason : reason;
+    const dropUpdate = state === "unauthenticated" || options?.clearUpdate === true;
+    if (dropUpdate) {
+      this.cancelLate?.();
+      this.cancelLate = undefined;
+    }
+    const nextUpdate = dropUpdate ? undefined : currentTransport.update;
     if (
       currentTransport.state === state
       && currentTransport.since === since
       && currentTransport.reason === nextReason
+      && currentTransport.update === nextUpdate
     ) {
       return;
     }
@@ -323,7 +343,7 @@ export class LiveFleetSource implements FleetSource {
           ...(withdrawn.harness === undefined ? {} : { harness: { ...withdrawn.harness, freshness: "stale" } }),
         };
       }),
-      transport: { ...currentTransport, state, since, reason: nextReason },
+      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }) },
     };
     this.publish();
   }

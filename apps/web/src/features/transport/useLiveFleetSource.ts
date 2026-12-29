@@ -547,10 +547,11 @@ export function createLiveFleetSocketBridge(
     const transportState = isUnauthenticatedFailure(failure.type)
       ? "unauthenticated"
       : "down";
+    const terminalFailure = isUnauthenticatedFailure(failure.type) || failure.type === "version-mismatch";
     const diagnosticError = redactError(failure.error);
-    source.setTransportState(transportState, diagnosticError.message);
+    source.setTransportState(transportState, diagnosticError.message, terminalFailure ? { clearUpdate: true } : undefined);
     source.reportProtocolError(diagnosticError);
-    if (isUnauthenticatedFailure(failure.type) || failure.type === "version-mismatch") {
+    if (terminalFailure) {
       refs.closeRef?.current();
     }
   };
@@ -960,9 +961,11 @@ export function createLiveFleetSocketBridge(
       const transportState = isUnauthenticatedFailure(helloFailure.type)
         ? "unauthenticated"
         : "down";
+      const terminalFailure = isUnauthenticatedFailure(helloFailure.type) || helloFailure.type === "version-mismatch";
       source.setTransportState(
         transportState,
         redactTransportDiagnostic(helloFailure.error.message, getToken()),
+        terminalFailure ? { clearUpdate: true } : undefined,
       );
       return;
     }
@@ -2048,7 +2051,11 @@ export function useLiveFleetSource(
   const socketUrl = resolveSidecarWebSocketUrl();
   const { signInExpiry } = auth;
   const probeReachabilityRef = useRef<() => Promise<SidecarReachability>>(async () => (await probeSidecarReachability(socketUrl)).reading);
-  probeReachabilityRef.current = async () => (await probeSidecarReachability(socketUrl, undefined, undefined, signInExpiry !== undefined)).reading;
+  probeReachabilityRef.current = async () => {
+    const { reading } = await probeSidecarReachability(socketUrl, undefined, undefined, signInExpiry !== undefined);
+    if (reading === "sign-in-expired") source.clearUpdateNotice();
+    return reading;
+  };
   const bridge = useMemo(() => createLiveFleetSocketBridge(source, {
     ...(railGroups === undefined ? {} : { railGroups }),
     sendRef,
