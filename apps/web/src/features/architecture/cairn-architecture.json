@@ -923,7 +923,7 @@
       "name": "Corpus reader",
       "technology": "MCP over stdio",
       "description": "On the host, keeps one MCP read helper running to answer member reads.",
-      "details": "On the machine that holds the corpus, the reader keeps one MCP helper process running over stdio and uses it to answer corpus and knowledge reads that members ask for through the sidecar. A machine that is not the corpus host refuses reads. If the helper exits, it restarts it with a growing delay; a read waits up to 20 s for it. A helper over its memory limit is replaced between reads. So is one that stops answering. Its state (ready, restarting or failing) is reported to the sidecar.",
+      "details": "On the machine that holds the corpus, the reader keeps one MCP helper process running over stdio and uses it to answer corpus and knowledge reads that members ask for through the sidecar. A machine that is not the corpus host refuses reads. If the helper exits, it restarts it with a growing delay; a read waits up to 20 s for it. A whole-corpus bridge search that passes 20 s answers that it is still searching, finishes in memory (one running at a time, with a small wait queue), keeps its result for 60 minutes with its timestamp and whether the corpus changed, and never holds off replacement. A helper over its memory limit is replaced between reads. So is one that stops answering. Its state (ready, restarting or failing) is reported to the sidecar.",
       "parent": "connector",
       "pointers": [
         {
