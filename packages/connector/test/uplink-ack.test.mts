@@ -819,6 +819,8 @@ void test("with neither HOME nor XDG_STATE_HOME a key write goes through, and a 
   } finally { await connector.stop(); }
 });
 
+const fixtureGitHubToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5);
+
 function githubTokenReconnectFixture() {
   const first = fakeSocket();
   const next = fakeSocket();
@@ -852,7 +854,7 @@ void test("a GitHub token request made offline is sent when the host link return
   const pending = connector.requestGitHubToken("fixture", context.signal);
   reconnect();
   const { requestId } = githubTokenRequestOn(next);
-  const result = { kind: "available", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5) } as const;
+  const result = { kind: "available", token: fixtureGitHubToken } as const;
   next.receive(serializeFrame({ type: "connector.github-token.reply", requestId, result }));
   assert.deepEqual(await pending, result);
 });
@@ -865,7 +867,7 @@ void test("an in-flight GitHub token request is resent when the host link return
   first.remoteClose("disconnected", 1001);
   reconnect();
   const { requestId } = githubTokenRequestOn(next);
-  const result = { kind: "available", token: GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5) } as const;
+  const result = { kind: "available", token: fixtureGitHubToken } as const;
   next.receive(serializeFrame({ type: "connector.github-token.reply", requestId, result }));
   assert.deepEqual(await pending, result);
 });

@@ -12,7 +12,10 @@ import { LOCAL_RESUME_READY, parseLocalResume, UnwrittenResumeFenceError, type L
 import { startWindowsPrivatePipe } from "./windows-private-pipe.ts";
 export { loadSpawnRelayKey, withSpawnRelayConnection } from "./spawn-relay-client.ts";
 
-function parseTokenRequest(value: unknown): { githubOwner: string; deadlineAt: number | undefined } | undefined {
+type LocalTokenRequest = Readonly<{ githubOwner: string; deadlineAt: number | undefined }>;
+type ReadGitHubToken = (owner: string, signal: AbortSignal, reportLinkDown?: (down: boolean) => void) => Promise<GitHubTokenResult>;
+
+function parseTokenRequest(value: unknown): LocalTokenRequest | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { deadlineAt, ...request } = value as Record<string, unknown>;
   if (deadlineAt !== undefined && (typeof deadlineAt !== "number" || !Number.isSafeInteger(deadlineAt) || deadlineAt <= 0)) return undefined;
@@ -92,6 +95,29 @@ function replyToStateQuestion(type: unknown,
   return options.gatewaysMoving === undefined ? { error: "Not supported" } : { moving: options.gatewaysMoving(), hostSays: options.hostSaysMoving?.() ?? false };
 }
 
+async function readTokenForClient(socket: Socket, { githubOwner, deadlineAt }: LocalTokenRequest,
+  readToken: ReadGitHubToken, signal: AbortSignal, deadline: DeadlineSignal): Promise<GitHubTokenResult> {
+  const disconnected = new AbortController();
+  const cancelRead = () => disconnected.abort();
+  socket.once("close", cancelRead);
+  const signals = [signal, disconnected.signal];
+  if (deadlineAt !== undefined) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining < LOCAL_REQUEST_LIMIT_MS) signals.push(remaining <= 0 ? AbortSignal.abort() : deadline(remaining));
+  }
+  let linkDown = false;
+  const reportLinkDown = (down: boolean) => {
+    if (socket.destroyed || down === linkDown) return;
+    linkDown = down;
+    socket.write(`${down ? GITHUB_TOKEN_LINK_DOWN : GITHUB_TOKEN_LINK_UP}\n`);
+  };
+  try {
+    return await readToken(githubOwner, AbortSignal.any(signals), deadlineAt === undefined ? undefined : reportLinkDown);
+  } finally {
+    socket.off("close", cancelRead);
+  }
+}
+
 export async function startSpawnRelayListener(options: Readonly<{
   socketPath: string; key: Buffer; relay(request: SpawnRelayRequest): Promise<SpawnRelayReply>;
   resumeInPane?: ResumeInPane;
@@ -100,7 +126,7 @@ export async function startSpawnRelayListener(options: Readonly<{
   hostSaysMoving?: () => boolean | "move-unknown";
   startOnlyReady?: StartOnlyReadiness;
   checkSpawnReadiness?: () => Promise<SpawnReadiness>;
-  readGitHubToken?: (owner: string, signal: AbortSignal, reportLinkDown?: (down: boolean) => void) => Promise<GitHubTokenResult>;
+  readGitHubToken?: ReadGitHubToken;
   readLaneAttempts?: (after: number, signal: AbortSignal) => Promise<LaneAttemptsResult>;
   agentRestarts?: () => Promise<AgentRestartsResult>;
   deadlineSignal?: DeadlineSignal;
@@ -134,23 +160,7 @@ export async function startSpawnRelayListener(options: Readonly<{
         reply = await options.checkSpawnReadiness?.() ?? { ready: false, reason: "Spawn readiness check unavailable" };
       } else if (tokenRequest !== undefined) {
         if (!canAccessPrivateRequests || options.readGitHubToken === undefined) { socket.destroy(); return; }
-        const { githubOwner, deadlineAt } = tokenRequest;
-        const disconnected = new AbortController();
-        const cancelRead = () => disconnected.abort();
-        socket.once("close", cancelRead);
-        const remaining = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
-        const tokenSignal = AbortSignal.any([signal, disconnected.signal,
-          ...(remaining === undefined || remaining >= LOCAL_REQUEST_LIMIT_MS ? [] : [remaining <= 0 ? AbortSignal.abort() : deadline(remaining)])]);
-        let linkDown = false;
-        try {
-          reply = await options.readGitHubToken(githubOwner, tokenSignal, deadlineAt === undefined ? undefined : down => {
-            if (socket.destroyed || down === linkDown) return;
-            linkDown = down;
-            socket.write(`${down ? GITHUB_TOKEN_LINK_DOWN : GITHUB_TOKEN_LINK_UP}\n`);
-          });
-        } finally {
-          socket.off("close", cancelRead);
-        }
+        reply = await readTokenForClient(socket, tokenRequest, options.readGitHubToken, signal, deadline);
       } else if (laneAttempts.success) {
         if (!canAccessPrivateRequests) { socket.destroy(); return; }
         reply = await options.readLaneAttempts?.(laneAttempts.data.after, signal) ?? { kind: "unsupported" };

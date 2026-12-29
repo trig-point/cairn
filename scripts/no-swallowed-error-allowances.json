@@ -824,8 +824,8 @@
     "reason": "overrides: catch without a binding (x2)."
   },
   "packages/connector/src/connector.ts": {
-    "count": 8,
-    "reason": "stop: silent rejection handler (x3); requestGitHubToken: catch without a binding; readLaneAttempts: catch without a binding; gatewayHealthOnLeg: silent rejection handler; dialControl: catch without a binding; refuseRetiredRequest: catch without a binding."
+    "count": 7,
+    "reason": "stop: silent rejection handler (x3); readLaneAttempts: catch without a binding; gatewayHealthOnLeg: silent rejection handler; dialControl: catch without a binding; refuseRetiredRequest: catch without a binding."
   },
   "packages/connector/src/corpus-relay/listener.ts": {
     "count": 1,
