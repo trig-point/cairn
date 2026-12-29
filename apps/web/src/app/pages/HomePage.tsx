@@ -27,7 +27,7 @@ import {
 import { useLayoutRange } from "../../shared/layoutRange.ts";
 import { MachineUpdateLines } from "../../shared/components/UpdateCairn.tsx";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
-import { formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { agentRouteSearch, type AgentSelection } from "../../shared/fleet/selection.js";
@@ -97,7 +97,9 @@ export function HomePage(): React.JSX.Element {
     );
   }
   const attentionItems = needsYouItems(fleetQuery.data);
-  const transportNotice = formatTransportNotice(snapshot.transport);
+  const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
+    ? formatTransportNotice(snapshot.transport)
+    : null;
   const headerContent = (
     <>
       <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />

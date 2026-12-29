@@ -575,7 +575,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every browser message arrives here after the hello. The router parses the JSON, checks it against the shared message schema, and looks up which handler owns that message type in a table, answering with an error for an unknown or unsupported type. Messages from one connection run one at a time in order, so a later frame cannot overtake an earlier one. Sockets that belong to lanes may only send a limited set of message types. It also sends replies and state updates back. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
+      "details": "Every browser message arrives here after the hello. The router parses JSON against the shared schema and dispatches each message type to its handler, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only a limited set of types. It also sends replies, state updates and host update notices from the host's notice file. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1293,6 +1293,19 @@
         {
           "path": "packages/sidecar/src/compose.ts",
           "symbol": "const corpusReaderPort = createConfiguredCorpusReader("
+        }
+      ]
+    },
+    {
+      "id": "router-reads-update-notice",
+      "from": "sidecar-router",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Watches host update notice file for open pages",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/host-update-notice.ts",
+          "symbol": "export class HostUpdateNotice {"
         }
       ]
     },

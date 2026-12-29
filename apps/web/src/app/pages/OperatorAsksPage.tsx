@@ -502,7 +502,7 @@ export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSe
   const chosen = ask.decision === undefined || option !== undefined;
   const canSend = !disabled && !images?.reading && answer.length > 0 && !tooLong && chosen;
   const input = images === undefined ? undefined : imageInputHandlers(!disabled, images.add, refusePhoto);
-  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
+  return <form data-unsent-work={option === undefined ? undefined : ""} className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
     onDragOver={input?.onDragOver} onDrop={input?.onDrop}>
     <div className="flex flex-wrap gap-2">
       {choices.map(choice => <Button key={choice} type="button"

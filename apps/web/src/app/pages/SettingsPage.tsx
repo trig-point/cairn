@@ -57,6 +57,7 @@ import { VersionFooter } from "./VersionFooter.tsx";
 import { unavailablePublishApproval, type PublishApprovalControl } from "../../features/transport/index.ts";
 import { Button } from "../../shared/ui/button.tsx";
 import { WaitingDocuments } from "../../features/corpus/waiting-documents.tsx";
+import { formatHostUpdateNotice } from "../../shared/fleet/transport.js";
 
 const readUnavailableApproval = () => unavailablePublishApproval;
 const subscribeUnavailableApproval = () => () => undefined;
@@ -378,7 +379,9 @@ export function SettingsPage(): React.JSX.Element {
   }
 
   const attentionItems = needsYouItems(fleetQuery.data);
-  const transportNotice = formatTransportNotice(snapshot.transport);
+  const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
+    ? formatTransportNotice(snapshot.transport)
+    : null;
 
   return (
     <Shell

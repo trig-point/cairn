@@ -3,6 +3,7 @@ import {
   clientMessageSchema,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   GEMINI_KIND_CAPABILITY,
+  UPDATE_NOTICE_CAPABILITY,
   isUsageMessageType,
   MAX_TRACKED_WORK_REPLY_BYTES,
   MAX_USAGE_REPLY_BYTES,
@@ -30,6 +31,7 @@ import { isWebSpawnConnection, logWebSpawn, spawnLogRequestId, spawnLogTarget } 
 import { serverMessageForPeer } from "./agent-state-version.ts";
 import { isLiveAutomation, isLiveOperator, type VerifiedOperatorAccess } from "../access/index.ts";
 import type { SidecarConnection } from "../sidecar.ts";
+import type { HostUpdateNotice } from "../host-update-notice.ts";
 import type { PendingJoinStore } from "../connector-uplink/pending-joins.ts";
 
 export type RouterDiagnostics = (error: unknown) => void;
@@ -92,6 +94,7 @@ export type MessageRouterOptions = Readonly<{
   /** Asked before every handler; a returned refusal is sent instead of running it. */
   paneRefusal?: (message: ClientMessage, context: RouterHandlerContext) => Pick<ErrorMessage, "code" | "message"> | undefined;
   pendingJoins?: PendingJoinStore;
+  hostUpdate?: Pick<HostUpdateNotice, "subscribe">;
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
   /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
@@ -324,6 +327,10 @@ export class MessageRouter {
       }
     });
     this.options.onConnectionOpen?.(context);
+    if (connection.browserSocket === true && connection.peerCapabilities.includes(UPDATE_NOTICE_CAPABILITY)) {
+      const unsubscribe = this.options.hostUpdate?.subscribe((message) => { context.send(message); });
+      if (unsubscribe !== undefined) connection.socket.once("close", unsubscribe);
+    }
     if (eligibleJoinRecipient(connection) && this.options.pendingJoins !== undefined) {
       const unsubscribe = this.options.pendingJoins.subscribe((snapshot) => {
         if (!this.closed && eligibleJoinRecipient(connection)) {
