@@ -24,6 +24,8 @@ type World = {
   refuse: (text: string) => string | undefined;
   onSend: (text: string) => void;
   noCompactMark?: true;
+  unknownSend?: "question" | "compact";
+  proofFailure?: "refused" | "unknown";
   pageLease?: true;
   beforeClaim?: (prompt: string) => void;
 };
@@ -79,7 +81,14 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
       if (lease.type === "error") return Promise.resolve(lease);
       state.onSend(prompt);
       if (!dispatch.canDispatch()) return Promise.resolve({ type: "error", code: "operator-session-required", message: "not sent" });
-      dispatch.beforeDispatch?.();
+      try {
+        dispatch.beforeDispatch?.();
+      } catch (error: unknown) {
+        const nothingTyped = error instanceof Error && "nothingTyped" in error && error.nothingTyped === true;
+        return Promise.resolve(nothingTyped
+          ? { type: "error", code: "internal", message: error.message }
+          : { type: "error", code: "delivery-unconfirmed", message: "Command delivery unknown" });
+      }
       issued();
       senders.push(dispatch.sender);
       const refusal = state.refuse(prompt);
@@ -88,9 +97,16 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
       delete guard.claudeSessionId;
       typed.push({ prompt, guard });
       if (prompt !== "/compact" || !state.noCompactMark) onMark(prompt === "/compact" ? 200 : 100);
+      if (state.unknownSend === (prompt === "/compact" ? "compact" : "question")) {
+        return Promise.resolve({ type: "error", code: "delivery-unconfirmed", message: "Command delivery unknown" });
+      }
       return Promise.resolve({ type: "prompt.delivered" });
     } },
     authority: { dispatch: (...args: unknown[]) => {
+      if (state.proofFailure === "refused") return { kind: "refused", reason: "not-connected" };
+      if (state.proofFailure === "unknown") return { kind: "dispatched", settled: Promise.resolve({
+        settlement: { outcome: "unknown", cause: "reply-timeout" },
+      }) };
       const { pressId } = args[3] as { pressId?: string };
       const answers = pressId === undefined ? state.compaction : state.handoff;
       const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
@@ -208,6 +224,7 @@ void test("a second press cancels before /compact is sent and is too late after"
     press.presses.start("press-1", TARGET, SENDER);
     await press.ended;
     assert.equal(press.view()?.reason, "cancelled");
+    assertStored(press, "refused", "cancelled");
     assert.deepEqual(press.commands(), ["question"]);
   });
   await context.test("after", async (nested) => {
@@ -232,6 +249,7 @@ void test("a reconnect's new occurrence is followed, and another terminal ends t
       press.presses.start("press-1", TARGET, SENDER);
       await press.ended;
       assert.equal(press.view()?.reason, reason);
+      assertStored(press, reason === "compacted" ? "done" : "refused", reason);
     });
   }
 });
@@ -308,6 +326,8 @@ void test("the send marker is stored before typing and a failed write sends noth
   await press.ended;
   assert.ok(press.errors.includes(failure));
   assert.deepEqual(press.commands(), []);
+  assert.deepEqual(press.view(), { step: "ended", reason: "send-refused", detail: "Could not record Compact" });
+  assertStored(press, "refused", "send-refused");
 });
 
 void test("a restarted host ends an open press without sending, and says whether /compact had gone", async (context) => {
@@ -323,7 +343,69 @@ void test("a restarted host ends an open press without sending, and says whether
     assert.deepEqual(after.view(), { step: "ended", reason });
     assert.deepEqual(after.commands(), []);
     assert.equal(after.stored()[0]!.press_open, 0);
+    assertStored(after, sent ? "not-confirmed" : "refused", reason);
   }
+});
+
+function assertStored(press: ReturnType<typeof host>, outcome: string, reason: string): void {
+  const row = press.stored()[0];
+  assert.equal(row?.outcome, outcome);
+  assert.equal(row.reason, reason);
+}
+
+void test("handoff timeout reports the last proof and logs failed reads once", async (context) => {
+  for (const [reading, proofFailure, detail] of [
+    ["pending", undefined, undefined],
+    ["confirmed", undefined, "Agent stayed busy"],
+    ["unreadable", undefined, "Conversation unreadable"],
+    ["pending", "refused", "Conversation unreadable"],
+    ["pending", "unknown", "Conversation unreadable"],
+  ] as const) {
+    const agent = idleAgent();
+    const press = host(context, await storePath(context), { agent, handoff: [reading], ...(proofFailure === undefined ? {} : { proofFailure }),
+      onSend: () => { agent.state = "running"; } });
+    press.presses.start("press-1", TARGET, SENDER);
+    await press.ended;
+    assert.equal(press.now(), 900_000);
+    assert.deepEqual(press.view(), { step: "ended", reason: "not-confirmed", ...(detail === undefined ? {} : { detail }) });
+    assertStored(press, "refused", "not-confirmed");
+    assert.deepEqual(press.commands(), ["question"]);
+    assert.equal(press.errors.length, proofFailure === undefined ? 0 : 1);
+    if (proofFailure !== undefined) {
+      const [error] = press.errors;
+      assert.ok(error instanceof Error);
+      assert.deepEqual(error.cause, proofFailure === "refused"
+        ? { kind: "refused", reason: "not-connected" } : { outcome: "unknown", cause: "reply-timeout" });
+    }
+  }
+});
+
+void test("compaction times out after ten minutes while the agent works", async (context) => {
+  const agent = idleAgent();
+  const press = host(context, await storePath(context), { agent, compaction: ["pending"],
+    onSend: () => { agent.state = "running"; } });
+  press.presses.start("press-1", TARGET, SENDER, true);
+  await press.ended;
+  assert.equal(press.now(), 600_000);
+  assertStored(press, "not-confirmed", "compaction-unconfirmed");
+});
+
+void test("unknown Compact delivery with a mark can still be confirmed", async (context) => {
+  for (const noCompactMark of [undefined, true] as const) {
+    const press = host(context, await storePath(context), { unknownSend: "compact", ...(noCompactMark ? { noCompactMark } : {}) });
+    press.presses.start("press-1", TARGET, SENDER, true);
+    await press.ended;
+    assertStored(press, noCompactMark ? "not-confirmed" : "done", noCompactMark ? "compaction-unconfirmed" : "compacted");
+  }
+});
+
+void test("unknown handoff delivery ends with the unconfirmed detail", async (context) => {
+  const press = host(context, await storePath(context), { unknownSend: "question" });
+  press.presses.start("press-1", TARGET, SENDER);
+  await press.ended;
+  assert.deepEqual(press.view(), { step: "ended", reason: "not-confirmed", detail: "Command delivery unknown" });
+  assertStored(press, "refused", "not-confirmed");
+  assert.deepEqual(press.commands(), ["question"]);
 });
 
 void test("a store from before the press columns gains them and keeps its rows", async (context) => {

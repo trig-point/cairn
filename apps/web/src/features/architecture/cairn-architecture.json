@@ -615,6 +615,10 @@
         {
           "path": "packages/sidecar/src/input/index.ts",
           "symbol": "export class SessionInputHandler {"
+        },
+        {
+          "path": "packages/sidecar/src/compact-press.ts",
+          "symbol": "export class CompactPresses {"
         }
       ]
     },
@@ -1319,7 +1323,7 @@
       "from": "sidecar-input",
       "to": "sidecar-uplink",
       "kind": "call",
-      "label": "pane.input, pane.keys, agent.prompt",
+      "label": "pane.input, pane.keys, agent.prompt, agent.compact.proof",
       "pointers": [
         {
           "path": "packages/sidecar/src/input/remote-port.ts",

@@ -73,9 +73,10 @@ type Run = {
   view: Press;
   /** /compact left the host, so a cancel comes too late. */
   sent: boolean;
+  proofFailureReported?: true;
 };
 
-type Sent = Readonly<{ mark: number | undefined; refused: string | undefined }>;
+type Sent = Readonly<{ mark: number | undefined; refused: string | undefined; unknown?: true }>;
 
 const keyOf = ({ nodeId, sessionId }: CompactTarget): string => JSON.stringify([nodeId, sessionId]);
 
@@ -153,7 +154,7 @@ export class CompactPresses {
     if (!anyway) {
       const asked = await this.#send(run, handoffQuestion(run.pressId), { handoffAsk: true });
       if (this.#ended(run)) return;
-      if (asked.refused !== undefined || asked.mark === undefined) return this.#end(run, "send-refused", asked.refused);
+      if (asked.refused !== undefined || asked.mark === undefined) return this.#end(run, asked.unknown ? "not-confirmed" : "send-refused", asked.refused);
       confirmed = { pressId: run.pressId, from: asked.mark };
       if (!await this.#awaitConfirmation(run, confirmed)) return;
     }
@@ -161,6 +162,11 @@ export class CompactPresses {
     this.#show(run, run, { step: "compacting" });
     const sent = await this.#send(run, "/compact", { sessionCommand: true, compact: confirmed === undefined ? {} : { confirmed } });
     if (this.#ended(run)) return;
+    await this.#finishSend(run, sent, anyway);
+  }
+
+  async #finishSend(run: Run, sent: Sent, anyway: boolean): Promise<void> {
+    if (sent.unknown && sent.mark !== undefined) return this.#awaitCompaction(run, sent.mark);
     if (sent.refused !== undefined) return this.#end(run, run.sent ? "compaction-unconfirmed" : "send-refused", sent.refused);
     if (sent.mark === undefined) return this.#end(run, anyway ? "compact-sent" : "compaction-unconfirmed");
     await this.#awaitCompaction(run, sent.mark);
@@ -171,16 +177,17 @@ export class CompactPresses {
     const until = this.#clock.now() + HANDOFF_LIMIT_MILLISECONDS;
     let quietSince: number | undefined;
     let gone = 0;
+    let state: AgentCompactProof["state"] | undefined;
     while (await this.#pause(run)) {
-      if (this.#handoffExpired(run, until)) break;
+      if (this.#handoffExpired(run, until, state)) break;
       const found = this.#agent(run);
       // Twice in a row, since a machine that just reconnected may not have listed the agent yet.
       gone = found === "changed" ? gone + 1 : 0;
       if (gone >= 2) { this.#end(run, "agent-changed"); break; }
       if (found === "changed" || found === "away") { quietSince = undefined; continue; }
-      const state = await this.#proof(run, from, pressId);
+      state = await this.#proof(run, from, pressId);
       if (this.#ended(run)) break;
-      if (this.#handoffExpired(run, until)) break;
+      if (this.#handoffExpired(run, until, state)) break;
       if (isConfirmedAndIdle(state, found, () => this.#agent(run))) return true;
       const refusal = confirmationRefusal(state);
       if (refusal !== undefined) { this.#end(run, refusal); break; }
@@ -191,9 +198,9 @@ export class CompactPresses {
     return false;
   }
 
-  #handoffExpired(run: Run, until: number): boolean {
+  #handoffExpired(run: Run, until: number, state: AgentCompactProof["state"] | undefined): boolean {
     if (this.#clock.now() < until) return false;
-    this.#end(run, "not-confirmed");
+    this.#end(run, "not-confirmed", confirmationTimeoutDetail(state));
     return true;
   }
 
@@ -257,7 +264,7 @@ export class CompactPresses {
       if (answer.type !== "error") return { mark, refused: undefined };
       // These are answered only when nothing was typed, so the press is not "sent".
       if (NOTHING_TYPED.has(answer.code) || answer.code === "validation-failed") run.sent = false;
-      return { mark, refused: answer.message };
+      return { mark, refused: answer.message, ...(answer.code === "delivery-unconfirmed" ? { unknown: true } : {}) };
     } finally {
       if (epoch !== undefined) this.#options.leases.release(key, ownerId, epoch, requestId);
     }
@@ -268,19 +275,32 @@ export class CompactPresses {
       this.#options.identities.markCompactSending(pressId);
     } catch (error: unknown) {
       this.#options.diagnostics(error);
-      throw error;
+      throw Object.assign(new Error("Could not record Compact", { cause: error }), { nothingTyped: true });
     }
   }
 
-  async #proof({ nodeId, sessionId }: Run, from: number, pressId?: string): Promise<AgentCompactProof["state"] | undefined> {
+  async #proof(run: Run, from: number, pressId?: string): Promise<AgentCompactProof["state"] | undefined> {
+    const { nodeId, sessionId } = run;
     // A read holds no lease, so the caller carries no owner and never raises the fence.
-    const caller: AuthorityCaller = { sessionKey: { nodeId, sessionId: "agent.compact" }, ownerId: "agent.compact", epoch: 0 };
-    const outcome = this.#options.authority.dispatch(nodeId, caller, "agent.compact.proof",
-      { claudeSessionId: sessionId, from, ...(pressId === undefined ? {} : { pressId }) },
-      { deadline: Deadline.after(PROOF_DEADLINE_MILLISECONDS, this.#options.deadlineClock ?? monotonicNowMs), mutation: false });
-    if (outcome.kind === "refused") return undefined;
-    const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? settlement.result.state : undefined;
+    const caller: AuthorityCaller = { sessionKey: { nodeId, sessionId: CALLER_PANE }, ownerId: CALLER_PANE, epoch: 0 };
+    try {
+      const outcome = this.#options.authority.dispatch(nodeId, caller, "agent.compact.proof",
+        { claudeSessionId: sessionId, from, ...(pressId === undefined ? {} : { pressId }) },
+        { deadline: Deadline.after(PROOF_DEADLINE_MILLISECONDS, this.#options.deadlineClock ?? monotonicNowMs), mutation: false });
+      if (outcome.kind === "refused") return this.#proofFailed(run, outcome);
+      const { settlement } = await outcome.settled;
+      return settlement.outcome === "ok" ? settlement.result.state : this.#proofFailed(run, settlement);
+    } catch (error: unknown) {
+      return this.#proofFailed(run, error);
+    }
+  }
+
+  #proofFailed(run: Run, cause: unknown): undefined {
+    if (!run.proofFailureReported) {
+      run.proofFailureReported = true;
+      this.#options.diagnostics(new Error("Could not read Compact proof", { cause }));
+    }
+    return undefined;
   }
 
   /** The press's agent as the feed lists it now: the same conversation in the same terminal. */
@@ -336,6 +356,11 @@ export class CompactPresses {
       this.#options.feed.restateCompactPress(nodeId, sessionId);
     }).catch(this.#options.diagnostics);
   }
+}
+
+function confirmationTimeoutDetail(state: AgentCompactProof["state"] | undefined): string | undefined {
+  if (state === undefined || state === "unreadable") return "Conversation unreadable";
+  return state === "confirmed" ? "Agent stayed busy" : undefined;
 }
 
 function confirmationRefusal(state: AgentCompactProof["state"] | undefined): EndReason | undefined {

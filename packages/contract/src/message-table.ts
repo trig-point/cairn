@@ -3607,7 +3607,7 @@ export const wireMessageTable = {
             values: ["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled",
               "compaction-unconfirmed", "compact-sent", "host-restarted"],
           },
-          // Why the machine refused a send.
+          // What prevented the host from confirming or sending Compact.
           detail: { ...nonEmptyStringField, optional: true },
         },
       },
