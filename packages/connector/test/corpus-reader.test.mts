@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
+import { SUGGEST_TOPICS_INTERNAL_READ } from "@cairn/contract";
 import { resolveCorpusRelaySocketPath } from "@cairn/contract/config";
 import { CORPUS_RELAY_LOCAL_VERSION, parseConnectorFrame, parseCorpusReadLocalReply, serializeFrame, type CorpusReadLocalReply, type CorpusReadLocalRequest, type CorpusReadResult } from "@cairn/contract/fleet";
 import { createKeptSearchStore } from "@cairn/corpus-core";
@@ -499,4 +500,27 @@ void test("a read arriving before the reader starts waits for start and settles 
   unstarted.timer.runDelay(CORPUS_READER_WAIT_MS);
   assert.deepEqual(await timedOut, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
   await unstarted.reader.stop();
+});
+
+void test("internal topic-suggestion reads refuse immediately when the reader is starting or stopped and reject unknown tool names", async () => {
+  const world = fixture();
+  world.reader.start();
+  const whileStarting = await world.reader.call(SUGGEST_TOPICS_INTERNAL_READ, { embed_text: "# Note\n" });
+  assert.deepEqual(whileStarting, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
+  assert.equal(world.timer.countDelay(CORPUS_READER_WAIT_MS), 0);
+
+  world.sessions[0]!.ready.resolve();
+  await world.sessions[0]!.ready.promise;
+  const readyReply = world.reader.call(SUGGEST_TOPICS_INTERNAL_READ, { embed_text: "# Note\n" });
+  world.sessions[0]!.calls[0]!.resolve({ isError: false, text: JSON.stringify({ status: "ok", suggestions: [] }) });
+  assert.deepEqual(await readyReply, { outcome: "answered", isError: false, text: JSON.stringify({ status: "ok", suggestions: [] }) });
+
+  await assert.rejects(
+    world.reader.call("aidb_unknown_internal_read" as never, {}),
+    /Forbidden corpus read tool/u,
+  );
+  world.sessions[0]!.closed.resolve();
+  await world.reader.stop();
+  const whenStopped = await world.reader.call(SUGGEST_TOPICS_INTERNAL_READ, { embed_text: "# Note\n" });
+  assert.equal(whenStopped.outcome, "refused");
 });
