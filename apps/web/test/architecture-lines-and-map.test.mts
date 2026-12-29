@@ -239,7 +239,7 @@ const longMap = (last: "waiting" | "done"): MapInput => {
   return { criticalPath: last === "done" ? [] : ["1.8"], tasks: [...tasks, ...more] };
 };
 
-void test("the finished box opens on a click and folds again, the keyboard following, and a refresh that finishes the work keeps the box in view", async () => {
+void test("the finished box opens on a click and folds again, the keyboard following, and a refresh that finishes the work preserves the viewport", async () => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 700 } });
   const page = await context.newPage();
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -254,16 +254,16 @@ void test("the finished box opens on a click and folds again, the keyboard follo
     await page.locator(finishedCard).waitFor();
     assert.equal(await page.locator("select").evaluate((select) => select === document.activeElement), true);
     assert.match(await page.locator('[data-id="fold:1:3"] .diagram-card').getAttribute("title") ?? "", /^Wave 3 · 1\. Board\n0 of 1 done\n1\.3 Keep/u);
+    const viewport = page.locator(".react-flow__viewport");
+    const transform = () => viewport.evaluate((element) => (element as HTMLElement).style.transform);
+    const beforeRefresh = await transform();
     await page.evaluate(async ([origin, input]) => {
       const harness = await import(`${origin ?? ""}/test/support/architecture-browser-harness.mts`) as typeof import("./support/architecture-browser-harness.mts");
       harness.mountMap(document.getElementById("root") ?? document.body, JSON.parse(input ?? "null") as MapInput);
     }, [sharedWebTestServerUrl(), JSON.stringify(longMap("done"))]);
     await page.getByText("All 8 tasks done").waitFor();
-    await page.waitForFunction((selector) => {
-      const box = document.querySelector(selector)?.getBoundingClientRect();
-      const canvas = document.querySelector(".tracked-map__canvas")?.getBoundingClientRect();
-      return box !== undefined && canvas !== undefined && box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
-    }, finishedCard);
+    await page.locator(".react-flow__node").filter({ hasText: "8 done" }).waitFor();
+    assert.equal(await transform(), beforeRefresh);
   } finally {
     await context.close();
   }

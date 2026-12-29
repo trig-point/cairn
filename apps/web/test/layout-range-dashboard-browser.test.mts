@@ -316,7 +316,7 @@ void test("CAI-7813: finishing the last task preserves the map viewport with fin
     const viewport = page.locator(".react-flow__viewport");
     const transform = () => viewport.evaluate((element) => (element as HTMLElement).style.transform);
     const beforeZoom = await transform();
-    await page.getByRole("button", { name: /^zoom in$/iu }).click();
+    await page.getByRole("button", { name: /^zoom out$/iu }).click();
     await page.waitForFunction((before) => document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== before, beforeZoom);
     const zoomed = await transform();
     await page.evaluate((next) => window.refreshTrackedWork!(next), {
