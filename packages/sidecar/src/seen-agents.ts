@@ -90,9 +90,11 @@ export class SeenAgents {
 
   #prune(nodeId: string): void {
     this.#database.prepare("DELETE FROM seen_agents WHERE ended_at < ?").run(this.#now() - SEEN_KEPT_MS);
+    // Rows younger than this are neither deleted by the limit nor counted against it.
+    const settled = this.#now() - SEEN_SETTLED_MS;
     this.#database.prepare("DELETE FROM seen_agents WHERE node_id = ? AND ended_at < ? AND id NOT IN "
-      + "(SELECT id FROM seen_agents WHERE node_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT ?)")
-      .run(nodeId, this.#now() - SEEN_SETTLED_MS, nodeId, SEEN_KEPT_PER_MACHINE);
+      + "(SELECT id FROM seen_agents WHERE node_id = ? AND ended_at < ? ORDER BY ended_at DESC, id DESC LIMIT ?)")
+      .run(nodeId, settled, nodeId, settled, SEEN_KEPT_PER_MACHINE);
   }
 
   public candidates(): readonly ClosedLaneCandidate[] {

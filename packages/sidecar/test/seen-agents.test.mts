@@ -70,7 +70,14 @@ void test("the limit per machine deletes only rows that ended more than an hour 
   clock.now += SEEN_SETTLED_MS + 1;
   seen.observe(NODE, [agent("last", 9_000)]);
   seen.observe(NODE, []);
-  assert.equal(ended().length, SEEN_KEPT_PER_MACHINE);
+  const kept = ended();
+  assert.equal(kept.length, SEEN_KEPT_PER_MACHINE + 1);
+  // A restart: fifty agents end for one roster and are back in the next.
+  const restarting = Array.from({ length: 50 }, (_, index) => agent(`again-${index}`, 10_000 + index));
+  seen.observe(NODE, restarting);
+  seen.observe(NODE, []);
+  seen.observe(NODE, restarting);
+  assert.deepEqual(ended(), kept);
 });
 
 void test("attempt pages add ended seen rows after attempts, and one conversation shows once with its newer end", (context) => {
