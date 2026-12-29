@@ -24,8 +24,7 @@ export const AGENT_EFFORT_LEVELS_BY_KIND: Readonly<
 > = {
   claude: CLAUDE_EFFORT_LEVELS,
   codex: CODEX_EFFORT_LEVELS,
-  // `muse exec --help` (1.4.7) lists none|minimal|low|medium|high|xhigh|max|ultra, a superset of the union.
-  muse: AGENT_EFFORT_LEVELS,
+  muse: CODEX_EFFORT_LEVELS,
   gemini: [...GEMINI_HELIUM_EFFORTS, "max"],
 };
 

@@ -3,6 +3,7 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
+  isDirectStartKind,
   SUPPORTED_AGENT_KINDS,
   agentKindAcceptsEffort,
   type AgentEffortLevel,
@@ -18,8 +19,7 @@ export function availableAgentKinds(
   machineFeed: Pick<MachineFeed, "feed" | "agentCliPresence"> | undefined,
   explicitMachine = true,
 ): readonly SupportedAgentKind[] {
-  return SUPPORTED_AGENT_KINDS.filter((kind) => kind !== "muse"
-    && (explicitMachine || kind !== "gemini")
+  return SUPPORTED_AGENT_KINDS.filter((kind) => (explicitMachine || !isDirectStartKind(kind))
     && machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
 }
 
@@ -61,4 +61,9 @@ export function knownModelsForKind(
 
 export function kindAcceptsEffort(kind: string, effort: string): boolean {
   return agentKindAcceptsEffort(kind, effort);
+}
+
+/** Why this agent type cannot start in bypass on any machine. */
+export function bypassKindRefusal(kind: string | undefined): string | undefined {
+  return kind === "muse" ? "Not available for Muse" : undefined;
 }
