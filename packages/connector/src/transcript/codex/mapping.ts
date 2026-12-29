@@ -6,6 +6,7 @@ import { Deadline, type MonotonicClock } from "@cairn/herdr-client";
 import { serializeFrame, type TranscriptItem } from "@cairn/contract/fleet";
 
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import { codexSkillPrompt } from "../../slash-commands.ts";
 import { boundedLine, outputSliceOf, SentIdCounts, sentIdProblems } from "../indexed-paging.ts";
 import { maskedJson, type MaskedItem, type MaskedText, type OpenMask, type TextMask } from "../mask.ts";
 import {
@@ -54,6 +55,7 @@ export type CodexTranscriptReaderOptions = Readonly<{
   server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
+  codexSkills?: ((threadId: string) => readonly string[]) | undefined;
   onDiagnostic: (message: string) => void;
   openMask: OpenMask;
   /** The executor's clip and frame limits, so repeats never push the anchor out of a reply. */
@@ -102,7 +104,7 @@ type TranscriptReadResultShape = Parameters<Parameters<typeof fitTranscriptPage>
 
 type VendorPage = Readonly<{ entries: readonly RawEntry[]; nextCursor: string | null }>;
 
-type ReadContext = Readonly<{ mask: TextMask; threadId: string; signal: AbortSignal; deadline: number }>;
+type ReadContext = Readonly<{ mask: TextMask; threadId: string; skills: readonly string[]; signal: AbortSignal; deadline: number }>;
 
 type LocatedItem = Readonly<{ page: VendorPage; from: string | null; index: number }>;
 
@@ -141,6 +143,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     const context: ReadContext = {
       mask: this.#options.openMask(),
       threadId,
+      skills: this.#options.codexSkills?.(threadId) ?? [],
       signal: request.signal,
       deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
     };
@@ -164,9 +167,11 @@ export class CodexTranscriptReader implements TranscriptReader {
     if (!THREAD_ID_SHAPE.test(request.sessionId)) {
       throw new Error("the codex session id is not a thread id");
     }
+    const threadId = request.sessionId.toLowerCase();
     const context: ReadContext = {
       mask: this.#options.openMask(),
-      threadId: request.sessionId.toLowerCase(),
+      threadId,
+      skills: this.#options.codexSkills?.(threadId) ?? [],
       signal: request.signal,
       deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
     };
@@ -514,7 +519,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       remainingMs: () => context.deadline - this.#now(),
       signal: context.signal,
     });
-    return parseVendorPage(result, from, context.mask);
+    return parseVendorPage(result, from, context.mask, context.skills);
   }
 
   async #notSupportedYet(context: ReadContext): Promise<TranscriptReaderPage> {
@@ -585,7 +590,7 @@ export function agentListNamesThread(result: Readonly<Record<string, unknown>>, 
 type MappedEntry = Readonly<{ item?: MaskedItem; unknownKind?: string }>;
 
 /** One vendor entry as a transcript item, or nothing; an unknown kind is named so it can be counted. */
-function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedEntry {
+function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask, skills: readonly string[]): MappedEntry {
   const { item } = entry;
   const base = {
     itemId: entry.itemId,
@@ -593,7 +598,7 @@ function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedE
   };
   switch (entry.kind) {
     case "userMessage": {
-      const text = mask(displaySkillPrompt(userText(item.content)));
+      const text = mask(codexSkillPrompt(userText(item.content), skills, "display"));
       if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
         return {};
       }
@@ -708,10 +713,6 @@ function recordedOutput(kind: string, item: Record<string, unknown>, whole: bool
   }
 }
 
-function displaySkillPrompt(text: string): string {
-  return text.replace(/^\$([a-z][a-z0-9-]*)(?= |$)/u, "/$1");
-}
-
 function userText(content: unknown): string {
   if (!Array.isArray(content)) {
     return "";
@@ -777,7 +778,7 @@ function codexItemId(vendorId: string): string {
   return `cx-${createHash("sha256").update(vendorId, "utf8").digest("base64url").slice(0, 32)}`;
 }
 
-function parseVendorPage(result: unknown, from: string | null, mask: TextMask): VendorPage {
+function parseVendorPage(result: unknown, from: string | null, mask: TextMask, skills: readonly string[]): VendorPage {
   if (!isRecord(result) || !Array.isArray(result.data)) {
     throw new Error("codex thread/items/list reply had no data list");
   }
@@ -801,7 +802,7 @@ function parseVendorPage(result: unknown, from: string | null, mask: TextMask): 
       startedAtMs: value.startedAtMs,
       completedAtMs: value.completedAtMs,
       position: { from, skip: index },
-      mapped: () => mapped ??= mapCodexEntry(entry, mask),
+      mapped: () => mapped ??= mapCodexEntry(entry, mask, skills),
     };
     return entry;
   });

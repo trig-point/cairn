@@ -3,7 +3,7 @@ import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
+import { ATTACHMENT_LINE_PREFIX, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { containsPath, LinkResolver, pathKey, refused, unlinkedPath, type Resolution } from "./slash-command-paths.ts";
 
@@ -36,10 +36,19 @@ const CODEX_COMMANDS = new Set([
 ]);
 
 const commandName = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
-export function expandCodexSkill(text: string, skills: readonly string[]): string {
-  const [name] = text.split(/\s/u, 1);
-  return name !== undefined && commandName.test(name) && !CODEX_COMMANDS.has(name) && skills.includes(name)
-    ? `$${text.slice(1)}` : text;
+const ATTACHED_IMAGE_TAIL = new RegExp(`(?:\\r?\\n){2}${ATTACHMENT_LINE_PREFIX} [^\\r\\n]*(?:\\r?\\n${ATTACHMENT_LINE_PREFIX} [^\\r\\n]*)*$`, "u");
+
+export function codexSkillPrompt(text: string, skills: readonly string[], direction: "send" | "display"): string {
+  const from = direction === "send" ? "/" : "$";
+  const to = direction === "send" ? "$" : "/";
+  if (!text.startsWith(from)) return text;
+  const typed = direction === "display" ? text.replace(ATTACHED_IMAGE_TAIL, "") : text;
+  if (/[\r\n]/u.test(typed)) return text;
+  const [token] = typed.split(/\s/u, 1);
+  if (token === undefined) return text;
+  const slashName = `/${token.slice(1)}`;
+  return commandName.test(slashName) && !CODEX_COMMANDS.has(slashName) && skills.includes(slashName)
+    ? `${to}${text.slice(1)}` : text;
 }
 
 type Scan = Readonly<{
@@ -497,6 +506,15 @@ export class SlashCommandReader {
 
   public codexSkillNames(cwd: string | undefined): readonly string[] {
     return this.#codexCommands(cwd).map(({ name }) => name);
+  }
+
+  public codexSkillNamesForThread(threadId: string): readonly string[] {
+    const wanted = threadId.toLowerCase();
+    const match = this.#lastListing?.agents.find((agent) =>
+      projectCommandKind(agent.agent) === "codex"
+      && agent.agent_session?.kind === "id"
+      && agent.agent_session.value.trim().toLowerCase() === wanted);
+    return this.codexSkillNames(match?.cwd ?? undefined);
   }
 
   #codexCommands(cwd: string | undefined): readonly SlashCommand[] {

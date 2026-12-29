@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { withoutSenderLine } from "@cairn/contract";
+import { codexSkillPrompt } from "../slash-commands.ts";
 import { CodexAppServerError, type CodexAppServerClient } from "../transcript/codex/app-server.ts";
 import { matchesAnyAlias, samePath } from "./aliases.ts";
 import {
@@ -20,6 +21,7 @@ export type ListCodexSessionsOptions = Readonly<{
   aliases: readonly string[];
   signal: AbortSignal;
   remainingMs: () => number;
+  codexSkills?: ((cwd: string | undefined) => readonly string[]) | undefined;
 }>;
 
 type ThreadPage = Readonly<{ threads: readonly unknown[]; nextCursor: string | null }>;
@@ -40,15 +42,18 @@ function threadPage(reply: unknown): ThreadPage {
   return { threads, nextCursor };
 }
 
-function entryOf(thread: unknown): SessionListEntry | undefined {
+function entryOf(thread: unknown, codexSkills?: (cwd: string | undefined) => readonly string[]): SessionListEntry | undefined {
   const record = asObject(thread);
   const id = record?.id;
   const updatedAt = record?.updatedAt;
   if (typeof id !== "string" || id.length === 0 || typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) {
     return undefined;
   }
+  const cwd = typeof record?.cwd === "string" ? record.cwd : undefined;
   const named = typeof record?.name === "string" ? sessionTitle(record.name) : undefined;
-  const preview = typeof record?.preview === "string" ? sessionTitle(withoutSenderLine(record.preview)) : undefined;
+  const preview = typeof record?.preview === "string"
+    ? sessionTitle(codexSkillPrompt(withoutSenderLine(record.preview), codexSkills?.(cwd) ?? [], "display"))
+    : undefined;
   return {
     sessionId: id,
     title: named ?? preview ?? CODEX_FALLBACK_TITLE,
@@ -89,7 +94,7 @@ export async function listCodexSessions(options: ListCodexSessionsOptions): Prom
   let unreadable = 0;
   const entries: SessionListEntry[] = [];
   for (const thread of first.threads) {
-    const entry = entryOf(thread);
+    const entry = entryOf(thread, options.codexSkills);
     if (entry === undefined) {
       unreadable += 1;
     } else if (entries.length < SESSION_LIST_LIMIT) {

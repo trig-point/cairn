@@ -217,7 +217,7 @@ import {
 } from "../launch-identity.ts";
 import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
-import { expandCodexSkill } from "../slash-commands.ts";
+import { codexSkillPrompt } from "../slash-commands.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
 import {
@@ -3512,7 +3512,7 @@ export class ActionExecutor {
   private async writePromptImages(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ text: string; result: PromptActionResult; afterFailure: () => Promise<void> }>> {
+  ): Promise<Readonly<{ paths: readonly string[]; result: PromptActionResult; afterFailure: () => Promise<void> }>> {
     const store = this.promptAttachments;
     if (payload.attachments === undefined || store === undefined) {
       throw new ActionRefusalError("unsupported-action", "this connector has nowhere to write prompt images");
@@ -3527,7 +3527,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("attachment-write-failed", "a prompt image could not be written");
     }
     return {
-      text: attachmentPromptText(payload.text, paths),
+      paths,
       result: { accepted: true, attachmentPaths: [...paths] },
       afterFailure: async () => {
         if (!entry.sent) {
@@ -3648,7 +3648,7 @@ export class ActionExecutor {
         verifyText = true;
         textBaseline = await this.textPromptBaseline(entry, payload.paneId);
       }
-      prompted = await this.writeChatPrompt(entry, payload.paneId, images?.text ?? payload.text, agent, deliveryTarget);
+      prompted = await this.writeChatPrompt(entry, payload.paneId, payload.text, images?.paths, agent, deliveryTarget);
     } catch (error: unknown) {
       await images?.afterFailure();
       throw error;
@@ -3659,12 +3659,14 @@ export class ActionExecutor {
     return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
   }
 
-  private async writeChatPrompt(entry: PendingAction, paneId: string, text: string, agent: Record<string, unknown> | undefined,
-    deliveryTarget: PromptDeliveryTarget | undefined) {
+  private async writeChatPrompt(entry: PendingAction, paneId: string, text: string, imagePaths: readonly string[] | undefined,
+    agent: Record<string, unknown> | undefined, deliveryTarget: PromptDeliveryTarget | undefined) {
     const target = text.startsWith("/") && this.codexSkills !== undefined
       ? agent ?? await this.codexPromptOccupant(entry, paneId) : undefined;
     const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
-    const delivered = deliveryKindOfAgent(target) === "codex" ? expandCodexSkill(text, this.codexSkills?.(cwd) ?? []) : text;
+    const rewritten = deliveryKindOfAgent(target) === "codex"
+      ? codexSkillPrompt(text, this.codexSkills?.(cwd) ?? [], "send") : text;
+    const delivered = imagePaths === undefined ? rewritten : attachmentPromptText(rewritten, imagePaths);
     return this.writePromptDelivery(entry, paneId, delivered, deliveryTarget);
   }
 

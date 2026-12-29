@@ -223,17 +223,21 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
 }
 
 void test("the prompt writer expands only leading Codex skills and preserves arguments", async () => {
-  for (const [kind, typed, delivered] of [
-    ["codex", "/watch", "$watch"],
-    ["codex", "/logbook  with details", "$logbook  with details"],
-    ["codex", "/status", "/status"],
-    ["codex", "/unknown", "/unknown"],
-    ["codex", "$watch", "$watch"],
-    ["codex", "/watch/path", "/watch/path"],
-    ["claude", "/watch", "/watch"],
+  const imageStore: PromptAttachmentPort = { write: () => Promise.resolve([IMAGE_PATH]), remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() };
+  for (const [kind, typed, delivered, attachments] of [
+    ["codex", "/watch", "$watch", undefined],
+    ["codex", "/logbook  with details", "$logbook  with details", undefined],
+    ["codex", "/Watch_1.0:beta", "$Watch_1.0:beta", undefined],
+    ["codex", "/watch\nsecond line", "/watch\nsecond line", undefined],
+    ["codex", "/watch", `$watch\n\nAttached image: ${IMAGE_PATH}`, imageStore],
+    ["codex", "/status", "/status", undefined],
+    ["codex", "/unknown", "/unknown", undefined],
+    ["codex", "$watch", "$watch", undefined],
+    ["codex", "/watch/path", "/watch/path", undefined],
+    ["claude", "/watch", "/watch", undefined],
   ] as const) {
     const daemon = new GuardDaemon(kind, IDLE_SCREEN);
-    const reply = await sendPrompt(daemon, false, { sessionCommand: typed, codexSkills: () => ["/watch", "/logbook", "/status"] });
+    const reply = await sendPrompt(daemon, false, { sessionCommand: typed, ...(attachments === undefined ? {} : { attachments }), codexSkills: () => ["/watch", "/logbook", "/Watch_1.0:beta", "/status"] });
     assert.equal(reply.outcome, "ok");
     assert.equal(daemon.calls.find((call) => call.method === "agent.prompt")?.params.text, delivered, `${kind} ${typed}`);
   }

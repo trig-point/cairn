@@ -100,12 +100,13 @@ class FakeThread {
 
 type Listing = (threadId: string, bound: ListingBound) => Promise<boolean>;
 
-function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true)) {
+function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true), codexSkills?: (threadId: string) => readonly string[]) {
   const diagnostics: string[] = [];
   const reader = new CodexTranscriptReader({
     openMask: transcriptMask([]),
     server: { call: thread.call, codexVersion: "0.159.0" },
     threadListed,
+    codexSkills,
     onDiagnostic: (message) => diagnostics.push(message),
     now: () => 0,
   });
@@ -126,16 +127,25 @@ function items(page: TranscriptReaderPage): TranscriptItem[] {
   return page.entries.map((entry) => entry.item);
 }
 
-void test("Codex transcript displays a leading lowercase dollar skill with a slash", async () => {
+void test("Codex transcript displays only known leading dollar skills with a slash", async () => {
   const thread = new FakeThread([
     messageEntry("userMessage", "bare", "$watch"),
     messageEntry("userMessage", "args", "$logbook  this lane"),
-    messageEntry("userMessage", "uppercase", "$Watch"),
+    messageEntry("userMessage", "capitals", "$Watch_1.0:beta"),
+    messageEntry("userMessage", "multiline", "$watch\nsecond line"),
+    messageEntry("userMessage", "image", "$watch\n\nAttached image: /tmp/shot.png"),
+    messageEntry("userMessage", "envpath", "$path is set"),
+    messageEntry("userMessage", "native", "$status"),
     messageEntry("userMessage", "path", "$watch/log"),
   ]);
-  const { reader } = readerOver(thread);
+  const { reader } = readerOver(thread, () => Promise.resolve(true), () => ["/watch", "/logbook", "/Watch_1.0:beta", "/status"]);
   const texts = items(await reader.read(request())).flatMap((item) => item.kind === "you" ? [item.text] : []);
-  assert.deepEqual(texts, ["$watch/log", "$Watch", "/logbook  this lane", "/watch"]);
+  assert.deepEqual(texts, [
+    "$watch/log", "$status", "$path is set", "/watch\n\nAttached image: /tmp/shot.png",
+    "$watch\nsecond line", "/Watch_1.0:beta", "/logbook  this lane", "/watch",
+  ]);
+  const withoutSkills = items(await readerOver(thread).reader.read(request())).flatMap((item) => item.kind === "you" ? [item.text] : []);
+  assert.equal(withoutSkills.at(-1), "$watch");
 });
 
 function commandEntry(id: string, status: "inProgress" | "completed", output: string | null): VendorEntry {
