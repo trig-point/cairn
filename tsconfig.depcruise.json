@@ -73,6 +73,7 @@
       "@cairn/sidecar/registry-install": ["packages/sidecar/src/registry-install.ts"],
       "@cairn/sidecar/credential-vault": ["packages/sidecar/src/credential-vault.ts"],
       "@cairn/connector/gateway-key-records": ["packages/connector/src/model-gateway/key-records.ts"],
+      "@cairn/connector/gateway-key-removal": ["packages/connector/src/model-gateway/all-machine-keys.ts"],
       "@cairn/connector/codex-gateway-check": ["packages/connector/src/model-gateway/codex-gateway-check.ts"],
       "@cairn/connector/local-review-history": ["packages/connector/src/local-review-history.ts"],
       "@cairn/connector/windows-publish-privacy": ["packages/connector/src/corpus/windows-publish-privacy.ts"],
