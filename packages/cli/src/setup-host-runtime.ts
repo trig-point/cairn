@@ -170,7 +170,11 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host config.") }; }
 }
 
-type HostSetupContext = SetupDockerContext & Readonly<{ deferLauncher?: boolean; herdrResume?: HerdrResumeIssue[] }>;
+type HostSetupContext = SetupDockerContext & Readonly<{
+  deferLauncher?: boolean;
+  herdrResume?: HerdrResumeIssue[];
+  onFirstPersonSetup?: NonNullable<HostInstallContext["onFirstPersonSetup"]>;
+}>;
 
 async function checkInstalledLauncher(services: Promise<SetupCheck>, { platform, environment, repositoryRoot, deferLauncher }: HostSetupContext, nodeId: string): Promise<SetupCheck> {
   const reading = await services;
@@ -251,7 +255,9 @@ function localGatewayInstall({ adapter, signal }: ReturnType<typeof setupGateway
 
 function setupInstallContext(context: HostSetupContext, print: (line: string) => void, legacySetup?: LegacySetup): HostInstallContext {
   return { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX, runningNodeVersion: process.versions.node,
-    progress: bindInstallProgress(), print, warn: print, host: { guidedSetup: true, deferLauncher: context.deferLauncher === true, ...(legacySetup === undefined ? {} : { legacySetup }) } };
+    progress: bindInstallProgress(), print, warn: print, host: { guidedSetup: true, deferLauncher: context.deferLauncher === true,
+      ...(context.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: context.onFirstPersonSetup }),
+      ...(legacySetup === undefined ? {} : { legacySetup }) } };
 }
 
 /** Plans, without writing, the install config this request would write, and returns the webhook route decision over it. */

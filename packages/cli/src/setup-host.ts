@@ -59,6 +59,7 @@ type SetupHostStepOptions = {
   /** Consent to restart Herdr; setup sets the install request's field from it. */
   restartHerdr?: boolean;
   deferLauncher?: boolean;
+  onFirstPersonSetup?: (permit: string) => void;
   hostInstallArguments: HostCloudflareArguments;
   repairCloudflare?: (context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>;
   /** The install part's host install, which never asks for the Cloudflare values. */
@@ -72,7 +73,13 @@ function hostStepParts(options: SetupHostStepOptions) {
   const runtimes = new WeakMap<SetupContext<SetupAnswers>, SetupHostRuntime>();
   const runtime = (context: SetupContext<SetupAnswers>): SetupHostRuntime => {
     let current = runtimes.get(context);
-    if (current === undefined) { current = (options.runtime ?? ((input) => createSetupHostRuntime({ ...input, docker: options.docker, deferLauncher: options.deferLauncher === true }, options.print, {}, options.legacySetup)))(context); runtimes.set(context, current); }
+    if (current === undefined) {
+      current = options.runtime?.(context) ?? createSetupHostRuntime({
+        ...context, docker: options.docker, deferLauncher: options.deferLauncher === true,
+        ...(options.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: options.onFirstPersonSetup }),
+      }, options.print, {}, options.legacySetup);
+      runtimes.set(context, current);
+    }
     return current;
   };
   const applies = ({ answers }: SetupContext<SetupAnswers>) => answers.role === "host";

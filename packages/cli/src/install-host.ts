@@ -20,7 +20,7 @@ import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapsh
 import {
   HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
 } from "@cairn/contract/install-config";
-import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, PERSON_CHECK_FILE_NAME } from "@cairn/contract";
 import { fleetModeRecordPath, installFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceInspection, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install-launchd.ts";
@@ -665,6 +665,11 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   const { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed,
     consent, restoreHerdr, checkHerdrRestart } = planned;
   attempt.install = linked;
+  const firstPersonSetup = context.onFirstPersonSetup;
+  // The install lock makes this read part of the run that creates the host's install record.
+  const newLocalSetup = firstPersonSetup !== undefined && context.guidedSetup === true &&
+    request.browserOrigin === undefined && config.sidecar.access === undefined &&
+    await readOptionalText(paths.recordPath) === undefined;
   const publisherFolders = await folderBefore(dirname(paths.publisherConfigPath), configPlan.priorPublisherText !== configPlan.publisherText);
   const problems: string[] = [];
   const privateRefusal = await installWait(context, "securing private directories", context.clock ?? admissionClock, () => directoriesAtStage(paths, context, problems, "after-planning"), result => result === undefined && problems.length === 0);
@@ -703,6 +708,13 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     printSavedPassphrase(context, paths, minting ? passphrase : undefined);
     printHostChecklist(plannedConfig, paths, context.print ?? (() => undefined), context.platform, context.guidedSetup);
     await saveVerifiedHostRecord(paths, configPlan, currentTunnel, context, record, nextStep => { step = nextStep; });
+    if (newLocalSetup) {
+      const permitPath = join(paths.cairnState, PERSON_CHECK_FILE_NAME);
+      if (await readOptionalText(permitPath) === undefined) {
+        const { savePersonSetupPermit } = await import("@cairn/sidecar");
+        firstPersonSetup(await savePersonSetupPermit(permitPath, Date.now(), context.writeOperations));
+      }
+    }
     if (stage === "configuration") return { status: "written", configPath: paths.configPath, role: "host", nodeId: request.nodeId };
     step = "release link switch";
     await linked.flip();

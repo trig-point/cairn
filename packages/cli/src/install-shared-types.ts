@@ -131,6 +131,8 @@ type HostInstallOptions = Readonly<{
   tunnelStrays?: TunnelStraySweeper;
   /** Setup creates the relay DNS record before installing, so readiness requires the relay hostname to resolve. */
   guidedSetup?: boolean;
+  /** The interactive local setup owns the handoff of this permit to its browser. */
+  onFirstPersonSetup?: (permit: string) => void;
   deferLauncher?: boolean;
   /** Reads the revision the sidecar serves; a test injects one in place of the loopback request. */
   servedRevision?: (url: string) => Promise<string | undefined>;
@@ -266,6 +268,8 @@ export type MemberInstallOptions = Readonly<{
   windows?: MemberWindowsOptions;
   /** Setup names the corpus repository and adds GitHub's host key and the deploy key itself, so the install reports them as status (CAI-3192). */
   guidedSetup?: boolean;
+  /** The interactive local setup owns the handoff of this permit to its browser. */
+  onFirstPersonSetup?: (permit: string) => void;
   /** Linux reads linger before any write, because a user unit registered without it dies at logout. */
   linux?: Readonly<{
     userName?: string;
