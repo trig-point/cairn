@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { checkCiResult, checkPlatformResult, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
 import { readPackages, selectPackages, selectionOutputs } from "./ci-package-selection.mts";
 
-const quickChecks = (outcomes: Record<string, string> = {}) => ({ docs_only: "false", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
+const quickChecks = (outcomes: Record<string, string> = {}): Record<string, string> => ({ docs_only: "false", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
 const passed = () => ({ route: { result: "success", outputs: quickChecks() }, "build-test-cli": { result: "success" }, "build-test-sidecar": { result: "success" }, "build-test-rest": { result: "success" }, "web-tests": { result: "success" }, checks: { result: "success" } });
 void test("all required jobs passed", () => assert.deepEqual(checkCiResult(passed()), []));
 const behindRoute = Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map((job) => [job, { result: "skipped" }]));
