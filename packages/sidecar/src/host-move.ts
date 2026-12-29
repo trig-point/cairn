@@ -4,12 +4,12 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, saveMoveYes } from "@cairn/contract/host-move";
 import { MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveYesSchema, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
-import { readSettingsJson, replySettings } from "./settings-http.ts";
+import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.ts";
 
 export type HostMoveRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
 
 type HostMoveOptions = Readonly<{
-  /** The public address of the web app; a yes from any other page is refused. */
+  /** The public address of the web app; beside it only the host's own page gives a yes. */
   origin: string | undefined;
   environment: ConfigEnvironment;
   now?: () => number;
@@ -78,7 +78,7 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
       return replySettings(response, 403, { error: "Operator sign-in required" });
     }
     if (request.url === MOVE_VIEW_API_PATH && request.method === "GET") return replySettings(response, 200, await readMoveView(environment, now));
-    if (request.url === MOVE_YES_API_PATH && request.method === "POST" && origin !== undefined && request.headers.origin === origin) {
+    if (request.url === MOVE_YES_API_PATH && request.method === "POST" && await savesFromPage(request, origin === undefined ? [] : [origin], verifier)) {
       return giveYes(request, response, operatorAccess);
     }
     replySettings(response, 403, { error: "Move request refused" });

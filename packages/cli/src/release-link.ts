@@ -381,6 +381,8 @@ function referenceFiles(platform: string, environment: NodeJS.ProcessEnv, home: 
     record, config, join(home, ".config", "aidb-corpus", "config.json"), join(tools, "checkout.json"),
     ...["cairn", "cairn-connector", "cairn-review-credential-owner"].map((name) => join(bin, `${name}.mjs`)),
     join(environment.CLAUDE_CONFIG_DIR || home, ".claude.json"),
+    // Written out here because the bootstrap can't load the connector's configFile before the build.
+    join(home, ".gemini", "config", "mcp_config.json"),
     ...codexHomes.flatMap((codex) => [join(codex, "config.toml"), join(codex, "hooks.json"), ...filesIn(join(codex, ".cairn-profile"), /^dispatch.*\.mjs$|\.json$/u)]),
     ...(launchFolder === undefined ? [] : filesIn(launchFolder, /cairn/iu)),
     ...(platform === "darwin" ? [...filesIn(launchDaemons, /cairn/iu), ...startDefinitions(join(dirname(record), "services"))] : []),
