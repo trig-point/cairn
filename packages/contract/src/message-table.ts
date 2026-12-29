@@ -25,7 +25,7 @@ import { GATEWAY_KEY_FAILURE_REASONS } from "./fleet/gateway-keys.ts";
 import { AGENT_REPORT_MODEL_PATTERN, MAX_AGENT_REPORT_DIAGNOSTIC_COUNT, RECORD_UNKNOWN_REASONS } from "./agent-report-values.ts";
 import { MAY_START_MAX_BLOCKERS } from "./tracked-work-may-start.ts";
 import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_PATTERN } from "./fleet/launch-route.ts";
-import { AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
+import { AGENT_MODEL_RESTART_OUTCOMES, AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
@@ -44,7 +44,12 @@ import type { FieldDefinition, FieldTable, WireMessageTable } from "./wire-field
 export type { FieldDefinition, FieldTable, MessageDefinition, MessageDirection, RefinementCondition, RefinementDefinition, RefinementValue, WireMessageTable } from "./wire-fields.ts";
 
 
-/** The open permission switch a row and the not-back list carry. */
+const modelPairFields = {
+  model: { kind: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+  effort: { kind: "enum", values: AGENT_EFFORT_LEVELS, nullable: true },
+} as const;
+
+/** The open permission or model switch a row and the not-back list carry. */
 const agentSwitchField = {
   kind: "object",
   optional: true,
@@ -54,6 +59,10 @@ const agentSwitchField = {
     state: { kind: "enum", values: AGENT_SWITCH_STATES },
     reason: { kind: "enum", values: AGENT_SWITCH_REASONS, optional: true },
     detail: { kind: "string", pattern: "^.+$", optional: true },
+    launch: { kind: "object", optional: true, fields: {
+      to: { kind: "object", fields: modelPairFields },
+      from: { kind: "object", optional: true, fields: modelPairFields },
+    } },
     forRole: { kind: "literal", value: true, optional: true },
   },
 } as const;
@@ -1698,6 +1707,18 @@ export const wireMessageTable = {
       },
     },
   },
+  "pull-request-agent.find": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "pull-request-agent.find" },
+      requestId: requestIdField,
+      repository: requiredIdentifier,
+      // For a caller that has a commit and no number.
+      headOid: requiredIdentifier,
+      baseBranch: requiredIdentifier,
+    },
+  },
   "pull-request-agent.result": {
     direction: "server-to-client",
     fields: {
@@ -1710,6 +1731,7 @@ export const wireMessageTable = {
           answer: {
             // As GitHub writes it, when the host knows that.
             repository: requiredIdentifier,
+            number: { kind: "integer", min: 1, max: 2_147_483_647, optional: true },
             state: { kind: "enum", values: ["worker", "orchestrator", "nobody", "not-open", "not-known"] },
             agents: { kind: "array", items: { kind: "object", fields: {
               name: requiredIdentifier, node: requiredIdentifier,
@@ -2593,7 +2615,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.list" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini", "muse"] },
       workingDirectory: nonEmptyStringField,
     },
   },
@@ -3057,6 +3079,19 @@ export const wireMessageTable = {
       permissionMode: permissionModeField,
       // A restart for the role set now: the agent's machine reads the mode itself and ignores permissionMode.
       forRole: { kind: "literal", value: true, optional: true },
+    },
+  },
+  // A model switch is a write under the session's input lease too. It types nothing to the agent (CAI-7663).
+  "agent.model.restart": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.model.restart" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      epoch: epochField,
+      ...modelPairFields,
     },
   },
   // Forget has no session lease, so terminal, pane, and occurrence identify the starting launch.
@@ -3875,7 +3910,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "agent.sessions.listed" },
       requestId: requestIdField,
       nodeId: nodeIdField,
-      kind: { kind: "enum", values: ["claude", "codex", "gemini"] },
+      kind: { kind: "enum", values: ["claude", "codex", "gemini", "muse"] },
       workingDirectory: nonEmptyStringField,
       entries: {
         kind: "array",
@@ -4513,6 +4548,20 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       permissionMode: permissionModeField,
       outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
+      sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "agent.model.restart.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.model.restart.result" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      ...modelPairFields,
+      outcome: { kind: "enum", values: AGENT_MODEL_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
       switchId: { ...nonEmptyStringField, optional: true },
     },

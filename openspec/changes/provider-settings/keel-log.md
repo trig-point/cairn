@@ -145,3 +145,13 @@
 - 2026-12-28 | 4.53, 7.62, 11.7, 11.8, 12.10, 12.11, 12.12, 16.1, 16.2, 16.3, 16.4, 16.5, 16.6, 16.7, 16.8 | removed | operator | Each waits for 1.0.0, so it stands only in the project Known issues.
 - 2026-12-28 | 2.2, 2.5, 3.1, 3.2, 4.90, 6.8, 6.13, 7.5, 9.3, 9.7, 10.17, 11.10, 11.11, 11.12, 12.13, 13.6, 13.8, 14.1, 14.2, 14.3, 14.4, 15.12 | removed | operator | Each waits for a trigger, so it stands only in the project Known issues.
 - 2026-12-28 | 13.3 | dependency | other | What it waited for is merged.
+- 2026-12-28 | 4.92 | added | operator | The operator saw that a Gemini lane had no Helium.
+- 2026-12-28 | 5.14 | added | other | The real Muse starts got a ticket of their own.
+- 2026-12-28 | 11.13 | added | other | New connections to WSL failed on jetragon.
+- 2026-12-28 | 12.16, 12.17 | added | operator | The operator asked for a usage command and for links instead of numbers.
+- 2026-12-28 | 12.18, 12.19, 12.20 | added | operator | The limits of the Gemini accounts come first, then the Muse account.
+- 2026-12-28 | 12.21 | added | operator | The operator turned the fast tier off.
+- 2026-12-28 | 13.9, 13.10 | added | split | Split from the uninstall and the takeover.
+- 2026-12-28 | 13.4 | dependency | split | It waits for 13.9 and 13.10 too.
+- 2026-12-28 | 10.13 | dependency | other | CAI-7386 is done; CAI-7385, CAI-7650 and CAI-7651 are still open.
+- 2026-12-28 | 4.24, 4.43, 4.45, 5.6, 10.6 | dependency | other | What they waited for is settled.

@@ -79,6 +79,16 @@ void test("only the asked machine gets the question, with the program's entries 
   assert.deepEqual((await createMoveRecordRoute(environment)("new"))?.message, { question: null });
 });
 
+void test("the new machine is asked for a key, and the fingerprint it answers reaches the program", async (context) => {
+  const { environment, record } = await host(context);
+  await record([ENTRY]);
+  await saveMoveQuestion({ question: 41, machine: "new", save: null, makeKey: true }, environment);
+  const turn = await createMoveRecordRoute(environment)("new");
+  assert.deepEqual(turn?.message, { question: 41, save: null, makeKey: true });
+  await turn.take(JSON.stringify({ question: 41, entries: [ENTRY], receiverKey: "c".repeat(64) }));
+  assert.equal((await readMoveAnswer(environment))?.receiverKey, "c".repeat(64));
+});
+
 void test("a move that a higher entry replaced hands out none of its questions", async (context) => {
   const { environment, record } = await host(context);
   await record([{ ...ENTRY, outcome: "went-back" }, { ...ENTRY, number: 8, outcome: "done" }]);

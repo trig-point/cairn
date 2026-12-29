@@ -15,12 +15,12 @@ import { parseSidecarFrame } from "../src/fleet/uplink-wire.ts";
 
 // Written by hand rather than derived from the table: Stryker generates no mutants inside an
 // as-const literal, so a wrong row survives every run (AGENTS.md, CAI-1611).
-const expectedEffortLevels = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+const expectedEffortLevels = ["low", "medium", "high", "xhigh", "max", "ultra", "minimal"] as const;
 const expectedEffortByKind = [
   ["claude", ["low", "medium", "high", "xhigh", "max"]],
   ["codex", ["low", "medium", "high", "xhigh", "max", "ultra"]],
   ["muse", ["low", "medium", "high", "xhigh", "max", "ultra"]],
-  ["gemini", ["low", "medium", "high", "xhigh", "max"]],
+  ["gemini", ["minimal", "low", "medium", "high", "xhigh", "max"]],
 ] as const;
 
 const stateBase = {
@@ -79,7 +79,7 @@ void test("the effort vocabulary covers exactly the measured levels, and nothing
     assert.deepEqual([...AGENT_EFFORT_LEVELS_BY_KIND[agentKind]], [...levels]);
   }
   assert.equal(isAgentEffortLevel("ultra"), true);
-  assert.equal(isAgentEffortLevel("minimal"), false);
+  assert.equal(isAgentEffortLevel("minimal"), true);
   assert.equal(agentKindAcceptsEffort("codex", "ultra"), true);
   assert.equal(agentKindAcceptsEffort("claude", "ultra"), false);
   assert.equal(agentKindAcceptsEffort("aider", "high"), false);
@@ -125,6 +125,7 @@ void test("the agent.start action frame carries model and effort to the connecto
   }
   assert.equal(frame.payload.model, "gpt-6.2-sol");
   assert.equal(frame.payload.effort, "max");
+  assert.equal(parsedStartPayload({ kind: "gemini", model: "gemini-helium", effort: "minimal" }).effort, "minimal");
 
   assert.throws(
     () => parseSidecarFrame(JSON.stringify({
