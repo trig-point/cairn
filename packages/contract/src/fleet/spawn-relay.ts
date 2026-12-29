@@ -146,7 +146,7 @@ const replySchema = schema.union([
   startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("started-not-delivered"), reasonCode: schema.enum(STARTUP_REASON_CODES).optional() }).strict(),
   startedFacts.extend({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"),
     reasonCode: schema.enum([...STARTUP_REASON_CODES, ...DELIVERY_REASON_CODES]).optional() }).strict(),
-  schema.object({ relay: schema.literal(1), outcome: schema.literal("refused"), code: identifier, message: schema.string().min(1).max(4096).optional() }).strict(),
+  schema.object({ relay: schema.literal(1), outcome: schema.literal("refused"), code: identifier, message: schema.string().min(1).max(4096).optional(), ticket: schema.string().refine(isLaneTicketKey).optional() }).strict(),
   schema.object({ relay: schema.literal(1), outcome: schema.literal("delivery-unconfirmed"), nodeId: identifier.optional(), paneId: identifier.optional(),
     code: identifier.optional(), message: schema.string().min(1).max(4096).optional() }).strict(),
 ]);

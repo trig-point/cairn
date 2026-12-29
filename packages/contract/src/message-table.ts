@@ -3246,6 +3246,7 @@ export const wireMessageTable = {
           "answer-conflict",
           "feed-unavailable",
           "spawn-failed",
+          "ticket-waits",
           "agent-name-taken",
           "target-not-found",
           "target-has-no-session",

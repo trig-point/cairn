@@ -8,6 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
+import { ReadinessStartStore } from "../src/readiness-start-store.ts";
+import { createStartJudge, type StartReasons } from "../src/tracked-work-judge-start.ts";
 import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
@@ -1768,4 +1771,65 @@ void test("the fleet list judges the host and each member by its connector and g
     nameFor: nodeId => nodeId === "node-host" ? "Amber" : undefined, isConnected: nodeId => connected.includes(nodeId) });
   assert.deepEqual(list(["node-member"]), [{ nodeId: "node-host", name: "Amber", connected: false }, { nodeId: "node-member", name: "node-member", connected: true }]);
   assert.deepEqual(list(["node-host"]), [{ nodeId: "node-host", name: "Amber", connected: true }, { nodeId: "node-member", name: "node-member", connected: false }]);
+});
+
+void test("relay forwards ticket-waits with ticket and not dispatched for managed and targeted starts after a 9.9s judgment", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-relay-switch-"));
+  const timers = steppedTimers();
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"), timers.clock);
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), now: timers.clock, schedule: (drain) => { setImmediate(drain); } });
+  const reservations = LaneReservations.open(":memory:", { ceilings: { target: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { target: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  context.after(async () => { starts.close(); lifts.close(); reservations.close(); await rm(folder, { recursive: true, force: true }); });
+
+  let gate = Promise.withResolvers<StartReasons>();
+  let entered = Promise.withResolvers<void>();
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
+  starts.judgeWith(createStartJudge({
+    reasons: () => () => { entered.resolve(); return gate.promise; },
+    lifts: (issue) => lifts.list({ kind: "start", ...issue }),
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts, pulls: () => Promise.resolve("no") },
+    save: (start, judgment) => starts.judged(start, judgment),
+    schedule: (delayMs, callback) => timers.timer(callback, delayMs),
+    now: timers.clock, diagnostics: () => undefined,
+  }));
+
+  const world = spawnHarness("target", { readSpawnProfile: published, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const spawn = new SpawnHandler({
+    starts, startStops: lifts, reservations, accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["target"], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000, clock: timers.clock, timer: timers.timer,
+  });
+  const relay = new SpawnRelay({ ...harness().options, readSpawnProfile: published, spawn });
+  const heldFacts: StartReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: timers.clock(),
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+
+  const { nodeId: unusedTarget, ...baseFrame } = frame;
+  void unusedTarget;
+  const placement = { version: "1", mode: "explicit", nodeId: "target", startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const managedReq = { ...baseFrame, profile: { identity: approvedProfile }, ticket: "CAI-1", placement };
+  const preview = await relay.relay("source", managedReq, new AbortController().signal);
+  assert.ok(preview.outcome === "placement" && preview.offer !== undefined);
+
+  for (const [source, sent] of [
+    ["source", { ...managedReq, placement: { ...placement, confirmation: preview.offer } }],
+    ["other-machine", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }],
+  ] as const) {
+    gate = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    const pending = relay.relay(source, sent, new AbortController().signal);
+    await entered.promise;
+    timers.stepTo(timers.clock() + 9_900);
+    gate.resolve(heldFacts);
+    const reply = parseSpawnRelayReply(JSON.stringify(await pending));
+    assert.equal(reply.outcome, "refused", source);
+    assert.deepEqual([reply.code, reply.ticket], ["ticket-waits", "CAI-1"], source);
+    assert.ok(reply.message?.includes("(not dispatched)"), reply.message);
+  }
+  assert.deepEqual(world.dispatcher.actions, []);
 });

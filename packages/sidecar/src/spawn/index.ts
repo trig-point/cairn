@@ -4,7 +4,10 @@ import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
-import type { ReadinessStartStore, StartFacts, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
+import type { ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
+import { reasonsLeft, type StartReason } from "@cairn/contract/lifted-stops";
+import type { LiftedStopStore } from "../lifted-stops.ts";
+import { holdingReasons, ticketWaitsText, type Judgment } from "../tracked-work-judge-start.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
  * possibly-live pane and daemon identity fragment appears in the spawned reply or failure message.
@@ -151,6 +154,8 @@ export type SpawnRequester = Readonly<{
   /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
   placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
+  /** Aborts when the requesting connection or relay ends, so a waiting start stops waiting at once. */
+  signal?: AbortSignal | undefined;
   /** A new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
   /** Told the new agent's Cairn ID before its start is sent, so a late or unseen start keeps its role. */
@@ -193,7 +198,7 @@ export type SpawnRequester = Readonly<{
   readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
   onPaneCreated?: (pane: CreatedPane) => void;
   onFencedLaunchClosed?: () => void;
-  onStartRefused?: (code: string) => void;
+  onStartRefused?: (code: string, ticket?: string) => void;
   /** Called once a failed start's pane is confirmed closed, so nothing it held remains. */
   onPaneClosed?: (pane: CreatedPane) => void;
   /** Called when an agent start may have reached the machine; without it, none was sent. */
@@ -273,6 +278,7 @@ type PlacementResponse = (status: AgentSpawnPlacementMessage["status"],
 
 function managedPlacementResult(response: PlacementResponse, requestId: string, result: ServerMessage, reservation: LaneReservation,
   nodeId: string, recorded: boolean, browserOutcome: boolean): ServerMessage {
+  if (result.type === "error" && result.code === "ticket-waits" && recorded && !reservation.dispatched()) return result;
   if (browserOutcome) {
     if (result.type === "agent.spawn.pending" || result.type === "agent.spawned") return result;
     const failure = reservation.failure();
@@ -348,6 +354,8 @@ export const ONBOARDING_STARTED = "onboarding-started";
 export const UPGRADE_NEEDED = "upgrade-needed";
 export const NOT_DISPATCHED = "not dispatched";
 export const DISPATCH_UNCONFIRMED = "dispatch unconfirmed";
+/** At most 11 seconds from acceptance: 10 for the judge and 1 to save. */
+export const START_STOP_WAIT_MS = 11_000;
 const CANARY_CLOSE_RESERVE_MS = 5_000;
 export function canaryStartBudget(requester: SpawnRequester, ceiling: number): number {
   const remaining = requester.startOnly?.remainingMs?.();
@@ -521,6 +529,7 @@ export interface DaemonSpawnPort {
 
 export type SpawnHandlerOptions = Readonly<{
   starts?: Pick<ReadinessStartStore, "accepted"> | undefined;
+  startStops?: Pick<LiftedStopStore, "startStops" | "onStartStopsChange" | "list"> | undefined;
   readStartAttempt?: ReadStartAttempt;
   machines: MachineDirectory;
   reservations?: LaneReservations;
@@ -791,6 +800,7 @@ function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: 
 
 export class SpawnHandler {
   readonly #starts: SpawnHandlerOptions["starts"];
+  readonly #startStops: SpawnHandlerOptions["startStops"];
   readonly #machines: MachineDirectory;
   readonly #reservations: LaneReservations | undefined;
   readonly #readStartAttempt: ReadStartAttempt | undefined;
@@ -846,6 +856,7 @@ export class SpawnHandler {
       throw new RangeError("busyRetryBackoffMs must be a positive finite number");
     }
     this.#starts = options.starts;
+    this.#startStops = options.startStops;
     this.#machines = options.machines;
     this.#reservations = options.reservations;
     this.#readStartAttempt = options.readStartAttempt;
@@ -1257,8 +1268,9 @@ export class SpawnHandler {
     resolvedWorkingDirectory: string,
     progress: SpawnProgress | undefined,
   ): Promise<ServerMessage> {
-    // The one place every start passes, new or resumed; it only queues, so nothing here can hold the start up.
-    const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation));
+    const waitForJudgment = this.#startStops?.startStops().state === "on";
+    // The one place every start passes, new or resumed; when the switch is off nothing waits or sets a timer.
+    const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation), waitForJudgment);
     let pane: PaneState = "none";
     let paneClosed = false;
     let maybeSent = false;
@@ -1267,11 +1279,52 @@ export class SpawnHandler {
     spawnRequester = { ...spawnRequester, onStartMaybeSent: () => { maybeSent = true; },
       onPaneClosed: (closed) => { paneClosed = true; onPaneClosed?.(closed); } };
     try {
+      const refused = waitForJudgment && recorded !== undefined
+        ? await this.waitForStartStop(message, spawnRequester, recorded) : undefined;
+      if (refused !== undefined) {
+        result = refused;
+        return result;
+      }
       result = await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
         state => { pane = state; });
       return result;
     } finally {
       recorded?.ended(startOutcome(result, pane, maybeSent, paneClosed));
+    }
+  }
+
+  private async waitForStartStop(message: AgentSpawnMessage, requester: SpawnRequester, recorded: RecordedStart): Promise<ErrorMessage | undefined> {
+    const wait = recorded.waitForJudgment;
+    if (wait === undefined) return undefined;
+    const senderGone = () => requester.isCurrent?.() === false || requester.signal?.aborted === true;
+    const answer = await this.awaitStartJudgment(wait, requester, senderGone);
+    if (senderGone()) return this.preSendError(message, "machine-not-connected", "Source disconnected");
+    if (answer === undefined || answer.judgment.wouldRefuse !== true || this.#startStops?.startStops().state !== "on") return undefined;
+    const left = this.reasonsStillHolding(answer.ticket, answer.judgment);
+    if (left.length === 0) return undefined;
+    recorded.refused("ticket-waits");
+    requester.onStartRefused?.("ticket-waits", answer.ticket);
+    return this.preSendError(message, "ticket-waits", ticketWaitsText(answer.ticket, left), "ticket");
+  }
+
+  private async awaitStartJudgment(wait: NonNullable<RecordedStart["waitForJudgment"]>, requester: SpawnRequester, senderGone: () => boolean): Promise<StartJudgmentAnswer | undefined> {
+    const cancel = new AbortController();
+    if (senderGone() || this.#startStops?.startStops().state !== "on") { cancel.abort(); return await wait(cancel.signal); }
+    const onSenderAbort = () => cancel.abort();
+    requester.signal?.addEventListener("abort", onSenderAbort, { once: true });
+    const stopWatchingSwitch = this.#startStops.onStartStopsChange((state) => { if (state.state !== "on") cancel.abort(); });
+    const stopTimer = this.#timer(() => cancel.abort(), START_STOP_WAIT_MS);
+    try { return await wait(cancel.signal); }
+    finally { stopTimer(); stopWatchingSwitch(); requester.signal?.removeEventListener("abort", onSenderAbort); }
+  }
+
+  private reasonsStillHolding(ticket: string, judgment: Judgment): StartReason[] {
+    const holding = holdingReasons(judgment.reasons);
+    if (holding.length === 0 || judgment.issue === undefined || this.#startStops === undefined) return holding;
+    try { return reasonsLeft(holding, this.#startStops.list({ kind: "start", ...judgment.issue })).left; }
+    catch (error: unknown) {
+      this.#onDiagnostic(`Could not recheck lifted stops for ${ticket}: ${describeFailure(error)}`);
+      return holding;
     }
   }
 

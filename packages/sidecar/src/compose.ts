@@ -1487,7 +1487,7 @@ async function composeStartedSidecar(
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
-  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`);
+  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1941,6 +1941,7 @@ async function composeStartedSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
+    startStops: liftedStops,
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -3272,6 +3273,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
 
 function composedSpawnHandler(options: Readonly<{
   starts: ReadinessStartStore;
+  startStops: LiftedStopStore;
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
@@ -3330,6 +3332,7 @@ function composedSpawnHandler(options: Readonly<{
   });
   const handler = new SpawnHandler({
     starts: options.starts,
+    startStops: options.startStops,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

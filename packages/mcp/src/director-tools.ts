@@ -1351,7 +1351,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: LANE_STARTERS,
 		title: "Read the lifted stops",
 		description: "Returns as JSON every stop the operator lifted, newest first, with who, when, why, what it covers and whether it was taken back, " +
-			"and the tickets whose newest start waits. Only the operator can lift a stop or take a lift back, on the Operator asks page.",
+			"the tickets whose newest start waits, and startStops with whether the start switch is on, off or not-read and since when. " +
+			"liftsState not-read means the lifts could not be read and an empty lifts list says nothing. Only the operator can lift a stop, take a lift back or change the switch.",
 		inputSchema: agentRestartsRequestSchema.pick({}),
 		annotations: {readOnlyHint: true},
 	}, () => readLiftedStops(options));

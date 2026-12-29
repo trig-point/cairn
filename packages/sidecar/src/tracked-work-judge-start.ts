@@ -53,6 +53,26 @@ export function stopText(reason: StartReason): string {
   }
 }
 
+/** One sentence naming every reason that still holds and where the operator can lift them. */
+export function ticketWaitsText(ticket: string, reasons: readonly StartReason[]): string {
+  const clauses = reasons.flatMap((reason) => {
+    switch (reason.kind) {
+      case "blocker": return [`blocked by ${reason.ticket}`];
+      case "plan-task": return [`waits for ${reason.ticket ?? `task ${reason.task}`} of its plan`];
+      case "wait": return [`waits for ${reason.words}`];
+      case "finished": return [];
+    }
+  });
+  return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`;
+}
+
+/** Unlifted holding reasons reconstructed from a saved judgment's plain records. */
+export function holdingReasons(reasons: readonly Readonly<Record<string, string>>[]): StartReason[] {
+  return reasons
+    .filter((reason) => reason.kind !== "finished" && reason.liftId === undefined)
+    .map((reason) => ({ ...reason, holds: true }) as unknown as StartReason);
+}
+
 /** Ends a read with the judgment's time, also one that ignores its signal. */
 function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value> {
   return new Promise((resolve, reject) => {
@@ -63,8 +83,39 @@ function within<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value
   });
 }
 
+type PlanFetch = Promise<Readonly<{ tasks: readonly PlanTask[]; where: Readonly<{ repository: string; change: string }> }> | undefined>;
+type SharedPlanRead = (source: KeelSource, signal: AbortSignal) => PlanFetch;
+
+/** Concurrent judgments on the same plan share one in-flight GitHub read so a burst does not queue behind itself. */
+function createSharedPlanRead(github: Pick<GitHubMergeReader, "readPlansNow"> | undefined): SharedPlanRead {
+  const inFlight = new Map<string, { promise: PlanFetch; waiters: number; abort: AbortController }>();
+  return (source, signal) => {
+    if (signal.aborted) return Promise.reject(new Error("out of time", { cause: signal.reason }));
+    if (github === undefined) return Promise.reject(new Error("plans are not read on this host"));
+    const key = `${source.repository.toLowerCase()}\0${source.changeId}`;
+    let entry = inFlight.get(key);
+    if (entry === undefined) {
+      const abort = new AbortController();
+      const promise: PlanFetch = github.readPlansNow([source], abort.signal).then(([readResult]) => {
+        const fetched = readResult!();
+        if (fetched.outcome === "failed" && fetched.failure === KEEL_NOT_FOUND) return undefined;
+        if (fetched.outcome !== "read") throw new Error(fetched.outcome === "failed" ? fetched.failure : fetched.outcome);
+        return { tasks: fetched.snapshot.tasks, where: { repository: source.repository, change: source.changeId } };
+      }).finally(() => { inFlight.delete(key); });
+      entry = { promise, waiters: 0, abort };
+      inFlight.set(key, entry);
+    }
+    entry.waiters += 1;
+    const current = entry;
+    const onAbort = () => { if (--current.waiters <= 0) current.abort.abort(); };
+    signal.addEventListener("abort", onAbort, { once: true });
+    return within(signal, current.promise).finally(() => { signal.removeEventListener("abort", onAbort); });
+  };
+}
+
 /** Each fact is read on its own, so one failure never hides a hold that another source shows. */
 export function createStartReasons(options: StartReasonsOptions): ReadStartReasons {
+  const readPlanFile = createSharedPlanRead(options.github);
   return async (key, signal) => {
     const found: Found = { reasons: [], unread: [] };
     const factsAt = (options.now ?? Date.now)();
@@ -85,7 +136,7 @@ export function createStartReasons(options: StartReasonsOptions): ReadStartReaso
     // The plan needs only the ticket's own read, so a slow read of the blockers never costs it.
     const planned: Found = { reasons: [], unread: [] };
     const planning = ticket?.kind === "read" && isOpen(ticket.ticket.status.category)
-      ? readPlan(options, chosen, ticket, [...new Set([key, ticket.ticket.key, ...ticket.earlierKeys])], planned, readInto(planned), signal) : undefined;
+      ? readPlan(options, readPlanFile, chosen, ticket, [...new Set([key, ticket.ticket.key, ...ticket.earlierKeys])], planned, readInto(planned), signal) : undefined;
     const own = await reading;
     const keys = [...new Set([key, ...own ? [own.key] : [], ...ticket?.kind === "read" ? [ticket.ticket.key, ...ticket.earlierKeys] : []])];
     const issue = own === undefined || own === null ? {} : { issue: { connectionId: chosen.scope.holder, issueId: own.issueId } };
@@ -150,18 +201,15 @@ function planAddress(store: TrackedWorkStore, connectionId: string, project: Ext
   return link.keelSource ?? "none";
 }
 
-async function readPlan({ store, github }: StartReasonsOptions, { scope, reader }: Chosen, ticket: Extract<TicketRead, { kind: "read" }>,
-  keys: readonly string[], found: Found, read: Read, signal: AbortSignal): Promise<void> {
+async function readPlan({ store, github }: StartReasonsOptions, readPlanFile: SharedPlanRead, { scope, reader }: Chosen,
+  ticket: Extract<TicketRead, { kind: "read" }>, keys: readonly string[], found: Found, read: Read, signal: AbortSignal): Promise<void> {
   const plan = await read({ kind: "plan" }, async () => {
     const tracked = store();
     if (tracked === undefined || github === undefined) throw new Error("plans are not read on this host");
     const source = planAddress(tracked, scope.holder, ticket.project);
     if (source === "none") return undefined;
     if (source === "unknown") { found.unread.push({ kind: "plan-link" }); return undefined; }
-    const fetched = (await github.readPlansNow([source], signal))[0]!();
-    if (fetched.outcome === "failed" && fetched.failure === KEEL_NOT_FOUND) return undefined;
-    if (fetched.outcome !== "read") throw new Error(fetched.outcome === "failed" ? fetched.failure : fetched.outcome);
-    return { tasks: fetched.snapshot.tasks, where: { repository: source.repository, change: source.changeId } };
+    return await readPlanFile(source, signal);
   });
   if (plan === undefined) return;
   // Outside the plan's own read: the deadline must not end this while it still writes what it found.
@@ -344,6 +392,8 @@ export type Judgment = Readonly<{
   /** What holds, and that the ticket is finished. */
   reasons: readonly Readonly<Record<string, string>>[];
   unread: readonly JudgedUnread[];
+  /** Kept in memory so a waiting start can recheck lifts right before refusing. */
+  issue?: StartReasons["issue"] | undefined;
 }>;
 
 const recorded = (reason: StartReason) =>
@@ -389,7 +439,13 @@ async function judgeStart(options: StartJudgeOptions, now: () => number, start: 
     ...left.filter(({ holds, kind }) => holds || kind === "finished").map(recorded),
     ...lifted.map(({ reason, lift }) => ({ ...recorded(reason), liftId: lift.id, liftedBy: lift.by })),
   ];
-  options.save(start, { ...startVerdict({ ...facts, reasons: left, unread: missing }, worked), factsAt: facts.factsAt, reasons, unread: missing });
+  options.save(start, {
+    ...startVerdict({ ...facts, reasons: left, unread: missing }, worked),
+    factsAt: facts.factsAt,
+    reasons,
+    unread: missing,
+    ...(facts.issue === undefined ? {} : { issue: facts.issue }),
+  });
 }
 
 /** Judges recorded starts, four at a time. A start whose time runs out while it waits is "not read", never dropped. */

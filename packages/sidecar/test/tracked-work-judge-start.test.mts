@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { StartReason } from "@cairn/contract/lifted-stops";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
-import { createStartJudge, createStartReasons, linkedPullsBefore, startVerdict, START_JUDGE_LIMITS, type EarlierWork, type Judgment, type ReadStartReasons, type StartReasonsOptions, type StartReasons, type StartToJudge } from "../src/tracked-work-judge-start.ts";
+import { createStartJudge, createStartReasons, linkedPullsBefore, startVerdict, START_JUDGE_LIMITS, ticketWaitsText, type EarlierWork, type Judgment, type ReadStartReasons, type StartReasonsOptions, type StartReasons, type StartToJudge } from "../src/tracked-work-judge-start.ts";
 import type { Worked } from "../src/start-earlier-work.ts";
 
 const HOLD: StartReason = { kind: "blocker", connectionId: "work", issueId: "uuid-9", ticket: "CAI-9", holds: true };
@@ -277,4 +277,38 @@ void test("a judged start is not read when reading its lifts throws", async () =
   assert.deepEqual([answer, wouldRefuse, unread], ["not-read", null, [{ kind: "lifts" }]]);
   assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9" }]);
   assert.deepEqual(diagnostics, [error]);
+});
+
+void test("concurrent judgments share one in-flight plan read and format all holding reasons", async () => {
+  let planReads = 0;
+  const planGate = Promise.withResolvers<void>();
+  const tasks = [
+    { task: "3.1", ticket: "CAI-10", dependsOn: [], section: 3, done: false, title: "3.1", text: "3.1" },
+    { task: "3.2", ticket: "CAI-11", dependsOn: ["3.1"], section: 3, done: false, title: "3.2", text: "3.2" },
+    { task: "3.3", ticket: "CAI-12", dependsOn: ["3.1"], section: 3, done: false, title: "3.3", text: "3.3" },
+  ];
+  const reader = {
+    readTicket: (key: string) => Promise.resolve({ kind: "read" as const, ticket: { key, title: "t", status: { name: "Todo", category: "unstarted" as const } },
+      earlierKeys: [], project: { id: "p", slugId: "p", name: "p", link: { keelSource: { repository: "acme/app", changeId: "change" } } }, start: { descriptionWait: null, blockers: [] } }),
+    readTickets: (keys: readonly string[]) => Promise.resolve({ cost: {}, reads: new Map(keys.map((key) => [key, {
+      kind: "answered" as const, ticket: { issueId: `uuid-${key}`, key, url: "", statusName: "Todo", category: "unstarted" as const, descriptionWait: null, blockedBy: [] },
+    }])) }),
+  };
+  const read = createStartReasons({
+    store: () => ({ listItems: () => [] }) as unknown as ReturnType<StartReasonsOptions["store"]>,
+    choose: () => ({ scope: { holder: "work" }, reader }) as unknown as ReturnType<StartReasonsOptions["choose"]>,
+    github: { readPlansNow: async () => { planReads += 1; await planGate.promise; return [() => ({ outcome: "read" as const, snapshot: { tasks } })]; } } as unknown as NonNullable<StartReasonsOptions["github"]>,
+    diagnostics: () => undefined,
+  });
+  const signal = new AbortController().signal;
+  const both = Promise.all([read("CAI-11", signal), read("CAI-12", signal)]);
+  await new Promise(setImmediate);
+  assert.equal(planReads, 1);
+  planGate.resolve();
+  assert.deepEqual((await both).map((facts) => facts.reasons.length), [1, 1]);
+  assert.equal(ticketWaitsText("CAI-1", [
+    { kind: "blocker", connectionId: "work", issueId: "uuid-2", ticket: "CAI-2", holds: true },
+    { kind: "plan-task", repository: "acme/app", change: "change", task: "3.2", holds: true },
+    { kind: "wait", where: "description", words: "the release", holds: true },
+  ]), "CAI-1 can't start yet: blocked by CAI-2; waits for task 3.2 of its plan; waits for the release. The operator can let it start under Stops on Operator asks.");
 });

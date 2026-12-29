@@ -94,7 +94,7 @@ export interface SpawnFormProps {
 }
 
 function fieldError(record: SpawnRecord | undefined, fieldName: SpawnDraftField): string | null {
-  if (record?.status !== "failed" || record.errorCode !== "validation-failed") {
+  if (record?.status !== "failed" || (record.errorCode !== "validation-failed" && record.errorCode !== "ticket-waits")) {
     return null;
   }
   return record.errorFieldPath === fieldName
@@ -785,7 +785,8 @@ function spawnNotices(record: SpawnRecord | undefined, snapshot: FleetSnapshot, 
     ? spawnErrorNotice(record) : null;
   return {
     // The ticket's refusal is said at its field, not a second time above the form.
-    displayedError: localError === TICKET_REFUSAL ? null : localError ?? recordError,
+    displayedError: localError === TICKET_REFUSAL || (localError === null && record?.errorCode === "ticket-waits" && fieldError(record, "ticket") !== null)
+      ? null : localError ?? recordError,
     pendingNotice: record?.status === "pending" ? spawnDeliveredNotice(record) ?? spawnPendingNotice(record.status) : null,
     acknowledgedNotice: record?.status === "acknowledged" && startingNotice === null
       ? spawnAcknowledgedNotice(record.status, startedState) : null,
