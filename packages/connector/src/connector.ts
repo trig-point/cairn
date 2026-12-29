@@ -1,9 +1,10 @@
+import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
-import type { LaneCopies } from "./lane-copies/lane-copies.ts";
+import { LANE_COPY_SWEEP_INTERVAL_MS, type LaneCopies } from "./lane-copies/lane-copies.ts";
 import type { GatewayEndpointsPort } from "./uplink/gateway-endpoints.ts";
 import type { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 import { PaidCodexPaneSessions } from "./paid-conversations.ts";
@@ -694,6 +695,8 @@ export class FleetConnector {
   private daemonGeneration: number | undefined;
   private readonly restoredWorkspaces: RestoredWorkspaces | undefined;
   private readonly restartSweep: RestartSweep | undefined;
+  private nextCopyObservation = 0;
+  private nextCopyDiagnostic = 0;
   private copySweep: AbortController | undefined;
   /** The pane list read with the newest agent list; absent when it could not be read whole. */
   private listedPanes: readonly ListedPane[] | undefined;
@@ -2673,23 +2676,32 @@ export class FleetConnector {
     if (laneCopies === undefined || daemonClient === undefined || agentIdentities === undefined || attempts === undefined
       || generation === undefined || !this.herdrRun.decided(generation) || this.copySweep !== undefined) return;
     const now = Date.now();
+    if (now < this.nextCopyObservation) return;
+    this.nextCopyObservation = now + 60_000;
     const controller = new AbortController();
     this.copySweep = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+    const { signal } = controller;
     const current = () => !signal.aborted && this.controlLink === link && this.daemonGeneration === generation;
-    const unresolvedStart = (id: string) => {
-      const inventory = attempts.inventoryReason();
-      return inventory === "start-in-flight" || inventory === "start-unconfirmed"
-        || (attempts.launchMayBeWritten(id) && attempts.readyProof(id) === undefined);
+    const unread = (reason: string) => {
+      const at = Date.now();
+      if (at >= this.nextCopyDiagnostic) {
+        this.nextCopyDiagnostic = at + LANE_COPY_SWEEP_INTERVAL_MS;
+        this.onDiagnostic(`Lane copy cleanup held: ${reason}`);
+      }
+      return reason;
     };
+    const unresolvedStart = (copy: LaneCopy) =>
+      attempts.unconfirmedStartInCopy(copy.attemptId, copy.root) || this.actionExecutor?.hasStartInCopy(copy.root) === true;
     const read = async () => {
       await agentIdentities.hintWriter.idle();
       const identities = await agentIdentities.port.read();
       const panes = this.listedPanes;
       const agents = this.latestAgentList?.agents;
-      if (!current() || identities.kind !== "ok" || panes === undefined || agents === undefined
-        || panes.some(pane => pane.restoreError !== undefined || pane.cwd === undefined)
-        || agents.some(agent => !agent.cwd && !agent.foreground_cwd)) return undefined;
+      if (!current()) return "The connection changed during the check.";
+      if (identities.kind !== "ok") return unread("Agent identities could not be read.");
+      if (panes === undefined || agents === undefined) return unread("The terminal or agent list could not be read.");
+      if (panes.some(pane => pane.restoreError !== undefined)) return unread("A terminal did not restore.");
+      if (agents.some(agent => !agent.cwd && !agent.foreground_cwd)) return unread("An agent's folder is unknown.");
       const open = identities.records.filter(record => record.herdrSession === agentIdentities.port.herdrSession).flatMap(record => {
         const home = record.switch?.state === "closed" ? undefined : record.switch?.home;
         const missing = this.herdrRun.missing?.has(record.cairnAgentId) === true ? record.attached : undefined;
@@ -2701,25 +2713,29 @@ export class FleetConnector {
     };
     void (async () => {
       const observed = await read();
-      if (observed === undefined) return;
       const within = (root: string, folders: readonly string[]) => folders.some(folder => isInsideRoot(root, folder));
-      laneCopies.recordAgentEnds(observed.active, now, copy => unresolvedStart(copy.attemptId) || within(copy.root, observed.open));
+      if (typeof observed !== "string") laneCopies.recordAgentEnds(observed.active, now, copy =>
+        unresolvedStart(copy) || within(copy.root, observed.open));
       if (!laneCopies.claimSweep(now)) return;
       await laneCopies.sweepAfterMerge({
         move: moveCopy,
         log: line => this.onDiagnostic(line),
-        inUse: async (copy, folder) => {
+        inUse: async (copy, folder, check) => {
+          check.throwIfAborted();
           const latest = await read();
-          if (latest === undefined) return "The connector could not read the current agents.";
-          if (unresolvedStart(copy.attemptId) || this.actionExecutor?.hasStartInCopy(copy.root) === true) return "A start has not been confirmed.";
+          if (typeof latest === "string") return latest;
+          if (unresolvedStart(copy)) return "A start has not been confirmed.";
           if (within(copy.root, latest.open)) return "An agent has not returned or has an open permission switch.";
+          if (within(folder, latest.active)) return "An agent is still running there.";
           const result = await daemonClient.request(this.options.credential.nodeId, "pane.list", {}, "pane_list",
-            { expectedGeneration: generation });
-          if (!Array.isArray(result.panes)) return "The connector could not read the terminals.";
+            { expectedGeneration: generation }).catch((error: unknown) => ({ panes: undefined, error }));
+          if (!Array.isArray(result.panes)) return unread("The connector could not read the terminals.");
           const hold = await terminalInCopy(folder, result.panes);
-          if (hold !== undefined) return hold;
-          if (await outsideTerminal(folder, signal)) return "A process is still open there.";
-          if (unresolvedStart(copy.attemptId) || this.actionExecutor?.hasStartInCopy(copy.root) === true) return "A start has not been confirmed.";
+          if (hold !== undefined) return hold.kind === "unread" ? unread(hold.reason) : hold.reason;
+          const outside = await outsideTerminal(folder, check).catch((error: unknown) => ({ error }));
+          if (typeof outside !== "boolean") return unread("External process folders could not be read.");
+          if (outside) return "A process is still open there.";
+          if (unresolvedStart(copy)) return "A start has not been confirmed.";
           return current() ? undefined : "The connection changed during the check.";
         },
       }, now, signal);

@@ -24,10 +24,10 @@ type Machine = ListLimits & Readonly<{ panes: readonly PaneFolder[] | undefined;
 type Places = Readonly<{ agents: readonly string[]; all: readonly string[]; proved: boolean }>;
 
 const COPY_LOOK_MILLISECONDS = 5_000;
-const MERGE_QUESTION_MILLISECONDS = 10_000;
+export const MERGE_QUESTION_MILLISECONDS = 10_000;
 const FOLDER_WALK_MILLISECONDS = 20_000;
 const REF_DELETE_MILLISECONDS = 5_000;
-const BRANCHES_PER_QUESTION = 50;
+export const BRANCHES_PER_QUESTION = 50;
 const UNSAVED = "It holds commits that exist nowhere else.";
 const COPIES_AT_A_TIME = 4;
 const TOO_SLOW = "Cannot tell what it holds: reading it took too long.";
@@ -197,7 +197,7 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   }
   const inside = (folder: string) => isInsideRoot(copy.root, folder);
   if (places?.agents.some(inside) === true) return { line: { ...listed, why: "Its agent runs." } };
-  if (places?.proved !== true) return { line: { ...listed, why: UNTOLD } };
+  if (places?.proved !== true) return { line: { ...listed, why: copy.kept === undefined ? UNTOLD : `${UNTOLD} Kept: ${copy.kept}` } };
   const kept = copy.kept === undefined ? "" : ` Kept: ${copy.kept}`;
   if (copy.phase === "adding") {
     // Only a copy whose removal was tried can have been emptied; a start may still be making the others.

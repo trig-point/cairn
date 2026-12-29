@@ -8605,7 +8605,7 @@ export class ActionExecutor {
         requireGitHubLane: true,
         admitLaunch: store === undefined ? undefined : () => {
           const verdict = write.retry === undefined
-            ? store.journalLaunch(requestId, daemonGeneration, paneId, name, consume, attempt?.id)
+            ? store.journalLaunch(requestId, daemonGeneration, paneId, name, consume, attempt?.id, request.payload.workingDirectory)
             : store.rearmFallbackWrite(write.retry.fallback, write.retry.expired);
           journaled = verdict === "ok";
           return journaled && write.retry?.expired() === true ? "budget-expired" : verdict;

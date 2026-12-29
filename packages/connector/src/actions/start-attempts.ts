@@ -1,3 +1,4 @@
+import { isInsideRoot } from "@cairn/herdr-client";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -196,6 +197,8 @@ export class StartAttempts {
       `);
       const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
       if (!columns.some(column => column.name === "proof")) database.exec("ALTER TABLE launch_settlements ADD COLUMN proof TEXT");
+      const launchColumns = database.prepare("PRAGMA table_info(unresolved_launches)").all();
+      if (!launchColumns.some(column => column.name === "folder")) database.exec("ALTER TABLE unresolved_launches ADD COLUMN folder TEXT");
       syncDirectory(dirname(this.path), process.platform);
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
@@ -247,16 +250,16 @@ export class StartAttempts {
     return this.sourceHold() === operationId;
   }
 
-  public journalLaunch(id: string, generation: number, pane: string, name: string, consume?: () => boolean, attempt?: string): string {
+  public journalLaunch(id: string, generation: number, pane: string, name: string, consume?: () => boolean, attempt?: string, folder?: string): string {
     const database = this.open();
     database.exec("BEGIN IMMEDIATE");
     try {
       if (this.sourceHold() !== null) return "source-held";
       if (consume?.() === false) return "not-authorized";
       const inserted = database.prepare(`
-        INSERT INTO unresolved_launches (id, generation, pane, name)
-        SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM unresolved_launches) < ?
-      `).run(id, this.generation(generation), pane, name, this.capacity);
+        INSERT INTO unresolved_launches (id, generation, pane, name, folder)
+        SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM unresolved_launches) < ?
+      `).run(id, this.generation(generation), pane, name, folder ?? null, this.capacity);
       if (inserted.changes !== 1) throw new Error("Launch evidence store is full");
       if (attempt !== undefined) database.prepare("INSERT INTO launch_settlements (attempt, request) VALUES (?, ?)").run(attempt, id);
       database.exec("COMMIT");
@@ -440,6 +443,12 @@ export class StartAttempts {
         settle.run(daemon, agent.pane_id, agent.name, agent.terminal_id, daemon, agent.pane_id);
       }
     }
+  }
+
+  public unconfirmedStartInCopy(attemptId: string, root: string): boolean {
+    if (this.launchMayBeWritten(attemptId) && this.readyProof(attemptId) === undefined) return true;
+    const rows = this.open().prepare("SELECT folder FROM unresolved_launches WHERE folder IS NOT NULL").all();
+    return rows.some(({ folder }) => typeof folder === "string" && isInsideRoot(root, folder));
   }
 
   public inventoryReason(): BulkMoveHoldResult["inventory"]["reason"] {

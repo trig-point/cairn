@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstat, realpath, rename } from "node:fs/promises";
+import { lstat, readdir, readlink, realpath, rename } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { HERDR_SIGNING_OSASCRIPT_PROGRAM } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
@@ -25,32 +26,48 @@ export async function moveCopy(from: string, to: string): Promise<void> {
   if (moved.ino !== source.ino || moved.dev !== source.dev) throw new Error("The move could not be confirmed.");
 }
 
-export async function outsideTerminal(root: string, signal: AbortSignal): Promise<boolean> {
-  // Windows holds a process's cwd open against directory moves.
-  if (process.platform === "win32") return false;
-  const program = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
-  const { stdout, stderr } = await run(program, ["-n", "-P", "-d", "cwd", "-F0n"], {
+async function linuxProcessFolders(signal: AbortSignal): Promise<string[]> {
+  const owner = process.getuid?.();
+  if (owner === undefined) throw new Error("Process ownership could not be read.");
+  const folders: string[] = [];
+  for (const pid of await readdir("/proc")) {
+    if (!/^\d+$/u.test(pid)) continue;
+    signal.throwIfAborted();
+    const path = join("/proc", pid);
+    try {
+      if ((await lstat(path)).uid === owner) folders.push(await readlink(join(path, "cwd")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return folders;
+}
+
+export async function outsideTerminal(root: string, signal: AbortSignal, platform = process.platform, lsof = run): Promise<boolean> {
+  if (platform === "win32") return false;
+  if (platform === "linux") return (await linuxProcessFolders(signal)).some(folder => isInsideRoot(root, folder));
+  if (platform !== "darwin") throw new Error("Process folder checks are unavailable.");
+  const { stdout } = await lsof("/usr/sbin/lsof", ["-n", "-P", "-d", "cwd", "-F0n"], {
     windowsHide: true, signal, timeout: 5_000, maxBuffer: 8 * 1024 * 1024,
   });
   const folders = stdout.split("\0").flatMap(field => field.startsWith("n/") ? [field.slice(1)] : []);
-  if (stderr !== "" || folders.length === 0) throw new Error("Process folders could not be read.");
+  if (folders.length === 0) throw new Error("Process folders could not be read.");
   return folders.some(folder => isInsideRoot(root, folder));
 }
 
-
-export async function terminalInCopy(root: string, panes: readonly unknown[]): Promise<string | undefined> {
+export async function terminalInCopy(root: string, panes: readonly unknown[]): Promise<{ kind: "unread" | "held"; reason: string } | undefined> {
   for (const pane of panes) {
-    if (typeof pane !== "object" || pane === null) return "A terminal's folder is unknown.";
+    if (typeof pane !== "object" || pane === null) return { kind: "unread", reason: "A terminal's folder is unknown." };
     const { cwd, foreground_cwd: foreground } = pane as { cwd?: unknown; foreground_cwd?: unknown };
-    if (typeof cwd !== "string" || cwd === "") return "A terminal's folder is unknown.";
+    if (typeof cwd !== "string" || cwd === "") return { kind: "unread", reason: "A terminal's folder is unknown." };
     for (const path of [cwd, foreground]) {
       if (typeof path !== "string" || path === "") continue;
-      if (isInsideRoot(root, path)) return "A terminal is still open there.";
+      if (isInsideRoot(root, path)) return { kind: "held", reason: "A terminal is still open there." };
       const resolved = await realpath(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return path;
         throw error;
       });
-      if (isInsideRoot(root, resolved)) return "A terminal is still open there.";
+      if (isInsideRoot(root, resolved)) return { kind: "held", reason: "A terminal is still open there." };
     }
   }
   return undefined;
