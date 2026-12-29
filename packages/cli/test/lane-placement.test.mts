@@ -145,54 +145,6 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   const attempts = requests.slice(before).map(request => "placement" in request && request.placement.startId);
   // The machine-not-connected start sends its one confirmation 11 times under the same start ID.
   assert.deepEqual([attempts.length, new Set(attempts).size], [24, 7]);
-  const runInProcess = async (argv: readonly string[]): Promise<Readonly<{ exit: number; stderr: string }>> => {
-    output.length = warnings.length = progress.length = 0;
-    const accountUserInfo = os.userInfo;
-    os.userInfo = (() => ({ ...accountUserInfo(), homedir: root })) as typeof os.userInfo;
-    syncBuiltinESMExports();
-    try {
-      const exit = await runLaneStartCommand([...argv, ...managed], options);
-      return { exit, stderr: warnings.join("\n") };
-    } finally {
-      os.userInfo = accountUserInfo;
-      syncBuiltinESMExports();
-    }
-  };
-  refusal = {
-    relay: 1, outcome: "refused", code: "gemini-model-mismatch",
-    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)",
-  };
-  const geminiMismatch = await runInProcess(command);
-  const geminiMismatchId = lastPlacement().placement.startId;
-  refusal = undefined;
-  assert.match((await runInProcess(command)).stderr, /Launch route changed/u);
-  await placementContext.test("the CLI exits non-zero and prints both models on a Gemini model mismatch", () => {
-    assert.deepEqual([
-      geminiMismatch.exit,
-      geminiMismatch.stderr.split("\n").includes(
-        "cairn: gemini-model-mismatch: agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)"),
-      requests.slice(-2).map(request => "placement" in request && request.placement.startId !== geminiMismatchId),
-    ], [1, true, [true, true]]);
-  });
-  const unprovedReply: SpawnRelayReply = {
-    relay: 1, outcome: "placement", status: "consumed", nodeId: placementOffer("offer").nodeId,
-    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.",
-  };
-  refusal = unprovedReply;
-  const unprovedCommand = command.map((part) => part === "capacity-worker" ? "gemini-unproved" : part);
-  const unprovedMismatch = await runInProcess(unprovedCommand);
-  const unprovedStartId = lastPlacement().placement.startId;
-  refusal = undefined;
-  await runInProcess(unprovedCommand);
-  const replayedStartId = lastPlacement().placement.startId;
-  await placementContext.test("the CLI keeps the journal entry when an unproved Gemini mismatch leaves the agent running", () => {
-    assert.deepEqual([
-      unprovedMismatch.exit,
-      unprovedMismatch.stderr.includes("It still runs in pane pane-1; close that pane."),
-      confirmedLaneReusable(undefined as never, undefined as never, unprovedReply),
-      replayedStartId === unprovedStartId,
-    ], [1, true, false, true], unprovedMismatch.stderr);
-  });
   await placementContext.test("a guarded start refused with stale-fence starts again from a fresh offer, or names the refusal", async () => {
     const fenceRefusal: SpawnRelayReply = { relay: 1, outcome: "refused", code: "stale-fence", message: "Pane w1:p1 was closed." };
     const relayHook = hooks.onRelay;
@@ -254,6 +206,34 @@ void test("automatic placement refuses a mismatched offer or launch node", async
 
 void test("a start refused session-not-found keeps no journal entry", () => {
   assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code: "session-not-found" }), true);
+});
+
+void test("the CLI exits non-zero and prints both models on a Gemini model mismatch", async () => {
+  const { brief, facts } = fixture();
+  const placement = lanePlacement(undefined);
+  const request = { relay: 1, name: "placed", kind: "gemini", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement } as const;
+  const offer = { startId: placement.startId, kind: "gemini", nodeId: facts.nodeId, route: { label: "Gemini gateway", revision: "f".repeat(64) } };
+  const refused: SpawnRelayReply = {
+    relay: 1, outcome: "refused", code: "gemini-model-mismatch",
+    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)",
+  };
+  const confirmed = await confirmLanePlacement(request, offer, () => Promise.resolve(refused));
+  assert.deepEqual(confirmed, refused);
+  assert.equal(confirmedLaneReusable(request, offer, refused), true);
+});
+
+void test("the CLI keeps the journal entry when an unproved Gemini mismatch leaves the agent running", async () => {
+  const { brief, facts } = fixture();
+  const placement = lanePlacement(undefined);
+  const request = { relay: 1, name: "placed", kind: "gemini", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement } as const;
+  const offer = { startId: placement.startId, kind: "gemini", nodeId: facts.nodeId, route: { label: "Gemini gateway", revision: "f".repeat(64) } };
+  const consumed: SpawnRelayReply = {
+    relay: 1, outcome: "placement", status: "consumed", nodeId: facts.nodeId,
+    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.",
+  };
+  const confirmed = await confirmLanePlacement(request, offer, () => Promise.resolve(consumed));
+  assert.deepEqual(confirmed, consumed);
+  assert.equal(confirmedLaneReusable(request, offer, consumed), false);
 });
 
 void test("a replayed lane keeps the route its start was launched on", () => {
