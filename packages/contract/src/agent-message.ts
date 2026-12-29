@@ -8,12 +8,12 @@ export type AgentMessageAnswer = Readonly<{
   unsearched?: readonly string[] | undefined;
 }>;
 
-export type AgentMessageTarget = Readonly<{
+type AgentMessageTarget = Readonly<{
   agent?: string | undefined;
   machine?: string | undefined;
 }>;
 
-export type AgentMessageFollowUp = Readonly<{
+type AgentMessageFollowUp = Readonly<{
   pending: string;
   notConfirmed: string;
 }>;
