@@ -656,7 +656,7 @@ void test("a refused terminal drop stays in Terminal when a canceled message's i
     }, sharedWebTestServerUrl());
     const preview = page.locator("[data-prompt-attachments] img");
     await page.evaluate(() => {
-      const read = Blob.prototype.arrayBuffer;
+      const read = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")!.value as (this: Blob) => Promise<ArrayBuffer>;
       const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
       Blob.prototype.arrayBuffer = async function (this: Blob) {
         document.body.dataset.imageReadStarted = "";
