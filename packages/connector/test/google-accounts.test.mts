@@ -611,10 +611,24 @@ void test("only an account that shares and has its own name, index and project i
 });
 
 void test("neither the answer, the file nor the log holds what names an account", async (context) => {
-  const { world, port, path } = await limitsRig(context, [askable(FILE)]);
-  world.google = () => ({ status: 200, body: JSON.stringify({ status_code: 200, header: { "made-up-header": ["made-up-value"] },
-    body: JSON.stringify({ groups: [{ displayName: "made-up-group", buckets: [bucket("fiveHour"), bucket("weekly")] }] }) }) });
-  const result = await port.usage(signal(), true);
-  const out = JSON.stringify([result, world.logged, await readFile(path, "utf8")]);
-  assert.doesNotMatch(out.replaceAll(/made-up-(?:five|week|5h|7d)/gu, ""), /made-up|antigravity|example\.invalid/u);
+  const index = "secret-marker-index";
+  const project = "secret-marker-project";
+  const header = "secret-marker-header";
+  const rawReply = "secret-marker-raw-reply";
+  const markers = /secret-marker|antigravity|example\.invalid/u;
+  const entry = askable(FILE, { auth_index: index, project_id: project });
+  const cases: readonly (readonly [string, ReturnType<typeof balancer>["world"]["google"]])[] = [
+    ["ok reply", () => ({ status: 200, body: JSON.stringify({ status_code: 200, header: { [header]: [rawReply] },
+      body: JSON.stringify({ raw: rawReply, groups: [{ displayName: rawReply, buckets: [bucket("fiveHour"), bucket("weekly")] }] }) }) })],
+    ["refused reply", () => ({ status: 200, body: JSON.stringify({ status_code: 403, header: { [header]: [rawReply] }, body: rawReply }) })],
+    ["unparseable reply", () => ({ status: 200, body: `{not-json:${rawReply}:${header}:${index}:${project}:${FILE}` })],
+    ["thrown error", () => Promise.reject(new Error(`${rawReply} ${header} ${index} ${project} ${FILE}`))],
+  ];
+  for (const [label, reply] of cases) {
+    const { world, port, path } = await limitsRig(context, [entry]);
+    world.google = reply;
+    const result = await port.usage(signal(), true);
+    const saved = await readFile(path, "utf8").catch(() => "");
+    assert.doesNotMatch(JSON.stringify([result, world.logged, saved]), markers, label);
+  }
 });

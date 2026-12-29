@@ -7,6 +7,7 @@ import test from "node:test";
 import { MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS, wireMessageTable, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
 import { LANE_MESSAGE_TYPES, MAX_USAGE_SNAPSHOT_BYTES, type UsageSnapshot } from "@cairn/contract/fleet";
+import { createGeminiUsage } from "../src/connector-uplink/gemini-usage.ts";
 import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/index.ts";
 import type { SidecarConnection } from "../src/sidecar.ts";
 import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
@@ -103,9 +104,9 @@ void test("usage checks authority and version before returning a strict bounded 
 });
 
 void test("a Gemini read that fails or answers wrongly leaves the Claude and Codex parts as they are", () => {
-  for (const [gemini, lines] of [
-    [(): never => { throw new Error("made-up"); }, 1],
-    [() => ({ status: "available", email: "made-up@example.invalid" }) as never, 0],
+  for (const [gemini, expectedName] of [
+    [(): never => { throw new Error("made-up"); }, "Error"],
+    [() => ({ status: "available", email: "made-up@example.invalid" }) as never, "ZodError"],
   ] as const) {
     const logged: unknown[] = [];
     const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
@@ -116,9 +117,70 @@ void test("a Gemini read that fails or answers wrongly leaves the Claude and Cod
     const reply = socket.sentFrames.at(-1);
     assert.deepEqual(reply?.type === "usage.snapshot" && JSON.parse(reply.snapshot), usage);
     assert.doesNotMatch(JSON.stringify(logged), /made-up/u);
-    assert.equal(logged.length, lines);
-    for (const line of logged) assert.match(JSON.stringify(line), /the Gemini read failed/u);
+    assert.equal(logged.length, 1);
+    assert.match(JSON.stringify(logged[0]), new RegExp(`the Gemini read failed \\(${expectedName}\\)`, "u"));
   }
+});
+
+void test("usage.get limits is refused from browsers, omitted without the flag even when warm, and oversized replies fail without dropping Gemini", async () => {
+  const measuredAt = "2026-12-28T12:00:00.000Z";
+  const resetAt = "2026-12-28T17:00:00.000Z";
+  const readWindow = { status: "read" as const, percentUsed: 30, resetAt, measuredAt, after: null };
+  let snapshotReads = 0;
+  const readGemini = createGeminiUsage({
+    gateway: () => ({ capabilities: ["balancer.accounts"] }),
+    clock: () => ({ wallMs: Date.parse(measuredAt), monotonicMs: 0 }),
+    dispatch: () => Promise.resolve({
+      status: "usage",
+      accounts: { status: "read", rows: [{ state: "active", pausedUntil: null, counts: null, limits: { fiveHour: readWindow, weekly: readWindow } }] },
+      keys: { status: "read", rows: [] },
+    }),
+  });
+  const router = new MessageRouter({
+    dispositions: recordingTable([]), nodeIdDefault: "host",
+    readUsageSnapshot: () => { snapshotReads += 1; return usage; },
+    readGeminiUsage: readGemini,
+  });
+  const operator = connect(router, undefined, { operatorAuthenticated: true });
+  const lane = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
+
+  sendUsage(operator, { ...usageGet, limits: true } as typeof usageGet);
+  assert.deepEqual(operator.sentFrames.at(-1), { type: "error", code: "unauthorized", requestId: usageGet.requestId, message: "Usage access denied" });
+  assert.equal(snapshotReads, 0, "browser limits request is refused before reading usage");
+
+  sendUsage(operator, { ...usageGet, limits: false } as unknown as typeof usageGet);
+  assert.equal(operator.sentFrames.at(-1)?.type === "error" && operator.sentFrames.at(-1)?.code, "validation-failed");
+
+  sendUsage(lane, { ...usageGet, limits: true } as typeof usageGet);
+  await flushDispatch();
+  sendUsage(lane, { ...usageGet, limits: true } as typeof usageGet);
+  const withLimits = lane.sentFrames.at(-1);
+  assert.equal(withLimits?.type, "usage.snapshot");
+  const parsedWith = JSON.parse(withLimits.snapshot) as UsageSnapshot;
+  assert.ok(parsedWith.gemini?.status === "available" && parsedWith.gemini.accounts.status === "read");
+  assert.equal(parsedWith.gemini.accounts.rows[0]?.fiveHour?.status, "available");
+
+  for (const socket of [lane, operator]) {
+    sendUsage(socket, usageGet);
+    const plain = socket.sentFrames.at(-1);
+    assert.equal(plain?.type, "usage.snapshot");
+    const parsedPlain = JSON.parse(plain.snapshot) as UsageSnapshot;
+    assert.ok(parsedPlain.gemini?.status === "available" && parsedPlain.gemini.accounts.status === "read");
+    assert.equal(parsedPlain.gemini.accounts.rows[0]?.fiveHour, undefined, "no windows without limits: true, even with a warm cache");
+    assert.equal(parsedPlain.gemini.accounts.rows[0]?.weekly, undefined);
+  }
+
+  const tightRouter = new MessageRouter({
+    dispositions: recordingTable([]), nodeIdDefault: "host",
+    readUsageSnapshot: () => usage,
+    readGeminiUsage: readGemini,
+    maxUsageSnapshotBytes: Buffer.byteLength(JSON.stringify(usage)) + 5,
+  });
+  const tightLane = connect(tightRouter, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
+  sendUsage(tightLane, { ...usageGet, limits: true } as typeof usageGet);
+  assert.deepEqual(tightLane.sentFrames.at(-1), {
+    type: "error", requestId: usageGet.requestId, code: "reply-over-cap", message: "Usage reply too large",
+  });
 });
 
 void test("the balancers' machines travel beside the snapshot, and a failed read leaves the snapshot as it is", () => {
