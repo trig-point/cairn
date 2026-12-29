@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { rmSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +122,7 @@ void test("another process holding the lock counts, also while it is stopped", {
   const holds = `exec 3<"$0" 4<"$1"; echo $$; exec /bin/sleep 120`;
   const script = `/bin/sh -c '${holds}' "$0" "$1" & pid=$!; read go || exit; kill -STOP $pid || exit; until /bin/ps -o state= -p $pid | /usr/bin/grep -q T; do kill -0 $pid || exit; done; echo stopped; wait`;
   const shell = spawn("/bin/sh", ["-c", script, file, registry], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  shell.stdin.on("error", (error) => shell.emit("error", error));
   const closed = once(shell, "close", { signal: AbortSignal.timeout(timeoutMs) });
   const said = async () => String((await once(shell.stdout, "data", { signal: AbortSignal.timeout(timeoutMs) }))[0]).trim();
   let holder: number | undefined;
@@ -132,7 +134,6 @@ void test("another process holding the lock counts, also while it is stopped", {
       const held = await readHeldConversations([shell.pid], { conversations, includeDescendants: true, timeoutMs });
       assert.deepEqual(held.get(shell.pid), { conversation: FIRST, holderPids: [holder] });
     }
-    shell.stdin.on("error", (error) => shell.emit("error", error));
     shell.stdin.write("stop\n");
     assert.equal(await said(), "stopped");
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true, "stopped");
@@ -149,7 +150,7 @@ const child = 71;
 const unrelated = 72;
 const foreign = 73;
 
-async function museTree(context: test.TestContext) {
+async function museTree(context: test.TestContext, onDiagnostic?: () => void) {
   const root = await mkdtemp(join(tmpdir(), "muse-proc-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const folder = await realpath(root);
@@ -164,7 +165,7 @@ async function museTree(context: test.TestContext) {
   const diagnostics: string[] = [];
   const options = { platform: "linux" as const, procRoot, includeDescendants: true,
     conversations: { folder, ending: ".json", program: /^muse-bin-/u },
-    onDiagnostic: (message: string) => { diagnostics.push(message); } };
+    onDiagnostic: (message: string) => { diagnostics.push(message); onDiagnostic?.(); } };
   const hold = (pid: number, id: string) => symlink(join(folder, `${id}.json`), join(procRoot, String(pid), "fd", "3"));
   const read = async () => (await readHeldConversations([foreground], options)).get(foreground);
   return { procRoot, diagnostics, hold, read };
@@ -202,4 +203,14 @@ void test("an unreadable Muse descendant makes a completed file scan unknown", {
   await rm(join(procRoot, String(child), "fd"), { recursive: true });
   assert.equal(await read(), "unknown");
   assert.ok(diagnostics.includes("Muse process files not read."));
+});
+
+void test("a Muse child that exits during the file scan does not hide the held conversation", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const fixture = await museTree(context, () => {
+    rmSync(join(fixture.procRoot, String(child)), { recursive: true, force: true });
+  });
+  const { procRoot, hold, read } = fixture;
+  await hold(foreground, FIRST);
+  await rm(join(procRoot, String(child), "fd"), { recursive: true });
+  assert.deepEqual(await read(), { conversation: FIRST, holderPids: [foreground] });
 });

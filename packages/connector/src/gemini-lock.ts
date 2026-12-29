@@ -76,6 +76,18 @@ async function readHeldSubtrees(
   const all = [...new Set([...subtrees.values()].flat())];
   const open = all.length === 0 ? new Map<number, string[]>()
     : platform === "linux" ? await openFilesFromProc(all, options) : await openFilesFromLsof(all, options);
+  const absent = new Set(all.filter((pid) => !open.has(pid)));
+  if ([...subtrees].some(([root, members]) => members.some((member) => member !== root && absent.has(member)))) {
+    const observed = new Set<number>();
+    try {
+      await readProcessParents(options, observed);
+      for (const [root, members] of subtrees) {
+        subtrees.set(root, members.filter((member) => member === root || !absent.has(member) || observed.has(member)));
+      }
+    } catch (error: unknown) {
+      options.onDiagnostic?.("Muse process tree not read again.", error);
+    }
+  }
   return new Map(pids.map((pid) => {
     const subtree = subtrees.get(pid) ?? [];
     if (subtree.length === 0 || subtree.some((member) => !open.has(member))) {
@@ -111,10 +123,13 @@ function processNumber(value: string | undefined, signed = false): number {
   return parsed;
 }
 
-export async function readProcessParents(options: GeminiLockOptions = {}): Promise<ReadonlyMap<number, number>> {
+export async function readProcessParents(
+  options: GeminiLockOptions = {}, observed?: Set<number>,
+): Promise<ReadonlyMap<number, number>> {
   const uid = process.geteuid?.();
   const parents = new Map<number, number>();
   const add = (pid: number, parent: number, owner: number) => {
+    observed?.add(pid);
     if (pid > 0 && owner === uid) parents.set(pid, parent);
   };
   switch (options.platform ?? process.platform) {

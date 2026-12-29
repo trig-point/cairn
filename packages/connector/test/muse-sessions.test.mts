@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -316,13 +316,14 @@ async function foregroundFixture(context: test.TestContext, childParent: number)
 }
 
 void test("Muse resolves one foreground subtree with the wrapper alone or alongside its child", posix, async context => {
-  const { state, look, listed, single } = await foregroundFixture(context, 80);
-  await look();
-  assert.equal(single(), FIRST);
-  state.otherPid = undefined;
-  await look();
-  assert.equal(listed().agent_session?.value, FIRST);
-  assert.equal(single(), FIRST);
+  const alone = await foregroundFixture(context, 80);
+  alone.state.otherPid = undefined;
+  await alone.look();
+  assert.equal(alone.listed().agent_session?.value, FIRST);
+  assert.equal(alone.single(), FIRST);
+  const pair = await foregroundFixture(context, 80);
+  await pair.look();
+  assert.equal(pair.single(), FIRST);
 });
 
 void test("two unrelated Muse foreground processes leave the pane unread", posix, async context => {
@@ -330,4 +331,25 @@ void test("two unrelated Muse foreground processes leave the pane unread", posix
   await look();
   assert.equal(listed().agent_session, undefined);
   assert.deepEqual(state.diagnostics, ["Muse pane w1:p1: processes not read."]);
+});
+
+void test("a Muse scan refreshes the holding PID when the conversation stays the same", posix, async context => {
+  const { state, conversations, procRoot, look, single, listed } = await foregroundFixture(context, 80);
+  await look();
+  assert.equal(single(), FIRST);
+  const former = join(procRoot, String(state.otherPid));
+  const replacement = 82;
+  const replacementFolder = join(procRoot, String(replacement));
+  const status = await readFile(join(former, "status"), "utf8");
+  await rm(former, { recursive: true });
+  await mkdir(join(replacementFolder, "fd"), { recursive: true });
+  await writeFile(join(replacementFolder, "status"), status);
+  const registry = join(conversations.folder, `${FIRST}.json`);
+  await writeFile(registry, JSON.stringify({ process_generation_hint: `pid=${replacement}` }));
+  await symlink(await realpath(registry), join(replacementFolder, "fd", "3"));
+  state.otherPid = replacement;
+  assert.equal(single(), undefined);
+  assert.equal(listed().agent_session?.value, FIRST);
+  await look();
+  assert.equal(single(), FIRST);
 });
