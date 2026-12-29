@@ -190,7 +190,7 @@ export type HerdrResumeIssue = Readonly<{ status: "unconfirmed" | "defaulted" | 
 export type CheckedHostInstall = Readonly<{ status: "checked"; member?: true }>;
 
 export type InstallOutcome = (
-  | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly ("claude" | "codex")[]; modelRegistry?: "installed" | "skipped" }>
+  | Readonly<{ status: "written"; configPath: string; role: InstallRequest["role"]; nodeId: string; claudeRegistrationFailed?: true; failedAgents?: readonly SetupAgent[]; modelRegistry?: "installed" | "skipped" }>
   | Readonly<{ status: "refused"; reason: string; usage?: boolean; admissionKind?: Exclude<AdmissionResult["kind"], "admitted"> | "join-stopped" | "approval-pending";
       reasonCode?: InstallReasonCode; publicationOutcome?: ConfigPublicationError["outcome"] }>
 ) & Readonly<{

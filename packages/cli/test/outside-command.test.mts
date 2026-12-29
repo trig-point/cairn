@@ -352,17 +352,16 @@ void test("a value given with --env stands in no log line and no error", async (
     ["-e", "-e"], ["const answer = 1", "const answer = 1"],
     ["--env", "--env"], ["$&=dollar-made-up", "$&=[redacted]"],
     ["--env=LONG=made-up-and-longer", "--env=LONG=[redacted]"],
-    ["--env", "--env"], ["PIN=482", "PIN=[redacted]"],
+    ["--env", "--env"], ["PIN=z~q", "PIN=[redacted]"],
     ["--env", "--env"], ["PASSED_THROUGH", "PASSED_THROUGH"]];
   let failure: unknown;
   await runOutsideCommand({ ...local, signal: new AbortController().signal }, { tool: "docker", arguments: given.map(([value]) => value), kind: "local" }, (_signal, record) => {
-    record({ exitCode: 1, stderr: "made-up-and-longer|first-made-up-value|made-up|PIN=482" });
+    record({ exitCode: 1, stderr: "made-up-and-longer|first-made-up-value|made-up|PIN=z~q" });
     throw new Error("made up");
   }).catch((error: unknown) => { failure = error; });
   assert.ok(failure instanceof OutsideCommandFailure);
   const text = await readFile(failure.logPath, "utf8");
-  // The log folder's name is random and can hold the digits.
-  assert.doesNotMatch((text + failure.message).replaceAll(failure.logPath, ""), /made-up|482/u);
+  assert.doesNotMatch(text + failure.message, /made-up|z~q/u);
   const row = JSON.parse(text.trim()) as Record<string, unknown>;
   assert.deepEqual([row.arguments, row.stderrTail], [given.map(([, shown]) => shown), "[redacted]|[redacted]|[redacted]|PIN=[redacted]"]);
 });

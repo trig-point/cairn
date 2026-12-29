@@ -7,6 +7,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "agent.command.request",
     "agent.feed.subscribe",
     "agent.kill",
+    "agent.message.request",
     "agent.parent.set",
     "agent.restarts.request",
     "agent.spawn",
