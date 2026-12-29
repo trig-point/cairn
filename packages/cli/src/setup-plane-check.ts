@@ -204,10 +204,11 @@ function requireExpected(status: AgentFeedStatusMessage, inventory: InstalledInv
 }
 
 /** A kind must answer with Cairn's tool only where the machine says a start gets the server. */
-function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | "not-registered" | "not-reported" | "none-reported-yet" {
+function toolPlan(status: AgentFeedStatusMessage | undefined, kind: SetupFinalAgent): "required" | Exclude<SetupToolProof, "answered" | "answered-locally"> {
   const reported = status?.corpusTools?.[kind];
   if (reported === undefined) return "not-reported";
   if (reported === "registered") return "required";
+  if (reported === "disabled") return "disabled";
   // A "missing" that was not waited for can be from before setup registered the tools.
   return WAITED_FOR_AGENTS.includes(kind) ? "not-registered" : "none-reported-yet";
 }
@@ -217,12 +218,13 @@ function toolNotices(results: SetupPlaneReport["results"]): string[] {
   return ([
     ["answered", "Cairn's tools answer", ""], ["answered-locally", "Cairn's tools answer on the host", ""],
     ["not-registered", "Cairn's tools not tried", " (not registered)"], ["not-reported", "Cairn's tools not tried", " (not reported)"],
+    ["disabled", "Cairn's tools not tried", " (switched off)"],
     ["none-reported-yet", "Cairn's tools not tried", " (no registration reported yet)"],
   ] as const).flatMap(([proof, line, why]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}${why}.`]);
 }
 
 async function readGeminiAgain(statuses: Map<string, AgentFeedStatusMessage>, machine: string,
-  read: (until: AbortSignal) => Promise<Map<string, AgentFeedStatusMessage>>, signal: AbortSignal, clock = SYSTEM_TOOL_CLOCK): Promise<void> {
+  read: (until: AbortSignal) => Promise<Map<string, AgentFeedStatusMessage>>, signal: AbortSignal, clock = SYSTEM_TOOL_CLOCK): Promise<Error | undefined> {
   const first = statuses.get(machine);
   if (first?.corpusTools?.gemini !== "missing") return;
   const limit = new AbortController();
@@ -235,11 +237,15 @@ async function readGeminiAgain(statuses: Map<string, AgentFeedStatusMessage>, ma
   try {
     const next = await Promise.race([stopped, Promise.resolve().then(() => read(until))]);
     signal.throwIfAborted();
-    if (!limit.signal.aborted && next?.get(machine)?.corpusTools?.gemini === "registered") {
-      statuses.set(machine, { ...first, corpusTools: { ...first.corpusTools, gemini: "registered" } });
+    if (limit.signal.aborted) return new Error("Gemini tool registration refresh timed out.");
+    const gemini = next?.get(machine)?.corpusTools?.gemini;
+    if (gemini === "registered" || gemini === "disabled") {
+      statuses.set(machine, { ...first, corpusTools: { ...first.corpusTools, gemini } });
     }
+    return undefined;
   } catch (error) {
     if (signal.aborted) throw error;
+    return new Error("Could not refresh Gemini tool registration.", { cause: error });
   } finally {
     listener?.[Symbol.dispose]();
     clock.clear(timer);
@@ -353,7 +359,8 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
         machine = target.nodeId; kind = agentKind;
         signal.throwIfAborted();
         if (kind === "gemini") {
-          await readGeminiAgain(statuses, machine, until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime.clock);
+          const refreshFailure = await readGeminiAgain(statuses, machine, until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime.clock);
+          if (refreshFailure !== undefined) addNotice(report, `${machine}: ${refreshFailure.message}`);
           signal.throwIfAborted();
         }
         const nonce = randomUUID();

@@ -3122,7 +3122,7 @@ export const agentFeedStatusSchema = zod.object({
   "corpusTools": zod.object({
     "claude": zod.enum(["registered", "missing"]).optional(),
     "codex": zod.enum(["registered", "missing"]).optional(),
-    "gemini": zod.enum(["registered", "missing"]).optional(),
+    "gemini": zod.enum(["registered", "missing", "disabled"]).optional(),
   }).strip().optional(),
   "updateCommand": zod.string().min(1).optional(),
   "updateBuild": zod.string().min(1).optional(),

@@ -1,4 +1,4 @@
-import { SETUP_CHECK_CORPUS_TOOL, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
+import { corpusAvailabilityLine, SETUP_CHECK_CORPUS_TOOL, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 /**
  * Whose fault a failed check is. "uncertain" is its own answer, never a guess at the other two. The check names facts:
@@ -54,6 +54,8 @@ export function requireToolAnswer(sincePrompt: TranscriptPageMessage["items"]): 
   const answer = calls.at(-1)?.text ?? "";
   // The first text is Claude's, the second agy's.
   if (/No such tool available|is not enabled for server/u.test(answer)) throw new SetupCheckFailure("uncertain", "tool-missing", "Cairn's tool is missing from the agent.");
+  const refusal = corpusAvailabilityLine(answer);
+  if (refusal !== undefined) throw new SetupCheckFailure("uncertain", "tool-unavailable", refusal);
   if (calls.at(-1)?.failed === true) throw new SetupCheckFailure("uncertain", "tool-failed", "Cairn's tool call failed.");
   throw new SetupCheckFailure("uncertain", "tool-no-answer", "Cairn's tool did not answer.");
 }

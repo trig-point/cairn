@@ -537,6 +537,7 @@ for (const [name, node, corpusTools, asked, proof, notice] of [
   ["a machine without the tool", "member", { claude: "missing" }, undefined, "not-registered", "Cairn's tools not tried: claude (not registered)."],
   ["a machine that reports no tools", "member", undefined, undefined, "not-reported", "Cairn's tools not tried: claude (not reported)."],
   ["Gemini with the tool", "member", { gemini: "registered" }, true, "answered", "Cairn's tools answer: gemini."],
+  ["Gemini with the tool switched off", "member", { gemini: "disabled" }, undefined, "disabled", "Cairn's tools not tried: gemini (switched off)."],
   ["Gemini whose registration is reported during its own check", "member", { gemini: "missing" }, undefined, "none-reported-yet", "Cairn's tools not tried: gemini (no registration reported yet)."],
 ] as const) {
   void test(`the check says what it proved for ${name}`, SOCKET, async () => {
@@ -606,6 +607,8 @@ for (const outcome of ["refused", "late", "canceled"] as const) {
       assert.equal(progress.length, outcome === "canceled" ? 0 : 1);
       assert.equal(result.failure?.name, undefined);
       assert.equal(result.failure?.code, outcome === "canceled" ? "interrupted" : undefined);
+      if (outcome === "refused") assert.ok(result.notices?.includes("member: Could not refresh Gemini tool registration."));
+      if (outcome === "late") assert.ok(result.notices?.includes("member: Gemini tool registration refresh timed out."));
       assert.equal(clock.callbacks.size, 0);
     } finally { await plane.close(); }
   });

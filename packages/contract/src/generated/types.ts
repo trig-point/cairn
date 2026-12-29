@@ -2893,7 +2893,7 @@ export type AgentFeedStatusMessage = {
   corpusTools?: {
     claude?: "registered" | "missing" | undefined;
     codex?: "registered" | "missing" | undefined;
-    gemini?: "registered" | "missing" | undefined;
+    gemini?: "registered" | "missing" | "disabled" | undefined;
   } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;

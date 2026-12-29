@@ -605,7 +605,7 @@ for (const toolName of ["mcp__cairn-corpus__index_status", "cairn-corpus.index_s
 
 for (const [name, items, fault, code] of [
   ["no call", [], "uncertain", "tool-not-called"],
-  ["an unreachable host", [toolItem("[host-unreachable] The corpus host cannot be reached.")], "uncertain", "tool-no-answer"],
+  ["an unreachable host", [{ ...toolItem("[host-unreachable] The corpus host cannot be reached."), failed: true } as Item], "uncertain", "tool-unavailable"],
   ["a tool the agent does not have", [toolItem("Error: No such tool available: mcp__cairn-corpus__index_status")], "uncertain", "tool-missing"],
   ["a call with no result yet", [toolItem("")], "uncertain", "tool-no-answer"],
   ["a call recorded as failed", [{ ...toolItem(TOOL_ANSWER), failed: true } as Item], "uncertain", "tool-failed"],
@@ -615,6 +615,7 @@ for (const [name, items, fault, code] of [
   void test(`a tool check with ${name} fails as ${fault}`, SOCKET_TEST, async () => withPlane({ transcript: { items: [asked(), ...items, reply()] } }, async ({ plane, runtime }) => {
     const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
     assert.deepEqual([result.ok, result.fault, result.code, result.cleanup], [false, fault, code, "gone"], result.reason);
+    if (code === "tool-unavailable") assert.match(result.reason ?? "", /The corpus host cannot be reached\./u);
     if (code === "tool-failed") assert.match(result.reason ?? "", /Cairn's tool call failed\./u);
     assert.equal(kills(plane).length, 1);
   }));
