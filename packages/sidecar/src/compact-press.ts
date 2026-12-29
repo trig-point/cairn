@@ -16,15 +16,15 @@ import type { RouterDispositionTable } from "./router/router.ts";
 import { operatorRequired } from "./router/feed-lease.ts";
 import type { SenderIdentityStore } from "./sender-identity.ts";
 
-export const PROOF_POLL_MILLISECONDS = 2_000;
-export const HANDOFF_LIMIT_MILLISECONDS = 15 * 60_000;
-export const COMPACTION_LIMIT_MILLISECONDS = 10 * 60_000;
-export const QUIET_WAIT_MILLISECONDS = 10_000;
+const PROOF_POLL_MILLISECONDS = 2_000;
+const HANDOFF_LIMIT_MILLISECONDS = 15 * 60_000;
+const COMPACTION_LIMIT_MILLISECONDS = 10 * 60_000;
+const QUIET_WAIT_MILLISECONDS = 10_000;
 export const ENDED_SHOWN_MILLISECONDS = 10 * 60_000;
 const PROOF_DEADLINE_MILLISECONDS = 30_000;
 const CALLER_PANE = "agent.compact";
 
-export const handoffQuestion = (pressId: string): string => "Before compacting: bring your handoff up to date. Use your handoff skill if you "
+const handoffQuestion = (pressId: string): string => "Before compacting: bring your handoff up to date. Use your handoff skill if you "
   + "have one, else save one with create_handoff. Rewrite it if it is older than your last compaction or context alert, or if you received "
   + "any message or answer since you wrote it. If you have neither, say so and leave the last line out. When it is up to date, end your "
   + `reply with this line and nothing after it: ${handoffConfirmationLine(pressId)}`;
@@ -61,7 +61,7 @@ export type CompactPressOptions = Readonly<{
   deadlineClock?: MonotonicClock;
 }>;
 
-export type CompactTarget = Readonly<{ nodeId: string; sessionId: string }>;
+type CompactTarget = Readonly<{ nodeId: string; sessionId: string }>;
 
 type Run = {
   readonly pressId: string;
