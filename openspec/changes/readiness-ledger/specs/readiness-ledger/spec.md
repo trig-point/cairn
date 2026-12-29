@@ -220,7 +220,7 @@ When the ledger cannot be read, a repository with the required check SHALL NOT g
 
 ### Requirement: Only the operator lifts a stop
 
-Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end it. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
+Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or the starts of one ticket, and SHALL need a reason. The operator SHALL be able to take a lift of a ticket's starts back, and its reasons then count again. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end one for a commit. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
 
 #### Scenario: A director tries to lift a stop
 
@@ -283,7 +283,7 @@ The ledger SHALL stop nothing in a repository until the operator switches the st
 
 After setup on one computer with one login, Claude, Codex or Gemini, and without a second company, Linear, a web address, a second machine or a gateway beyond what setup installs, a person SHALL be able to get from a pull request to the answer "may merge". Setup SHALL leave the computer ready to review and to store the answers. A reviewer that was never set up SHALL be named as such, and no vote of it SHALL be expected; one that is set up and fails SHALL count as missing. Cairn SHALL bring the instructions with which an agent starts a review, records its findings and asks the ledger. The answer SHALL be visible without Linear. The operator SHALL be able to create Cairn's GitHub app from Settings.
 
-While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and link to the setting. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
+While reviewers of only one company are set up, Cairn SHALL say so in one plain line at the end of setup, at a review's result and beside the ledger's answer. The line SHALL name a company to add whose reviewer has a vote, and the step that adds it. Its text and its state SHALL each have one source. It SHALL stop nothing and SHALL NOT open by itself.
 
 #### Scenario: The first pull request after setup
 

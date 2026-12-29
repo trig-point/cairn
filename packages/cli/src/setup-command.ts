@@ -29,7 +29,8 @@ import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPat
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
 import { memberAdmitLine } from "./install-member.ts";
-import { reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
+import type { SetUpRecord } from "./review-request.ts";
+import { oneCompanyAtSetupEnd, reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
@@ -99,6 +100,8 @@ interface SetupCommandOptions {
   browser?: DashboardBrowser;
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
+  /** Tells the host what is set up on this computer; tests pass a fake. */
+  recordSetUp?: SetUpRecord;
   /** Looks up an agent before its question; tests pass a fake. */
   resolveAgentCli?: Parameters<typeof readAbsentAgents>[0];
   /** Says which keys the host has saved; tests pass a fake. */
@@ -620,10 +623,16 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
 }
 
 /** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
-async function printSetupComplete(answers: SetupAnswers, { environment, platform, print }: SetupCommandOptions): Promise<void> {
-  const reviews = await reviewsNotActiveLine({ answers, environment, platform });
-  print("Setup complete.");
+async function printSetupEnd(answers: SetupAnswers, options: SetupCommandOptions, signal: AbortSignal,
+  part: RunnablePart | undefined, legacySetup: LegacySetup, succeeded: boolean, exitCode: number): Promise<void> {
+  const complete = exitCode === 0 && canPrintSetupComplete(part, options, legacySetup);
+  if (!complete && (!succeeded || options.steps !== undefined || options.partSteps !== undefined)) return;
+  const { environment, platform, print, recordSetUp } = options;
+  const reviews = complete ? await reviewsNotActiveLine({ answers, environment, platform }) : undefined;
+  const alone = await oneCompanyAtSetupEnd({ environment, platform }, signal, recordSetUp);
+  if (complete) print("Setup complete.");
   if (reviews !== undefined) print(reviews);
+  if (alone !== undefined) print(alone);
 }
 
 /** An install that left agents out still finished, so only a clean run takes the manual-resume code. */
@@ -692,7 +701,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
-    if (exitCode === 0 && canPrintSetupComplete(part, options, legacySetup)) await printSetupComplete(answers, options);
+    await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode);
     printSetupResult(result.exitCode, answers, options.print, part, printJoin);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     return exitCode;

@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import {
-  designDecisionRequestSchema, designDecisionResultLines, designDecisionTickets, readDesignDecisionDraft, type DesignDecisionRequestMessage,
+  designDecisionRequestSchema, designDecisionResultLines, designDecisionTickets, readDesignDecisionDraft, readDesignDecisionPivot,
+  type DesignDecisionPivotFields, type DesignDecisionRequestMessage,
 } from "@cairn/contract";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, sendAndWait, type PaneCheck } from "@cairn/host-service/plane-client";
 import { step } from "./command-step.ts";
@@ -15,8 +16,12 @@ export const DECISION_USAGE = [
   "      --message <id> --machine <name> | --ask <id> | --no-message-id <reason> --conversation <name>",
   "      [--ticket <key>]... [--different]",
   "  cairn decision build <id> <ticket>...",
+  "  cairn decision pivot <id> --tried <text> --showed <text> --evidence <link> --instead <text>",
+  "      --covers <sentence> --proof <sentence> [--ticket <key>]... | --end",
+  "  cairn decision pivot <id>, with the new --words, --said and receipt of add in place of the four parts",
+  "  A pivot asks the operator. The decision stays in force until the answer.",
   "  cairn decision list [--json] [--offset <n>]",
-  "  Records a design decision of the operator. An agent cannot change or remove an entry.",
+  "  Records a design decision of the operator. An agent cannot change or remove an entry; only the operator's answer does.",
 ].join("\n");
 
 const HOST_MILLISECONDS = 30_000;
@@ -41,7 +46,7 @@ function parsed(args: readonly string[]) {
     return parseArgs({ args: [...args], strict: true, allowPositionals: true, options: {
       words: word, "words-file": word, said: word, covers: word, proof: word, message: word, machine: word, ask: word,
       "no-message-id": word, conversation: word, ticket: { type: "string", multiple: true }, different: { type: "boolean" },
-      json: { type: "boolean" }, offset: word,
+      json: { type: "boolean" }, offset: word, tried: word, showed: word, evidence: word, instead: word, end: { type: "boolean" },
     } });
   } catch (error) { throw new Refused(`${error instanceof Error ? error.message : String(error)}\n${DECISION_USAGE}`, { cause: error }); }
 }
@@ -54,6 +59,14 @@ async function wordsFrom(file: string, io: Io): Promise<string> {
     // The last line break belongs to the file, not to what was said.
     return read.replace(/\r?\n$/u, "");
   } catch (error) { throw new Refused("Could not read the words", { cause: error }); }
+}
+
+function pivotOperation([id, ...more]: readonly string[], fields: DesignDecisionPivotFields, different: boolean | undefined): Operation {
+  if (id === undefined || more.length > 0 || different !== undefined) throw usage();
+  const sent = { ...fields, id: id.toLowerCase() };
+  const read = readDesignDecisionPivot(sent);
+  if ("problem" in read) throw new Refused(read.problem);
+  return { action: "pivot", ...sent, tickets: sent.tickets && [...sent.tickets] };
 }
 
 async function operationOf(args: readonly string[], io: Io): Promise<Readonly<{ operation: Operation; json: boolean }>> {
@@ -72,9 +85,12 @@ async function operationOf(args: readonly string[], io: Io): Promise<Readonly<{ 
     if ("problem" in asked) throw new Refused(asked.problem);
     return { operation: { action, id: id.toLowerCase(), tickets: asked.keys }, json };
   }
-  const { words, "words-file": file, said, "no-message-id": noMessageReason, ticket: tickets, different, ...same } = others;
-  if (action !== "add" || positionals.length > 0 || (words !== undefined && file !== undefined)) throw usage();
+  const { words, "words-file": file, said, "no-message-id": noMessageReason, ticket: tickets, different, tried, showed, evidence, instead, end, ...same } = others;
+  if ((action !== "add" && action !== "pivot") || (words !== undefined && file !== undefined)) throw usage();
   const fields = { ...same, words: file === undefined ? words : await wordsFrom(file, io), saidAt: said, noMessageReason, tickets };
+  const parts = { tried, showed, evidence, instead, end };
+  if (action === "pivot") return { operation: pivotOperation(positionals, { ...fields, ...parts }, different), json };
+  if (positionals.length > 0 || Object.values(parts).some((value) => value !== undefined)) throw usage();
   const given = readDesignDecisionDraft(fields);
   if ("problem" in given) throw new Refused(given.problem);
   return { operation: { action, ...fields, different }, json };

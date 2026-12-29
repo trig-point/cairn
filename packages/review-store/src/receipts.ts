@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, panelRunRecorded, type ApproachRecord, type FindingsRecord, type NoPanelRecord, type PanelRunRecord, type RepairRecord, type RiskWrongInput } from "@cairn/contract/review-history-tools";
-import type { PanelRunWriteResult } from "./panel-runs.ts";
+import { approachRecorded, panelRunRecorded, type ApproachRecord, type FindingsRecord, type NoPanelRecord, type PanelRunRecord, type PanelSetUpRecord, type RepairRecord, type RiskWrongInput } from "@cairn/contract/review-history-tools";
+import type { PanelRunWriteResult, PanelSetUpWriteResult } from "./panel-runs.ts";
 import type { RepairWriteResult } from "./repair-checks.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
@@ -26,19 +26,20 @@ export type ReceiptedReviewOperation =
   | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
   | { readonly operation: "panel-run"; readonly input: PanelRunRecord; readonly timestamp: string }
   | { readonly operation: "no-panel"; readonly input: NoPanelRecord; readonly timestamp: string }
+  | { readonly operation: "set-up"; readonly input: PanelSetUpRecord; readonly timestamp: string }
   | { readonly operation: "repair-check"; readonly input: RepairRecord; readonly timestamp: string }
   | { readonly operation: "run-findings"; readonly input: FindingsRecord; readonly timestamp: string }
   | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string }
   | { readonly operation: "risk-wrong"; readonly input: RiskWrongInput; readonly timestamp: string };
 
 export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
-  | PanelRunWriteResult | RepairWriteResult | RunFindingsResult
+  | PanelRunWriteResult | PanelSetUpWriteResult | RepairWriteResult | RunFindingsResult
   | ReturnType<typeof recordWrongCallWithin>
   | ReturnType<typeof recordNoPanelWithin>
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
 
-/** A panel run and a repair check are keyed by their own tables, so they take no receipt here. */
-type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run" | "repair-check">;
+/** A panel run, a set-up answer and a repair check are keyed by their own tables, so they take no receipt here. */
+type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run" | "set-up" | "repair-check">;
 type Success = Extract<ReceiptedReviewResult, { ok: true }>;
 
 const receiptTable = "review_operation_receipt";

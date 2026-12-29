@@ -541,7 +541,7 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
     if (args[0] === "image") return ok(image);
     if (args[0] === "container") {
       assert.equal(args.at(-1), id);
-      if (args[3]?.includes("cairn.created")) return ok(`${id}|/${name}|1|["ALL"]|["no-new-privileges"]|volume:${volume}:/data:true|${!state.down}`);
+      if (args[3]?.includes("cairn.created")) return ok(`${id}|/${name}|1|["ALL"]|["no-new-privileges"]|volume:${volume}:/data:true|${!state.down}|2026-12-28T10:00:00.000000001Z`);
       return ok(`${id}|${image}|true|bridge|/${name}`);
     }
     if (args.includes("--entrypoint")) return ok(secret + "\0" + JSON.stringify(config));

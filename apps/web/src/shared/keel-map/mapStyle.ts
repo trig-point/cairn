@@ -39,6 +39,5 @@ export const MAP_STYLE = {
   allDone: (total: number): string => (total === 1 ? "The one task is done" : `All ${total} tasks done`),
   moreTasks: (hidden: number): string => `+${hidden} more`,
   tasksPerBox: 4,
-  reasonLineLength: 42,
   spacing: { betweenColumns: 72, betweenNodes: 20 },
 };

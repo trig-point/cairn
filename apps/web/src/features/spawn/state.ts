@@ -30,7 +30,7 @@ import {
   type MachineFeed,
 } from "../../shared/fleet/model.ts";
 import { machineSupportsSpawn } from "./capabilities.ts";
-import { bypassKindRefusal, kindAcceptsEffort } from "./launchOptions.ts";
+import { kindAcceptsEffort } from "./launchOptions.ts";
 
 /** start-unconfirmed: the machine took the spawn, and the agent never appeared within the wait. */
 export type SpawnStatus = "pending" | "confirm" | "reusable" | "acknowledged" | "start-unconfirmed" | "failed" | "unknown";
@@ -376,7 +376,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
     ...emptySpawnDraft,
     machine: template.machine ?? "", name: name || "lane", kind,
     workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
-    ...(template.bypass === true && bypassKindRefusal(kind) === undefined ? { bypass: true } : {}),
+    ...(template.bypass === true ? { bypass: true } : {}),
     ...(template.orchestrator === true ? { orchestrator: true } : {}),
   };
 }
@@ -421,9 +421,7 @@ function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
     || kindAcceptsEffort(nextKind, currentDraft.effort);
   // A model belongs to the kind it was picked for.
   const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-  const next = { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
-  // A ticked box the new type refuses would be shut and still block Start.
-  return bypassKindRefusal(nextKind) === undefined ? next : draftWithoutBypass(next);
+  return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
 }
 
 export function updateSpawnDraft(
@@ -540,7 +538,7 @@ export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: 
   return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
-function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
+export function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
   return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
@@ -679,7 +677,10 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const chosen = continuing ?? draft;
+    // Confirmation and a reusable request can drop an unsupported effort before dispatch.
+    const chosen = (continuing?.status === "confirm" || continuing?.status === "reusable") && continuing.kind === "codex" && draft.effort === ""
+      ? { ...continuing, effort: "" }
+      : continuing ?? draft;
     // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
     const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;

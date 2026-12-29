@@ -36,17 +36,34 @@ export type DesignDecisionReceipt = Readonly<
   | { kind: "none"; reason: string; conversation: string }
 >;
 
+export const DESIGN_DECISION_KEEP = "Keep it";
+export const DESIGN_DECISION_CHANGE = "Change it";
+export const DESIGN_DECISION_END = "End it";
+
 /** What an agent says about one decision. No field carries the result of the receipt's check. */
 export type DesignDecisionDraft = Readonly<{
   words: string; saidAt: string; covers: string; proof: string; receipt: DesignDecisionReceipt; tickets: readonly string[];
 }>;
 
-/** An entry as the host keeps it. Its tickets grow, and one without a found receipt can take another. */
+/**
+ * An entry as the host keeps it. The words never change; tickets are added, and a receipt that was not found can be replaced. An entry from an answered question has the
+ * option the operator chose and the agent's proposal, and `words` holds only what the operator typed.
+ */
 export type StoredDesignDecision = DesignDecisionDraft & Readonly<{
   id: string; writtenBy?: string | undefined; node: string; writtenAt: string;
+  chose?: string | undefined; proposal?: string | undefined;
 }>;
 
-export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & Readonly<{
+/** The entry this one took the place of, and the question whose answer did it. */
+export type DesignDecisionLinks = Readonly<{ replaces?: string | undefined; question?: string | undefined }>;
+
+export type DesignDecisionSummary = Readonly<
+  Pick<StoredDesignDecision, "id" | "words" | "chose" | "proposal" | "saidAt" | "writtenBy" | "node">
+  & DesignDecisionLinks
+  & { how?: ReceiptCheck["how"]; tickets: string[]; openAsk?: string | undefined; ended?: Readonly<{ at: string; question: string; replacedBy?: string | undefined }> | undefined }
+>;
+
+export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & DesignDecisionLinks & Readonly<{
   tickets: Readonly<{ key: string; state: DesignDecisionTicketState }>[];
   check: ReceiptCheck & ReceiptSource & Readonly<{ at?: string | undefined }>;
   nobodyBuilds: boolean;
@@ -107,6 +124,64 @@ export function readDesignDecisionDraft(fields: DesignDecisionFields): Readonly<
   return { draft: { words: words!, saidAt: new Date(saidAt!).toISOString(), covers: covers!, proof: proof!, receipt, tickets: tickets.keys } };
 }
 
+/** What an agent asks to change about one entry. No `change` means the decision ends. */
+export type DesignDecisionPivot = Readonly<{
+  decisionId: string;
+  basis: Readonly<
+    | { kind: "evidence"; tried: string; showed: string; evidence: string; instead: string }
+    | { kind: "words"; words: string; saidAt: string; receipt: DesignDecisionReceipt }
+  >;
+  change?: Readonly<{ covers: string; proof: string; tickets: readonly string[] }> | undefined;
+}>;
+
+export type DesignDecisionPivotFields = DesignDecisionFields & Readonly<{
+  id?: string | undefined; tried?: string | undefined; showed?: string | undefined; evidence?: string | undefined;
+  instead?: string | undefined; end?: boolean | undefined;
+}>;
+
+const PIVOT_PARTS = { tried: "what was tried", showed: "what it showed", evidence: "a link to the evidence", instead: "what would be done instead" } as const;
+const SAID_FIELDS = ["words", "saidAt", "message", "machine", "ask", "noMessageReason", "conversation"] as const;
+
+function evidenceOf(fields: DesignDecisionPivotFields): DesignDecisionPivot["basis"] | string {
+  const absent = Object.entries(PIVOT_PARTS).find(([name]) => missing(fields[name as keyof typeof PIVOT_PARTS], DESIGN_DECISION_MAX_WORDS_CHARS));
+  if (absent !== undefined) return `Give ${absent[1]} (${absent[0]}), at most ${DESIGN_DECISION_MAX_WORDS_CHARS} characters`;
+  const { tried, showed, evidence, instead } = fields;
+  if ([tried, showed, evidence, instead].some((value) => LINE_BREAKERS.test(value!))) return "What was tried, showed, the evidence and instead are one line each";
+  if (!/^https:\/\/\S+$/u.test(evidence!)) return "The evidence is a link that begins with https://";
+  return { kind: "evidence", tried: tried!, showed: showed!, evidence: evidence!, instead: instead! };
+}
+
+function newWordsOf(fields: DesignDecisionPivotFields): DesignDecisionPivot["basis"] | string {
+  // The draft's own rules, with stand-ins for the parts that only a new entry has.
+  const read = readDesignDecisionDraft({ ...fields, covers: "-", proof: "-", tickets: [] });
+  if ("problem" in read) return read.problem;
+  const { words, saidAt, receipt } = read.draft;
+  return { kind: "words", words, saidAt, receipt };
+}
+
+function changeOf({ covers, proof, tickets, end }: DesignDecisionPivotFields): Readonly<{ change?: DesignDecisionPivot["change"] } | { problem: string }> {
+  if (end === true) {
+    return covers === undefined && proof === undefined && (tickets ?? []).length === 0 ? {}
+      : { problem: "A decision that ends takes no covers, proof or tickets" };
+  }
+  if (missing(covers, DESIGN_DECISION_MAX_SENTENCE_CHARS) || LINE_BREAKERS.test(covers!)) return { problem: "Say what the new entry covers, on one line, or that the decision ends" };
+  if (missing(proof, DESIGN_DECISION_MAX_SENTENCE_CHARS) || LINE_BREAKERS.test(proof!)) return { problem: "Say what proves it, on one line" };
+  const keys = designDecisionTickets(tickets ?? []);
+  return "problem" in keys ? keys : { change: { covers: covers!, proof: proof!, tickets: keys.keys } };
+}
+
+export function readDesignDecisionPivot(fields: DesignDecisionPivotFields): Readonly<{ pivot: DesignDecisionPivot } | { problem: string }> {
+  if (fields.id === undefined) return { problem: "Give the decision's ID" };
+  const said = SAID_FIELDS.some((name) => fields[name] !== undefined);
+  if (said && Object.keys(PIVOT_PARTS).some((name) => fields[name as keyof typeof PIVOT_PARTS] !== undefined)) {
+    return { problem: "Give what was tried or the operator's new words, not both" };
+  }
+  const basis = said ? newWordsOf(fields) : evidenceOf(fields);
+  if (typeof basis === "string") return { problem: basis };
+  const change = changeOf(fields);
+  return "problem" in change ? change : { pivot: { decisionId: fields.id.toLowerCase(), basis, ...change } };
+}
+
 const CHECK_WORDS: Readonly<Record<DesignDecisionCheck, string>> = {
   found: "found", "not-in-words": "words not in it", "not-from-operator": "not from the operator",
   unreadable: "could not be read", "not-checked": "not checked yet",
@@ -130,7 +205,7 @@ export function receiptCheckWords({ result, how, reason }: ReceiptCheck): string
 }
 
 // Quoted on one line, so no line of a text can pass for one of the host's.
-const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
+export const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export function receiptSourceLines({ question, text, textLength, questionLength }: ReceiptSource): string[] {
   const line = (label: string, shown: string, length: number | undefined) => {
@@ -142,17 +217,22 @@ export function receiptSourceLines({ question, text, textLength, questionLength 
     ...(text === undefined ? [] : [line(question === undefined ? "Whole message" : "Whole answer", text, textLength)])];
 }
 
-function receiptWords(receipt: DesignDecisionReceipt): string {
+export function receiptWords(receipt: DesignDecisionReceipt): string {
   if (receipt.kind === "message") return `message ${receipt.id} on ${receipt.machine}`;
   if (receipt.kind === "ask") return `ask ${receipt.id}`;
   return `no message ID (${receipt.reason}), conversation ${receipt.conversation}`;
 }
 
+
 export function designDecisionLines(entry: DesignDecisionView): string[] {
   const checkedAt = entry.check.at === undefined ? "" : ` at ${entry.check.at}`;
   return [
     entry.id,
-    `  Words: ${quoted(entry.words)}`,
+    `  Words: ${entry.words === "" ? "none typed" : quoted(entry.words)}`,
+    ...(entry.chose === undefined ? [] : [`  The operator chose ${quoted(entry.chose)}`]),
+    ...(entry.proposal === undefined ? [] : [`  The agent's proposal: ${quoted(entry.proposal)}`]),
+    ...(entry.replaces === undefined ? [] : [`  Replaces: ${entry.replaces}`]),
+    ...(entry.question === undefined ? [] : [`  Question ID: ${entry.question}`]),
     `  Said: ${entry.saidAt}`,
     `  Receipt: ${receiptWords(entry.receipt)}: ${receiptCheckWords(entry.check)}${checkedAt}`,
     ...receiptSourceLines(entry.check),
@@ -167,10 +247,12 @@ export function designDecisionLines(entry: DesignDecisionView): string[] {
 type Reply = Readonly<
   | { kind: "saved"; decision: DesignDecisionView }
   | { kind: "same"; decision: DesignDecisionView }
+  | { kind: "asked"; askId: string; outcome: string }
   | { kind: "list"; decisions: readonly DesignDecisionView[]; total: number; nextOffset?: number | undefined }
 >;
 
 export function designDecisionResultLines(result: Reply): string[] {
+  if (result.kind === "asked") return [result.outcome];
   if (result.kind === "saved") return designDecisionLines(result.decision);
   if (result.kind === "same") {
     return ["These words are already recorded; nothing was added. For another decision, add it as different.", ...designDecisionLines(result.decision)];
@@ -183,7 +265,7 @@ export function designDecisionResultLines(result: Reply): string[] {
 
 /** Strict, so an extra field such as a check's result is refused rather than dropped. */
 export const designDecisionToolInputSchema = z.strictObject({
-  action: z.enum(["list", "add", "build"]),
+  action: z.enum(["list", "add", "build", "pivot"]),
   offset: z.int().min(0).optional(),
   id: z.uuid().optional(),
   words: z.string().optional(),
@@ -197,6 +279,11 @@ export const designDecisionToolInputSchema = z.strictObject({
   conversation: z.string().optional(),
   tickets: z.array(z.string()).optional(),
   different: z.boolean().optional(),
+  tried: z.string().optional(),
+  showed: z.string().optional(),
+  evidence: z.string().optional(),
+  instead: z.string().optional(),
+  end: z.boolean().optional(),
 });
 export type DesignDecisionToolInput = z.infer<typeof designDecisionToolInputSchema>;
 

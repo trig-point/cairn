@@ -6,7 +6,7 @@ Read this to see which checks a pull request starts, what a failing check ran, o
 
 - A pull request gets no CI until it is marked ready for review. A draft shows a failing `ci-result` that says so.
 - On a ready PR, a `route` job reads the changed paths and decides which of the Linux jobs run. Docs-only changes skip almost everything. The same job then runs the quick checks (config guard, dependency rules, unused code); if one fails, no other job starts.
-- Windows and macOS jobs run on a PR only when it touches paths that can behave differently there, or a test that is listed for nightly.
+- Quick PR checks leave the full Linux, web, Storybook and platform suites for the bundle. This includes touched nightly-only tests on Windows.
 - The `Guardrails` workflow runs beside CI and checks the PR itself: workflow layout, the `Tests:` lines in the PR body, and sibling test files.
 - Slow and real-process tests run in `.github/workflows/nightly.yml`. Install checks on clean machines run in separate scheduled workflows.
 - Every workflow runs on GitHub-hosted runners. `scripts/ci-runner-workflows.test.mts` fails if any workflow uses a self-hosted runner or a `runs-on` expression, or triggers on `pull_request_target` or `issue_comment`.
@@ -17,16 +17,17 @@ CI uses Node 22.23.4 and pnpm 11.2.2.
 
 | Layer | Where it runs | When it starts | What it covers |
 |---|---|---|---|
-| `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR; main at most every two hours, when it has moved, and by hand (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
-| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs that touch platform paths (see the trigger map); never on main's run | Package tests on the native OS; typecheck on macOS only |
-| `ci-result` and `platform-result` | `ubuntu-latest` | Every ready PR and each run on main; `ci-result` also runs on a draft PR and fails there | One pass or fail answer for the Linux jobs, and one for the platform jobs |
+| `ci.yml`, Linux jobs | GitHub-hosted `ubuntu-latest` | Every ready PR and Mergify bundle; main at most every two hours, when it has moved, and by hand (all packages) | Package tests and typecheck, web tests, story tests, lint and repository checks; changed-line coverage runs on PRs only |
+| `ci.yml`, `windows` and `macos` | GitHub-hosted `windows-latest` and `macos-latest` | Ready PRs in full CI and queue bundles that touch platform paths (see the trigger map) | Package tests on the native OS; typecheck on macOS only |
+| `ci-result` and `platform-result` | `ubuntu-latest` | Ready PRs, main and queue runs. Draft PRs get a failing `ci-result` | Linux and platform results. Quick PR CI reports as `ci-result-quick` |
+| `queue-result` | `ubuntu-latest` | Bundle pushes only | The full bundle verdict and publication to the tested PR heads |
 | `main-ci-schedule.yml` | `ubuntu-latest` | Every push to main, and a timer once an hour | Starts `ci.yml` on main when its newest commit has no run yet and none started on main in the last two hours; canceled runs don't count |
-| `guardrails.yml` | `ubuntu-latest` | Every ready PR and every push to main; also when the PR body or labels change | Rules about the PR and about CI itself |
+| `guardrails.yml` | `ubuntu-latest` | Every ready PR and push to main or a queue branch; also when the PR body or labels change | Rules about the PR and about CI itself |
 | `install-route-guard.yml`, `openspec.yml`, `powershell-choke-point.yml` | `ubuntu-latest` | Install route guard: lints the hosted install, build and guard workflows on PRs that touch them or `ci/install-route-jobs.*`, and daily. OpenSpec: PRs that touch `openspec/`. PowerShell choke point: every PR and push to main | Narrow checks on their own files |
 | `nightly.yml` | Linux, Windows, macOS | Daily, or by hand | The slow suites below |
 | `install-hosted.yml` | Hosted runners | Daily, or by hand | Installing a published build on clean machines |
 
-Two repository settings change this table, and neither is visible in the code. `STORYBOOK_CI=off` skips the `storybook` job. `CI_PILOT=on` runs `fast-ci.yml` beside CI and drops the `checks` job from PRs; `ci-result` then waits up to 40 minutes for the Fast CI run on the same head commit to pass.
+Repository settings also control which jobs run. `STORYBOOK_CI=off` skips the `storybook` job. `CI_PILOT=on` runs `fast-ci.yml` beside CI and drops the `checks` job from PRs; `ci-result` then waits up to 40 minutes for the Fast CI run on the same head commit to pass.
 
 ### Time ceilings
 
@@ -37,6 +38,8 @@ Two repository settings change this table, and neither is visible in the code. `
 | `build-test-cli`, `build-test-sidecar`, `build-test-rest` | 10 | 2 | 8 |
 | `web-tests`, `storybook`, `checks` | 10 | 2 | 8 |
 | `macos` | 10 | 2 | 8 |
+| `quick-tests` | 15 | 5 | 10 |
+| `queue-result` | 5 | 0 | job limit 5 |
 | `windows` | 14 | 2 | 12 |
 | `coverage` | 5 | 1 | job limit 5 |
 | `route`, `ci-result`, `platform-result` | 10 | 0 | none (not test steps) |
@@ -45,17 +48,31 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 ### What the result jobs wait for
 
-`ci-result` is the job to require before merging. It needs `route`, `build-test-cli`, `build-test-sidecar`, `build-test-rest`, `web-tests` and `checks`. A skipped job passes only when `route` gave it a reason (`docs-only` or `not-affected`); `checks` may also skip when Fast CI is on. It does not wait for `storybook`, `coverage`, `windows` or `macos`, with one exception: when a PR touches a test listed in `ci/nightly-only.json`, `ci-result` also waits for the first Windows shard (up to 155 minutes) and fails unless that shard's Install, build and touched-test steps all pass. The other six shards do not affect it.
+The `ci-result` job needs `route`, the three `build-test-*` jobs, `web-tests`, `checks` and `quick-tests`. Full CI skips `quick-tests` and accepts affected-suite skips for `docs-only` or `not-affected`. With the Fast CI pilot on, `checks` can skip after Fast CI passes. If a full run touches a nightly-only file, `ci-result` waits up to 155 minutes for the first Windows shard's install, build and touched-test steps.
 
 `platform-result` needs `route`, `windows` and `macos`. It fails when `route` failed, and when a platform listed in `requiredPlatforms` in `ci/targets.json` did not pass or skip for `platform-not-touched`. That list is empty today, so `platform-result` currently checks only `route`. A failed `windows` or `macos` job still shows as its own red check.
 
-`coverage` runs after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. When the tests passed but a cut-off V8 coverage file kept Node from reporting, the job stays green, and both this job and the `build-test-*` summary say the package's coverage was not measured. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
+`queue-result` requires `ci-result` and both platform suites. A platform can skip when its paths were untouched. The job waits for Guardrails on the bundle before publishing checks on its tested PR heads.
+
+`coverage` runs on full PR checks after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. When the tests passed but a cut-off V8 coverage file kept Node from reporting, the job stays green, and both this job and the `build-test-*` summary say the package's coverage was not measured. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
+
+### Merge queue
+
+A ready pull request gets the quick checks when the repository variable `MERGE_QUEUE` is exactly `on` and `quickPullRequests` in `ci/merge-queue.json` is `true`. Full CI runs when either setting is off, missing or unreadable, or when any changed path falls outside the `mergeTogether` patterns in `ci/merge-queue.json`.
+
+Quick CI runs the repository checks, typechecks affected packages and runs changed or new package tests it can launch on Linux. The bundle runs the affected Linux and web suites, Storybook when enabled, and the eligible Windows and macOS suites. Quick CI lists deferred tests, including touched nightly-only files. Keep `CI_PILOT` off when quick checks are enabled.
+
+Queue a PR with Mergify's queue command after `guardrails` and either `ci-result` or `ci-result-quick` pass. A PR can share a bundle only when every changed path matches a `mergeTogether` pattern. Renames count both paths. Every other PR needs full CI and a direct merge. Mergify groups up to three PRs, waits up to five minutes for a bundle, and checks one bundle at a time. CI compares the whole bundle with its merge base on `main`, including the changes from its first PR. A replacement bundle cancels the previous CI run. Mergify requires `queue-result`, `ci-result` and `guardrails` on the bundle. The queue publishes `ci-result` on each PR commit that was part of the tested bundle. Mergify merges queued pull requests as `mhaslinsky`, and GitHub still demands `ci-result` on `main`.
+
+Run a bundle with quick PR checks still off before activating them. Set `MERGE_QUEUE` to `off` to restore full CI for new PR runs. Run full CI before directly merging a head with only `ci-result-quick`. A bundle cancelled while it publishes can leave a green `ci-result` on its first PR heads. Run full CI on those heads before a direct merge.
 
 ### Guardrails
 
-`guardrails.yml` runs `scripts/run-guardrails.mts`, which runs every script in `scripts/guardrails/`. It checks out the default branch's copy of those scripts, so a PR cannot edit the rules it is judged by. Three guardrails run today:
+`guardrails.yml` runs `scripts/run-guardrails.mts`, which runs every script in `scripts/guardrails/`. It checks out the default branch's copy of those scripts, so a PR cannot edit the rules it is judged by. The CI and PR checks include these guards.
 
-- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, that main's CI starts either by push or by `workflow_dispatch` with matching conditions and never a mix, that `ci-result` needs exactly its result jobs, that the quick checks run once, in `route`, and every other job stays off when `route` is red, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
+- `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, main and queue triggers, result job dependencies and cancellation groups, that the quick checks run once, in `route`, and every other job stays off when `route` is red, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
+- `mergify-config.mts` checks the queue command restriction, the single active bundle and the checks required on PRs and bundles.
+- `keel-log.mts` checks that a PR records changes to the work plan.
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 
@@ -63,7 +80,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `packages/journeys` holds black-box tests. A journey starts real Cairn processes (sidecar, connector, a stand-in agent program) and drives them the way a person would, usually through Chromium with Playwright. There are two sets:
 
-- On a PR, `web-tests` shard 3 runs `pnpm --filter @cairn/journeys test:pr`. It runs the hosted-install and macOS-adopt unit tests, the gateway supervisor tests, and the browser journeys in `test/pr.test.mts`, which use mocked networking and fail if they start a forbidden process.
+- In full CI on a PR or bundle, `web-tests` shard 3 runs `pnpm --filter @cairn/journeys test:pr`. It runs the hosted-install and macOS-adopt unit tests, the gateway supervisor tests, and the browser journeys in `test/pr.test.mts`, which use mocked networking and fail if they start a forbidden process.
 - At night, the `journeys` job runs the real-process set: the harness unit tests, every journey tagged `@smoke`, every journey tagged `@regression`, and the gateway journey. A manual run can pick one tag.
 
 ## What a change triggers
@@ -72,7 +89,7 @@ Two more limits come from the same file. Node's test runner and Vitest both take
 
 `scripts/ci-package-selection.mts` reads the PR's changed paths (`git diff HEAD^1 HEAD` on the merge commit) and applies these rules in order.
 
-1. A run on main, or an empty diff, selects every package (the `full` mode). An unreadable PR diff fails `route`.
+1. A run on main or a PR with an empty diff selects every package (the `full` mode). An unreadable PR diff or a bundle without a readable, nonempty diff fails `route`.
 2. Markdown files outside `packages/` and `apps/`, whose path has no segment containing `fixtures`, do not count as code. If nothing else changed, the PR is docs-only and selects no package.
 3. `scripts/lane-allowlist.json` is skipped as if it had not changed (`IGNORED_ROOT_DATA_FILES`).
 4. Any one of these selects every package:
@@ -101,16 +118,17 @@ A red quick check is named in `ci-result`, with the note that no test job starte
 
 | Job | Starts when | Skipped when |
 |---|---|---|
-| `route` | The PR is ready | The PR is a draft |
+| `route` | A PR is ready, main runs CI, or a bundle is pushed | The PR is a draft |
+| `quick-tests` | A ready PR uses quick CI | Full PR CI or a bundle |
 | `build-test-cli` | `@cairn/cli` is selected. It runs as two legs on separate runners: the `test` leg, in two shards on two runners, runs the CLI tests and checks their coverage reports, and the `typecheck` leg typechecks `@cairn/cli` | It is not selected |
 | `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
 | `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked by their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/`. It runs in three shards on three runners | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the red proofs of the config guards, the install guide command test and the secret scan |
-| `coverage` | A ready PR whose `route` passed | The PR is a draft |
-| `windows` | The PR changes a Windows path (below) or a listed nightly-only test | No Windows path is touched |
-| `macos` | The PR changes a macOS path (below). It runs in five shards | No macOS path is touched |
+| `coverage` | A ready PR in full CI whose `route` passed | The PR is a draft or uses quick CI |
+| `windows` | Full CI touches a Windows path or a listed nightly-only test | Quick CI or no Windows path is touched |
+| `macos` | Full CI touches a macOS path. It runs in six shards even with quick CI off | Quick CI or no macOS path is touched |
 
 The `checks` job runs the red proofs of the config guards, ESLint, a committed-secret scan, strict TypeScript and the root script tests (`pnpm test:scripts`, which runs `scripts/**/*.test.mts`). ESLint covers only the changed files and their package, except when a change touches `eslint.config.mjs`, `eslint-rules/`, the lockfile, a `tsconfig`, a `package.json`, anything under `scripts/`, `ci/` or `.github/workflows/` (other than `scripts/lane-allowlist.json`), or any change that makes `route` select every package, in which case it lints the whole repository.
 
@@ -124,7 +142,7 @@ Any one of these paths starts it:
 - `.github/workflows/ci.yml`, `scripts/ci-runner.mts`, `scripts/run-package-tests.mts`, `scripts/test-process-guard.mts`, `test-support/home-variables.mts`, `scripts/windows-hide-allowances.json`, `ci/nightly-only.json`, `packages/cli/test/member-legacy-snapshots.test.mts` or `packages/corpus-core/eval/judge-seats.test.ts`;
 - a listed nightly-only test, or a source file it imports (see below).
 
-The job runs seven shards. Each plans its packages with `turbo --affected`, unless the PR changed `ci.yml` or `ci/nightly-only.json`, which runs the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs any touched nightly-only tests. The Windows PR job runs no typecheck.
+The job runs seven shards. Each plans its packages with `turbo --affected`, unless the change includes `ci.yml` or `ci/nightly-only.json`, or has no comparison base. Those runs test the full workspace. Each node:test and Vitest file runs in one shard; a shard with none of a suite's files passes and prints `CAIRN_TEST_SHARD_EMPTY`. Shard 1 also runs any touched nightly-only tests. The Windows PR job runs no typecheck.
 
 ### Paths that start the macOS job
 
@@ -137,19 +155,19 @@ Any one of these paths starts it:
 - `packages/critic-harness/test/judge-subscription-seat.test.mts`;
 - `packages/cli/test/corpus-launch-mux.test.mts`.
 
-The macOS job runs five shards, and each runs a fifth of a package's test files. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the merge commit's parent to read the changed files and fails when it cannot. When no changed package has a test task, the test step passes with a warning that no tests ran.
+The macOS job divides each package's test files across six shards. Only the first shard typechecks every package. The job tests only the packages the PR changed (`web` and `journeys` never), starting with those holding a path from the list above, and does not add their dependents. It fetches the comparison base to read the changed files. A bundle without a comparison base fails routing. When no changed package has a test task, the test step passes with a warning that no tests ran.
 
 ### Docs-only and ignored paths
 
 | Change | Result |
 |---|---|
-| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `route` runs the config guard; `checks` runs the guards' red proofs, the install guide command test and the secret scan. `storybook`, `coverage`, Guardrails and the PowerShell choke point still run |
+| Only markdown outside `packages/` and `apps/` | `build-test-*` and `web-tests` skip with `docs-only`; `windows` and `macos` skip with `platform-not-touched`. `route` runs the config guard; `checks` runs the guards' red proofs, the install guide command test and the secret scan. Guardrails and the PowerShell choke point still run. Coverage runs in full PR CI. Storybook runs in full CI when enabled |
 | Only `scripts/lane-allowlist.json` | Every `build-test-*` job and `web-tests` skip with `not-affected`. `checks` still runs |
 | Markdown under `packages/` or `apps/` | Counts as code: it selects the owning package and its dependents |
 
 ## Pull request versus nightly
 
-| | Every ready PR | Nightly only |
+| | Full PR or bundle CI | Nightly only |
 |---|---|---|
 | Linux package tests | Affected packages and their dependents; all packages on main's run | Nothing extra |
 | Windows package tests | Affected packages in seven shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
@@ -173,11 +191,11 @@ The list only shrinks. `scripts/ci-nightly-selection.test.mts` records the files
 
 What the list changes depends on the platform:
 
-- On Linux and macOS, a PR runs these files like any other test, in the job named by `prCheck`.
+- Full Linux and macOS suites run these files like ordinary tests. Quick CI leaves them for the bundle.
 - On the Windows PR job, `CAIRN_TEST_SELECTION=pr` removes them from each package's run.
 - In the nightly Windows legs, each file runs with the rest of its package, at the concurrency of its leg.
 
-A PR pulls them into Windows when it changes a listed file, or a source file in the same package's `src/` that the test imports by a relative path. Imports through a package name or a support file do not count. The `route` job finds these with TypeScript's import scanner and publishes them as `nightly_touched`. The Windows job then runs them in shard 1 under a 44 minute budget, and `ci-result` waits for that shard's Install, build and touched-test steps.
+Full CI on a pull request or bundle pulls them into Windows when it changes a listed file, or a source file in the same package's `src/` that the test imports by a relative path. Imports through a package name or a support file do not count. The `route` job finds these with TypeScript's import scanner and publishes them as `nightly_touched`. The Windows job then runs them in shard 1 under a 44 minute budget, and `ci-result` waits for that shard's Install, build and touched-test steps.
 
 ### Install checks
 

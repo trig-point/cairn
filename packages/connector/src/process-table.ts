@@ -175,6 +175,24 @@ export async function readLinuxProcessClockMs(
   }
 }
 
+const runPosixProcessCommand: CommandRunner = (command, limits) =>
+  new Promise((resolveRun) => {
+    const child = execFile(POSIX_PROCESS_TABLE_COMMAND.executable, [...command.args], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: limits.timeoutMs,
+      maxBuffer: limits.maxBufferBytes,
+      killSignal: "SIGKILL",
+      env: { ...process.env, ...command.env },
+    }, (error, stdout, stderr) => {
+      limits.signal?.removeEventListener("abort", abort);
+      resolveRun({ error, stdout: String(stdout), stderr: String(stderr) });
+    });
+    const abort = () => { child.kill("SIGKILL"); };
+    if (limits.signal?.aborted) abort();
+    else limits.signal?.addEventListener("abort", abort, { once: true });
+  });
+
 /** One process's start time from `ps` for that pid alone, or undefined when it has gone or cannot be read. */
 export async function readPosixProcessStartedAtMs(options: Readonly<{
   pid: number;
@@ -184,7 +202,7 @@ export async function readPosixProcessStartedAtMs(options: Readonly<{
   run?: CommandRunner;
 }>): Promise<number | undefined> {
   if (options.timeoutMs < 1 || options.signal?.aborted) return undefined;
-  const result = await (options.run ?? runProcessTableCommand)(
+  const result = await (options.run ?? runPosixProcessCommand)(
     { ...POSIX_PROCESS_TABLE_COMMAND, args: ["-o", "pid=,ppid=,stat=,lstart=,comm=", "-p", String(options.pid)] },
     { timeoutMs: Math.floor(options.timeoutMs), maxBufferBytes: options.maxBufferBytes,
       ...(options.signal === undefined ? {} : { signal: options.signal }) },

@@ -2,12 +2,13 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
+import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, supportedAgentKindFor } from "@cairn/contract";
 import { CONFIG_DIRECTORY_NAME, ConfigResolutionError, STATE_HOME_FALLBACK_SEGMENTS, loadConfig, resolveDispatchRosterPath, type CairnConfig } from "@cairn/contract/config";
 import { parseSpawnRelayRequest, type AttemptRow, type OpenAttempt } from "@cairn/contract/fleet";
 import { recordedPaidKey, paidConversationsPath, readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
 import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { shellCommandLine } from "./setup-tool-platform.ts";
+import { reopenAgentName } from "@cairn/connector";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 const LANE_RECENT_USAGE = "  cairn lane recent";
@@ -51,14 +52,15 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
   invocation: ReopenInvocation = {}): string {
   const kind = supportedAgentKindFor(lane.kind);
   if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return "-";
-  if (!isValidAgentName(lane.name) || !isResumeSessionId(lane.sessionId)) return "-";
+  if (!isResumeSessionId(lane.sessionId)) return "-";
+  const name = reopenAgentName(lane);
   const { model, effort, flags } = reopenSettings(lane);
   if ([lane.machine, model, lane.parentName, lane.parentNode, lane.workingDirectory, invocation.briefPath].some(value => value !== undefined && /[\r\n]/u.test(value))) return "-";
   if (effort !== undefined && !agentKindAcceptsEffort(kind, effort)) return "-";
   const folder = lane.workingDirectory ?? "<folder>";
   try {
     parseSpawnRelayRequest(JSON.stringify({
-      relay: 1, name: lane.name, nodeId: lane.machine, kind, workingDirectory: folder,
+      relay: 1, name, nodeId: lane.machine, kind, workingDirectory: folder,
       firstPrompt: "validate", resumeSessionId: lane.sessionId,
       ...(kind === "gemini" ? { profile: null } : {}),
       ...(model === undefined ? {} : { model }),
@@ -69,7 +71,7 @@ export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" 
       oneShot: invocation.oneShot === true,
     }));
   } catch { return "-"; }
-  const parts = ["cairn", "lane", "start", lane.name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
+  const parts = ["cairn", "lane", "start", name, "--machine", lane.machine, "--kind", kind, "--cwd", folder, "--resume", lane.sessionId, "--brief", invocation.briefPath ?? "<brief-file>"];
   parts.push(...flags);
   if (lane.parentName !== undefined) parts.push("--parent", lane.parentName);
   if (lane.parentNode !== undefined) parts.push("--parent-machine", lane.parentNode);
@@ -240,7 +242,7 @@ async function readRecordSources(config: CairnConfig, environment: NodeJS.Proces
     records = identities.records;
   }
   const [roster, ended] = await Promise.all([readRosterNames(dispatchRosterPath), readHerdrEndedTimes(resolveEndedMarkerDirectory(environment))]);
-  for (const issue of [attempts.issue, roster.issue, ended.issue]) if (issue !== undefined) issues.push(issue);
+  for (const issue of [attempts.issue, attempts.seenIssue, roster.issue, ended.issue]) if (issue !== undefined) issues.push(issue);
   return { records, attempts, rosterNames: roster.names, herdrEnded: ended.endedBySession, issues } as const;
 }
 

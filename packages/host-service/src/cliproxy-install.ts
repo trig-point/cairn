@@ -174,11 +174,16 @@ export async function openInstalledGemini(adapter: CliproxyDocker, record: Param
   return { target, secret, manage: createCliproxyManagement(adapter, target.id, secret, target.name, undefined, target.image) };
 }
 
-export async function openInstalledCliproxyManagement(...args: Parameters<typeof openInstalledGemini>): Promise<CliproxyManagement> {
-  const { manage } = await openInstalledGemini(...args);
+/** Which run of which container answered: a restart or a new container changes it. */
+export type CliproxyInstance = Readonly<{ containerId: string; startedAt: string }>;
+
+export async function openInstalledCliproxyManagement(...args: Parameters<typeof openInstalledGemini>):
+  Promise<CliproxyManagement & Readonly<{ instance: CliproxyInstance }>> {
+  const { manage, target } = await openInstalledGemini(...args);
   const signal = args[2];
-  return (request, caller) => manage(request, cliproxyDeadline(
+  const limited: CliproxyManagement = (request, caller) => manage(request, cliproxyDeadline(
     caller === undefined ? signal : signal === undefined ? caller : AbortSignal.any([caller, signal])));
+  return Object.assign(limited, { instance: { containerId: target.id, startedAt: target.startedAt } });
 }
 
 export async function openInstalledCliproxyClientKeys(...args: Parameters<typeof openInstalledCliproxyManagement>) {
