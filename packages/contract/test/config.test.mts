@@ -1588,15 +1588,20 @@ void test("sidecar.hostMode local refuses contradicting hostnames, tunnel fields
   const relayHost = `relay.${domain}`;
   const webhookHost = `hooks.${domain}`;
   const cases = [
-    ["tunnel.browserHostname", { ...base, tunnel: { ...base.tunnel, browserHostname: browserHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.browserHostname.*${escapeRegExp(browserHost)}`, "u")],
-    ["tunnel.uplinkHostname", { ...base, tunnel: { ...base.tunnel, uplinkHostname: uplinkHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.uplinkHostname.*${escapeRegExp(uplinkHost)}`, "u")],
-    ["tunnel.relayHostname", { ...base, tunnel: { ...base.tunnel, relayHostname: relayHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.relayHostname.*${escapeRegExp(relayHost)}`, "u")],
-    ["tunnel.webhookHostname", { ...base, tunnel: { ...base.tunnel, webhookHostname: webhookHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.webhookHostname.*${escapeRegExp(webhookHost)}`, "u")],
-    ["tunnel.id", { ...base, tunnel: { ...base.tunnel, id: "00000000-0000-4000-8000-000000000001" } }, /sidecar\.hostMode "local".*tunnel\.id/u],
-    ["tunnel.credentialsFile", { ...base, tunnel: { ...base.tunnel, credentialsFile: "/tmp/tunnel.json" } }, /sidecar\.hostMode "local".*tunnel\.credentialsFile/u],
-    ["sidecar.access", { ...base, sidecar: { ...base.sidecar, access: validConfigInput().sidecar.access } }, /sidecar\.hostMode "local".*sidecar\.access/u],
+    [["tunnel", "browserHostname"], { ...base, tunnel: { ...base.tunnel, browserHostname: browserHost } }, browserHost],
+    [["tunnel", "uplinkHostname"], { ...base, tunnel: { ...base.tunnel, uplinkHostname: uplinkHost } }, uplinkHost],
+    [["tunnel", "relayHostname"], { ...base, tunnel: { ...base.tunnel, relayHostname: relayHost } }, relayHost],
+    [["tunnel", "webhookHostname"], { ...base, tunnel: { ...base.tunnel, webhookHostname: webhookHost } }, webhookHost],
+    [["tunnel", "id"], { ...base, tunnel: { ...base.tunnel, id: "00000000-0000-4000-8000-000000000001" } }, undefined],
+    [["tunnel", "credentialsFile"], { ...base, tunnel: { ...base.tunnel, credentialsFile: "/tmp/tunnel.json" } }, undefined],
+    [["sidecar", "access"], { ...base, sidecar: { ...base.sidecar, access: validConfigInput().sidecar.access } }, undefined],
   ] as const;
-  for (const [field, candidate, pattern] of cases) {
+  for (const [path, candidate, hostname] of cases) {
+    const field = path.join(".");
+    const pattern = new RegExp(
+      `sidecar\\.hostMode "local".*${escapeRegExp(field)}${hostname === undefined ? "" : `.*${escapeRegExp(hostname)}`}`,
+      "u",
+    );
     const parsed = configSchema.safeParse(candidate);
     assert.equal(parsed.success, false, field);
     assert.match(issueMessages(parsed), pattern, field);
