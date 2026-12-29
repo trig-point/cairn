@@ -844,7 +844,7 @@ function githubTokenRequestOn(socket: FakeSocket) {
   const requests = socket.sent.map((frame) => parseConnectorFrame(frame)).filter(frame => frame.type === "connector.github-token.request");
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.owner, "fixture");
-  return requests[0]!;
+  return requests[0];
 }
 
 void test("a GitHub token request made offline is sent when the host link returns", async context => {

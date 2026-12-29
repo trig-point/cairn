@@ -1427,12 +1427,12 @@ export class FleetConnector {
   public requestGitHubToken(owner: string, signal: AbortSignal, reportLinkDown?: (down: boolean) => void): Promise<GitHubTokenResult> {
     const started = performance.now();
     const requestId = randomUUID();
+    const parsedOwner = githubOwnerSchema.safeParse(owner);
     const { promise, resolve } = Promise.withResolvers<GitHubTokenResult>();
     const finish = (result: GitHubTokenResult, kind: GitHubTokenRequestKind): void => {
       signal.removeEventListener("abort", abort);
       this.githubTokenRequests.delete(requestId);
-      const logged = githubOwnerSchema.safeParse(owner);
-      this.onDiagnostic(JSON.stringify({ action: "github-token-request", requestId, owner: logged.success ? logged.data : "invalid-owner",
+      this.onDiagnostic(JSON.stringify({ action: "github-token-request", requestId, owner: parsedOwner.success ? parsedOwner.data : "invalid-owner",
         kind, elapsedMs: Math.round(performance.now() - started) }));
       resolve(result);
     };
@@ -1445,21 +1445,24 @@ export class FleetConnector {
         if (signal.aborted) { abort(); return; }
         request.link = link;
         reportLinkDown?.(false);
-        if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId }))) {
-          request.link = undefined;
-          reportLinkDown?.(true);
+        if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId })) && request.link === link) {
+          finish(unavailable, "not-sent");
         }
       },
     };
     const abort = () => finish(unavailable, request.link === undefined ? "link-down" : "timeout");
     const link = this.controlLink;
+    const ready = link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link;
     if (this.stopped) finish(unavailable, "stopped");
-    else if (!isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
-    else if (signal.aborted) abort();
+    else if (!parsedOwner.success || !isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
+    else if (signal.aborted) {
+      if (!ready) reportLinkDown?.(true);
+      finish(unavailable, ready ? "timeout" : "link-down");
+    }
     else {
       signal.addEventListener("abort", abort, { once: true });
       this.githubTokenRequests.set(requestId, request);
-      if (link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link) request.send(link);
+      if (ready) request.send(link);
       else reportLinkDown?.(true);
     }
     return promise;
