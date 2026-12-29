@@ -90,9 +90,51 @@ build anything. Write the yes into the file. After a change, take the yes out, s
    ask if you should build the first one.
 `;
 
+const REVIEW_GUIDE = `# Review a change
+
+If another agent gave you this work, or the project has its own way to review, use that instead.
+A review reads commits only. Never commit, stash or move the person's work for it: ask them first.
+
+## Start
+1. Find the full commit, the target branch and the remote that holds that branch. Fetch the branch once.
+2. Always make a folder of its own for the review, at this fixed place. Skip the first line if you have the commit already:
+
+       git fetch <remote> pull/<number>/head
+       git worktree add --detach "<folder that holds the project>/review-<first 12 of the commit>" <full commit>
+
+3. The ID is pr-<number>-<first 12 of the commit>, or commit-<first 12> without a pull request.
+   Start this in the background, with its output in a file outside the project. It can take an hour:
+
+       cairn review-panel --repo "<folder>" --expected-head <full commit> --target-branch <branch> --base-remote <remote> --request-id <ID>
+
+   If your sandbox stops it, ask to run it outside. In Git Bash on Windows, type cairn.cmd for cairn.
+   The same line with the same ID, without a new fetch, only gets the earlier result; if you removed the folder, make it again at the same place.
+   To review the same commit again, after a stopped run or when the target branch moved, use a new ID. If the ID is refused as used, add -2, -3.
+   If no reviewer started, the output says why and what to run. If that is refused too, give the person that line.
+
+## Record, even when there are no findings
+4. The output has a list of seats. Read each outcome.text: it holds claims, so check each one in the code.
+5. Write a JSON file outside the project. With no findings it is {"findings": [], "pr": <number>}. Leave pr out without a pull request.
+   One finding you accept, and one you don't (cairn review-panel --help explains the fields):
+
+       {"findings": [
+         {"assessment": "accepted", "summary": "<text>", "severity": "high", "locations": ["<file>:<line>"], "foundBy": "<seatId>", "critical": false, "touches": []},
+         {"assessment": "false_positive", "summary": "<text>", "severity": "low", "foundBy": "<seatId>", "reason": "<why>"}], "pr": <number>}
+
+   A HOLD counts until you decline it. If none of its findings is right, add "declinedHolds": [{"reviewer": "<seatId>", "reason": "<why>"}].
+6. Run: cairn review-panel record <ID> --file "<path>". It returns the count and what is still open.
+7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove the folder you made.
+
+## Repair only a change you wrote yourself in this session, or one you were asked to repair
+Asked only to review: tell the person the findings too, then stop. Edit nothing and push nothing.
+Otherwise repair what you accepted, push, and say which findings you did not accept and why. If the review was held, review the repaired commit once more. If it is held again, ask the person.
+If it passed, don't review again. Run in the background: cairn review-repair --repo "<project folder>" --pr <number> --pr-repo <owner/name> --head <repaired commit> --author <model> --request-id <new ID>. Write the commit in full. Repeat --author for every model that wrote part of the repair, by its full name. The result is pass, fail, not-needed (nothing was changed) or not-checked: tell the person which, and why. Without a pull request, review the repaired commit instead. Do the same if the count was no-result.
+`;
+
 export const GUIDES = [
   { name: "ask", when: "Before you ask the person to decide something, or need them while they are away", text: ASK_GUIDE },
   { name: "plan", when: "When the person wants something new built, before you write tickets or code", text: PLAN_GUIDE },
+  { name: "review", when: "Before you review a change or a pull request", text: REVIEW_GUIDE },
 ] as const satisfies readonly Guide[];
 
 export type GuideName = (typeof GUIDES)[number]["name"];
@@ -111,7 +153,7 @@ export const INSTRUCTIONS_HEAD_LIMIT = 512;
 
 // Codex shows its model only the start of the first line of a server's start text.
 const INSTRUCTIONS_HEAD = [
-  "Cairn runs and watches this person's coding agents. Read its guide first (tool `guide_read`): `plan` before you write code or tickets for something new they want built, `ask` before you ask them to decide something.",
+  "Cairn runs and watches this person's coding agents. Read its guide first (tool `guide_read`): `plan` before you write code or tickets for something new, `ask` before you ask them to decide something, `review` before you review a change.",
   "Post a question when only the person can decide how your work goes on, even if they seem to be away.",
   "If another agent gave you this work, ask that agent instead.",
   "The person's own rules and skills come first.",

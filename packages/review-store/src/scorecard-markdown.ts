@@ -27,7 +27,7 @@ const panelSeatLabels = new Map([
   ["codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)"],
   ["gemini-4-carbon", "Gemini 4 Carbon"],
   ["neon-agy", "Gemini 4 Neon (agy)"],
-  ["glm-gw", "GLM-5.3 (gateway)"],
+  ["glm-gw", "GLM-5.4 (gateway)"],
   ["sonnet", "Sonnet"],
   ["opus", "Opus"],
   ["hydrogen-agy", "Gemini 4 Hydrogen (agy)"],
@@ -206,7 +206,7 @@ export function renderSeatOverlap(scorecard: Pick<ReviewScorecard, "seatOverlap"
 }
 
 const rowKeyOverrides: readonly { readonly pattern: RegExp; readonly seatId: string }[] = [
-  { pattern: /^GLM-5\.[23] \(gateway\b/i, seatId: "glm-gw" },
+  { pattern: /^GLM-5\.[234] \(gateway\b/i, seatId: "glm-gw" },
   { pattern: /^DeepSeek V4 Flash 0731 \(gateway\b/i, seatId: "deepseek-gw" },
   { pattern: /^DeepSeek V4\.1 Flash 1017 \(gateway\b/i, seatId: "deepseek-v4.1-1017-gw" },
   { pattern: /^DeepSeek V4\.1 Flash \(gateway\b/i, seatId: "deepseek-v4.1-gw" },

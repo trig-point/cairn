@@ -1,3 +1,4 @@
+import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
@@ -1277,12 +1278,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.lastHarness.get(nodeId);
   }
 
-  public controlHarnessVersion(nodeId: string, kind: "claude" | "codex" | "muse"): string | undefined {
+  public controlHarnessVersion(nodeId: string, kind: SupportedAgentKind): string | undefined {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.agentCliPresence?.[kind] === "missing") return undefined;
     const report = leg.harness;
-    const runtime = kind === "claude" ? report?.claudeCode : report?.[kind];
-    return runtime?.status === "read" ? runtime.value.version : undefined;
+    const runtime = report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind];
+    if (runtime?.status === "read") return runtime.value.version;
+    if (kind === "gemini" && leg.agentCliPresence?.gemini === "present" && runtime?.source === "pane") {
+      const service = runtime.alternates?.find(copy => copy.origin !== "pane" && copy.version.status === "read");
+      if (service?.version.status === "read") return service.version.value.version;
+    }
+    return undefined;
   }
 
   /**
@@ -1694,7 +1700,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"],
       [frame.agentSettingsRead, "agent.settings.read"],
       [frame.agentSessionsTokens, "agent.sessions.tokens"],
-      [frame.agentCommandProof, "agent.command.proof"]] as const;
+      [frame.agentCommandProof, "agent.command.proof"], [frame.agentCommandProof, "agent.compact.proof"]] as const;
     leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {
@@ -2299,11 +2305,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     };
     const router = this.corpusReads;
     if (router === undefined) {
-      answer({ outcome: "refused", refusal: "not-canonical-host", message: "This host has no corpus configured" });
+      answer({ outcome: "refused", refusal: "not-canonical-host", message: corpusNoHostMessage(frame.canonicalNodeId) });
       return;
     }
     if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) {
-      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: "This machine's link to the host is not ready" });
+      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: corpusLinkNotReadyMessage(frame.canonicalNodeId) });
       return;
     }
     void router.relay(leg.nodeId, frame, (canonicalNodeId) => this.corpusServeHost(canonicalNodeId), leg.knowledgeTopicList).then(answer);

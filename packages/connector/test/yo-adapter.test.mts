@@ -212,6 +212,34 @@ void test("a yo close without response headers releases admission before the dea
   assert.equal(sample.clock.now(), 0);
 });
 
+void test("a request yo refuses names yo's status and code word, and nothing else yo says", options, async (context) => {
+  const sample = await fixture(context);
+  await sample.adapter.start();
+  const secret = "private words";
+  const refusals = [
+    [400, { error: { message: secret, type: "invalid_request_error", code: "400" } }, "400/invalid_request_error"],
+    [404, { error: { message: secret, type: "None", code: "model_not_found" } }, "404/model_not_found"],
+    [429, { error: { message: secret, type: secret, code: "key-4f9a21" } }, "429"],
+    [500, { error: secret }, "500"],
+    [503, null, "503"],
+  ] as const;
+  for (const [index, [status, body, reason]] of refusals.entries()) {
+    const call = sample.stream();
+    await sample.reached("upstream", index + 1);
+    sample.upstream[index]!.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+    const answer = await call;
+    assert.equal(answer.status, 502);
+    assert.deepEqual(await answer.json(), { error: { code: "yo-refused", reason } });
+  }
+  const unfinished = sample.stream();
+  await sample.reached("upstream", refusals.length + 1);
+  const waiting = sample.clock.registered(sample.clock.armed + 1);
+  sample.upstream[refusals.length]!.writeHead(400, { "Content-Type": "application/json" }).write("{");
+  await waiting;
+  sample.clock.step(1_000);
+  assert.deepEqual(await (await unfinished).json(), { error: { code: "yo-refused", reason: "400" } });
+});
+
 void test("a failed operator ask leaves readiness available with the failure reason", options, async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "yo-login-status-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
