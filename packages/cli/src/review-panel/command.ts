@@ -13,6 +13,7 @@ import {
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
+import { AtomicOpenError } from "@cairn/host-service";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
@@ -980,6 +981,15 @@ function watchCalibration(calibration: boolean, admission: ReviewAdmission, runI
   }, 250).unref();
 }
 
+function preparationFailure(checkoutRead: boolean, baseRead: boolean, checkoutError: unknown): string {
+  const openError = checkoutError instanceof AtomicOpenError ? checkoutError
+    : checkoutError instanceof Error && checkoutError.cause instanceof AtomicOpenError ? checkoutError.cause : undefined;
+  const checkoutReason = !checkoutRead ? "Review checkout could not be read"
+    : !baseRead ? "Review base could not be read" : "Review checkout or base could not be verified";
+  return openError === undefined ? checkoutReason
+    : `${checkoutReason}: Windows guarding program did not start the Git worker`;
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
@@ -1019,6 +1029,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     let snapshot: Checkout | null = null;
     let baseCommit: string | undefined;
     let git: ReturnType<typeof reviewGit> | undefined;
+    let checkoutError: unknown;
     const baseRef = `refs/remotes/${options.baseRemote}/${options.targetBranch}`;
     try {
       const repo = realpathSync.native(options.repo);
@@ -1028,7 +1039,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       // The base the request fingerprint names; the ref may have moved while this run was queued.
       baseCommit = commits === undefined ? await sharedStep("Review base", abort, () => resolveBase(checkout, baseRef))
         : commits.base ?? undefined;
-    } catch { /* Missing checkout or base is recorded for every selected seat. */ }
+    } catch (error) { checkoutError = error; }
     // The fingerprint names this HEAD, so a checkout that moved while queued is not reviewed under it.
     const moved = commits !== undefined && snapshot?.headSha !== commits.head;
     const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
@@ -1076,7 +1087,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = absent !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason: absent } }
           : context === null
-          ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
+          ? { timedOut: false, outcome: { status: "config_error", reason: preparationFailure(snapshot !== null, baseCommit !== undefined, checkoutError), usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
           : gatewayModels && !gatewayModels.has(seat.model)

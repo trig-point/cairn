@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
+import { AtomicOpenError } from "@cairn/host-service";
 import { AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
 import type { SeatLaunchRecord } from "./seat-launch-record.ts";
 
@@ -34,6 +35,10 @@ function unverified(words: string): { drained: false; unverified: string } {
 
 function receiptWords(failure: unknown, ownTimeOver: boolean): string {
   const said = (value: boolean | undefined) => value === undefined ? "not checked" : value ? "yes" : "no";
+  if (failure instanceof AtomicOpenError) {
+    const waiting = failure.waitingFor === undefined ? "" : `; waiting for ${failure.waitingFor}`;
+    return `outcome atomic open ${failure.reason}${waiting}; ownTimeOver ${said(ownTimeOver)}`;
+  }
   const unproven = failure instanceof AtomicSessionError ? failure.unproven : undefined;
   if (unproven === undefined) return `outcome no receipt; ownTimeOver ${said(ownTimeOver)}`;
   const { ended, guardian, folderRemoved, seen } = unproven;
