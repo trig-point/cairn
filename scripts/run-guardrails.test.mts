@@ -143,7 +143,7 @@ void test("CI layout rejects coverage jobs and timings outside the allowed shape
   for (const proposed of [timing(11, 2), timing(5, 3), timing(2, 2), timing(5.5, 0), timing(5), timing(5, 1).replace('"checks":10', '"checks":9')]) assert.throws(() => checkTargetEdits(timing(), proposed), /may only add bounded/u);
   assert.throws(() => checkTargetEdits(timing(5, 1), timing(5, 0)), /may only add bounded/u);
 });
-type UploadLayout = { permissions: Record<string, string>; jobs: Record<string, { needs?: string[]; permissions?: Record<string, string>; steps: Record<string, unknown>[] }> };
+type UploadLayout = { permissions: Record<string, string>; jobs: Record<string, { if?: string; needs?: string[]; permissions?: Record<string, string>; steps: Record<string, unknown>[] }> };
 /** Today's ci.yml with the upload job, then changed by `edit`. */
 function uploadLayout(edit: (workflow: UploadLayout) => void = () => undefined): void {
   const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as UploadLayout;
