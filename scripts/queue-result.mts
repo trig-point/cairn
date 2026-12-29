@@ -17,7 +17,7 @@ type PollOptions = { now?: () => number; wait?: (milliseconds: number) => Promis
 const guardrailsDeadlineMs = 90_000;
 const checkRequestTimeoutMs = 5_000;
 
-export function bundleMembers(history: string, head: string, base: string): BundleMember[] {
+function bundleMembers(history: string, head: string, base: string): BundleMember[] {
   if (!shaPattern.test(head) || !shaPattern.test(base) || base === head || !history.endsWith("\0")) throw new Error("Cannot read the tested bundle history");
   const fields = history.slice(0, -1).split("\0");
   if (fields.length === 0 || fields.length % 3 !== 0) throw new Error("Incomplete bundle history");
