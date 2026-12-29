@@ -1,3 +1,4 @@
+import type { ReadPullNow } from "./tracked-work-read-pull.ts";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
 import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, type ErrorMessage, type MayStartAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
@@ -62,6 +63,7 @@ export type TrackedWorkAccess = Readonly<{
   cancelItem: (itemId: string) => void;
   /** True when a GitHub merge reader runs. */
   mergeReader?: boolean;
+  readPullNow?: ReadPullNow;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
   /** False when the connection is gone, or its team list is read and lacks this team key. */

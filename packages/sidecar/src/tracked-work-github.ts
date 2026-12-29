@@ -4,7 +4,7 @@ import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
-import { GitHubRest, type GitHubRestReply } from "./github-rest.ts";
+import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
@@ -112,6 +112,8 @@ export class GitHubMergeReader {
   #names: () => RepositoryNames = () => repositoryNames();
   /** Per owner, settles once every send in line so far has freed the slot. */
   readonly #slots = new Map<string, Promise<unknown>>();
+
+  readonly #freshSlots = new Map<string, Promise<unknown>>();
 
   constructor(options: GitHubMergeReaderOptions) {
     this.#access = options.access;
@@ -238,7 +240,7 @@ export class GitHubMergeReader {
    * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
    * still reaches the owner's shared gate.
    */
-  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey): Promise<SingleReply> {
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey, fresh = false): Promise<SingleReply> {
     const key = owner.toLowerCase();
     return this.#inSlot(key, signal, async (): Promise<SingleReply> => {
       // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
@@ -253,30 +255,44 @@ export class GitHubMergeReader {
         return { reply, report: "failure" in reply ? null : reply.report };
       }, share);
       return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
-    }, () => ({ failure: "aborted", record: false }));
+    }, () => ({ failure: "aborted", record: false }), fresh ? this.#freshSlots : this.#slots);
   }
 
   /** GitHub's REST answer for one branch, sent in the owner's send slot. */
   readBranch(repository: string, branch: string, signal: AbortSignal): Promise<GitHubRestReply> {
-    const owner = repository.split("/")[0]!.toLowerCase();
+    return this.#readRest(repository.split("/")[0]!, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, false);
+  }
+
+  /** Live reads share quota and cooldown with the board while using their own send slot. */
+  freshSource(owner: string, signal: AbortSignal) {
+    return {
+      readBranch: (repository: string, branch: string) =>
+        this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, true),
+      query: (call: SingleCall) => this.sendCall(owner, call, signal, "lookup", undefined, true),
+      rest: (path: string) => this.#readRest(owner, "actions", path, signal, true),
+    };
+  }
+
+  #readRest(owner: string, resource: GitHubRestResource, path: string, signal: AbortSignal, fresh: boolean): Promise<GitHubRestReply> {
+    owner = owner.toLowerCase();
     return this.#inSlot<GitHubRestReply>(owner, signal, async () => {
       const access = await this.#resolveAccess(owner);
       if (access.kind !== "ready") return { failure: access.reason };
-      const held = this.#rest.held(owner, "branches");
+      if (signal.aborted) return { failure: "aborted" };
+      const held = this.#rest.held(owner, resource);
       if (held !== undefined) return { failure: held };
-      return this.#rest.get(owner, access.token, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`,
-        AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
-    }, () => ({ failure: "aborted" }));
+      return this.#rest.get(owner, access.token, resource, path, AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
+    }, () => ({ failure: "aborted" }), fresh ? this.#freshSlots : this.#slots);
   }
 
   /**
    * Runs `send` when the owner's slot is free, first come first served, and frees it however `send` ends.
    * An abort while waiting returns `aborted` immediately, and the senders behind still wait for the one holding the slot.
    */
-  async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result): Promise<Result> {
-    const ahead = this.#slots.get(owner) ?? Promise.resolve();
+  async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result, slots = this.#slots): Promise<Result> {
+    const ahead = slots.get(owner) ?? Promise.resolve();
     const held = Promise.withResolvers<void>();
-    this.#slots.set(owner, ahead.then(() => held.promise));
+    slots.set(owner, ahead.then(() => held.promise));
     try {
       await settledOnAbort(ahead, signal, () => undefined);
       return signal.aborted ? aborted() : await send();
@@ -421,7 +437,9 @@ export class GitHubMergeReader {
       const { cost, limit, resetsAt } = outcome.report;
       spend.points = cost ?? spend.points;
       spend.resetsAt = resetsAt ?? spend.resetsAt;
-      if (limit !== null && resetsAt !== null) this.#hourlyPoints.set(owner, { limit, resetsAt });
+      if (limit !== null && resetsAt !== null && resetsAt >= (this.#hourlyPoints.get(owner)?.resetsAt ?? 0)) {
+        this.#hourlyPoints.set(owner, { limit, resetsAt });
+      }
     }
     return outcome;
   }

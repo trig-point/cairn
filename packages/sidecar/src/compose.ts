@@ -2986,7 +2986,7 @@ function composeLaneReservations(options: Readonly<{
 /** Without a host connection or a configured data host the review store cannot be read. */
 function hostReviewReadFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string): HostReviewRead | undefined {
   if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
-  return (operation) => uplink.readReviewHistory(hostNodeId, operation);
+  return (operation, signal) => uplink.readReviewHistory(hostNodeId, operation, signal);
 }
 
 /** Without a host connection no machine can be asked. */

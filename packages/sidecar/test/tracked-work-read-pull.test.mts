@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
+import type { HostReviewRead } from "../src/host-review-reads.ts";
+import { GitHubMergeReader } from "../src/tracked-work-github.ts";
+import { SendGate } from "../src/tracked-work-limits.ts";
+import { createReadPullNow } from "../src/tracked-work-read-pull.ts";
+import { TrackedWorkStore } from "../src/tracked-work-store.ts";
+
+const REPO = "trig-point/cairn";
+const HEAD = "a".repeat(40);
+const OTHER = "b".repeat(40);
+const STORED_AT = "2026-12-28T00:00:00.000Z";
+const LIVE_TIME = Date.parse(STORED_AT) + 60_000;
+const PROJECT = { connectionId: "linear", externalId: "project" };
+const ISSUE = { connectionId: "linear", externalId: "issue" };
+const REQUIRED = { name: "ci-result", app: null, sources: ["rule"] as const };
+const TICKET = { key: "CAI-1", title: "Ticket", url: "https://linear.app/cai/issue/CAI-1",
+  project: null, updatedAt: STORED_AT, status: { name: "Done", category: "completed" } } as const;
+
+function trackedStore(context: TestContext, linkCount: number) {
+  const opened = TrackedWorkStore.open(":memory:", { busyTimeoutMs: 0, platform: "linux",
+    databaseFactory: () => new DatabaseSync(":memory:") });
+  assert.equal(opened.kind, "opened");
+  const { store } = opened;
+  context.after(() => store.close());
+  const put = (subject: ExternalRef, scope: RefreshScope, snapshot: object) => {
+    const started = store.beginRefresh(subject, scope, STORED_AT);
+    assert.equal(started.kind, "begun");
+    assert.equal(store.commitRefresh(started.ticket, { outcome: "read", readAt: STORED_AT, sourceChangedAt: null, snapshot } as never).kind, "accepted");
+  };
+  assert.equal(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  const issues = Array.from({ length: linkCount }, (_unused, index) => ({ ...ISSUE, externalId: `${ISSUE.externalId}-${index}` }));
+  put(PROJECT, { role: "membership" }, { members: issues.map((issueRef, index) => ({ issueRef, presence: "present", identifier: `CAI-${index + 1}`,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null })) });
+  for (const issue of issues) put(issue, { role: "open-links" }, { links: [{ prRef: { connectionId: "github", externalId: `${REPO}#1` } }] });
+  assert.equal(store.saveRequiredChecks(REPO, { branches: new Map([["main", { checks: [REQUIRED] }]]) }, STORED_AT).kind, "saved");
+  return store;
+}
+
+function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number } = {}) {
+  const store = trackedStore(context, options.linkCount ?? 1);
+  const deadlines = new Map<() => void, number>();
+  const verified = Promise.withResolvers<void>();
+  const enteredBoard = Promise.withResolvers<void>();
+  const releaseBoard = Promise.withResolvers<Response>();
+  let heads = 0;
+  let clock = LIVE_TIME;
+  const now = () => new Date(clock++);
+  const review: HostReviewRead = async (operation) => {
+    assert.deepEqual(operation.arguments, { pullRequests: [{ repository: REPO, number: 1, head: HEAD, targetBranch: "main" }], tickets: [] });
+    if (options.hangReview) return new Promise(() => undefined);
+    if (options.reviewBusy) return { outcome: "busy" };
+    if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
+    const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? HEAD, at: STORED_AT, worst: "none", touches: [] };
+    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: [],
+      pullRequests: [{ repository: REPO, number: 1, round }] }) }] } };
+  };
+  const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
+    access: async () => ({ kind: "ready", generation: "fixture", token: "fixture" }),
+    fetchRequest: async (url, init) => {
+      if (String(url).includes("/branches/")) return Response.json({ protection: { enabled: false } });
+      if (String(url).includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
+      const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
+      if (query === "board" && options.holdBoard) {
+        enteredBoard.resolve();
+        return releaseBoard.promise;
+      }
+      let repository: object;
+      if (query.includes("ReadinessHead")) {
+        heads++;
+        if (heads > 1) verified.resolve();
+        repository = { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && heads > 1 ? OTHER : HEAD, baseRefName: options.retargeted && heads > 1 ? "next" : "main" } };
+      } else if (query.includes("RequiredChecks")) {
+        if (options.rulesDown) return Response.json({}, { status: 503 });
+        const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
+          .map((check) => ({ context: check, integrationId: null }));
+        repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: "main",
+          baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
+            repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
+      } else {
+        assert.match(query, /object\(expression: \$head\)/u);
+        assert.equal(variables.head, HEAD);
+        const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
+          nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
+        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: "MERGEABLE", isMergeQueueEnabled: false,
+          potentialMergeCommit: null }, object: { oid: HEAD, statusCheckRollup: { contexts } } };
+      }
+      return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
+        resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
+    } });
+  const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
+    schedule: (delay, callback) => { deadlines.set(callback, delay); return () => { deadlines.delete(callback); }; },
+    choose: () => ({ scope: { holder: "linear", context: "fixture" }, reader: {
+      readTicket: async () => ({ kind: "read", ticket: TICKET, earlierKeys: [], project: null }) } }),
+    shutdown: new AbortController().signal, diagnostics: assert.ifError,
+  });
+  return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified };
+}
+
+test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
+  const world = fixture(context, { holdBoard: true });
+  const board = world.github.sendCall("trig-point", { query: "board", variables: {} }, new AbortController().signal);
+  try {
+    await world.enteredBoard.promise;
+    const answer = await world.read();
+    assert.equal(answer.kind, "reading");
+    assert.equal(answer.commit, HEAD);
+    assert.equal(answer.branch, "main");
+    assert.ok(answer.verifiedAt > answer.headReadAt);
+    assert.equal(answer.required.kind, "read");
+    assert.deepEqual(answer.required.value, [REQUIRED]);
+    assert.equal(answer.checks.kind, "read");
+    assert.equal(answer.checks.value.answer, "passed");
+    assert.ok(answer.checks.readAt > answer.required.readAt);
+    assert.equal(answer.review.kind, "read");
+    assert.equal(answer.review.value.kind, "round");
+    assert.ok(answer.review.readAt > STORED_AT);
+    assert.equal(answer.ticket.kind, "read");
+    assert.equal(answer.ticket.value.kind, "linked");
+    assert.deepEqual(answer.ticket.value.link, { key: TICKET.key, readAt: STORED_AT });
+    assert.equal(answer.ticket.value.state.kind, "read");
+    assert.equal(answer.ticket.value.state.value.status.category, "completed");
+    assert.ok(answer.ticket.value.state.readAt > STORED_AT);
+  } finally {
+    world.releaseBoard.resolve(Response.json({ data: {} }));
+    await board;
+  }
+});
+
+test("Names the failed review source and keeps the other facts", async (context) => {
+  const answer = await fixture(context, { reviewDown: true }).read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "data-host-unavailable" });
+  assert.equal(answer.checks.kind, "read");
+  assert.equal(answer.ticket.kind, "read");
+});
+
+test("Returns both commits and no facts when the head changes", async (context) => {
+  assert.deepEqual(await fixture(context, { changed: true }).read(),
+    { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
+});
+
+test("Uses one ten-second deadline and keeps completed facts when the review hangs", async (context) => {
+  const world = fixture(context, { hangReview: true });
+  const pending = world.read();
+  await world.verified.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual([...world.deadlines.values()], [10_000]);
+  for (const expire of world.deadlines.keys()) expire();
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "Read timed out" });
+  assert.equal(answer.checks.kind, "read");
+  assert.equal(world.deadlines.size, 0);
+});
+
+test("Names an older reviewed commit without using its result for the head", async (context) => {
+  const answer = await fixture(context, { reviewCommit: OTHER }).read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.review.kind, "read");
+  assert.deepEqual(answer.review.value, { kind: "none-for-this-commit", olderCommit: OTHER });
+});
+
+test("Reports a newly required check as missing", async (context) => {
+  const world = fixture(context, { missingCheck: true });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.checks.kind, "read");
+  assert.equal(answer.checks.value.answer, "missing");
+  assert.deepEqual(answer.checks.value.checks.find(({ name }) => name === "new-required"),
+    { name: "new-required", app: null, answer: "missing" });
+  const stored = world.store.requiredChecks(REPO, "main");
+  assert.equal(stored.answer, "listed");
+  assert.deepEqual(stored.current.checks, [REQUIRED]);
+});
+
+test("Refuses a third reading while two are in flight", async (context) => {
+  const world = fixture(context, { hangReview: true });
+  const first = world.read();
+  const second = world.read();
+  assert.equal(world.deadlines.size, 2);
+  assert.deepEqual(await world.read(), { kind: "not-read", reason: "busy" });
+  for (const expire of world.deadlines.keys()) expire();
+  await Promise.all([first, second]);
+  assert.equal(world.deadlines.size, 0);
+});
+
+test("Returns a change when the target moves with the head unchanged", async (context) => {
+  assert.deepEqual(await fixture(context, { retargeted: true }).read(),
+    { kind: "changed", firstCommit: HEAD, lastCommit: HEAD, firstBranch: "main", lastBranch: "next" });
+});
+
+test("Names an unreadable required list without falling back to the stored list", async (context) => {
+  const answer = await fixture(context, { rulesDown: true }).read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.required, { kind: "not-read", reason: "http-503" });
+  assert.deepEqual(answer.checks, { kind: "not-read", reason: "http-503" });
+});
+
+test("Names a busy review store without claiming the commit has no review", async (context) => {
+  const answer = await fixture(context, { reviewBusy: true }).read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.review, { kind: "not-read", reason: "busy" });
+});
+
+test("Distinguishes no tracked ticket from two tracked tickets", async (context) => {
+  const unlinked = await fixture(context, { linkCount: 0 }).read();
+  assert.equal(unlinked.kind, "reading");
+  assert.equal(unlinked.ticket.kind, "read");
+  assert.deepEqual(unlinked.ticket.value, { kind: "no-tracked-ticket" });
+  const shared = await fixture(context, { linkCount: 2 }).read();
+  assert.equal(shared.kind, "reading");
+  assert.deepEqual(shared.ticket, { kind: "not-read", reason: "Two tracked tickets link the pull request" });
+});
+
+test("Keeps a longer GitHub pause when a shorter pause arrives", () => {
+  let now = LIVE_TIME;
+  const gate = new SendGate(() => new Date(now));
+  gate.coolDown({ refusal: null }, now + 300_000);
+  gate.coolDown({ refusal: null }, now + 60_000);
+  now += 120_000;
+  assert.equal(gate.admit({ refusal: null }, () => null), "rate-limited");
+  now += 180_000;
+  assert.equal(gate.admit({ refusal: null }, () => null), null);
+});

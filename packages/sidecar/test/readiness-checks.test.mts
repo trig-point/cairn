@@ -36,9 +36,8 @@ function source(first: Commit): ReadinessSource {
       const pageInfo = { hasNextPage: endless || cursor !== undefined || page + 1 < contexts.length, endCursor: cursor ?? String(page + 1) };
       const rollup = { contexts: { totalCount: counts?.[page] ?? contexts.flat().length, pageInfo, nodes: contexts[page] ?? [] } };
       const pullRequest = { headRefOid: head, baseRefName: base, mergeable, isMergeQueueEnabled: queue,
-        potentialMergeCommit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: mergeMore }, nodes: merge } } },
-        commits: { nodes: [{ commit: { oid: head, statusCheckRollup: rollup } }] } };
-      return Promise.resolve({ data: { repository: { pullRequest } }, errors: [...errors], readAt: new Date(0) });
+        potentialMergeCommit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: mergeMore }, nodes: merge } } } };
+      return Promise.resolve({ data: { repository: { pullRequest, object: { oid: variables.head, statusCheckRollup: rollup } } }, errors: [...errors], readAt: new Date(0) });
     },
     rest: (path) => {
       const jobs = path.includes("/jobs?");
@@ -140,4 +139,14 @@ void test("CAI-7437: a paged read that never ends stops after twenty pages", asy
 
 void test("CAI-7437: a cursor that was followed before is malformed", async () => {
   assert.equal(reasonOf(await judge({ contexts: [[OLD_PASS]], cursor: "1" })), "malformed-response");
+});
+
+test("Refuses a repeated check across pages even when the number of rows matches", async () => {
+  assert.deepEqual(await named({ contexts: [[OLD_PASS], [OLD_PASS]], runs: [[workflowRun(1)]] }),
+    ["not-read", "ci-result: not-read"]);
+});
+
+test("Refuses a rollup that ends before returning its stated total", async () => {
+  assert.deepEqual(await named({ contexts: [[OLD_PASS]], counts: [2], runs: [[workflowRun(1)]] }),
+    ["not-read", "ci-result: not-read"]);
 });

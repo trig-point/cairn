@@ -79,7 +79,7 @@ export class SendGate {
   coolDown(read: GatedRead, until: number | null): void {
     this.latch(read, "rate-limited");
     const now = this.#now().getTime();
-    this.#retryAt = until !== null && until > now ? until : now + RATE_LIMIT_FALLBACK_MS;
+    this.#retryAt = Math.max(this.#retryAt, until !== null && until > now ? until : now + RATE_LIMIT_FALLBACK_MS);
   }
 }
 /** The sweep ticks this many times an interval, so a due poll or link read starts at most one tick late. */
