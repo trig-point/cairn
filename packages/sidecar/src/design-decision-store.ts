@@ -62,20 +62,31 @@ export const sameWords = (words: string) => comparedQuote(words) || words.trim()
 
 export type Standing = Readonly<
   | { kind: "same"; decision: CheckedDesignDecision }
-  | { kind: "replaced"; id: string; by: string }
-  | { kind: "ended"; at: string }
+  | { kind: "replaced"; id: string; by: string; anotherDecision?: true | undefined }
+  | { kind: "ended"; at: string; anotherDecision?: true | undefined }
 >;
 type Added = Readonly<{ kind: "saved"; decision: CheckedDesignDecision }> | Standing;
 
-type PivotSummary = Readonly<{
-  askId: string;
-  basis: DesignDecisionPivot["basis"];
-  choice?: string | undefined;
-  answerWords?: string | undefined;
+/** A question as the host keeps it beside the entry it may end. `saved` is the entry that replaced it. */
+export type PivotRecord = Readonly<{
+  pivot: DesignDecisionPivot; proposal: string; writer: Readonly<{ writtenBy?: string | undefined; node: string }>;
+  answer?: Readonly<{ choice: string; words: string; at: string; saved?: string | undefined }> | undefined;
 }>;
+
+/** Pivots about an entry, and optionally the pivot that made it, each with its question's status. */
+export function pivotsOf(db: DatabaseSync, decisionId: string, includeSaved = false) {
+  const where = includeSaved ? "p.decision_id = ? OR json_extract(p.record, '$.answer.saved') = ?" : "p.decision_id = ?";
+  const params = includeSaved ? [decisionId, decisionId] : [decisionId];
+  const rows = db.prepare(
+    `SELECT p.ask_id, p.record, json_extract(a.record, '$.status') AS status FROM design_decision_pivots p JOIN asks a ON a.id = p.ask_id WHERE ${where} ORDER BY p.rowid`,
+  ).all(...params);
+  return rows.map((row) => ({ askId: String(row.ask_id), status: String(row.status), ...JSON.parse(String(row.record)) as PivotRecord }));
+}
+
 type EntryScope = Readonly<{
-  pivots: readonly PivotSummary[];
-  receipts: readonly DesignDecisionReceipt[];
+  pivots: ReturnType<typeof pivotsOf>;
+  questions: readonly DesignDecisionReceipt[];
+  sources: readonly DesignDecisionReceipt[];
   passages: readonly string[];
 }>;
 
@@ -84,36 +95,25 @@ const sameReceipt = (one: DesignDecisionReceipt, other: DesignDecisionReceipt) =
   one.kind !== "none" && other.kind === one.kind && other.id === one.id;
 const samePassage = (one: string, other: string) => quoteStandsIn(one, other) || quoteStandsIn(other, one);
 
-/** Receipts and passages belonging to an entry, from itself, its pivots and the pivot that made it. */
+/** Receipts and passages belonging to an entry, from itself, its non-withdrawn pivots and the pivot that made it. */
 function belongsTo(db: DatabaseSync, entry: StoredDesignDecision): EntryScope {
-  const rows = db.prepare(
-    "SELECT ask_id, record FROM design_decision_pivots WHERE decision_id = ? OR json_extract(record, '$.answer.saved') = ? ORDER BY rowid",
-  ).all(entry.id, entry.id);
-  const pivots = rows.map((row) => {
-    const { pivot, answer } = JSON.parse(String(row.record)) as {
-      pivot: DesignDecisionPivot;
-      answer?: Readonly<{ choice: string; words: string }> | undefined;
-    };
-    return { askId: String(row.ask_id), basis: pivot.basis, choice: answer?.choice, answerWords: answer?.words };
-  });
-  const receipts: DesignDecisionReceipt[] = [
+  const pivots = pivotsOf(db, entry.id, true).filter(({ status }) => status !== "withdrawn");
+  const questions = pivots.map(({ askId }) => ({ kind: "ask", id: askId } as const));
+  const sources: DesignDecisionReceipt[] = [
     entry.receipt,
-    ...pivots.flatMap(({ askId, basis }) => [
-      { kind: "ask", id: askId } as const,
-      ...(basis.kind === "words" ? [basis.receipt] : []),
-    ]),
+    ...pivots.flatMap(({ pivot: { basis } }) => basis.kind === "words" ? [basis.receipt] : []),
   ];
-  const passages = [entry.words, ...pivots.flatMap(({ basis }) => basis.kind === "words" ? [basis.words] : [])]
+  const passages = [entry.words, ...pivots.flatMap(({ pivot: { basis } }) => basis.kind === "words" ? [basis.words] : [])]
     .filter((text) => comparedQuote(text) !== "");
-  return { pivots, receipts, passages };
+  return { pivots, questions, sources, passages };
 }
 
 /** Typed words from "End it" are not an entry yet, so their own question receipt may add them. */
 function endedTypedWords(scope: EntryScope, draft: DesignDecisionDraft): boolean {
   if (draft.receipt.kind !== "ask") return false;
   const { id } = draft.receipt;
-  return scope.pivots.some(({ askId, choice, answerWords }) =>
-    askId === id && choice === DESIGN_DECISION_END && answerWords !== undefined && quoteStandsIn(draft.words, answerWords));
+  return scope.pivots.some(({ askId, answer }) =>
+    askId === id && answer?.choice === DESIGN_DECISION_END && quoteStandsIn(draft.words, answer.words));
 }
 
 /** Follows replacedBy to the end of the chain so a refusal never names an entry that also ended. */
@@ -151,11 +151,25 @@ function activeMatch(db: DatabaseSync, live: readonly CheckedDesignDecision[], d
     const sameEntry = sameWords(entry.words) === words
       && (Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS || sameReceipt(entry.receipt, draft.receipt));
     if (sameEntry) return true;
-    return belongsTo(db, entry).pivots.some(({ basis }) =>
+    return belongsTo(db, entry).pivots.some(({ pivot: { basis } }) =>
       basis.kind === "words" && sameReceipt(basis.receipt, draft.receipt) && samePassage(draft.words, basis.words));
   });
   const byCovers = [...matches].sort((one, other) => Number(sameWords(other.entry.covers) === covers) - Number(sameWords(one.entry.covers) === covers));
   return byCovers[0] === undefined ? undefined : { kind: "same", decision: byCovers[0] };
+}
+
+function closedStanding(db: DatabaseSync, entry: StoredDesignDecision, draft: DesignDecisionDraft, different: boolean,
+  toldAt: number | undefined): Standing | undefined {
+  const ending = endingOf(db, entry.id)!;
+  const scope = belongsTo(db, entry);
+  const overlap = scope.passages.some((passage) => samePassage(draft.words, passage));
+  const isPivotQuestion = scope.questions.some((receipt) => sameReceipt(receipt, draft.receipt));
+  if (isPivotQuestion && !endedTypedWords(scope, draft)) return endedOutcome(db, entry.id);
+  if (!isPivotQuestion && scope.sources.some((receipt) => sameReceipt(receipt, draft.receipt))) {
+    if (overlap) return endedOutcome(db, entry.id);
+    return different ? undefined : { ...endedOutcome(db, entry.id), anotherDecision: true };
+  }
+  return overlap && (toldAt === undefined || toldAt <= Date.parse(ending.at)) ? endedOutcome(db, entry.id) : undefined;
 }
 
 /** Whether a draft repeats an entry in force, hits an ended one, or starts a new entry. Writes nothing. */
@@ -164,17 +178,14 @@ export function standingOf(db: DatabaseSync, draft: DesignDecisionDraft, differe
   const live = all.filter(({ entry }) => endingOf(db, entry.id) === undefined);
   const active = activeMatch(db, live, draft, different);
   if (active !== undefined) return active;
+  let softRefusal: Standing | undefined;
   for (const { entry } of all.filter((row) => endingOf(db, row.entry.id) !== undefined)) {
-    const ending = endingOf(db, entry.id)!;
-    const scope = belongsTo(db, entry);
-    if (scope.receipts.some((receipt) => sameReceipt(receipt, draft.receipt)) && !endedTypedWords(scope, draft)) {
-      return endedOutcome(db, entry.id);
-    }
-    if (scope.passages.some((passage) => samePassage(draft.words, passage)) && (toldAt === undefined || toldAt <= Date.parse(ending.at))) {
-      return endedOutcome(db, entry.id);
-    }
+    const standing = closedStanding(db, entry, draft, different, toldAt);
+    if (standing === undefined) continue;
+    if (standing.kind !== "same" && standing.anotherDecision === true) softRefusal ??= standing;
+    else return standing;
   }
-  return undefined;
+  return softRefusal;
 }
 
 export function saveReceiptCheck(db: DatabaseSync, id: string, check: ReceiptCheck, now: Date): CheckedDesignDecision["check"] {

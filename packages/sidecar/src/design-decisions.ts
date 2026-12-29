@@ -226,11 +226,13 @@ export function designDecisionDisposition(options: Options): Handler {
 
   async function existingResult(db: DatabaseSync, standing: Standing, draft: DesignDecisionDraft, check: ReceiptCheck,
     readTickets: ReadTickets): Promise<Result> {
+    const hint = standing.kind !== "same" && standing.anotherDecision === true
+      ? " For another decision from the same message, add it as different." : "";
     if (standing.kind === "ended") {
-      return refuse("invalid", `That decision ended on ${standing.at}. To start it again, ask the operator and add their answer.`);
+      return refuse("invalid", `That decision ended on ${standing.at}. To start it again, ask the operator and add their answer.${hint}`);
     }
     if (standing.kind === "replaced") {
-      return refuse("invalid", `${standing.id} has this source or says this, and was replaced by ${standing.by}. To change that one, use cairn decision pivot ${standing.by}.`);
+      return refuse("invalid", `${standing.id} has this source or says this, and was replaced by ${standing.by}. To change that one, use cairn decision pivot ${standing.by}.${hint}`);
     }
     const repeat = standing.decision;
     // The same words about another thing are no receipt for this entry.

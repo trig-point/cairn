@@ -2,27 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { comparedQuote, DESIGN_DECISION_KEEP, type DesignDecisionPivot, type DesignDecisionSummary, type StoredDesignDecision } from "@cairn/contract";
 import { answeredCheck } from "./answer-words.ts";
-import { allOf, checkedWords, endingOf, entryOf, saveReceiptCheck, type Ending } from "./design-decision-store.ts";
+import { allOf, checkedWords, endingOf, entryOf, pivotsOf, saveReceiptCheck, type Ending, type PivotRecord } from "./design-decision-store.ts";
 
 /** Questions about an entry, and what ended entries. Both stand beside the entries, whose words never change. */
 export const DESIGN_DECISION_PIVOTS_SCHEMA = "CREATE TABLE IF NOT EXISTS design_decision_pivots (ask_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL, record TEXT NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS design_decision_endings (id TEXT PRIMARY KEY, record TEXT NOT NULL);";
 
-/** A question as the host keeps it beside the entry it may end. `saved` is the entry that replaced it. */
-type PivotRecord = Readonly<{
-  pivot: DesignDecisionPivot; proposal: string; writer: Readonly<{ writtenBy?: string | undefined; node: string }>;
-  answer?: Readonly<{ choice: string; words: string; at: string; saved?: string | undefined }> | undefined;
-}>;
-
 function pivotOf(db: DatabaseSync, askId: string): PivotRecord | undefined {
   const record = db.prepare("SELECT record FROM design_decision_pivots WHERE ask_id = ?").get(askId)?.record;
   return record === undefined ? undefined : JSON.parse(String(record)) as PivotRecord;
-}
-
-function pivotsOf(db: DatabaseSync, decisionId: string) {
-  const rows = db.prepare("SELECT p.ask_id, p.record, json_extract(a.record, '$.status') AS status FROM design_decision_pivots p " +
-    "JOIN asks a ON a.id = p.ask_id WHERE p.decision_id = ? ORDER BY p.rowid").all(decisionId);
-  return rows.map((row) => ({ askId: String(row.ask_id), status: String(row.status), ...JSON.parse(String(row.record)) as PivotRecord }));
 }
 
 export type PivotStanding = Readonly<

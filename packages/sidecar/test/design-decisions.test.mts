@@ -748,13 +748,17 @@ function tableRequest(sources: TableSources, { receipt, quote, different }: Rece
   return { ...base, noMessageReason: "typed", conversation: "m1" };
 }
 
-function receiptRowProblem(label: string, old: "ended" | "replaced", receipt: ReceiptRowCase["receipt"],
+const ANOTHER_HINT = "For another decision from the same message, add it as different.";
+
+function receiptRowProblem(label: string, old: "ended" | "replaced", { receipt, quote, different }: ReceiptRowCase,
   replacedBy: string | undefined, result: Result): string | undefined {
-  const expected = receipt === "after" ? "saved" : old === "replaced" && receipt === "ended" ? "same" : "error";
+  const saved = receipt === "after" || (quote === "other" && different);
+  const expected = saved ? "saved" : old === "replaced" && receipt === "ended" ? "same" : "error";
   if (result.kind !== expected) return `${label} (expected ${expected}, got ${result.kind})`;
   if (result.kind === "same" && result.decision.id !== replacedBy) return `${label} (wrong same id ${result.decision.id})`;
   if (result.kind !== "error") return undefined;
-  if (result.detail.includes("add it as different")) return `${label} (unexpected different hint: ${result.detail})`;
+  const wantsHint = quote === "other" && !different;
+  if (result.detail.includes(ANOTHER_HINT) !== wantsHint) return `${label} (hint mismatch: ${result.detail})`;
   const expectedPart = old === "replaced" ? replacedBy! : "ask the operator and add their answer";
   return result.detail.includes(expectedPart) ? undefined : `${label} (unexpected detail: ${result.detail})`;
 }
@@ -799,7 +803,7 @@ async function checkEndedByReceipt(context: TestContext, old: "ended" | "replace
   for (const row of RECEIPT_TABLE) {
     const label = `${old} / receipt:${row.receipt} / quote:${row.quote} / different:${String(row.different)}`;
     const result = await ask(tableRequest(sources, row));
-    const problem = receiptRowProblem(label, old, row.receipt, endedRow.ended.replacedBy, result);
+    const problem = receiptRowProblem(label, old, row, endedRow.ended.replacedBy, result);
     if (problem !== undefined) mismatches.push(problem);
     if (result.kind === "saved") {
       database().prepare("DELETE FROM design_decisions WHERE id = ?").run(result.decision.id);
@@ -917,6 +921,44 @@ void test("an answer added again with a deleted ticket returns the saved entry w
   const old = await ask({ ...MUSE, tickets: ["CAI-9"] }, "error");
   assert.ok(old.detail.includes(saved!.id) && old.detail.includes("cairn decision pivot") && !old.detail.includes("CAI-9"), old.detail);
   assert.notEqual(id, saved!.id);
+});
+
+void test("another decision in the same message as a pivot can be added as different, while the pivoted sentence stays refused", { timeout }, async (context) => {
+  const { add, ask, answer, identities } = await fixture(context);
+  const s1 = "Call Muse directly instead.";
+  const s2 = "And keep the logs in SQLite.";
+  const message = "b".repeat(32);
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: `${s1} ${s2}` });
+  const first = await add();
+  const made = await ask(pivotOfId(first.id, {
+    tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: s1, saidAt: "2027-02-01T10:00:00Z", message, machine: "m1",
+  }), "asked");
+  assert.equal(await answer(made.askId, "Change it"), undefined);
+  const s2WithoutDifferent = await ask({ ...NO_RECEIPT, words: s2, message, machine: "m1", covers: "Where logs are stored" }, "error");
+  assert.ok(s2WithoutDifferent.detail.includes(ANOTHER_HINT), s2WithoutDifferent.detail);
+  const s2Saved = await ask({ ...NO_RECEIPT, words: s2, message, machine: "m1", covers: "Where logs are stored", different: true }, "saved");
+  assert.equal(s2Saved.decision.words, s2);
+  const s1Refused = await ask({ ...NO_RECEIPT, words: s1, message, machine: "m1", covers: "Another scope", different: true }, "error");
+  assert.ok(!s1Refused.detail.includes(ANOTHER_HINT), s1Refused.detail);
+});
+
+void test("a withdrawn pivot question leaves its proposed words free to be added as a new entry", { timeout }, async (context) => {
+  const { add, ask, browser, identities } = await fixture(context);
+  const message = "b".repeat(32);
+  const proposed = "Keep logs in SQLite.";
+  identities.recordDelivery({ deliveryId: message, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: proposed });
+  const first = await add();
+  const askedPivot = await ask(pivotOfId(first.id, {
+    tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: proposed, saidAt: "2027-02-01T10:00:00Z", message, machine: "m1",
+  }), "asked");
+  const withdrawn = await browser({ action: "withdraw", id: askedPivot.askId }, {
+    operatorAccess: undefined, laneNodeId: host, laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true,
+  });
+  assert.equal(withdrawn.type, "operator.ask.result");
+  const saved = await ask({ ...NO_RECEIPT, words: proposed, message, machine: "m1", covers: "Where logs are stored" }, "saved");
+  assert.notEqual(saved.decision.id, first.id);
 });
 
 void test("a pivot answer whose typed part holds a key is refused for every option, leaves the question open, and can be answered without the key", { timeout }, async (context) => {
