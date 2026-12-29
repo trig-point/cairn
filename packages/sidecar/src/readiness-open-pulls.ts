@@ -1,6 +1,5 @@
 /** Periodically reads each watched repository's open pull requests and tracks what changed on each one. */
 import { READINESS_CHECK_NAMES } from "@cairn/contract";
-import { isRefusedCheck } from "./github-check-runs.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
 import { addContexts, CONTEXTS } from "./readiness-checks-reader.ts";
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
@@ -198,6 +197,9 @@ type ParsedChecks = Readonly<{ checks: readonly OpenPullCheck[]; checksComplete:
 function parseCheckContexts(rollupValue: unknown, refused: boolean): ParsedChecks | undefined {
   if (rollupValue === null) return { checks: [], checksComplete: !refused, checkCounts: null };
   const rollup = record(rollupValue);
+  if (refused && rollup !== undefined && rollup.contexts === null) {
+    return { checks: [], checksComplete: false, checkCounts: null };
+  }
   const contexts = record(rollup?.contexts);
   const pageInfo = record(contexts?.pageInfo);
   if (typeof rollup?.state !== "string" || !Array.isArray(contexts?.nodes)
@@ -289,10 +291,11 @@ function parsePullList(
 function refusedPullIndexes(errors: readonly Fields[]): ReadonlySet<number> | undefined {
   const indexes = new Set<number>();
   for (const error of errors) {
-    if (!isRefusedCheck(error) || !Array.isArray(error.path)) return undefined;
+    if (error.type !== "FORBIDDEN" || !Array.isArray(error.path)) return undefined;
     const path: readonly unknown[] = error.path;
     const pullIndex = path[3];
-    if (path[0] !== "repository" || path[1] !== "pullRequests" || path[2] !== "nodes" || typeof pullIndex !== "number") {
+    if (path[0] !== "repository" || path[1] !== "pullRequests" || path[2] !== "nodes" || typeof pullIndex !== "number"
+      || path[4] !== "commits" || path[5] !== "nodes" || path[6] !== 0 || path[7] !== "commit" || path[8] !== "statusCheckRollup") {
       return undefined;
     }
     indexes.add(pullIndex);

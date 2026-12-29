@@ -50,16 +50,31 @@ function pullNode(
     commitOid?: string;
     base?: string;
     mergeable?: string;
+    rollup?: unknown;
     rollupState?: string;
     checkRunCounts?: readonly Readonly<{ state: string; count: number }>[];
     statusCounts?: readonly Readonly<{ state: string; count: number }>[];
-    contexts?: readonly unknown[];
+    contexts?: readonly unknown[] | null;
     totalCount?: number;
     hasNextPage?: boolean;
   }> = {},
 ) {
   const head = options.head ?? HEAD_ONE;
-  const nodes = options.contexts ?? [checkNode("build", { run: 10, attempt: 1 })];
+  const nodes = options.contexts === undefined ? [checkNode("build", { run: 10, attempt: 1 })] : options.contexts;
+  const rollup = "rollup" in options
+    ? options.rollup
+    : {
+      state: options.rollupState ?? "SUCCESS",
+      contexts: nodes === null
+        ? null
+        : {
+          totalCount: options.totalCount ?? nodes.length,
+          checkRunCountsByState: options.checkRunCounts ?? [{ state: "SUCCESS", count: nodes.length }],
+          statusContextCountsByState: options.statusCounts ?? [],
+          pageInfo: { hasNextPage: options.hasNextPage ?? false, endCursor: null },
+          nodes,
+        },
+    };
   return {
     number,
     headRefName: options.branch ?? `feature/pr-${number}`,
@@ -70,16 +85,7 @@ function pullNode(
       nodes: [{
         commit: {
           oid: options.commitOid ?? head,
-          statusCheckRollup: {
-            state: options.rollupState ?? "SUCCESS",
-            contexts: {
-              totalCount: options.totalCount ?? nodes.length,
-              checkRunCountsByState: options.checkRunCounts ?? [{ state: "SUCCESS", count: nodes.length }],
-              statusContextCountsByState: options.statusCounts ?? [],
-              pageInfo: { hasNextPage: options.hasNextPage ?? false, endCursor: null },
-              nodes,
-            },
-          },
+          statusCheckRollup: rollup,
         },
       }],
     },
@@ -404,6 +410,45 @@ void test("saves private repository pulls with refused checks on default and oth
   await world.stepTick(loop);
   assert.equal(store.repositoryStatus("trig-point/agent-config")?.failure, "read-error");
   assert.equal(store.list("trig-point/agent-config")?.length, 1);
+});
+
+void test("saves pull requests refused at statusCheckRollup or contexts as incomplete alongside readable pulls", async (context) => {
+  const world = await createWorld(context, () => pageReply(
+    "trig-point/agent-config",
+    [
+      pullNode(30, { rollup: null }),
+      pullNode(31, { rollupState: "FAILURE", contexts: null }),
+      pullNode(32),
+    ],
+    {
+      errors: [
+        { type: "FORBIDDEN", message: "refused rollup", path: ["repository", "pullRequests", "nodes", 0, "commits", "nodes", 0, "commit", "statusCheckRollup"] },
+        { type: "FORBIDDEN", message: "refused contexts", path: ["repository", "pullRequests", "nodes", 1, "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts"] },
+      ],
+    },
+  ));
+  const store = world.openStore();
+  const loop = world.startLoop(store, () => ["trig-point/agent-config"]);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/agent-config")?.map(({ number, checksComplete, checks, checkCounts }) => ({
+      number,
+      checksComplete,
+      checks,
+      checkCounts,
+    })),
+    [
+      { number: 30, checksComplete: false, checks: [], checkCounts: null },
+      { number: 31, checksComplete: false, checks: [], checkCounts: null },
+      {
+        number: 32,
+        checksComplete: true,
+        checks: [{ name: "build", app: 15368, run: 10, attempt: 1, result: "passed" }],
+        checkCounts: { state: "SUCCESS", checkRuns: [{ state: "SUCCESS", count: 1 }], statuses: [] },
+      },
+    ],
+  );
+  assert.equal(store.repositoryStatus("trig-point/agent-config")?.failure, null);
 });
 
 void test("saves a pull request with mismatched head commit as incomplete with no checks instead of failing the list", async (context) => {

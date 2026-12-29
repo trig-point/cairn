@@ -557,6 +557,21 @@ void test("readiness reads use their own 5 percent share with background capped 
   assert.equal(outcomeOf(await read([cairn(2710)]), cairn(2710)).result.outcome, "failed");
   assert.equal(failureIn(await reader.sendCall("trig-point", call, signal, "lookup")), null);
   assert.equal(failureIn(await reader.sendCall("trig-point", call, signal, "lookup")), "points-budget");
+
+  // Expected cost comes only from calls of the same kind: expensive board then cheap list, and expensive list then cheap lookup.
+  const expensiveBoard = setup({
+    respond: (sent, count) => Response.json(answer(sent, (body) => body, { cost: count === 1 ? 250 : 1, limit: 5000, remaining: 4000 })),
+    caps: { aliasesPerCall: 1 },
+  });
+  assert.equal(outcomeOf(await expensiveBoard.read([cairn(2710)]), cairn(2710)).result.outcome, "read");
+  assert.equal(failureIn(await expensiveBoard.reader.sendCall("trig-point", call, signal, "readiness-background")), null);
+
+  const expensiveList = setup({
+    respond: (sent, count) => Response.json(answer(sent, (body) => body, { cost: count === 1 ? 100 : 1, limit: 5000, remaining: 4000 })),
+    caps: { aliasesPerCall: 1 },
+  });
+  assert.equal(failureIn(await expensiveList.reader.sendCall("trig-point", call, signal, "readiness-background")), null);
+  assert.equal(failureIn(await expensiveList.reader.sendCall("trig-point", call, signal, "lookup")), null);
 });
 
 void test("with the map share spent a map read is refused and a merge read still runs", async () => {
