@@ -47,16 +47,17 @@ export function moveProviderStep(settings: LaneModelSettings, provider: Supporte
   const moved = line.steps[index];
   const swapped = line.steps[target];
   if (moved === undefined || swapped === undefined) return null;
-  const steps = [...line.steps];
-  steps[index] = swapped;
-  steps[target] = moved;
   const remap = (pointer: number): number => pointer === index ? target : pointer === target ? index : pointer;
+  const ceiling = remap(line.workerRetryThrough);
   const starts: Record<LaneModelStartRole, number> = {
     helper: remap(line.starts.helper), normal: remap(line.starts.normal),
     hard: remap(line.starts.hard), orchestrator: remap(line.starts.orchestrator),
   };
-  // Every start stays on its row; the ceiling rises if a non-leader start moved past it.
-  const ceiling = Math.max(remap(line.workerRetryThrough), starts.helper, starts.normal, starts.hard);
+  // Refuse a swap that would place Helper, Normal or Hard past the automatic ceiling.
+  if (starts.helper > ceiling || starts.normal > ceiling || starts.hard > ceiling) return null;
+  const steps = [...line.steps];
+  steps[index] = swapped;
+  steps[target] = moved;
   return withLine(settings, provider, { steps, starts, workerRetryThrough: ceiling });
 }
 

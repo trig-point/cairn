@@ -50,7 +50,8 @@ export function createHttpLaneModelSettingsTransport(
           ...baseInit, signal: AbortSignal.timeout(timeoutMs), ...(authHeaders === undefined ? {} : { headers: authHeaders }),
         });
         const body = await readJsonBody(response);
-        if (body.ok) {
+        if (!body.ok) onError(body.error);
+        else {
           const parsed = laneModelSettingsAnswerSchema.safeParse(body.value);
           if (parsed.success) return parsed.data;
           const refusal = knownRefusal(errorField(body.value));
@@ -67,6 +68,7 @@ export function createHttpLaneModelSettingsTransport(
         });
         if (response.status === 409) return { kind: "conflict" };
         const body = await readJsonBody(response);
+        if (!body.ok) onError(body.error);
         if (response.ok) {
           if (body.ok) {
             const parsed = laneModelSettingsAnswerSchema.safeParse(body.value);
@@ -114,13 +116,17 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
   let writeEpoch = 0;
   let loadEpoch = 0;
   const listeners = new Set<() => void>();
-  const update = (patch: Partial<LaneModelSettingsState>): void => { state = { ...state, ...patch, canUndo: undoTarget !== undefined }; for (const listener of listeners) listener(); };
+  const update = (patch: Partial<LaneModelSettingsState>): void => {
+    const nextPhase = patch.phase ?? state.phase;
+    state = { ...state, ...patch, canUndo: nextPhase === "ready" && undoTarget !== undefined };
+    for (const listener of listeners) listener();
+  };
   const applyReady = (ready: ReadyPayload, extra: Partial<LaneModelSettingsState> = {}): void => update({
     phase: "ready", saved: ready.saved, displayed: ready.saved ?? DEFAULT_LANE_MODEL_SETTINGS,
     revision: ready.revision, notOffered: ready.notOffered, saving: false, error: undefined, conflict: undefined, ...extra,
   });
   const enterUnreadable = (error: string): void => {
-    undoTarget = undefined;
+    // Keep undoTarget across transient read failures; the next load checks the revision.
     update({ phase: "unreadable", saved: null, displayed: null, saving: false, error, notice: undefined, conflict: undefined });
   };
   async function load(): Promise<void> {
@@ -139,11 +145,14 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
   const finishSaved = (ready: ReadyPayload, beforeSave: LaneModelSettings | null, isUndo: boolean): void => {
     lastOwnRevision = ready.revision;
     undoTarget = isUndo ? undefined : beforeSave;
-    applyReady(ready, { notice: isUndo && ready.saved === null ? "Not saved yet" : "Saved" });
+    applyReady(ready, { notice: ready.saved === null ? "Not saved yet" : "Saved" });
   };
   async function handleUnconfirmed(target: LaneModelSettings | null, beforeSave: LaneModelSettings | null, isUndo: boolean): Promise<void> {
     const reread = unwrapAnswer(await transport.read());
-    if (reread.kind === "unreadable") return enterUnreadable(`${SAVE_UNCONFIRMED}. ${RELOAD_BEFORE_SAVING}`);
+    if (reread.kind === "unreadable") {
+      undoTarget = undefined;
+      return enterUnreadable(`${SAVE_UNCONFIRMED}. ${RELOAD_BEFORE_SAVING}`);
+    }
     if (sameSavedDocument(reread.saved, target)) return finishSaved(reread, beforeSave, isUndo);
     undoTarget = undefined;
     applyReady(reread, { notice: SAVE_UNCONFIRMED });
@@ -155,7 +164,8 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
     const result = await transport.write({ revision: state.revision, document: target });
     if (result.kind === "saved") {
       const parsed = unwrapAnswer(result.answer);
-      return parsed.kind === "unreadable" ? enterUnreadable(parsed.error) : finishSaved(parsed, beforeSave, isUndo);
+      if (parsed.kind === "unreadable") { undoTarget = undefined; return enterUnreadable(parsed.error); }
+      return finishSaved(parsed, beforeSave, isUndo);
     }
     if (result.kind === "conflict") {
       undoTarget = undefined;
@@ -187,8 +197,7 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
     if (choice === "theirs") {
       writeEpoch += 1;
       undoTarget = undefined;
-      update({ displayed: active.theirs ?? DEFAULT_LANE_MODEL_SETTINGS, notice: active.theirs === null ? "Not saved yet" : undefined });
-      return Promise.resolve();
+      return load();
     }
     update({ displayed: active.mine ?? DEFAULT_LANE_MODEL_SETTINGS, notice: undefined });
     // "Use mine" is a normal save even for a reset, so Undo can restore theirs.

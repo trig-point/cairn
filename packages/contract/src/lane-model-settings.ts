@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentKindAcceptsEffort, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
+import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 
 export const LANE_MODEL_SETTINGS_PATH = "/api/lanes/model-settings";
@@ -99,8 +99,8 @@ export const DEFAULT_LANE_MODEL_SETTINGS: LaneModelSettings = laneModelSettingsS
     },
     gemini: {
       steps: [
-        { model: "gemini-helium", effort: "minimal" }, { model: "gemini-helium", effort: "low" },
-        { model: "gemini-helium", effort: "medium" }, { model: "gemini-helium", effort: "high" }, { model: "gemini-helium", effort: "xhigh" },
+        { model: GEMINI_HELIUM_MODEL, effort: "minimal" }, { model: GEMINI_HELIUM_MODEL, effort: "low" },
+        { model: GEMINI_HELIUM_MODEL, effort: "medium" }, { model: GEMINI_HELIUM_MODEL, effort: "high" }, { model: GEMINI_HELIUM_MODEL, effort: "xhigh" },
         { model: "gemini-4-neon", effort: "high" }, { model: "gemini-4-neon", effort: "xhigh", neverByItself: true },
       ],
       starts: { helper: 2, normal: 3, hard: 4, orchestrator: 5 }, workerRetryThrough: 4,

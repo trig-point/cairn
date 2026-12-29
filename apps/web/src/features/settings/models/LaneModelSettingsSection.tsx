@@ -15,14 +15,14 @@ import { createHttpLaneModelSettingsTransport, createLaneModelSettingsController
 
 const controlClass = "min-h-11 pointer-coarse:min-h-[44px] min-w-0 border border-border-strong bg-bg px-2.5 py-1.5 text-step--1 text-ink outline-accent aria-disabled:opacity-60";
 
-function ActionButton({ label, ariaLabel, disabled, busy, moveKey, onClick }: Readonly<{
-  label: string; ariaLabel?: string; disabled?: boolean; busy?: boolean; moveKey?: string; onClick: () => void;
+function ActionButton({ label, ariaLabel, title, disabled, busy, blocked, moveKey, onClick }: Readonly<{
+  label: string; ariaLabel?: string; title?: string | undefined; disabled?: boolean; busy?: boolean; blocked?: boolean; moveKey?: string; onClick: () => void;
 }>): React.JSX.Element {
   return (
     <Button
       type="button" variant="outline" size="sm" className="min-h-11 min-w-11 px-2.5 aria-disabled:opacity-60"
-      aria-label={ariaLabel} aria-disabled={busy === true ? true : undefined} disabled={disabled} data-move-key={moveKey}
-      onClick={() => { if (!busy) onClick(); }}
+      aria-label={ariaLabel} title={title} aria-disabled={busy === true || blocked === true ? true : undefined} disabled={disabled} data-move-key={moveKey}
+      onClick={() => { if (!busy && !blocked) onClick(); }}
     >
       {label}
     </Button>
@@ -75,19 +75,22 @@ function ConflictPanel({ conflict, busy, onResolve }: Readonly<{ conflict: LaneM
   );
 }
 
-function StepRow({ provider, line, step, index, datalistId, feeds, serverNotOffered, busy, onUpdate, onMove, onRemove, onToggleManualOnly }: Readonly<{
-  provider: SupportedAgentKind; line: LaneModelProviderLine; step: LaneModelStep; index: number; datalistId: string;
+function StepRow({ provider, settings, line, step, index, datalistId, feeds, serverNotOffered, busy, onUpdate, onMove, onRemove, onToggleManualOnly }: Readonly<{
+  provider: SupportedAgentKind; settings: LaneModelSettings; line: LaneModelProviderLine; step: LaneModelStep; index: number; datalistId: string;
   feeds: readonly MachineFeed[]; serverNotOffered: readonly NotOfferedEntry[]; busy: boolean;
   onUpdate: (model: string, effort: string) => boolean; onMove: (direction: -1 | 1) => void;
   onRemove: () => void; onToggleManualOnly: () => void;
 }>): React.JSX.Element {
+  const stepIdentity = `${step.model}\0${step.effort}`;
   const [draftModel, setDraftModel] = useState(step.model);
-  const [lastSavedModel, setLastSavedModel] = useState(step.model);
-  if (step.model !== lastSavedModel) { setLastSavedModel(step.model); setDraftModel(step.model); }
+  const [lastStepIdentity, setLastStepIdentity] = useState(stepIdentity);
+  if (stepIdentity !== lastStepIdentity) { setLastStepIdentity(stepIdentity); setDraftModel(step.model); }
   const effortChoices = providerEffortChoices(provider, draftModel, feeds);
   const notOffered = isModelNotOffered(provider, { ...step, model: draftModel.trim() || step.model }, feeds, serverNotOffered);
   const rowNumber = String(index + 1);
   const providerLabel = PROVIDER_LABELS[provider];
+  const upBlocked = index > 0 && moveProviderStep(settings, provider, index, -1) === null;
+  const downBlocked = index < line.steps.length - 1 && moveProviderStep(settings, provider, index, 1) === null;
   const commitModel = (): void => {
     if (busy) return;
     const trimmed = draftModel.trim();
@@ -100,7 +103,7 @@ function StepRow({ provider, line, step, index, datalistId, feeds, serverNotOffe
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-5 shrink-0 font-mono text-step--1 text-ink-3">{rowNumber}</span>
         <input aria-label={`${providerLabel} row ${rowNumber} model`} className={`${controlClass} min-w-[11rem] flex-1 font-mono`} list={datalistId} value={draftModel} readOnly={busy} aria-disabled={busy || undefined} spellCheck={false}
-          onChange={(event) => { if (!busy) setDraftModel(event.currentTarget.value); }} onBlur={commitModel}
+          onChange={(event) => { if (!busy) setDraftModel(event.currentTarget.value); }} onBlur={() => { if (document.hasFocus()) commitModel(); }}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitModel(); } else if (event.key === "Escape") setDraftModel(step.model); }} />
         <select aria-label={`${providerLabel} row ${rowNumber} effort`} className={`${controlClass} w-28 shrink-0`} value={step.effort} aria-disabled={busy || undefined} disabled={effortChoices.length === 0}
           onChange={(event) => { if (!busy && !onUpdate(draftModel.trim() || step.model, event.currentTarget.value)) setDraftModel(step.model); }}>
@@ -108,8 +111,8 @@ function StepRow({ provider, line, step, index, datalistId, feeds, serverNotOffe
           {effortChoices.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
         </select>
         <div className="flex shrink-0 items-center gap-1">
-          <ActionButton label="↑" ariaLabel={`Move ${providerLabel} row ${rowNumber} up`} busy={busy} disabled={index === 0} moveKey={`${String(index)}:-1`} onClick={() => onMove(-1)} />
-          <ActionButton label="↓" ariaLabel={`Move ${providerLabel} row ${rowNumber} down`} busy={busy} disabled={index === line.steps.length - 1} moveKey={`${String(index)}:1`} onClick={() => onMove(1)} />
+          <ActionButton label="↑" ariaLabel={`Move ${providerLabel} row ${rowNumber} up`} title={upBlocked ? "Move the upper limit first" : undefined} busy={busy} blocked={upBlocked} disabled={index === 0} moveKey={`${String(index)}:-1`} onClick={() => onMove(-1)} />
+          <ActionButton label="↓" ariaLabel={`Move ${providerLabel} row ${rowNumber} down`} title={downBlocked ? "Move the upper limit first" : undefined} busy={busy} blocked={downBlocked} disabled={index === line.steps.length - 1} moveKey={`${String(index)}:1`} onClick={() => onMove(1)} />
           <ActionButton label="Remove" ariaLabel={`Remove ${providerLabel} row ${rowNumber}`} busy={busy} disabled={!canRemoveStep(line, index)} onClick={onRemove} />
         </div>
       </div>
@@ -120,7 +123,7 @@ function StepRow({ provider, line, step, index, datalistId, feeds, serverNotOffe
           {step.neverByItself === true ? <MarkPill text={MANUAL_ONLY_LABEL} tone="muted" /> : null}
           {notOffered ? <MarkPill text={NOT_OFFERED_LABEL} tone="caution" /> : null}
         </div>
-        <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center gap-2 text-step--1 text-ink-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+        <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center gap-2 text-step--1 text-ink-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 has-[[aria-disabled=true]]:opacity-60">
           <input type="checkbox" checked={step.neverByItself === true} aria-disabled={busy || undefined} disabled={step.neverByItself !== true && rowHasMark(line, index)} onChange={() => { if (!busy) onToggleManualOnly(); }} /><span>{MANUAL_ONLY_LABEL}</span>
         </label>
       </div>
@@ -186,7 +189,7 @@ function ProviderLineBlock({ provider, settings, feeds, serverNotOffered, busy, 
       <datalist id={datalistId}>{modelChoices.map((name) => <option key={name} value={name} />)}</datalist>
       <ol ref={listRef} className="m-0 grid list-none p-0">
         {line.steps.map((step, index) => (
-          <StepRow key={`${provider}:${String(index)}`} provider={provider} line={line} step={step} index={index} datalistId={datalistId} feeds={feeds} serverNotOffered={serverNotOffered} busy={busy}
+          <StepRow key={`${provider}:${String(index)}`} provider={provider} settings={settings} line={line} step={step} index={index} datalistId={datalistId} feeds={feeds} serverNotOffered={serverNotOffered} busy={busy}
             onUpdate={(model, effort) => applyStepEdit(updateProviderStep(settings, provider, index, model, effort))}
             onMove={(direction) => { const moved = moveProviderStep(settings, provider, index, direction); if (moved !== null) { scheduleFocus(index + direction, direction, line.steps.length); onSave(moved); } }}
             onRemove={() => { const removed = removeProviderStep(settings, provider, index); if (removed !== null) onSave(removed); }}
@@ -222,7 +225,7 @@ function NewLanesOrder({ settings, busy, onSave }: Readonly<{ settings: LaneMode
         const label = PROVIDER_LABELS[provider];
         return (
           <li key={provider} className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2">
-            <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center gap-3 text-step-0 text-ink has-[:disabled]:opacity-70">
+            <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center gap-3 text-step-0 text-ink has-[:disabled]:opacity-70 has-[[aria-disabled=true]]:opacity-60">
               <input type="checkbox" checked={isActive} aria-disabled={busy || undefined} disabled={isActive && active.length <= 1} onChange={() => { if (busy) return; const updated = toggleNewLaneProvider(settings, provider); if (updated !== null) onSave(updated); }} /><span>{label}</span>
             </label>
             {isActive ? <div className="flex items-center gap-1"><ActionButton label="↑" ariaLabel={`Move ${label} earlier`} busy={busy} disabled={position === 0} moveKey={`${String(position)}:-1`} onClick={() => { const moved = moveNewLaneProvider(settings, provider, -1); if (moved !== null) { scheduleFocus(position - 1, -1, active.length); onSave(moved); } }} /><ActionButton label="↓" ariaLabel={`Move ${label} later`} busy={busy} disabled={position === active.length - 1} moveKey={`${String(position)}:1`} onClick={() => { const moved = moveNewLaneProvider(settings, provider, 1); if (moved !== null) { scheduleFocus(position + 1, 1, active.length); onSave(moved); } }} /></div> : null}

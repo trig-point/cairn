@@ -5,9 +5,9 @@ import {
   type LaneModelSettings, type LaneModelSettingsAnswer, type LaneModelSettingsWrite,
 } from "@cairn/contract";
 import {
-  addProviderStep, canRemoveStep, describeSettingsDiff, isModelNotOffered, moveNewLaneProvider, moveProviderStep,
-  providerEffortChoices, providerModelChoices, removeProviderStep, setProviderMark, toggleNewLaneProvider,
-  toggleStepManualOnly, updateProviderStep,
+  PROVIDER_ORDER, addProviderStep, canRemoveStep, describeSettingsDiff, isModelNotOffered, moveNewLaneProvider,
+  moveProviderStep, providerEffortChoices, providerModelChoices, removeProviderStep, setProviderMark,
+  toggleNewLaneProvider, toggleStepManualOnly, updateProviderStep,
 } from "../src/features/settings/models/model.ts";
 import {
   createHttpLaneModelSettingsTransport, createLaneModelSettingsController,
@@ -21,25 +21,43 @@ const freshAnswer = (document: LaneModelSettings, revision: string, savedBy = "O
 const unsetAnswer = (): LaneModelSettingsAnswer => ({ status: "not-set", revision: LANE_MODEL_SETTINGS_UNSET, readAt: READ_AT });
 const fakeFeed = (overrides: Partial<MachineFeed>): MachineFeed => ({ machine: "box-1", feed: "live", ...overrides }) as MachineFeed;
 
-void test("moving a row carries its marks and keeps Normal on its row when moved and moved back", () => {
-  const rowFiveUp = moveProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 4, -1);
-  assert.ok(rowFiveUp !== null);
-  assert.deepEqual([rowFiveUp.providers.gemini.starts.normal, rowFiveUp.providers.gemini.starts.hard, rowFiveUp.providers.gemini.workerRetryThrough], [4, 3, 4]);
-  assert.deepEqual(rowFiveUp.providers.gemini.steps[rowFiveUp.providers.gemini.starts.normal], DEFAULT_LANE_MODEL_SETTINGS.providers.gemini.steps[3]);
-  assert.deepEqual(moveProviderStep(rowFiveUp, "gemini", 3, 1), DEFAULT_LANE_MODEL_SETTINGS);
-  const rowFourDown = moveProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 3, 1);
-  assert.ok(rowFourDown !== null);
-  assert.deepEqual([rowFourDown.providers.gemini.starts.normal, rowFourDown.providers.gemini.workerRetryThrough], [4, 4]);
-  assert.deepEqual(moveProviderStep(rowFourDown, "gemini", 4, -1), DEFAULT_LANE_MODEL_SETTINGS);
-  assert.doesNotThrow(() => laneModelSettingsSchema.parse(rowFiveUp));
+void test("every allowed row move across all default lines is reversible and valid while ceiling-breaking moves are refused", () => {
+  let allowedCount = 0;
+  let refusedCount = 0;
+  const checkMove = (provider: (typeof PROVIDER_ORDER)[number], index: number, direction: -1 | 1): void => {
+    const moved = moveProviderStep(DEFAULT_LANE_MODEL_SETTINGS, provider, index, direction);
+    if (moved === null) { refusedCount += 1; return; }
+    allowedCount += 1;
+    assert.doesNotThrow(() => laneModelSettingsSchema.parse(moved));
+    assert.deepEqual(moveProviderStep(moved, provider, index + direction, direction === -1 ? 1 : -1), DEFAULT_LANE_MODEL_SETTINGS);
+  };
+  for (const provider of PROVIDER_ORDER) {
+    const count = DEFAULT_LANE_MODEL_SETTINGS.providers[provider].steps.length;
+    for (let index = 0; index < count; index += 1) {
+      if (index > 0) checkMove(provider, index, -1);
+      if (index + 1 < count) checkMove(provider, index, 1);
+    }
+  }
+  assert.ok(allowedCount > 0 && refusedCount > 0);
+  // Gemini row 5 (Hard + ceiling) up would leave Normal above ceiling; refused with null.
+  assert.equal(moveProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 4, -1), null);
+  let claudeWalk = DEFAULT_LANE_MODEL_SETTINGS;
+  for (let index = 0; index < 4; index += 1) claudeWalk = moveProviderStep(claudeWalk, "claude", index, 1)!;
+  assert.equal(moveProviderStep(claudeWalk, "claude", 4, 1), null);
+  for (let index = 4; index > 0; index -= 1) claudeWalk = moveProviderStep(claudeWalk, "claude", index, -1)!;
+  assert.deepEqual(claudeWalk, DEFAULT_LANE_MODEL_SETTINGS);
 });
 
-void test("removing a marked row hands its marks past Only by hand to the next cheaper allowed row", () => {
+void test("removing a marked row hands its marks and ceiling past Only by hand to the next cheaper allowed row", () => {
   const manualBeforeHelper = toggleStepManualOnly(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 1)!;
   const removedHelper = removeProviderStep(manualBeforeHelper, "gemini", 2);
   assert.ok(removedHelper !== null);
   assert.equal(removedHelper.providers.gemini.starts.helper, 0);
   assert.doesNotThrow(() => laneModelSettingsSchema.parse(removedHelper));
+  const removedCeiling = removeProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 4);
+  assert.ok(removedCeiling !== null);
+  assert.deepEqual([removedCeiling.providers.gemini.starts.hard, removedCeiling.providers.gemini.workerRetryThrough], [3, 3]);
+  assert.doesNotThrow(() => laneModelSettingsSchema.parse(removedCeiling));
   const manualFirst = toggleStepManualOnly(setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "gemini", "helper", 1)!, "gemini", 0)!;
   const removedSecond = removeProviderStep(manualFirst, "gemini", 1);
   assert.ok(removedSecond !== null);
@@ -104,14 +122,15 @@ void test("first save from not-set writes nothing on load, saves on change, and 
   assert.equal(controller.getSnapshot().canUndo, false);
 });
 
-void test("a change during a save or a conflict reread is ignored and never written later", async () => {
+void test("a change during a save or a conflict reread is ignored and Keep theirs rereads current host state", async () => {
   const writes: LaneModelSettingsWrite[] = [];
   const writeGates: Array<(result: LaneModelSettingsSaveResult) => void> = [];
   const readGates: Array<(answer: LaneModelSettingsAnswer) => void> = [];
-  const [rev1, rev2, rev3] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
+  const [rev1, rev2, rev3, rev4] = ["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64)];
   const edit1 = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "gemini", "normal", 4)!;
   const ignoredDuringSave = setProviderMark(edit1, "gemini", "hard", 5)!;
   const theirs = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "claude", "normal", 2)!;
+  const theirsLatest = setProviderMark(theirs, "codex", "normal", 2)!;
   const ignoredDuringReread = setProviderMark(edit1, "codex", "normal", 1)!;
   let initialLoaded = false;
   const controller = createLaneModelSettingsController({
@@ -136,12 +155,15 @@ void test("a change during a save or a conflict reread is ignored and never writ
   assert.equal(writes.length, 2);
   readGates.shift()!(freshAnswer(theirs, rev3, "Other"));
   await Promise.all([conflictRun, ignoredRereadRun]);
-  await controller.resolveConflict("theirs");
+  const keepRun = controller.resolveConflict("theirs");
+  assert.equal(readGates.length, 1);
+  readGates.shift()!(freshAnswer(theirsLatest, rev4, "Other"));
+  await keepRun;
   assert.deepEqual(writes, [{ revision: rev1, document: edit1 }, { revision: rev2, document: ignoredDuringSave }]);
-  assert.deepEqual(controller.getSnapshot().displayed, theirs);
+  assert.deepEqual(controller.getSnapshot().displayed, theirsLatest);
 });
 
-void test("a 409 conflict shows both versions and Use mine of a reset lets Undo bring theirs back", async () => {
+void test("a 409 conflict shows both versions and Use mine of a reset says Not saved yet while Undo brings theirs back", async () => {
   const [rev1, rev2, rev3] = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
   const firstSaved = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "gemini", "normal", 4)!;
   const theirs = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "claude", "normal", 2)!;
@@ -168,7 +190,8 @@ void test("a 409 conflict shows both versions and Use mine of a reset lets Undo 
   assert.deepEqual([conflict.theirs, conflict.mine], [theirs, null]);
   assert.deepEqual(describeSettingsDiff(conflict.theirs, conflict.mine), { newLanesChanged: true, changedProviders: ["claude", "codex", "muse", "gemini"] });
   await controller.resolveConflict("mine");
-  assert.deepEqual([writes[2], controller.getSnapshot().notice, controller.getSnapshot().canUndo], [{ revision: rev2, document: null }, "Saved", true]);
+  // Test contract corrected because: after a reset nothing is saved.
+  assert.deepEqual([writes[2], controller.getSnapshot().notice, controller.getSnapshot().canUndo], [{ revision: rev2, document: null }, "Not saved yet", true]);
   await controller.undo();
   assert.deepEqual(writes[3], { revision: LANE_MODEL_SETTINGS_UNSET, document: theirs });
   assert.deepEqual(controller.getSnapshot().saved, theirs);
@@ -210,12 +233,17 @@ void test("a lost write connection, unreadable 200 reply, or 502 HTML page repor
   assert.deepEqual(await thrown.write(change), { kind: "unconfirmed" });
   assert.equal(errors.length, 1);
   assert.ok(signals[0] instanceof AbortSignal);
-  const brokenOk = createHttpLaneModelSettingsTransport(undefined, undefined, () => Promise.resolve(new Response("{broken", { status: 200 })));
+  const brokenOk = createHttpLaneModelSettingsTransport(undefined, (error) => errors.push(error), () => Promise.resolve(new Response("{broken", { status: 200 })));
   assert.deepEqual(await brokenOk.write(change), { kind: "unconfirmed" });
-  const badGateway = createHttpLaneModelSettingsTransport(undefined, undefined, () =>
+  assert.equal(errors.length, 2);
+  const brokenRead = createHttpLaneModelSettingsTransport(undefined, (error) => errors.push(error), () => Promise.resolve(new Response("{broken", { status: 200 })));
+  assert.equal((await brokenRead.read()).status, "unreadable");
+  assert.equal(errors.length, 3);
+  const badGateway = createHttpLaneModelSettingsTransport(undefined, (error) => errors.push(error), () =>
     Promise.resolve(new Response("<html>502 Bad Gateway</html>", { status: 502, headers: { "content-type": "text/html" } })));
   assert.deepEqual(await badGateway.write(change), { kind: "unconfirmed" });
-  const refused = createHttpLaneModelSettingsTransport(undefined, undefined, () =>
+  assert.equal(errors.length, 4);
+  const refused = createHttpLaneModelSettingsTransport(undefined, (error) => errors.push(error), () =>
     Promise.resolve(new Response(JSON.stringify({ error: "Could not save model settings" }), { status: 503 })));
   assert.deepEqual(await refused.write(change), { kind: "failed", error: "Not saved" });
 });
@@ -234,8 +262,6 @@ void test("a stale read answering during a save, after a save, as unreadable, or
   const initialLoad = controller.load();
   readGates.shift()!(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
   await initialLoad;
-
-  // 1. Stale read answers during an in-flight save; 2. another stale read answers after the save completes.
   const duringSaveRead = controller.load();
   const afterSaveRead = controller.load();
   const save1 = controller.save(edit1);
@@ -247,8 +273,6 @@ void test("a stale read answering during a save, after a save, as unreadable, or
   readGates.shift()!(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
   await afterSaveRead;
   assert.deepEqual([controller.getSnapshot().saved, controller.getSnapshot().notice, controller.getSnapshot().canUndo], [edit1, "Saved", true]);
-
-  // 3. Old read fails as unreadable during a save without clobbering the editor or write.
   const failingRead = controller.load();
   const save2 = controller.save(edit2);
   readGates.shift()!({ status: "unreadable", error: "Read failed" });
@@ -257,8 +281,6 @@ void test("a stale read answering during a save, after a save, as unreadable, or
   writeGates.shift()!({ kind: "saved", answer: freshAnswer(edit2, rev3) });
   await save2;
   assert.deepEqual([controller.getSnapshot().saved, controller.getSnapshot().notice, controller.getSnapshot().canUndo], [edit2, "Saved", true]);
-
-  // 4. Two overlapping reads: only the newest read counts.
   const olderLoad = controller.load();
   const newerLoad = controller.load();
   const [resolveOlder, resolveNewer] = [readGates.shift()!, readGates.shift()!];
@@ -267,4 +289,26 @@ void test("a stale read answering during a save, after a save, as unreadable, or
   resolveOlder(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
   await olderLoad;
   assert.deepEqual([controller.getSnapshot().saved, controller.getSnapshot().canUndo], [newer, false]);
+});
+
+void test("a transient failed focus read keeps Undo when the next read returns the same revision", async () => {
+  const [rev1, rev2, rev3] = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+  const edit = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "gemini", "normal", 4)!;
+  let nextRead: LaneModelSettingsAnswer = freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1);
+  const controller = createLaneModelSettingsController({
+    read: () => Promise.resolve(nextRead),
+    write: (change) => Promise.resolve({ kind: "saved", answer: freshAnswer(change.document!, rev2) }),
+  });
+  await controller.load();
+  await controller.save(edit);
+  assert.equal(controller.getSnapshot().canUndo, true);
+  nextRead = { status: "unreadable", error: "Temporary read failure" };
+  await controller.load();
+  assert.deepEqual([controller.getSnapshot().phase, controller.getSnapshot().canUndo], ["unreadable", false]);
+  nextRead = freshAnswer(edit, rev2);
+  await controller.load();
+  assert.deepEqual([controller.getSnapshot().phase, controller.getSnapshot().canUndo], ["ready", true]);
+  nextRead = freshAnswer(edit, rev3, "Other");
+  await controller.load();
+  assert.equal(controller.getSnapshot().canUndo, false);
 });
