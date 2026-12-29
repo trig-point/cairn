@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import type { ReasoningField } from "./options.ts";
 import type { CriticProviderRoute } from "./provider-route.ts";
 import { errorMessage, rawString } from "./tool-text.ts";
-import { MAX_RETRIED_5XX_ATTEMPT_MS, planRetryWait, type RateLimitRetry } from "./rate-limit-retry.ts";
+import { gatewayConnectionBroke, gatewayConnectionReason, MAX_RETRIED_5XX_ATTEMPT_MS, planRetryWait, type ProviderRetry } from "./rate-limit-retry.ts";
 import { assembleStreamedResponse } from "./stream-response.ts";
 import { HarnessExit, type TerminalResult } from "./terminal.ts";
 import type { ChatMessage, ProviderResponse } from "./provider-types.ts";
@@ -185,23 +185,45 @@ interface SentRequest {
   response: Response;
 }
 
-/**
- * Sends the request, waiting and re-sending it whole on a 429, 408 or fast transient 5xx. A failure status
- * arrives before any stream starts, so one loop serves both paths. Without `retry` every status is terminal.
- */
+/** Sends the entire request again only after a retryable response or a transport-confirmed break. */
 async function sendWithRetry(
   input: ProviderRequestInput,
   request: BuiltProviderRequest,
   fetchProvider: (url: string, init: RequestInit) => Promise<Response>,
-  retry: RateLimitRetry | undefined,
+  retry: ProviderRetry | undefined,
 ): Promise<SentRequest | ProviderCallResult> {
   let callRetries = 0;
+  let httpRetries = 0;
+  let connectionRetries = 0;
+  const wait = async (policy: ProviderRetry, decision: { waitMs: number }) => {
+    policy.signal?.throwIfAborted();
+    policy.activity?.();
+    callRetries += 1;
+    policy.ledger.retries += 1;
+    policy.ledger.waitedMs += decision.waitMs;
+    await policy.sleeper.sleep(decision.waitMs);
+  };
   for (;;) {
+    retry?.signal?.throwIfAborted();
     let response: Response;
     const sentAtMs = retry?.now();
     try {
       response = await fetchProvider(request.url, request.init);
     } catch (error: unknown) {
+      retry?.signal?.throwIfAborted();
+      if (error instanceof Error && gatewayConnectionBroke in error && error[gatewayConnectionBroke] === true && retry) {
+        const decision = planRetryWait({
+          attempt: connectionRetries, connectionBroken: true, body: "", retryAfterHeader: null,
+          ledger: retry.ledger, nowMs: retry.now(), sleeper: retry.sleeper, deadlineAt: retry.deadlineAt,
+        });
+        if (decision !== null) {
+          connectionRetries += 1;
+          await wait(retry, decision);
+          continue;
+        }
+        return { ok: false, terminal: { channel: "stdout", exitCode: HarnessExit.EndedEarly,
+          kind: "unavailable", message: `${gatewayConnectionReason}${callRetries + 1} times` } };
+      }
       return {
         ok: false,
         terminal: {
@@ -212,37 +234,34 @@ async function sendWithRetry(
         },
       };
     }
-    // Deliberately UNGUARDED: a failing body read must propagate. agentic-critic.protocol.test.ts pins
-    // the contract. main() records usage:error, closes the runtime, then rethrows, so the failure stays
-    // loud rather than becoming one more typed seat outcome.
+    // Non-transport body read failures remain loud; curl buffers its body before returning a Response.
     const raw = await response.text();
     if (response.ok || retry === undefined || !RETRYABLE_STATUSES.has(response.status)) {
       return { callRetries, raw, response };
     }
-    // A slow 5xx is a timed-out call; five of them would outlast the seat's budget and lose its sidecar.
+    // A slow 5xx already spent too much of the reviewer's budget.
     if (response.status >= 500 && sentAtMs !== undefined && retry.now() - sentAtMs > MAX_RETRIED_5XX_ATTEMPT_MS) {
       return { callRetries, raw, response };
     }
     const decision = planRetryWait({
-      attempt: callRetries,
+      attempt: httpRetries,
       body: raw,
       ledger: retry.ledger,
       nowMs: retry.now(),
+      deadlineAt: retry.deadlineAt,
       retryAfterHeader: response.headers.get("retry-after"),
       sleeper: retry.sleeper,
     });
     if (decision === null) return { callRetries, raw, response };
-    callRetries += 1;
-    retry.ledger.retries += 1;
-    retry.ledger.waitedMs += decision.waitMs;
-    await retry.sleeper.sleep(decision.waitMs);
+    httpRetries += 1;
+    await wait(retry, decision);
   }
 }
 
 export async function requestProvider(
   input: ProviderRequestInput,
   fetchProvider: (url: string, init: RequestInit) => Promise<Response>,
-  retry?: RateLimitRetry,
+  retry?: ProviderRetry,
 ): Promise<ProviderCallResult> {
   const sent = await sendWithRetry(input, buildProviderRequest(input), fetchProvider, retry);
   if ("ok" in sent) return sent;

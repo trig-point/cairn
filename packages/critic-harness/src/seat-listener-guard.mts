@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
-import { confirmAcceptedOwner, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs } from "./seat-listener-owner.ts";
+import { confirmAcceptedOwner, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs } from "./seat-listener-owner.ts";
 
 const CONNECT_MS = 10_000;
 
@@ -13,7 +13,7 @@ const tools = windows ? await import("./seat-listener-owner-windows.ts") : undef
 
 // Usage: seat-listener-guard <host> <port> <private socket directory> <owner ceiling ms> -- <curl> [args...]
 // On Windows the third argument is the base64url JSON of [header file, receipt identity].
-// Exits 120 when the owner check refuses and 121 when nothing was sent for another reason; otherwise curl's code.
+// Guard exits distinguish an owner refusal, a closed connection and other unsent requests.
 async function main(arguments_: string[]): Promise<number> {
   const [host, portText, directory, ownerCeilingText, separator, command, ...curlArguments] = arguments_;
   const ownerCeilingMs = parseOwnerCeilingMs(ownerCeilingText);
@@ -28,7 +28,9 @@ async function main(arguments_: string[]): Promise<number> {
   // On Windows naming the account is slow, and it shares one ceiling with the listener check.
   const remainingMs = windows ? Math.max(1, Math.ceil(ownerCeilingMs - (performance.now() - started))) : ownerCeilingMs;
   const upstream = connect({ host, port, allowHalfOpen: true });
-  upstream.pause();
+  // Read readiness surfaces a reset during ownership confirmation without consuming reply bytes.
+  const readable = () => {};
+  upstream.on("readable", readable);
   const connected = await new Promise<boolean>(resolve => {
     const timer = setTimeout(() => resolve(false), CONNECT_MS);
     upstream.once("connect", () => { clearTimeout(timer); resolve(true); });
@@ -46,8 +48,9 @@ async function main(arguments_: string[]): Promise<number> {
       ? confirmAcceptedOwner({ host, port, localPort }, account, open, remainingMs, tools!.windowsOwnerReader(system))
       : confirmAcceptedOwner({ host, port, localPort }, account, open, ownerCeilingMs);
   if (!await confirm()) {
+    const closed = !open();
     upstream.destroy();
-    return LISTENER_UNCONFIRMED_EXIT;
+    return closed ? LISTENER_CLOSED_EXIT : LISTENER_UNCONFIRMED_EXIT;
   }
   let active: Socket | undefined;
   let relayed = false;
@@ -60,6 +63,7 @@ async function main(arguments_: string[]): Promise<number> {
     if (upstream.destroyed) { client.destroy(); return; }
     client.pipe(upstream);
     upstream.pipe(client);
+    upstream.off("readable", readable);
     upstream.resume();
     const stop = () => { client.destroy(); upstream.destroy(); };
     for (const socket of [client, upstream]) socket.once("error", stop);
@@ -90,7 +94,7 @@ async function main(arguments_: string[]): Promise<number> {
       server.close();
       active?.destroy();
       upstream.destroy();
-      resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT ? 1 : code);
+      resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT || code === LISTENER_CLOSED_EXIT ? 1 : code);
     });
   });
 }

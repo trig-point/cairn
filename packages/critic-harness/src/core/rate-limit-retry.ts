@@ -1,11 +1,9 @@
-/**
- * Retry policy for a rate-limited (HTTP 429), timed-out (408) or transient 5xx provider call (CAI-2204, CAI-3421).
- *
- * A seat's wall-clock budget is 20 minutes, so waiting
- * is cheap next to losing a half-finished review. The caps below keep the worst case to 3 minutes of
- * waiting per seat (15 percent of that budget), however many calls the seat makes. The runner kills the
- * seat at the budget and deletes its usage sidecar, so a 429 met near minute 20 forfeits the retry record.
- */
+/** Retry policy for transient HTTP responses and broken gateway connections. */
+export const gatewayConnectionBroke = Symbol("gateway connection broke");
+export const gatewayConnectionReason = "Gateway connection broke, asked ";
+
+// Cover a brief interruption quickly and a full reconnect within the shared wait allowance.
+const CONNECTION_WAITS_MS = [3_000, 6_000, 12_000, 24_000, 48_000, 60_000];
 
 /** Retries for ONE provider call. The fifth retryable failure in a row is reported, not waited out. */
 const MAX_RETRIES_PER_CALL = 4;
@@ -34,7 +32,7 @@ export const realSleeper: Sleeper = {
 };
 
 /** Seat-wide tally, shared by every call so the total cap holds and the usage sidecar can report it. */
-export class RateLimitLedger {
+export class ProviderRetryLedger {
   retries = 0;
   waitedMs = 0;
 }
@@ -63,17 +61,24 @@ export interface RetryDecision {
 export function planRetryWait(input: {
   attempt: number;
   body: string;
-  ledger: RateLimitLedger;
+  connectionBroken?: boolean;
+  deadlineAt?: number | undefined;
+  ledger: ProviderRetryLedger;
   nowMs: number;
   retryAfterHeader: string | null;
   sleeper: Sleeper;
 }): RetryDecision | null {
+  const remainingTotalMs = MAX_TOTAL_WAIT_MS - input.ledger.waitedMs;
+  const timeLeft = (input.deadlineAt ?? Infinity) - input.nowMs;
+  const ceilingMs = Math.min(MAX_SINGLE_WAIT_MS, remainingTotalMs, Math.ceil(timeLeft) - 1);
+  if (input.connectionBroken) {
+    const waitMs = CONNECTION_WAITS_MS[input.attempt];
+    return waitMs === undefined || waitMs > ceilingMs ? null : { waitMs };
+  }
   if (input.attempt >= MAX_RETRIES_PER_CALL) return null;
   const hinted =
     parseRetryAfterHeader(input.retryAfterHeader, input.nowMs) ??
     parseRetryHintFromBody(input.body);
-  const remainingTotalMs = MAX_TOTAL_WAIT_MS - input.ledger.waitedMs;
-  const ceilingMs = Math.min(MAX_SINGLE_WAIT_MS, remainingTotalMs);
   if (hinted !== null) {
     // The cap judges what the provider asked for; jitter may only spend headroom below it, so a
     // hint at the cap (Retry-After: 60) is still waited out.
@@ -86,8 +91,11 @@ export function planRetryWait(input: {
   return { waitMs };
 }
 
-export interface RateLimitRetry {
-  ledger: RateLimitLedger;
+export interface ProviderRetry {
+  deadlineAt?: number | undefined;
+  signal?: AbortSignal | undefined;
+  activity?: (() => void) | undefined;
+  ledger: ProviderRetryLedger;
   now(): number;
   sleeper: Sleeper;
 }

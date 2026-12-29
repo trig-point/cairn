@@ -1,5 +1,5 @@
 import type { CriticProviderRoute } from "./provider-route.ts";
-import type { RateLimitLedger } from "./rate-limit-retry.ts";
+import type { ProviderRetryLedger } from "./rate-limit-retry.ts";
 import type { UsageOutcome } from "./terminal.ts";
 
 const SERVED_MODEL_OMITTED = "(model omitted by provider)";
@@ -130,7 +130,7 @@ export interface UsageRecorderOptions {
   /** Where the per-call {@link ProgressRecord} goes. Undefined writes none. */
   progressFile?: string | undefined;
   provider: string;
-  rateLimitLedger?: RateLimitLedger | undefined;
+  rateLimitLedger?: ProviderRetryLedger | undefined;
   reasoningBudgetTokens?: number | undefined;
   reasoningEffort: string;
   usageFile: string | undefined;
