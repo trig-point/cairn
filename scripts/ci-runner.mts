@@ -24,7 +24,7 @@ export const CI_RUNNER_MAPPING = {
 } as const;
 
 /** Jobs that run as a matrix of shards, with their width; ci.yml's matrix must match (ci-runner-route.test.mts checks it). */
-export const MATRIX_SHARDS: Readonly<Partial<Record<CiRunnerJob, number>>> = { "web-tests": 3 };
+export const MATRIX_SHARDS: Readonly<Partial<Record<CiRunnerJob, number>>> = { "web-tests": 4 };
 
 export const WINDOWS_RUNNER_LABELS = ["self-hosted", "cairn", "Windows"] as const;
 export const BLACKSMITH_WINDOWS_RUNNER = "blacksmith-4vcpu-windows-2025";

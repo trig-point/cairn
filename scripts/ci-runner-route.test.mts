@@ -244,6 +244,7 @@ void test("auto: one free slot sends web-tests shard 1 to self-hosted and the ot
     "1": { fleet: "self-hosted", runsOn: SELF_HOSTED_RUNS_ON, reason: "self-hosted: 1 of 3 slots free" },
     "2": { fleet: "ubicloud", runsOn: "ubicloud-standard-4", reason: "ubicloud: self-hosted full, 0 of 3 slots free" },
     "3": { fleet: "ubicloud", runsOn: "ubicloud-standard-4", reason: "ubicloud: self-hosted full, 0 of 3 slots free" },
+    "4": { fleet: "ubicloud", runsOn: "ubicloud-standard-4", reason: "ubicloud: self-hosted full, 0 of 3 slots free" },
   });
   assert.equal(routes["build-test-rest"]?.reason, "ubicloud: self-hosted full, 0 of 3 slots free", "shard 1 took the only free slot");
 });
@@ -252,7 +253,8 @@ void test("ci.yml's web-tests matrix matches MATRIX_SHARDS width and runs on ubu
   type MatrixJob = { "runs-on": string; strategy: { matrix: { shard: number[] } }; steps: { name?: string; env?: Record<string, string> }[] };
   const job = (parse(readFileSync(".github/workflows/ci.yml", "utf8")) as { jobs: Record<string, MatrixJob> }).jobs["web-tests"]!;
   const width = MATRIX_SHARDS["web-tests"]!;
+  assert.equal(width, 4);
   assert.deepEqual(job.strategy.matrix.shard, Array.from({ length: width }, (_, index) => index + 1));
-  assert.equal(job.steps.find((step) => step.name === "Web package tests")?.env?.CAIRN_WEB_TEST_SHARD, `\${{ matrix.shard }}/${String(width)}`);
+  assert.equal(job.steps.find((step) => step.name === "Web package tests")?.env?.CAIRN_WEB_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
   assert.equal(job["runs-on"], "ubuntu-latest");
 });
