@@ -306,12 +306,12 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
   });
   const open = readOpenFindings(database, asked.flatMap(({ last, exact }) => [...new Set([last, exact])].flatMap((round) => round ?? [])));
   return asked.map(({ repository, number, count, last, exact, group }) => {
-    const fallback = exact ?? last;
-    const typed = fallback === undefined ? null
-      : { number: count, result: fallback.result ?? "not-recorded" as const, commit: commitOf(fallback.commit), at: new Date(fallback.at).toISOString(),
-        ...open.get(fallback.key) as Pick<ReviewRound, "worst" | "touches"> };
-    return { repository, number, round: group.head === undefined ? typed
-      : countedRound(database, { ...group, head: group.head }, typed, count, required) };
+    const typed = (round: ReportRound | undefined): ReviewRound | null => round === undefined ? null
+      : { number: count, result: round.result ?? "not-recorded", commit: commitOf(round.commit), at: new Date(round.at).toISOString(),
+        ...open.get(round.key) as Pick<ReviewRound, "worst" | "touches"> };
+    const latest = typed(last);
+    return { repository, number, round: group.head === undefined ? latest
+      : countedRound(database, { ...group, head: group.head }, latest, typed(exact), count, required) };
   });
 }
 
@@ -319,12 +319,12 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
  * The round of a head commit as its stored reviews count it, with the findings of every recorded round of the commit.
  * Without a stored run, use the recorded round of that commit if present, or fall back to the last reviewed commit.
  */
-function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, rounds: number,
+function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, exact: ReviewRound | null, rounds: number,
   required: readonly ReviewCompany[]): ReviewRound | null {
   let commit = asked.head;
   let counted = countHead(database, asked, required);
   if (!counted.stored) {
-    if (last === null || last.commit === asked.head) return last;
+    if (exact !== null || last === null) return exact;
     commit = last.commit;
     // Merging the target branch changes the merge base, so the asked one says nothing about the older commit.
     counted = countHead(database, { repository: asked.repository, head: commit, targetBranch: asked.targetBranch }, required);
