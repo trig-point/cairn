@@ -9,7 +9,10 @@ import {
   providerEffortChoices, providerModelChoices, removeProviderStep, setProviderMark, toggleNewLaneProvider,
   toggleStepManualOnly, updateProviderStep,
 } from "../src/features/settings/models/model.ts";
-import { createLaneModelSettingsController, type LaneModelSettingsSaveResult, type LaneModelSettingsTransport } from "../src/features/settings/models/saveQueue.ts";
+import {
+  createHttpLaneModelSettingsTransport, createLaneModelSettingsController,
+  type LaneModelSettingsSaveResult, type LaneModelSettingsTransport,
+} from "../src/features/settings/models/saveQueue.ts";
 import type { MachineFeed } from "../src/shared/fleet/model.ts";
 
 const READ_AT = "2026-12-28T20:00:00.000Z";
@@ -158,4 +161,17 @@ void test("unconfirmed saves reread without a blind second write, failed saves r
   nextRead = { status: "unreadable", error: "Saved model settings are invalid" };
   await controller.load();
   assert.deepEqual([controller.getSnapshot().phase, controller.getSnapshot().displayed, controller.getSnapshot().error], ["unreadable", null, "Saved model settings are invalid"]);
+});
+
+void test("a lost write connection or unreadable 200 write reply reports unconfirmed while a clear refusal stays failed", async () => {
+  const errors: unknown[] = [];
+  const change: LaneModelSettingsWrite = { revision: LANE_MODEL_SETTINGS_UNSET, document: DEFAULT_LANE_MODEL_SETTINGS };
+  const thrown = createHttpLaneModelSettingsTransport(undefined, (error) => errors.push(error), () => Promise.reject(new Error("reset")));
+  assert.deepEqual(await thrown.write(change), { kind: "unconfirmed" });
+  assert.equal(errors.length, 1);
+  const brokenOk = createHttpLaneModelSettingsTransport(undefined, undefined, async () => new Response("{broken", { status: 200 }));
+  assert.deepEqual(await brokenOk.write(change), { kind: "unconfirmed" });
+  const refused = createHttpLaneModelSettingsTransport(undefined, undefined, async () =>
+    new Response(JSON.stringify({ error: "Could not save model settings" }), { status: 503 }));
+  assert.deepEqual(await refused.write(change), { kind: "failed", error: "Not saved" });
 });

@@ -118,7 +118,7 @@ function AddStepForm({ provider, settings, datalistId, feeds, onAdd, onCancel }:
 }>): React.JSX.Element {
   const initial = useMemo(() => suggestedNewStep(settings, provider, feeds), [settings, provider, feeds]);
   const [model, setModel] = useState(initial.model);
-  const [effort, setEffort] = useState(initial.effort);
+  const [effort, setEffort] = useState<string>(initial.effort);
   const effortChoices = providerEffortChoices(provider, model, feeds);
   const effectiveEffort = effortChoices.some((entry) => entry === effort) ? effort : (effortChoices[0] ?? "");
   const providerLabel = PROVIDER_LABELS[provider];

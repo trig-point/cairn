@@ -35,13 +35,15 @@ const errorField = (body: unknown): string | undefined =>
 const knownRefusal = (text: string | undefined): string | undefined =>
   text !== undefined && (KNOWN_ERRORS.has(text) || text.startsWith("Invalid field: ")) ? text : undefined;
 
-export function createHttpLaneModelSettingsTransport(accessToken?: string, onError?: (error: unknown) => void): LaneModelSettingsTransport {
+export function createHttpLaneModelSettingsTransport(
+  accessToken?: string, onError?: (error: unknown) => void, fetchImpl: typeof fetch = fetch,
+): LaneModelSettingsTransport {
   const authHeaders = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
   const baseInit = { cache: "no-store" as const, mode: "same-origin" as const, redirect: "error" as const };
   return {
     async read(): Promise<LaneModelSettingsAnswer> {
       try {
-        const response = await fetch(LANE_MODEL_SETTINGS_PATH, { ...baseInit, ...(authHeaders === undefined ? {} : { headers: authHeaders }) });
+        const response = await fetchImpl(LANE_MODEL_SETTINGS_PATH, { ...baseInit, ...(authHeaders === undefined ? {} : { headers: authHeaders }) });
         const body = await readJsonBody(response);
         if (body.ok) {
           const parsed = laneModelSettingsAnswerSchema.safeParse(body.value);
@@ -54,20 +56,24 @@ export function createHttpLaneModelSettingsTransport(accessToken?: string, onErr
     },
     async write(change: LaneModelSettingsWrite): Promise<LaneModelSettingsSaveResult> {
       try {
-        const response = await fetch(LANE_MODEL_SETTINGS_PATH, {
+        const response = await fetchImpl(LANE_MODEL_SETTINGS_PATH, {
           ...baseInit, method: change.document === null ? "DELETE" : "PUT",
           headers: { ...authHeaders, "content-type": "application/json" }, body: JSON.stringify(change),
         });
         if (response.status === 409) return { kind: "conflict" };
         const body = await readJsonBody(response);
-        if (response.ok && body.ok) {
-          const parsed = laneModelSettingsAnswerSchema.safeParse(body.value);
-          if (parsed.success) return { kind: "saved", answer: parsed.data };
+        if (response.ok) {
+          if (body.ok) {
+            const parsed = laneModelSettingsAnswerSchema.safeParse(body.value);
+            if (parsed.success) return { kind: "saved", answer: parsed.data };
+          }
+          // An ok status with an unreadable reply may have already replaced the file.
+          return { kind: "unconfirmed" };
         }
         const message = body.ok ? errorField(body.value) : undefined;
         const outcome = message === undefined ? undefined : saveOutcome(message, MODEL_SAVE_ERRORS);
         return outcome === SAVE_UNCONFIRMED ? { kind: "unconfirmed" } : { kind: "failed", error: outcome ?? knownRefusal(message) ?? NOT_SAVED };
-      } catch (error) { onError?.(error); return { kind: "failed", error: NOT_SAVED }; }
+      } catch (error) { onError?.(error); return { kind: "unconfirmed" }; }
     },
   };
 }
