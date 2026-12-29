@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 
 import { agentMessageDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
@@ -59,7 +59,7 @@ function host(context: TestContext) {
     messages: !storeAvailable ? undefined : { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
-      if (accepted.kind === "differs") return Promise.resolve({ state: "differs", sameSender: accepted.sameSender });
+      if (accepted.kind === "differs") return Promise.resolve({ state: "differs" });
       world.sent.push(message);
       store.toldPending(message.id);
       if (world.fail === "after") return Promise.reject(new Error("broke after saving"));
@@ -189,19 +189,20 @@ void test("a report to the director's parent place goes into the inbox and is de
   assert.equal(world.posted.length, 1);
 });
 
-void test("a repeated ID answers from the saved state and distinguishes conflicts by sender", async (context) => {
+void test("a repeated ID answers from the saved state and treats every ID conflict as not confirmed", async (context) => {
   const { world, send } = host(context);
   await send("a-orch", { agent: "lane-a", requestId: "once" });
   world.agents = world.agents.filter((agent) => agent.name !== "lane-a");
   assert.partialDeepStrictEqual(await send("a-orch", { agent: "lane-a", requestId: "once" }),
     { outcome: "pending", target: { name: "lane-a", machine: "m1" } });
   for (const other of [{ agent: "b-orch" }, { agent: "lane-a", text: "other" }, { agent: "lane-a", question: true }]) {
-    assert.partialDeepStrictEqual(await send("a-orch", { ...other, requestId: "once" }), {
-      outcome: "not-confirmed", reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
+    assert.deepEqual(await send("a-orch", { ...other, requestId: "once" }), {
+      type: "agent.message.result", requestId: "once", outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT,
     });
   }
-  assert.partialDeepStrictEqual(await send("b-orch", { agent: "lane-a", requestId: "once" }),
-    { outcome: "refused", reason: "this ID was used for something else" });
+  assert.deepEqual(await send("b-orch", { agent: "lane-a", requestId: "once" }), {
+    type: "agent.message.result", requestId: "once", outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT,
+  });
   assert.equal(world.sent.length, 1);
 });
 
@@ -561,7 +562,7 @@ void test("an inbox ID conflict is unconfirmed after its message record failed t
   assert.equal((await send("a-orch", request)).outcome, "delivered");
   assert.partialDeepStrictEqual(await send("a-orch", { ...request, text: "new text" }), {
     outcome: "not-confirmed",
-    reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
+    reason: AGENT_MESSAGE_ID_CONFLICT,
   });
   assert.equal(world.posted.length, 1);
 });

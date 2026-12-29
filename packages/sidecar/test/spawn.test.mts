@@ -1407,6 +1407,40 @@ void test("an automatic start no machine can take names each reason once with it
   } finally { pool.close(); }
 });
 
+void test("automatic Muse bypass placement reports missing marks and picks a machine with one", async () => {
+  const nodes = ["machine-a", "machine-b"];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const rechecked = new Set<string>();
+  const readOnce = new Set<string>();
+  let supportedNode: string | undefined;
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2, "machine-b": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] }, "machine-b": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    bypassFor: () => "allowed", museReadFor: node => node === supportedNode || !rechecked.has(node),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => nodes, read: node => {
+      if (readOnce.has(node)) rechecked.add(node);
+      readOnce.add(node);
+      return { leg: route, daemonGeneration: 1, runtime: "1.0.0", route };
+    } } });
+  const message: AgentSpawnManagedMessage = {
+    type: "agent.spawn.managed", requestId: SPAWN_MESSAGE.requestId, name: SPAWN_MESSAGE.name, kind: "muse",
+    parentAgentId: null, workingDirectory: ".", permissionMode: "bypass",
+    placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcd" },
+  };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "muse", profile: null } as const;
+  try {
+    const refused = await handler.handleManagedMessage(message, requester);
+    assert.partialDeepStrictEqual(refused, { status: "reusable",
+      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Cairn can't show its Bypass mark there.; "
+        + "machine-b: Muse can't run in bypass on machine-b yet: Cairn can't show its Bypass mark there." });
+    supportedNode = "machine-b";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
+      { status: "confirm", offer: { nodeId: supportedNode } });
+  } finally { pool.close(); }
+});
+
 void test("automatic placement reports the other machine's reason beside a directory or capacity refusal", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "gemini" };
   const otherNode = "machine-b";

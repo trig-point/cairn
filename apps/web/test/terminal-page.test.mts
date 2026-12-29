@@ -350,11 +350,13 @@ const scrolled = (page: Page) => page.evaluate(() => ["[data-terminal-view]", "[
 async function askedPage(screen: readonly string[], agentKind: "claude" | "codex" = "claude") {
   const page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", touch: true, fontSize: 15, agentKind });
   await hostAnswering(page, [...OLDER, "", ...screen].join("\r\n"));
+  const prompt = page.getByPlaceholder("ask the agent to do something");
+  // The message box belongs to the chat view; its draft is left there.
+  await page.getByRole("tab", { name: /^Chat/u }).click();
+  await prompt.fill("half a prompt");
   await page.getByRole("tab", { name: "Terminal" }).click();
   await page.waitForFunction(() => window.terminalAskedRows === document.querySelectorAll(".xterm-rows > div").length
     && document.querySelector('[data-terminal-state="attached"]') !== null);
-  const prompt = page.getByPlaceholder("ask the agent to do something");
-  await prompt.fill("half a prompt");
   await page.evaluate(() => window.terminalPage.ask("question-1"));
   const answer = page.locator('[data-walk="agent-answer-composer"]');
   await answer.fill("half an answer");
@@ -436,17 +438,20 @@ void test("typing into the terminal at a question keeps the line in use, and a t
   await inSight(page, typed.at(-1)!);
   // Some phones give a tapped button no focus, so losing it must move nothing.
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  // The box is in the chat view, so the way to it from the terminal is that tab.
+  await page.getByRole("tab", { name: /^Chat/u }).tap();
   await prompt.tap();
   await page.waitForFunction(() => document.activeElement?.getAttribute("placeholder") === "ask the agent to do something");
+  await page.getByRole("tab", { name: "Terminal" }).tap();
   await page.locator('[data-walk="agent-answer-composer"]').tap();
   await keyRow.waitFor({ state: "hidden" });
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await page.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
   assert.equal(await keyRow.isVisible(), false);
   assert.equal(await prompt.isVisible(), false);
-  // Back in the prompt box, then on to Answer: the button must not move from under the finger.
+  // Back in the terminal, then on to Answer: the button must not move from under the finger.
   await page.setViewportSize({ width: 390, height: 844 });
-  await prompt.tap();
+  await page.locator(".xterm-helper-textarea").focus();
   await shrinkPage(page, "window", 390, 508);
   const send = page.locator('[data-walk="agent-answer-send"]');
   await send.evaluate((button) => button.addEventListener("click", () => button.setAttribute("data-tapped", "")));

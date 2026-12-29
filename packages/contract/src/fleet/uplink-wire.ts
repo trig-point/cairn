@@ -66,7 +66,7 @@ export type { FleetDefaults, FleetSettings } from "./model-settings.ts";
  * The connector leg is not the browser wire. Observation frames carry the five frame facts plus
  * the reason an epoch opened, while the control leg carries typed actions and authority fences.
  */
-import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
+import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel, type CodexModelEfforts } from "../agent-effort.ts";
 import {
   SUPPORTED_AGENT_KINDS,
   herdrAgentKindFor,
@@ -2142,6 +2142,7 @@ export type ConnectorHelloFrame = Readonly<{
   grouping?: "qualified";
   /** The models this machine offers per agent kind; a kind it could not list is absent. */
   launchModels?: LaunchModels;
+  codexModelEfforts?: CodexModelEfforts;
   /** Protocol 26 reports installed Claude/Codex kinds only; no report means an installed lookup is unreadable. */
   agentCliPresence?: AgentCliPresence;
   /** Each agent CLI's launch route on this machine. Advisory: a bad entry is dropped, never refused. */
@@ -2154,6 +2155,8 @@ export type ConnectorHelloFrame = Readonly<{
   guardedStop?: true;
   /** Present when pane.keys reads a Claude input line and clears it on request. */
   clearLine?: true;
+  /** Present when this connector reads Muse conversations; absent refuses a Muse bypass start. */
+  museRead?: true;
   conditionalPaneClose?: true;
   /** Present when pane.close lists the pane's processes before closing; absent means the sidecar reads them itself. */
   capturesProcessesOnClose?: true;
@@ -3007,6 +3010,27 @@ function optionalLaunchModelsOf(
     onDropped?.(dropped);
   }
   return Object.keys(launchModels).length === 0 ? undefined : launchModels;
+}
+
+/** Advisory like launchModels: an unreadable entry is dropped and reported, so its model counts as unknown. */
+function optionalCodexModelEffortsOf(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): CodexModelEfforts | undefined {
+  const value = record.codexModelEfforts;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    onDropped?.(["codexModelEfforts: not a list"]);
+    return undefined;
+  }
+  const entries = (value as readonly unknown[]).flatMap((entry) => {
+    const { model, efforts } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    const levels = Array.isArray(efforts)
+      ? efforts.filter((level): level is Parameters<typeof isAgentEffortLevel>[0] => typeof level === "string").filter(isAgentEffortLevel) : [];
+    return typeof model === "string" && model.length > 0 && levels.length > 0 ? [{ model, efforts: levels }] : [];
+  });
+  if (entries.length < value.length) onDropped?.(["codexModelEfforts: unreadable entry"]);
+  return entries.length === 0 ? undefined : entries;
 }
 
 const WIRE_REASON_CODE_PATTERN = /^[a-z][a-z-]{0,63}$/u;
@@ -6029,8 +6053,9 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "museRead"> {
   return {
+    ...(record.museRead === true ? { museRead: true as const } : {}),
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
     ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
     ...(record.clearLine === true ? { clearLine: true as const } : {}),
@@ -6151,6 +6176,7 @@ function parseHelloFrame(
   const claudeSessionStatus = optionalClaudeSessionStatusOf(record);
   const gatewayCa = droppableGatewayCaOf(record, options.onLaunchStatusDropped);
   const launchModels = optionalLaunchModelsOf(record, options.onLaunchModelsDropped);
+  const codexModelEfforts = optionalCodexModelEffortsOf(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
   const launchEnvironment = optionalLaunchEnvironmentOf(record, options.onLaunchStatusDropped);
@@ -6190,6 +6216,7 @@ function parseHelloFrame(
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
+    ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
     ...managedRouteStatus(record, options.onLaunchStatusDropped),

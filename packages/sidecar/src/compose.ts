@@ -40,6 +40,8 @@ import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
 import { createHostMoveRoute } from "./host-move.ts";
 import { createMovePipe } from "./move-pipe.ts";
+import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "./lifted-stops-route.ts";
+import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -122,6 +124,8 @@ import {
   withMuseSession,
   stampLaneTickets,
   stampGeminiRoute,
+  AgentProcessReader,
+  readPosixProcessStartedAtMs,
 } from "@cairn/connector";
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
@@ -386,6 +390,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #paneReaders: PaneReaders | undefined;
   readonly #connectorFeed: DaemonFeedSource | undefined;
   readonly #museRead: boolean;
+  /** Reads the process on each Muse launch terminal, which the Bypass mark of those rows hangs on. */
+  readonly #museProcesses: AgentProcessReader | undefined;
   readonly #muse = new HostMuseConversations();
   readonly #diagnostics: (message: unknown) => void;
 
@@ -405,6 +411,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     connectorFeed?: DaemonFeedSource;
     /** True where the connector reads Muse conversations, so a Muse record binds its row. */
     museRead?: boolean;
+    museProcesses?: AgentProcessReader | undefined;
     diagnostics: (message: unknown) => void;
   }>) {
     this.#source = options.source;
@@ -413,6 +420,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#paneReaders = options.paneReaders;
     this.#connectorFeed = options.connectorFeed;
     this.#museRead = options.museRead === true;
+    this.#museProcesses = options.museProcesses;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
     this.nodeId = options.source.nodeId;
@@ -449,6 +457,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     lifecycle: FeedSourceLifecycle,
   ): FeedUnsubscribe {
     this.#roster?.start();
+    this.#museProcesses?.resetFeed();
     let unsubscribe: FeedUnsubscribe;
     let unsubscribeConnector: FeedUnsubscribe | undefined;
     try {
@@ -509,9 +518,18 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   }
 
   #stamp(event: RawFeedEvent): RawFeedEvent {
-    return this.#identities === undefined
-      ? event
-      : stampFeedEvent(event, this.#identities.cache.current(), this.#identities.herdrSession, undefined, undefined, undefined, this.#museRead).event;
+    if (this.#identities === undefined) return event;
+    const { cache, herdrSession } = this.#identities;
+    const store = cache.current();
+    const processes = this.#museProcesses;
+    // Muse only: the host's Claude and Codex rows are proved by their session, as before.
+    if (processes !== undefined && event.event === "agent.list") {
+      processes.observe({ ...event, agents: event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse")) },
+        store.kind === "ok" ? { ...store, records: store.records.filter((record) => record.agentKind === "muse") } : store,
+        herdrSession, this.#museRead);
+    }
+    return stampFeedEvent(event, store, herdrSession, (terminalId) => processes?.readingFor(terminalId), undefined, undefined,
+      this.#museRead).event;
   }
 }
 
@@ -538,11 +556,31 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     // The host holds no mask of its own: known key shapes are masked.
     openMask: undefined,
     claudeProcesses,
+    // The connector reads Muse conversations on a Mac only (connector bin.ts).
+    readMuse: process.platform === "darwin",
     // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
       (await daemonClient.request(nodeId, "pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info,
     onDiagnostic,
+  });
+}
+
+// Only a Mac reads Muse conversations, so only there does a host row need its process.
+function museProcessReader(config: CairnConfig, daemonClient: HerdrDaemonClient,
+  diagnostics: (message: unknown) => void): AgentProcessReader | undefined {
+  const connector = config.connector;
+  if (connector === undefined || process.platform !== "darwin") return undefined;
+  return new AgentProcessReader({
+    readProcessInfo: async (paneId) => (await daemonClient.request(config.daemon.nodeId, "pane.process_info",
+      { pane_id: paneId }, "pane_process_info")).process_info,
+    readStartedAtMs: async (pid, bounds) => await readPosixProcessStartedAtMs({
+      pid,
+      signal: bounds?.signal,
+      timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+      maxBufferBytes: connector.uplink.processTableMaxBufferBytes,
+    }),
+    onDiagnostic: (message, error) => { diagnostics(message); if (error !== undefined) diagnostics(error); },
   });
 }
 
@@ -586,6 +624,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
     return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
+  const museProcesses = museProcessReader(options.config, options.daemonClient, options.diagnostics);
   return new LocalMetadataFeedSource({
     source: daemonSource,
     diagnostics: options.diagnostics,
@@ -594,8 +633,8 @@ function createLocalMetadataFeedSource(options: Readonly<{
     activeRuns,
     rosterPath,
     connectorFeed: options.connectorFeed,
-    // The connector reads Muse conversations on a Mac only (connector bin.ts).
-    museRead: process.platform === "darwin",
+    museRead: museProcesses !== undefined,
+    museProcesses,
     ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
     // The same path and session the local connector's binder reads (connector bin.ts).
     identities: {
@@ -1442,6 +1481,7 @@ async function composeStartedSidecar(
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
+  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`);
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1502,6 +1542,7 @@ async function composeStartedSidecar(
     corpusApprovalEpochFor: (nodeId) => nodeId === config.corpus.canonicalNodeId
       ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
+    codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId: string) => uplink?.clearLineFor(nodeId) === true,
@@ -1692,6 +1733,7 @@ async function composeStartedSidecar(
       consumer.close();
       turnCheckpoint.close();
       starts.close();
+      liftedStops.close();
       sessionTickets.close();
       terminalRecord.close();
       throw new FleetCompositionError(`the fleet registry could not be loaded: ${initialLoad.reason}`);
@@ -2131,7 +2173,8 @@ async function composeStartedSidecar(
   });
   askRuns.resume();
   updates.resume();
-  const rulings = operatorRulingDisposition(statePath, uplink !== undefined);
+  const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
+  const rulings = operatorRulingDisposition(statePath, uplink !== undefined, receiptChecks);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer,
@@ -2166,7 +2209,7 @@ async function composeStartedSidecar(
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
-  const trackedWork = await startTrackedWork({ readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ lifts: liftedStops, readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2179,7 +2222,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
-  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, diagnostics);
+  judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
   const stopReviewStamps = startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
@@ -2211,7 +2254,7 @@ async function composeStartedSidecar(
       "operator.ask.request": asks,
       "design-decision.request": designDecisionDisposition({ database: asks.openDatabase, feed: consumer, identities: senderIdentity,
         lookUp: trackedWork.lookUpTicket, lacksTeam: trackedWork.lacksTeam, onError: error => diagnostics(error) }),
-      "receipt-check.request": receiptCheckDisposition({ database: asks.openDatabase, identities: senderIdentity, onError: error => diagnostics(error) }),
+      "receipt-check.request": receiptCheckDisposition(receiptChecks),
       ...askRuns.dispositions,
       ...updates.dispositions,
       "operator.ruling.request": rulings,
@@ -2249,6 +2292,8 @@ async function composeStartedSidecar(
         repositoryNames: () => storedRepositoryNames(trackedWork.access?.store()) }),
       "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory, changed: () => trackedWork.access?.readRepositoryNames?.(),
         stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
+      "tracked-work.lifted-stops.get": liftedStopsDisposition({ store: liftedStops, starts, onError: error => diagnostics(error),
+        mayRead: (context, paneId) => mayReadLiftedStops(context, paneId, { feed: consumer, identities: senderIdentity, asks }) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
         readAsks: asks.readStartupAskWords,
@@ -2437,6 +2482,9 @@ async function composeStartedSidecar(
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: askOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      liftedStops: createLiftedStopsRoute({
+        origin: askOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
+      }),
       workflowChanges: composeWorkflowChanges({
         origin: askOrigin, changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics,
         asks, machine: config.daemon.nodeId, stateDirectory: cairnStateDirectory, githubAccess,
@@ -2510,6 +2558,7 @@ async function composeStartedSidecar(
     consumer.close();
     turnCheckpoint.close();
     starts.close();
+    liftedStops.close();
     sessionTickets.close();
     throw error;
   }
@@ -2624,6 +2673,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           starts.close();
+          liftedStops.close();
           sessionTickets.close();
           pinnedSizes.close();
           await sentImages?.close();
@@ -3172,10 +3222,11 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
 
 /** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
 function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
-  attempts: LaneReservations | undefined, diagnostics: (message: string) => void): void {
+  attempts: LaneReservations | undefined, lifts: LiftedStopStore, diagnostics: (message: string) => void): void {
   const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
   starts.judgeWith(createStartJudge({
     reasons: () => tracked()?.startReasons,
+    lifts: (issue) => lifts.list({ kind: "start", ...issue }),
     earlier: {
       attempts: attempts ?? { workedOn: () => "unread" },
       sessions,
@@ -3314,6 +3365,7 @@ function composedSpawnHandler(options: Readonly<{
     paidKeyRefusalFor: options.paidKeyRefusalFor,
     readPaidModel: options.readPaidModel,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
+    museReadFor: (nodeId) => uplink?.museReadFor(nodeId) === true,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
     storedRoleFor: storedRoleLookup(options.senderIdentity, options.diagnostics),
     resumeRolesFor: resumeRolesLookup(options.senderIdentity, options.diagnostics),

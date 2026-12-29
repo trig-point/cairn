@@ -15,11 +15,9 @@ import { buildLaunchFlags } from "../src/actions/launch-flags.ts";
 import { museLaunch } from "../src/muse-launch-env.ts";
 import {
   prepareLaunchIdentity,
-  prepareResumeIdentity,
   type LaunchIdentityRequest,
   type LaunchIdentityStore,
   type LaunchProgress,
-  type ResumeIdentityRequest,
 } from "../src/launch-identity.ts";
 import { MuseSessionError, newMuseSessionId, openGeminiSession, openMuseSession, type MuseSessionServer } from "../src/muse-session.ts";
 import { findGeminiSession, findMuseSession, listGeminiSessions, listMuseSessions } from "../src/sessions/muse.ts";
@@ -292,56 +290,6 @@ void test("a failed session create refuses the launch and records nothing, so no
   const { records, request } = identityHarness(() => Promise.reject(new MuseSessionError("executable-missing", "muse was not created")));
   await assert.rejects(prepareLaunchIdentity(request), /muse was not created/u);
   assert.deepEqual(records, []);
-});
-
-void test("a muse bypass launch is refused before any session is created", async () => {
-  let opened = false;
-  const { records, request } = identityHarness(() => {
-    opened = true;
-    return Promise.resolve({ sessionId: SESSION_ID, reap: () => Promise.resolve() });
-  });
-  const bypassLaunch: LaunchIdentityRequest = {
-    ...request,
-    bypass: { paneTerminalId: () => Promise.resolve("term-1") },
-  };
-  await assert.rejects(prepareLaunchIdentity(bypassLaunch), /muse bypass needs session binding/u);
-  assert.equal(opened, false);
-  assert.deepEqual(records, []);
-});
-
-function resumeHarness() {
-  const records: AgentIdentityRecord[] = [];
-  let listed = 0;
-  const request: ResumeIdentityRequest = {
-    cairnAgentId: CAIRN_ID,
-    kind: "muse",
-    name: "muse-lane",
-    paneId: "w1:p1",
-    sessionId: SESSION_ID,
-    bypass: true,
-    identities: {
-      herdrSession: "default",
-      read: () => Promise.resolve({ kind: "ok" as const, records }),
-      record: () => Promise.reject(new Error("a refused bypass resume records nothing")),
-      relaunch: () => Promise.reject(new Error("a refused bypass resume relaunches nothing")), forget: () => assert.fail(),
-      newClaudeSessionId: () => SESSION_ID,
-    },
-    listLaunches: () => {
-      listed += 1;
-      return Promise.resolve([]);
-    },
-    paneTerminalId: () => Promise.resolve("term-1"),
-    assertRunnable: () => undefined,
-    refuse: (code, message) => Object.assign(new Error(message), { code }),
-    onDiagnostic: () => undefined,
-  };
-  return { request, listedCount: () => listed };
-}
-
-void test("a muse bypass resume is refused before any launch is listed", async () => {
-  const { request, listedCount } = resumeHarness();
-  await assert.rejects(prepareResumeIdentity(request), /muse bypass needs session binding/u);
-  assert.equal(listedCount(), 0);
 });
 
 void test("an in-flight serve timeout fires on a stepped clock and a stopped child is never SIGKILLed later", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (t) => {
