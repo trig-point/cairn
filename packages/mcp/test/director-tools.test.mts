@@ -147,6 +147,7 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 	return sidecar;
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
+const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
 
 void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
 	const document: unknown = JSON.parse(await readFile(new URL("../../sidecar/test/fixtures/lane-model-settings.json", import.meta.url), "utf8"));
@@ -154,7 +155,7 @@ void test("lane model settings read uses machine admission before a pane exists 
 	const copy = {status: "fresh", document, revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "Operator"};
 	const answer = {...copy, notOffered: [{provider: "gemini", model: "gemini-helium"}]};
 	let replyJson = JSON.stringify(answer);
-	const sidecar = await fakeSidecar(() => ({type: "lane-model-settings.result", answer: replyJson}));
+	const sidecar = await fakeSidecar(() => modelSettingsReply(replyJson));
 	const stateHome = await makePrivateFixtureDirectory("lane-settings-");
 	context.after(() => rm(stateHome, {recursive: true, force: true}));
 	try {
@@ -176,7 +177,7 @@ void test("lane model settings read uses machine admission before a pane exists 
 void test("the built settings command returns JSON and exits before building the tool server", async context => {
 	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
 	let response: object = answer;
-	const sidecar = await host(context, () => ({type: "lane-model-settings.result", answer: JSON.stringify(response)}));
+	const sidecar = await host(context, () => modelSettingsReply(JSON.stringify(response)));
 	const stateHome = await makePrivateFixtureDirectory("lane-settings-command-");
 	context.after(() => rm(stateHome, {recursive: true, force: true}));
 	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome, HOME: stateHome, USERPROFILE: stateHome});
