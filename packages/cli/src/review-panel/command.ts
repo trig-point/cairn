@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { BACKUP_GITHUB_SSH_HOST, ConfigResolutionError, loadConfigSync } from "@cairn/contract/config";
+import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { CompaniesNow } from "@cairn/contract/review-history-tools";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import {
@@ -15,7 +15,7 @@ import {
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { addReviewerFrom, companiesLine, readCompaniesNow, storeApproachCheck, type AddReviewer, type CompaniesRead } from "../review-request.ts";
+import { companiesLine, readCompaniesNow, storeApproachCheck, type CompaniesRead } from "../review-request.ts";
 import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
 import { pullRequestAgentRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
@@ -925,22 +925,13 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
-function addReviewerHere(): AddReviewer {
-  try { return addReviewerFrom(loadConfigSync()); }
-  catch (error) {
-    // Without a readable config no gateway is known.
-    console.error(`The web address could not be read: ${error instanceof ConfigResolutionError ? error.failure ?? "unreadable" : "unreadable"}`);
-    return { gateway: false };
-  }
-}
-
 async function printCompanies(runId: string, reached: boolean, { sendPanelRun, readCompanies }: ReviewExecution) {
   // A caller with its own way to the store has its own way to read it.
   const read = readCompanies ?? (sendPanelRun ? undefined : readCompaniesNow);
   if (reached && !read) return;
   // A host that was just not reached is not asked again.
   const companies: CompaniesNow = reached && read ? await read(runId, AbortSignal.timeout(20_000)) : { state: "not-read" };
-  const line = companiesLine(companies, companies.state === "one" ? addReviewerHere() : { gateway: true });
+  const line = companiesLine(companies);
   if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
 }
 

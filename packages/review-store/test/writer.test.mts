@@ -2505,12 +2505,13 @@ void test("the board's read answers a head commit from the count of its stored r
 void test("each company that reviews alone is named, with the others that have a vote offered", () => {
   const at = "2026-12-28T00:00:00.000Z";
   for (const [seat, line] of [
-    ["sonnet", "Reduced: only Claude reviews. Add Codex or Gemini for a second opinion"],
-    [sol, "Reduced: only Codex reviews. Add Claude or Gemini for a second opinion"],
-    ["neon-agy", "Reduced: only Gemini reviews. Add Codex or Claude for a second opinion"],
+    ["sonnet", "Reduced: only Claude reviews. For a second opinion, sign in to Codex where reviews run or add Gemini on the host with cairn setup --add-gateway"],
+    [sol, "Reduced: only Codex reviews. For a second opinion, sign in to Claude where reviews run or add Gemini on the host with cairn setup --add-gateway"],
+    ["neon-agy", "Reduced: only Gemini reviews. For a second opinion, sign in to Codex where reviews run or sign in to Claude where reviews run"],
   ] as const) {
-    assert.deepEqual(companiesNowOf([reported(at, seat)]), { state: "one", line, settings: "/settings#providers" });
+    assert.deepEqual(companiesNowOf([reported(at, seat)]), { state: "one", line });
   }
+  assert.deepEqual(companiesNowOf([reported(at, sol)], []), { state: "one", line: "Reduced: only Codex reviews." });
   assert.deepEqual(companiesNowOf([]), { state: "unknown" });
   assert.deepEqual(companiesNowOf([reported(at)]), { state: "unknown" }, "a report that names no reviewer");
 });

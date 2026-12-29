@@ -3040,12 +3040,12 @@ void test("a review's result says on stderr that one company reviews, and its JS
   const asked: string[] = [];
   Object.assign(fixture.execution, { readCompanies: (runId: string) => {
     asked.push(runId);
-    return Promise.resolve({ state: "one" as const, line: "Reduced: only Codex reviews.", settings: "/settings#providers" });
+    return Promise.resolve({ state: "one" as const, line: "Reduced: only Codex reviews." });
   } });
   const { exitCode, output } = await fixture.run("alone-run-1");
   assert.equal(exitCode, 0);
   assert.deepEqual(asked, ["alone-run-1"]);
-  assert.match(fixture.errors.join(""), /^cairn review-panel: Reduced: only Codex reviews\.: /mu);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reduced: only Codex reviews\.$/mu);
   assert.ok(!output.join("").includes("Reduced:"), output.join(""));
 });
 

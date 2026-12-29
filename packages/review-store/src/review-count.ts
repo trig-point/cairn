@@ -1,7 +1,7 @@
 import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
-import { oneCompanyLine, PROVIDERS_SETTINGS_PATH, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
+import { oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
 import type { CompaniesNow } from "@cairn/contract/review-history-tools";
 import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { FindingMarks } from "@cairn/contract/review-history-tools";
@@ -166,7 +166,7 @@ export function offeredCompanies(roster: readonly ReviewPanelSeat[] = reviewPane
   const voting = new Set(roster.filter((seat) => seat.voteWeight !== 0 && !paused.includes(seat.callerId))
     .map((seat) => bySeat.get(seat.id)?.company));
   return (Object.keys(REVIEW_COMPANY_NAMES) as ReviewCompany[])
-    .filter((company) => REVIEW_COMPANY_NAMES[company].offered === true && voting.has(company));
+    .filter((company) => REVIEW_COMPANY_NAMES[company].add !== undefined && voting.has(company));
 }
 
 /** What is set up now, from reports the caller already limited to the last 30 days. */
@@ -180,7 +180,7 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered = offered
   const [only, ...rest] = companies;
   if (only === undefined) return { state: "none" };
   return rest.length ? { state: "several" }
-    : { state: "one", line: oneCompanyLine(only, offered), settings: PROVIDERS_SETTINGS_PATH };
+    : { state: "one", line: oneCompanyLine(only, offered) };
 }
 
 /** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */

@@ -5,20 +5,19 @@ export const museReviewSeatId = "musewonder-1.0";
 /** The companies whose models review. */
 export const REVIEW_COMPANIES = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot", "minimax", "ember", "alibaba", "meta", "xai", "xiaomi"] as const;
 export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
-/** The name people read for each company. `offered` are the ones a person can add under Providers in Settings. */
-export const REVIEW_COMPANY_NAMES: Readonly<Record<ReviewCompany, Readonly<{ name: string; offered?: true }>>> = {
-  openai: { name: "Codex", offered: true }, anthropic: { name: "Claude", offered: true }, google: { name: "Gemini", offered: true },
+/** The company name and the setup step to add its reviewer, when available. */
+export const REVIEW_COMPANY_NAMES: Readonly<Record<ReviewCompany, Readonly<{ name: string; add?: string }>>> = {
+  openai: { name: "Codex", add: "sign in to Codex where reviews run" },
+  anthropic: { name: "Claude", add: "sign in to Claude where reviews run" },
+  google: { name: "Gemini", add: "add Gemini on the host with cairn setup --add-gateway" },
   zhipu: { name: "GLM" }, deepseek: { name: "DeepSeek" }, moonshot: { name: "Kimi" }, minimax: { name: "MiniMax" },
   ember: { name: "Ember" }, alibaba: { name: "Qwen" }, meta: { name: "Muse" }, xai: { name: "Grok" }, xiaomi: { name: "MiMo" },
 };
-export const PROVIDERS_SECTION_ID = "providers";
-export const PROVIDERS_SETTINGS_PATH = `/settings#${PROVIDERS_SECTION_ID}`;
 
 /** `offered` are the companies that could give a second opinion; the one that reviews is left out. */
 export function oneCompanyLine(company: ReviewCompany, offered: readonly ReviewCompany[]): string {
-  const name = (of: ReviewCompany) => REVIEW_COMPANY_NAMES[of].name;
-  const others = offered.filter((other) => other !== company).map(name);
-  return `Reduced: only ${name(company)} reviews.${others.length ? ` Add ${others.join(" or ")} for a second opinion` : ""}`;
+  const steps = offered.filter(other => other !== company).flatMap(other => REVIEW_COMPANY_NAMES[other].add ?? []);
+  return `Reduced: only ${REVIEW_COMPANY_NAMES[company].name} reviews.${steps.length ? ` For a second opinion, ${steps.join(" or ")}` : ""}`;
 }
 /** The models that can read a repair, in the order they are tried. */
 export const repairModels: readonly Readonly<{ model: string; company: "openai" | "anthropic" | "google" }>[] = [

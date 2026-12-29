@@ -195,9 +195,9 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     }
     const reviewsLine = () => lines[lines.indexOf("Setup complete.") + 1], notActive = "Reviews are not active. Run cairn review-panel activate.";
     const told: number[] = [], alone = "Reduced: only Codex reviews.";
-    const recordSetUp: SetUpRecord = reviewers => { told.push(reviewers.length); return Promise.resolve({ state: "one", line: alone, settings: "/settings#providers" }); };
+    const recordSetUp: SetUpRecord = reviewers => { told.push(reviewers.length); return Promise.resolve({ state: "one", line: alone }); };
     assert.equal(await runSetupCommand(["--answers", file], { ...options, recordSetUp }), 0, lines.join("\n"));
-    assert.equal(lines[lines.indexOf("Setup complete.") + 2], `${alone}: sign in to it on this computer`, "these answers have no model gateway");
+    assert.equal(lines[lines.indexOf("Setup complete.") + 2], alone);
     assert.ok(told.length === 1 && told[0]! > 0, "setup tells the host what is set up here");
     assert.equal(lines.filter(line => line === "Setup complete.").length, 1);
     assert.equal(reviewsLine(), notActive);

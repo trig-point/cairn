@@ -10,7 +10,7 @@ import { withOutsideCommandStepFallback } from "./outside-command.ts";
 import { REVIEWER_REPORT_MILLISECONDS } from "./outside-command-limits.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
 import { readReviewConfig, reviewersSetUp } from "./review-panel/seat-login.ts";
-import { companiesLine, recordSetUp, type AddReviewer, type SetUpRecord } from "./review-request.ts";
+import { companiesLine, recordSetUp, type SetUpRecord } from "./review-request.ts";
 import { hostReviewHistoryPath, reviewHistoryProblem } from "./review-history-setting.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
 import type { SetupContext, SetupStep } from "./setup-runner.ts";
@@ -37,7 +37,7 @@ export async function reviewsNotActiveLine(context: ReviewContext, progress = bi
 
 /** Tells the host what is set up here; the line only when one company reviews, and nothing when the host can't be asked. */
 export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Context, "environment" | "platform">,
-  add: AddReviewer, signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
+  signal: AbortSignal, record: SetUpRecord = recordSetUp, progress = bindInstallProgress()): Promise<string | undefined> {
   try {
     const companies = await installWait({ progress, elapsed: true }, "checking reviewers", admissionClock,
       () => withOutsideCommandStepFallback(REVIEWER_REPORT_MILLISECONDS, limit => {
@@ -51,7 +51,7 @@ export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Conte
           reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
           ended, environment)]);
       }));
-    return companies.state === "not-read" ? undefined : companiesLine(companies, add);
+    return companies.state === "not-read" ? undefined : companiesLine(companies);
   } catch (error) {
     signal.throwIfAborted();
     // Setup has finished; a notice never fails it.

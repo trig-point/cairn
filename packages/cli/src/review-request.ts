@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { requestLocalReviewHistory, type LocalReviewHistoryResult, type LocalReviewJudgeRoundResult } from "@cairn/connector";
-import { gatewayClientPorts } from "./fleet-model-gateway.ts";
-import { canonicalBrowserOrigin, configuredPublicBrowserOrigin, ConfigResolutionError, loadConfig, MODEL_BALANCER_IDS, type CairnConfig, type ConfigFailure } from "@cairn/contract/config";
+import { ConfigResolutionError, loadConfig, type ConfigFailure } from "@cairn/contract/config";
 import {
   MAX_LOCAL_JUDGE_REQUEST_BYTES, MAX_REVIEW_HISTORY_FRAME_BYTES, parseReviewRequest, reviewHistoryOperationId, type LocalReviewJudgeRequest, type ReviewHistoryOperation,
 } from "@cairn/contract/fleet";
@@ -420,31 +419,10 @@ export const recordSetUp: SetUpRecord = (reviewers, signal, environment) => {
   return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, at, setUp: reviewers } }, signal, environment);
 };
 
-/** Where this computer's person adds a reviewer: the web app's address, and whether accounts are added there at all. */
-export type AddReviewer = Readonly<{ browserOrigin?: string | undefined; gateway: boolean }>;
-
-export function hasReviewerGatewayChoices(gateway: NonNullable<CairnConfig["connector"]>["modelGateway"]): boolean {
-  const routes = gateway?.mode === "gateway" ? gateway : gatewayClientPorts(gateway);
-  return MODEL_BALANCER_IDS.filter(kind => routes[kind] !== undefined).length >= 2;
-}
-
-/** A member's web address is its uplink's; a host's is the one it serves itself. */
-export function addReviewerFrom(config: CairnConfig): AddReviewer {
-  const member = config.sidecar.fleet === undefined ? config.connector?.uplink.browserOrigin : undefined;
-  return {
-    browserOrigin: member === undefined ? configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname)
-      : canonicalBrowserOrigin(member),
-    gateway: hasReviewerGatewayChoices(config.connector?.modelGateway),
-  };
-}
-
-/** What a person reads about it: nothing unless one company reviews alone or the host could not say. */
-export function companiesLine(companies: CompaniesNow, { browserOrigin, gateway }: AddReviewer): string | undefined {
+/** The line to print for one company or an unreadable answer. */
+export function companiesLine(companies: CompaniesNow): string | undefined {
   if (companies.state === "not-read") return "Reviewer companies: not read";
-  if (companies.state !== "one") return undefined;
-  if (!gateway) return `${companies.line}: sign in to it on this computer`;
-  const link = browserOrigin === undefined ? "Settings on the host, under Providers" : `${browserOrigin}${companies.settings}`;
-  return `${companies.line}: ${link}`;
+  return companies.state === "one" ? companies.line : undefined;
 }
 
 /** Sends one pull request panel's run through this machine's connector. */

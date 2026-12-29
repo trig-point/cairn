@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
 import { admissionClock } from "../src/admission-probe.ts";
 import { waitForHistory } from "../src/review-busy.ts";
-import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer, companiesLine, companiesAnswer, addReviewerFrom } from "../src/review-request.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer, companiesLine, companiesAnswer } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -648,18 +648,11 @@ void test("only the store's confirmation of that run counts, and only a named re
   assert.deepEqual(failed, { kind: "unreached", why: "The store is locked" });
 });
 
-void test("the line about one company links to Providers, says when it was not read and is silent otherwise", () => {
-  const one = { state: "one", line: "Reduced: only Codex reviews.", settings: "/settings#providers" } as const;
-  const config = (fleet: object | undefined, modelGateway: object | undefined) => ({ sidecar: { fleet, allowedOrigins: ["https://web-host"] },
-    tunnel: { browserHostname: "web-host" }, connector: { uplink: { browserOrigin: fleet ? undefined : "https://web-member" }, modelGateway } }) as unknown as Parameters<typeof addReviewerFrom>[0];
-  const line = (of: Parameters<typeof addReviewerFrom>[0]) => companiesLine(one, addReviewerFrom(of));
-  const twoKinds = { mode: "client", codex: { port: 8001 }, claude: { port: 8002 } };
-  assert.equal(line(config({}, twoKinds)), "Reduced: only Codex reviews.: https://web-host/settings#providers", "a host serves its own address");
-  assert.equal(line(config(undefined, twoKinds)), "Reduced: only Codex reviews.: https://web-member/settings#providers");
-  assert.equal(line(config({}, undefined)), "Reduced: only Codex reviews.: sign in to it on this computer");
-  assert.equal(companiesLine(one, { gateway: true }), "Reduced: only Codex reviews.: Settings on the host, under Providers");
-  assert.equal(companiesLine({ state: "not-read" }, { gateway: true }), "Reviewer companies: not read");
-  for (const state of ["none", "several", "unknown"] as const) assert.equal(companiesLine({ state }, { gateway: true }), undefined, state);
+void test("the reviewer notice prints the host’s line and is silent when no notice is needed", () => {
+  const one = { state: "one", line: "Reduced: only Codex reviews." } as const;
+  assert.equal(companiesLine(one), one.line);
+  assert.equal(companiesLine({ state: "not-read" }), "Reviewer companies: not read");
+  for (const state of ["none", "several", "unknown"] as const) assert.equal(companiesLine({ state }), undefined, state);
 });
 
 void test("a busy host is asked again about the companies, and a refusal is not read without a dump", async context => {
@@ -674,19 +667,6 @@ void test("a busy host is asked again about the companies, and a refusal is not 
   assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(replies.shift()!), signal, clock), { state: "several" });
   assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"code":"BAD_INPUT"}', true)), signal, clock), { state: "not-read" });
   assert.equal(logged.mock.callCount(), 0);
-});
-
-void test("the Providers link requires two configured gateway kinds", () => {
-  const one = { state: "one", line: "Reduced: only Codex reviews.", settings: "/settings#providers" } as const;
-  const codex = { port: 8001 }, claude = { port: 8002 };
-  for (const mode of ["client", "gateway"] as const) {
-    const line = (modelGateway: object) => companiesLine(one, addReviewerFrom({
-      sidecar: { fleet: {}, allowedOrigins: ["https://web-host"] }, tunnel: { browserHostname: "web-host" },
-      connector: { uplink: {}, modelGateway },
-    } as unknown as Parameters<typeof addReviewerFrom>[0]));
-    assert.equal(line({ mode, codex }), `${one.line}: sign in to it on this computer`);
-    assert.equal(line({ mode, codex, claude }), `${one.line}: https://web-host/settings#providers`);
-  }
 });
 
 void test("ending setup interrupts a busy reviewer retry without a second ask or a late diagnostic", async context => {

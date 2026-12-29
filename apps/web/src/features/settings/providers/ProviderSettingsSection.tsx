@@ -1,4 +1,3 @@
-import { PROVIDERS_SECTION_ID } from "@cairn/contract/review-panel";
 import type { UsageReader } from "../../transport/index.ts";
 import { BalancerLink, usageStatusText, useUsageReading } from "../../usage/index.tsx";
 import { ClaudeAccounts } from "./ClaudeAccounts.tsx";
@@ -17,7 +16,7 @@ export function ProviderSettingsSection({ accessSession = false, usage, fleetLiv
   const balancers = reading.kind === "ready" ? reading.balancers : undefined;
 
   return (
-    <section id={PROVIDERS_SECTION_ID} className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="providers-heading">
+    <section className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="providers-heading">
       <h2 id="providers-heading" className="m-0 text-step-1 font-semibold">Providers</h2>
       <ul className="m-0 grid list-none p-0">
         <li className="grid gap-2 border-t border-border py-3">

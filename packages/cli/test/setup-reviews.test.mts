@@ -96,7 +96,7 @@ void test("Ctrl+C ends setup's question about the reviewers", async context => {
   const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-alone-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const cancel = new AbortController();
-  const asked = oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, { gateway: true }, cancel.signal,
+  const asked = oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, cancel.signal,
     () => { cancel.abort(new Error("cancelled")); return new Promise<never>(() => undefined); });
   await assert.rejects(asked, /cancelled/u);
 });
@@ -105,7 +105,7 @@ void test("setup's end names why the reviewers could not be checked and says not
   const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-down-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const logged = context.mock.method(console, "error", () => undefined);
-  const said = await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, { gateway: true }, new AbortController().signal,
+  const said = await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, new AbortController().signal,
     () => Promise.reject(new Error("host down")));
   assert.equal(said, undefined);
   assert.deepEqual(logged.mock.calls.map(call => call.arguments), [["Reviewers could not be checked: host down"]]);
@@ -115,7 +115,7 @@ void test("setup includes elapsed time when reviewer progress is redirected", as
   const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-check-progress-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const waits: string[] = [];
-  await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, { gateway: false }, new AbortController().signal,
+  await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, new AbortController().signal,
     () => Promise.resolve({ state: "several" }), { isTerminal: false, write: line => { waits.push(line); } });
   assert.equal(waits[0], "cairn: checking reviewers (0s)\n");
 });

@@ -261,7 +261,7 @@ export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.
 
 /** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
 export const companiesNowSchema = z.discriminatedUnion("state", [
-  z.strictObject({ state: z.literal("one"), line: z.string(), settings: z.string() }),
+  z.strictObject({ state: z.literal("one"), line: z.string() }),
   z.strictObject({ state: z.enum(["none", "several", "unknown", "not-read"]) }),
 ]);
 export type CompaniesNow = z.output<typeof companiesNowSchema>;
