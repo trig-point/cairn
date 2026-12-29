@@ -133,7 +133,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const sockets: WebSocket[] = [];
   const token = "synthetic-browser-token";
   const attach = (connection: SidecarConnection) => router.onConnection(connection);
-  const browser = await startSidecar(sidecarConfig({ authToken: token }), {
+  const browser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [`${origin}/`] }, {
     nodeId: "host", onConnection: attach, localSignIns: { path: join(directory, "sign-ins.json") },
   });
   const accessBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
@@ -175,7 +175,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const access = await connect(accessBrowser.address.port, "/ws", operatorProtocols);
   const automation = await connect(automationBrowser.address.port, "/ws", operatorProtocols);
   const member = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret), version);
-  const watcher = await connect(browser.address.port, "/ws", operatorProtocols);
+  const watcher = await hello(await openLocalPage(browser.address.port, token), PROTOCOL_VERSION_MAX);
   async function groupRequest(socket: WebSocket, operation: FleetRailGroupsRequestMessage["operation"]) {
     const next = once(socket, "message");
     socket.send(JSON.stringify({ type: "fleet.rail-groups.request", requestId: randomUUID(), operation }));
@@ -312,9 +312,10 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   await context.test("only Access can designate and stale tabs cannot overwrite", async () => {
     const operation = { action: "set-director", ref: directorRef, expected: null,
       occurrenceId: feed.locateSession(directorMachine, "session-other")!.occurrenceId } as const;
-    assert.equal((await result(watcher, getDirector, "director")).canSet, false);
+    const legacyWatcher = await connect(browser.address.port, "/ws", operatorProtocols);
+    assert.equal((await result(legacyWatcher, getDirector, "director")).canSet, false);
     const modernLane = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret));
-    for (const socket of [watcher, modernLane, automation]) {
+    for (const socket of [legacyWatcher, modernLane, automation]) {
       assert.equal((await refusal(socket, operation))[0], "unauthorized");
       assert.equal((await refusal(socket, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     }
@@ -323,7 +324,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal((await refusal(legacyOperator, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     assert.equal((await designation()).designation, null);
     assert.deepEqual((await designation()).directed, listedCrews);
-    const push = once(watcher, "message");
+    const push = once(legacyWatcher, "message");
     assert.equal((await refusal(access, { ...operation, occurrenceId: "older-launch" }))[0], "not-found");
     const set = await setDirector();
     assert.equal(set.state, "Live");

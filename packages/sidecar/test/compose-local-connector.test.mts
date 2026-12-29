@@ -37,6 +37,7 @@ import {
 } from "@cairn/herdr-client";
 import {
   LEASE_RENEW_CAPABILITY,
+  LOCAL_SIGN_IN_HEADER,
   LINEAR_TEAM_KEYS_PATH,
   linearTeamKeysResponseSchema,
   PROTOCOL_VERSION_MAX,
@@ -91,7 +92,7 @@ import {
   type FakeObservation,
   type ResourceRegistrar,
 } from "./connector-uplink-harness.mts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
@@ -2030,9 +2031,10 @@ void test("the ask for a relayed start stopped at folder trust says its brief wa
 
 /** Asks the sidecar until its team list is complete. A list that holds teams can still be loading: the credential store answers on its own. */
 async function linearTeamsComplete(port: number): Promise<string[]> {
+  const { origin, signIn } = await localPageCredentials(port, LOCAL_SECRET);
   for (;;) {
-    const list = linearTeamKeysResponseSchema.parse(await (await fetch(`http://127.0.0.1:${port}${LINEAR_TEAM_KEYS_PATH}`,
-      { headers: { authorization: `Bearer ${LOCAL_SECRET}` } })).json());
+    const list = linearTeamKeysResponseSchema.parse(await (await fetch(origin + LINEAR_TEAM_KEYS_PATH,
+      { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).json());
     if (list.incomplete === null) return list.teams.map(({ key }) => key);
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -2060,7 +2062,8 @@ void test("the composed sidecar refuses a managed start for a team its Linear wo
   const teams = { data: { organization: { urlKey: "work" }, teams: { nodes: [{ key: "OLD" }], pageInfo: { hasNextPage: false, endCursor: null } } } };
   const teamReads = heldTeamReads();
   globalThis.fetch = async (url, init) => {
-    if (typeof url === "string" && url.startsWith("http://127.0.0.1:")) return original(url, init);
+    const address = new URL(url instanceof Request ? url.url : url);
+    if (address.hostname === "127.0.0.1" || address.hostname === "localhost") return original(url, init);
     const asksTeams = typeof init?.body === "string" && init.body.includes("query WorkspaceTeams");
     if (asksTeams) await teamReads.arrived();
     return new Response(JSON.stringify(asksTeams ? teams : { data: null, errors: [{ message: "not served here" }] }),
