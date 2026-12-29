@@ -37,6 +37,7 @@ import type {
   AgentRenameMessage,
   AgentParentSetMessage,
   AgentTicketSetMessage,
+  AgentModelRestartMessage,
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
@@ -585,6 +586,7 @@ export class FeedLeaseRouterController {
       "agent.parent.set": this.parentDisposition(),
       "agent.ticket.set": this.ticketDisposition(),
       "agent.restart": this.restartDisposition(),
+      "agent.model.restart": this.restartDisposition(),
       "agent.question.answer": this.answerHandler === undefined
         ? { kind: "unsupported" }
         : {
@@ -1292,7 +1294,7 @@ export class FeedLeaseRouterController {
     const model = modelSwitchTarget(prompt);
     const kind = supportedAgentKindFor(target.agentKind);
     // Codex takes no other session command: only its model menu is verified.
-    const supported = model === undefined ? kind === "claude" : kind !== undefined && MODEL_SWITCH_WAYS[kind] !== undefined;
+    const supported = model === undefined ? kind === "claude" : kind !== undefined && MODEL_SWITCH_WAYS[kind] === "menu";
     if (!supported) {
       refuse("validation-failed", "Not supported");
       return;
@@ -1805,7 +1807,8 @@ export class FeedLeaseRouterController {
     context.send(response);
   }
 
-  private restartDisposition(): RouterDispositionTable["agent.restart"] {
+  /** One handler for a switch of the permission mode and of the model. */
+  private restartDisposition(): RouterDispositionTable["agent.restart"] & RouterDispositionTable["agent.model.restart"] {
     return this.restartHandler === undefined
       ? { kind: "unsupported" }
       : { kind: "handler", handle: (message, context) => this.restartAgent(message, context) };
@@ -1815,7 +1818,7 @@ export class FeedLeaseRouterController {
    * The switch runs to its end even if the page that asked closes; only the reply is dropped. It is
    * not awaited: a wrap-up takes minutes, and the connection's queue must keep renewing its lease.
    */
-  private restartAgent(message: AgentRestartMessage, context: RouterHandlerContext): void {
+  private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage, context: RouterHandlerContext): void {
     const current = () => context.accessRequired === true ? isLiveOperator(context) : this.hasMutationCredential(context);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
