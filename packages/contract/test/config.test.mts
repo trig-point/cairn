@@ -15,6 +15,7 @@ import {
 import { gatewayListenerPorts, HOST_INSTALL_SERVICE_PREFIX } from "../src/install-config.ts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import {
+  configuredPageOrigin,
   ConfigResolutionError,
   CONNECTOR_RESTART_COMMAND,
   CONNECTOR_SUPERVISOR_EXECUTABLES,
@@ -27,6 +28,17 @@ import {
   resolveFleetStatePath,
   resolveTaskLedgerPath,
 } from "../src/config.ts";
+
+void test("a host names its own page from its loopback port or configured domain", () => {
+  const local = { bindHost: "::1", port: 4319, allowedOrigins: ["http://127.0.0.1:4319"] };
+  assert.equal(configuredPageOrigin(local), "http://localhost:4319");
+  assert.equal(configuredPageOrigin({ ...local, port: 0 }), undefined);
+  assert.equal(configuredPageOrigin({ ...local, bindHost: "0.0.0.0" }), undefined);
+  const hostname = "cairn.example.test";
+  const publicOrigin = `https://${hostname}`;
+  assert.equal(configuredPageOrigin({ ...local, allowedOrigins: [...local.allowedOrigins, publicOrigin] }, hostname), publicOrigin);
+  assert.equal(configuredPageOrigin(local, hostname), undefined);
+});
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
