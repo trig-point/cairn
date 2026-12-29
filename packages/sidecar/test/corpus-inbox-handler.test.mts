@@ -355,19 +355,29 @@ function localRoute(writer: CorpusApprovalPort, authority = new MachineAuthority
   const save = (rootId = localState.rootId): CorpusApprovalMessage => ({
     ...localRead, requestId: "save", request: { op: "save", saveId: randomUUID(), rootId, approvalRequired: false },
   });
-  return { route, save, diagnostics, refusals, timers, expire() {
+  const expire = () => {
     now += 100;
     for (const callback of timers) callback();
-  } };
+  };
+  return { route, save, diagnostics, refusals, timers, expire };
+}
+
+function refusalReason(event: string): string {
+  const parsed: unknown = JSON.parse(event);
+  assert.ok(typeof parsed === "object" && parsed !== null && "reason" in parsed && typeof parsed.reason === "string");
+  return parsed.reason;
 }
 
 const readyWriter: CorpusApprovalPort = {
-  async read(_payload, check) { check(); return localState; },
-  async save(payload, check, accept) {
+  read: (_payload, check) => Promise.resolve().then(() => {
+    check();
+    return localState;
+  }),
+  save: (payload, check, accept) => Promise.resolve().then(() => {
     check();
     accept();
     return { ...localState, approvalRequired: payload.approvalRequired };
-  },
+  }),
 };
 
 void test("local approval saves without a connector", async () => {
@@ -385,24 +395,24 @@ void test("local approval bypasses a connector offering approval while its fence
 });
 
 void test("local approval rejects a passphrase alone, a different node, and a stale host epoch", async () => {
-  const writer = { ...readyWriter, async save() { return assert.fail("unexpected policy change"); } };
+  const writer = { ...readyWriter, save: () => Promise.reject(new Error("Unexpected policy change")) };
   const { route, save, refusals } = localRoute(writer);
   const caller = localCaller();
   assert.equal((await route.handle(save(), { ownerId: caller.ownerId, signal: caller.signal })).result.outcome, "operator-session-required");
   assert.equal((await route.handle({ ...save(), nodeId: OTHER_NODE_ID }, caller)).result.outcome, "refused");
   assert.equal((await route.handle({ ...save(), controlEpoch: "previous-host" }, caller)).result.outcome, "refused");
-  assert.deepEqual(refusals.map((event) => JSON.parse(event).reason), ["operator-session-required", "not-canonical-machine", "route-unavailable"]);
+  assert.deepEqual(refusals.map(refusalReason), ["operator-session-required", "not-canonical-machine", "route-unavailable"]);
 });
 
 void test("local approval refuses an expired sign-in before and inside the writer", async () => {
   const caller = localCaller();
   const { route, save, refusals } = localRoute({
     ...readyWriter,
-    async save(_payload, check) {
+    save: (_payload, check) => Promise.resolve().then(() => {
       caller.operatorAccess.expiresAt = 0;
       check();
       assert.fail("expired sign-in reached the write");
-    },
+    }),
   });
   assert.equal((await route.handle(save(), caller)).result.outcome, "operator-session-required");
   assert.equal((await route.handle(save(), caller)).result.outcome, "operator-session-required");
@@ -414,11 +424,11 @@ void test("local approval maps a refused or audit-failed save to sign-in require
     const caller = localCaller();
     const { route, save, refusals } = localRoute({
       ...readyWriter,
-      async save(_payload, check) {
+      save: (_payload, check) => Promise.resolve().then(() => {
         check();
         caller.operatorAccess.expiresAt = 0;
         return { outcome };
-      },
+      }),
     });
     assert.deepEqual((await route.handle(save(), caller)).result, { outcome: "operator-session-required" });
     assert.equal(refusals.length, 1);
@@ -429,11 +439,11 @@ void test("local approval checks the connection again inside a save", async () =
   const connection = new AbortController();
   const { route, save } = localRoute({
     ...readyWriter,
-    async save(_payload, check) {
+    save: (_payload, check) => Promise.resolve().then(() => {
       connection.abort();
       check();
       assert.fail("disconnected browser reached the write");
-    },
+    }),
   });
   assert.deepEqual((await route.handle(save(), { ...localCaller(), signal: connection.signal })).result,
     { outcome: "refused", reason: "Approval request is no longer current" });
@@ -444,12 +454,12 @@ void test("local approval preserves completed and unknown saves after sign-in ex
     const caller = localCaller();
     const { route, save } = localRoute({
       ...readyWriter,
-      async save(_payload, check, accept) {
+      save: (_payload, check, accept) => Promise.resolve().then(() => {
         check();
         accept();
         caller.operatorAccess.expiresAt = 0;
         return expected;
-      },
+      }),
     });
     assert.deepEqual((await route.handle(save(), caller)).result, expected);
   }
@@ -458,15 +468,15 @@ void test("local approval preserves completed and unknown saves after sign-in ex
 void test("local approval catches errors and passes refusal reasons through", async () => {
   const failure = new Error("Policy folder is unsafe");
   const { route, save, diagnostics, refusals } = localRoute({
-    async read() { throw failure; },
-    async save(payload, _check, accept) {
+    read: () => Promise.reject(failure),
+    save: (payload, _check, accept) => Promise.resolve().then(() => {
       if (payload.rootId === "b".repeat(64)) {
         accept();
         throw failure;
       }
       if (payload.rootId === "c".repeat(64)) return { outcome: "refused", reason: "Policy file is unsafe" };
       throw failure;
-    },
+    }),
   });
   const caller = localCaller();
   const refused = { outcome: "refused", reason: failure.message };
@@ -475,14 +485,14 @@ void test("local approval catches errors and passes refusal reasons through", as
   assert.deepEqual((await route.handle(save("b".repeat(64)), caller)).result, { outcome: "unknown" });
   assert.deepEqual((await route.handle(save("c".repeat(64)), caller)).result, { outcome: "refused", reason: "Policy file is unsafe" });
   assert.deepEqual(diagnostics, [failure, failure, failure]);
-  assert.deepEqual(refusals.map((event) => JSON.parse(event).reason), [failure.message, "Policy file is unsafe"]);
+  assert.deepEqual(refusals.map(refusalReason), [failure.message, "Policy file is unsafe"]);
 });
 
 void test("local approval rechecks sign-in before answering a read", async () => {
   const caller = localCaller();
-  const { route } = localRoute({ ...readyWriter, async read() {
+  const { route } = localRoute({ ...readyWriter, read: () => {
     caller.operatorAccess.expiresAt = 0;
-    return localState;
+    return Promise.resolve(localState);
   } });
   assert.equal((await route.handle(localRead, caller)).result.outcome, "operator-session-required");
 });
@@ -546,7 +556,7 @@ void test("a sign-in ending inside a local save leaves the policy file untouched
   Object.defineProperty(caller, "operatorAccess", { get: () => existsSync(intent) ? { ...access, expiresAt: 0 } : access });
   assert.equal((await route.handle(message, caller)).result.outcome, "operator-session-required");
   await assert.rejects(readFile(path), { code: "ENOENT" });
-  assert.equal(JSON.parse(refusals[0]!).reason, "operator-session-required");
+  assert.equal(refusalReason(refusals[0]!), "operator-session-required");
 });
 
 void test("a managed config change during a local save prevents publication", { skip: process.platform === "win32" }, async (context) => {
