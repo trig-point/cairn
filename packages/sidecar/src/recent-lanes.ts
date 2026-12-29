@@ -4,7 +4,6 @@ import {
   recentFolderKey, RECENT_FOLDERS_LIMIT, RECENT_LANES_LIMIT, type RecentLaneHistory, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
   supportedAgentKindFor, type AgentEffortLevel, type RecentClosedLane,
 } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { verifySettingsOperator } from "./settings-http.ts";
 import type { ClosedLaneCandidate } from "./seen-agents.ts";
@@ -118,13 +117,12 @@ function reply(response: ServerResponse, status: number, body: RecentLaneHistory
 }
 
 export function createRecentLanesHandler(
-  config: CairnConfig["sidecar"],
   readRecentLanes: () => RecentLaneHistory,
   verifier: AccessAssertionVerifier | undefined,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return (request, response) => {
     if (request.url !== RECENT_LANES_PATH) return false;
-    void serve(request, response, config, readRecentLanes, verifier).catch(() => {
+    void serve(request, response, readRecentLanes, verifier).catch(() => {
       if (!response.headersSent) reply(response, 503, { error: "Recent lanes unavailable" });
     });
     return true;
@@ -132,10 +130,10 @@ export function createRecentLanesHandler(
 }
 
 async function serve(
-  request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
+  request: IncomingMessage, response: ServerResponse,
   readRecentLanes: () => RecentLaneHistory, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
   const history = readRecentLanes();

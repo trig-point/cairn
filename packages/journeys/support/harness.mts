@@ -41,7 +41,7 @@ type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPl
 
 function browserSettings(options: JourneyStartOptions) {
   const { publicOrigin } = options;
-  const useAccess = options.access === true || options.corpus === true || (options.browserPlacement === true && options.passphrase === undefined);
+  const useAccess = options.access === true || (options.passphrase === undefined && (options.corpus === true || options.browserPlacement === true));
   return {
     allowedOrigins: publicOrigin === undefined ? ["http://127.0.0.1"] : ["http://127.0.0.1", publicOrigin],
     browserHostname: publicOrigin === undefined ? undefined : new URL(publicOrigin).hostname,
@@ -387,7 +387,7 @@ export class JourneyHarness {
     ]);
     assert.deepEqual(reply, { journeyLeaseNow: now });
   }
-  async restartSidecar(): Promise<void> {
+  async restartSidecar(beforeReconnect?: () => Promise<void>): Promise<void> {
     const sidecar = this.sidecar;
     assert.ok(sidecar !== undefined && this.plane !== undefined, "No owned sidecar to restart");
     this.client?.close();
@@ -395,6 +395,7 @@ export class JourneyHarness {
     sidecar.child = restarted.child;
     sidecar.assertion = restarted.assertion;
     sidecar.serviceAssertion = restarted.serviceAssertion;
+    await beforeReconnect?.();
     this.client = this.newBrowserClient();
     this.client.checkProcesses = () => this.processes.check();
     await this.client.connect();

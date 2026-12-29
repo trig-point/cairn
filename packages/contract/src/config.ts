@@ -267,7 +267,7 @@ export function configuredPageOrigin(
   sidecar: Pick<CairnConfig["sidecar"], "access" | "allowedOrigins" | "bindHost" | "port">,
   hostname?: string,
 ): string | undefined {
-  if (sidecar.access !== undefined || hostname !== undefined) {
+  if (sidecar.access !== undefined) {
     return configuredPublicBrowserOrigin(sidecar.allowedOrigins, hostname);
   }
   if (!isLoopbackBind(sidecar.bindHost) || sidecar.port === 0) return undefined;

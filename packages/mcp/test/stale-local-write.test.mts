@@ -245,16 +245,20 @@ void test("MCP links local documents and omits URLs for HTML and invalid or ambi
 		assert.notEqual(result.isError, true, JSON.stringify(result));
 		assert.partialDeepStrictEqual(result.structuredContent, {path: htmlPath, content: html});
 		assert.equal(Object.hasOwn(result, "url"), false);
-		for (const [hostname, allowedOrigins, expectedUrl] of [
-			[undefined, [BROWSER_ORIGIN], `http://localhost:${config.sidecar.port}${corpusDocumentHref(SEED_PATH)}`],
-			[`${new URL(BROWSER_ORIGIN).hostname}/bad`, [BROWSER_ORIGIN]],
-			[config.tunnel.browserHostname, [`${BROWSER_ORIGIN}/bad`]],
-			[config.tunnel.browserHostname, [BROWSER_ORIGIN.replace("https:", "http:")]],
-			[config.tunnel.browserHostname, [BROWSER_ORIGIN, `${BROWSER_ORIGIN}:8443`]],
+		const localhost = `http://localhost:${config.sidecar.port}${corpusDocumentHref(SEED_PATH)}`;
+		const access = { teamDomain: new URL(BROWSER_ORIGIN).hostname, audienceTag: "a".repeat(64) };
+		for (const [hostname, allowedOrigins, accessConfig, expectedUrl] of [
+			[undefined, [BROWSER_ORIGIN], undefined, localhost],
+			[config.tunnel.browserHostname, [BROWSER_ORIGIN], undefined, localhost],
+			[config.tunnel.browserHostname, [BROWSER_ORIGIN], access, BROWSER_ORIGIN + corpusDocumentHref(SEED_PATH)],
+			[`${new URL(BROWSER_ORIGIN).hostname}/bad`, [BROWSER_ORIGIN], access],
+			[config.tunnel.browserHostname, [`${BROWSER_ORIGIN}/bad`], access],
+			[config.tunnel.browserHostname, [BROWSER_ORIGIN.replace("https:", "http:")], access],
+			[config.tunnel.browserHostname, [BROWSER_ORIGIN, `${BROWSER_ORIGIN}:8443`], access],
 		] as const) {
 			await writeFile(host.configPath, JSON.stringify({
 				...config, tunnel: {...config.tunnel, browserHostname: hostname}, sidecar: {
-					...config.sidecar, allowedOrigins,
+					...config.sidecar, allowedOrigins, access: accessConfig,
 					fleet: {machines: [{nodeId: config.daemon.nodeId, credentialPath: join(host.publisher.directory, "host-credential.json")}]},
 				},
 			}));

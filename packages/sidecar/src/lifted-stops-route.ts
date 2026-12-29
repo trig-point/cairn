@@ -184,7 +184,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       return replySettings(response, 200, judge(ticket, await readTicket(ticket)).view);
     }
     // A computer without a web address can't lift or switch start stops.
-    if (request.method === "POST" && verifier?.acceptsPassphrase !== true && origin !== undefined && request.headers.origin === origin) {
+    if (request.method === "POST" && verifier?.localSignIn !== true && origin !== undefined && request.headers.origin === origin) {
       const posted = handlePost(url.path, request, response, access);
       if (posted !== undefined) return posted;
     }

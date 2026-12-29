@@ -3,7 +3,7 @@ import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import WebSocket from "ws";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
-import { PROTOCOL_VERSION_MIN, leaseClaimSchema, sessionInputSchema, sessionPromptSchema, wireMessageTable, type ServerMessage } from "@cairn/contract";
+import { LEASE_RENEW_CAPABILITY, PROTOCOL_VERSION_MIN, leaseClaimSchema, sessionInputSchema, sessionPromptSchema, wireMessageTable, type ServerMessage } from "@cairn/contract";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -13,7 +13,7 @@ import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
 import { serveBrowserSocket } from "../src/sidecar.ts";
 import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/router.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { TEST_HANG_CEILING_MILLISECONDS, TEST_OPERATOR_ACCESS } from "./helpers.mts";
 
 void test("a revoked lane has nothing dispatched after the server's CLOSE, even when the peer never acknowledges it", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const handled: string[] = [];
@@ -261,9 +261,9 @@ function laneInputFixture(): LaneInputFixture {
         ownerId,
         nodeIdDefault: "node-a",
         version: 33,
-        peerCapabilities: [],
+        peerCapabilities: [LEASE_RENEW_CAPABILITY],
         inputOrigin: revoked === undefined ? "operator" : "automation",
-        ...(revoked === undefined ? {} : { laneNodeId: "member-a", revoked, laneCredentialCurrent: () => !revoked.aborted }),
+        ...(revoked === undefined ? { operatorAccess: TEST_OPERATOR_ACCESS } : { laneNodeId: "member-a", revoked, laneCredentialCurrent: () => !revoked.aborted }),
         send: (message) => frames.push(message),
         sendWithCompletion: () => Promise.resolve(),
         terminate: () => undefined,

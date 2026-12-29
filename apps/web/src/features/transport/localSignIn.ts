@@ -1,5 +1,5 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
+  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
 } from "@cairn/contract";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
@@ -82,7 +82,7 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
 }
 
 /** Only "ended" says that this sign-in is over. */
-export type HostSignIn = SignInReading | "ended" | "unreadable" | "no-answer";
+export type HostSignIn = SignInReading | "ended" | "unreadable" | "repair-needed" | "no-answer";
 
 function isEndedReply(status: number, reply: unknown): boolean {
   return status === 401 && reply !== null && typeof reply === "object"
@@ -97,7 +97,10 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
     });
     // A proxy's own error pages are HTML; only the host answers in JSON.
     if (response.headers.get("content-type")?.includes("json") !== true) return "no-answer";
-    if (response.status === 503) return "unreadable";
+    if (response.status === 503) {
+      const reply = await response.json() as { error?: unknown } | null;
+      return reply?.error === LOCAL_SIGN_IN_REPAIR ? "repair-needed" : "unreadable";
+    }
     const reading = await response.json() as Partial<SignInReading> | null;
     if (signIn !== undefined && isEndedReply(response.status, reading)) return "ended";
     if (response.ok && (reading?.mode === "access" || reading?.mode === "local" || reading?.mode === "passphrase")) return { mode: reading.mode, person: reading.person === true };

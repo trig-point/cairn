@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -20,7 +21,7 @@ import { startTrackedWork } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import type { WebhookStore } from "../src/webhook-store.ts";
 import { fakeLinear, issue, type Webhook } from "./tracked-work-linear-fake.mts";
-import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { localPageCredentials, TEST_OPERATOR_ACCESS, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
 const KEY = "lin_api_K+y/=9";
 const NEW_KEY = "lin_api_N+w/=8";
@@ -87,7 +88,7 @@ void test("Settings adds, replaces and removes a Linear connection over a real l
     github: new GitHubMergeReader({ access: ownerAccess, refreshIntervalMs: 3_600_000, fetchRequest }),
     schedule: () => () => {}, fetchRequest });
   const routes = new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, webhookHostname: undefined, diagnostics: () => {}, fetchRequest });
-  const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: routes });
+  const handle = await startHandshakeTestSidecar(sidecar, { localSignIns: { path: join(directory, "sign-ins.json") }, linearConnections: routes });
   const access = started.access!;
   context.after(async () => {
     await closeTestSidecar(handle);
@@ -96,9 +97,10 @@ void test("Settings adds, replaces and removes a Linear connection over a real l
   });
 
   const replies: string[] = [];
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
   const send = async (body: string | object | undefined) => {
-    const response = await fetch(`http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`, body === undefined ? { headers: { authorization: `Bearer ${VALID_TOKEN}` } } : {
-      method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+    const response = await fetch(origin + LINEAR_CONNECTIONS_PATH, body === undefined ? { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } } : {
+      method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin, "content-type": "application/json" },
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
     const text = await response.text();
@@ -173,7 +175,7 @@ void test("Settings adds, replaces and removes a Linear connection over a real l
   const frames: unknown[] = [];
   const page = createTrackedWorkDispositions(access)["tracked-work.page.get"];
   if (page.kind === "handler") void page.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) },
-    { operatorAuthenticated: true, send: (message: unknown) => frames.push(message) } as unknown as RouterHandlerContext);
+    { operatorAccess: TEST_OPERATOR_ACCESS, send: (message: unknown) => frames.push(message) } as unknown as RouterHandlerContext);
   const rows = [held, merged].flatMap((itemId) => (["project", "membership", "links"] as const).map((role) => store.listObservations(role, store.item(itemId)!.projectRef)));
   assert.deepEqual(leaked([...replies, ...printed, JSON.stringify(rows), JSON.stringify(frames)].join("\n")), []);
   const strays = outbound.filter(({ url, body }: { url: string; body: string }) => url !== LINEAR_GRAPHQL_ENDPOINT || KEY_FORMS.some((form) => body.includes(form)));
@@ -198,15 +200,16 @@ void test("CAI-5821: Settings refuses a change with 503 until startup has read t
   const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath: join(directory, "state.json"), diagnostics: () => {}, quota, linearVault: vault,
     schedule: () => () => {}, fetchRequest });
   const routes = new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, webhookHostname: undefined, diagnostics: () => {}, fetchRequest });
-  const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: routes });
+  const handle = await startHandshakeTestSidecar(sidecar, { localSignIns: { path: join(directory, "sign-ins.json") }, linearConnections: routes });
   context.after(async () => {
     await closeTestSidecar(handle);
     startupRead.resolve(undefined);
     await started.stop();
     rmSync(directory, { recursive: true, force: true });
   });
-  const response = await fetch(`http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`, {
-    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const response = await fetch(origin + LINEAR_CONNECTIONS_PATH, {
+    method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin, "content-type": "application/json" },
     body: JSON.stringify({ operation: "add", name: "work", workspace: "cairn", key: KEY }),
   });
   assert.deepEqual([response.status, JSON.parse(await response.text()), written, outbound], [503, { error: "Linear connections are still loading" }, [], []]);
@@ -229,7 +232,7 @@ async function firstPageRead(context: test.TestContext, read: () => Promise<stri
   const route = createTrackedWorkDispositions(started.access)["tracked-work.page.get"];
   const sent: { type: string; code?: string }[] = [];
   if (route.kind === "handler") await route.handle({ type: "tracked-work.page.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) },
-    { operatorAuthenticated: true, send: (message: { type: string; code?: string }) => sent.push(message) } as unknown as Parameters<typeof route.handle>[1]);
+    { operatorAccess: TEST_OPERATOR_ACCESS, send: (message: { type: string; code?: string }) => sent.push(message) } as unknown as Parameters<typeof route.handle>[1]);
   return sent[0]?.code ?? sent[0]?.type ?? "no answer";
 }
 
@@ -262,15 +265,16 @@ void test("CAI-6149: a vault write that is refused or unconfirmed answers 503 wi
     const quota = new LinearQuota(() => new Date());
     const started = await startTrackedWork({ config: { sidecar } as unknown as CairnConfig, statePath: join(directory, "state.json"), diagnostics: () => {}, quota, linearVault: vault,
       schedule: () => () => {}, fetchRequest });
-    const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, webhookHostname: undefined, diagnostics: () => {}, fetchRequest }) });
+    const handle = await startHandshakeTestSidecar(sidecar, { localSignIns: { path: join(directory, "sign-ins.json") }, linearConnections: new LinearConnectionRoutes({ config: sidecar, vault, control: started.linear, quota, webhookHostname: undefined, diagnostics: () => {}, fetchRequest }) });
     context.after(async () => {
       await closeTestSidecar(handle);
       await started.stop();
       rmSync(directory, { recursive: true, force: true });
     });
-    const url = `http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`;
+    const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+    const url = origin + LINEAR_CONNECTIONS_PATH;
     const response = await fetch(url, {
-      method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+      method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin, "content-type": "application/json" },
       body: JSON.stringify({ operation: "add", name: "work", workspace: "cairn", key: KEY }),
     });
     assert.deepEqual([response.status, await response.json()],
@@ -339,14 +343,15 @@ async function webhookHost(context: { after: (cleanup: () => Promise<void>) => v
   };
   while (started.linear!.loading() || (registry.loading && options.webhookVault === undefined)) await new Promise((resolve) => setImmediate(resolve));
   const routes = new LinearConnectionRoutes({ config: sidecar, vault: linearVault, control: started.linear, quota, diagnostics, fetchRequest, webhookHostname: "hostname" in options ? options.hostname : HOSTNAME });
-  const handle = await startHandshakeTestSidecar(sidecar, { linearConnections: routes });
+  const handle = await startHandshakeTestSidecar(sidecar, { localSignIns: { path: join(directory, "sign-ins.json") }, linearConnections: routes });
   context.after(async () => {
     await closeTestSidecar(handle);
     await started.stop();
     rmSync(directory, { recursive: true, force: true });
   });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
   const send = async (body?: object) => {
-    const response = await fetch(`http://127.0.0.1:${handle.address.port}${LINEAR_CONNECTIONS_PATH}`, { headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+    const response = await fetch(origin + LINEAR_CONNECTIONS_PATH, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin, "content-type": "application/json" },
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }) });
     const text = await response.text();
     replies.push(text);

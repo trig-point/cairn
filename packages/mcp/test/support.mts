@@ -133,6 +133,7 @@ export async function fakeSidecar(
 	reply: (frame: Record<string, unknown>, socket: WebSocket) => Record<string, unknown> | Record<string, unknown>[] | undefined,
 	options: {
 		readonly acknowledgeHello?: boolean;
+		readonly host?: string;
 		/** Stated in hello.ack; omitted when unset, as the write tests' sidecar always did. */
 		/** Sent instead of hello.ack, with the hello's requestId. */
 		readonly helloAnswer?: Record<string, unknown>;
@@ -147,7 +148,7 @@ export async function fakeSidecar(
 	waitForFrame: (type: string, sinceConnection: number, deadlineMilliseconds: number) => Promise<Record<string, unknown>>;
 	close: () => Promise<void>;
 }> {
-	const server = new WebSocketServer({host: LOOPBACK_HOST, port: 0, handleProtocols: () => SIDECAR_AUTH_SUBPROTOCOL});
+	const server = new WebSocketServer({host: options.host ?? LOOPBACK_HOST, port: 0, handleProtocols: () => SIDECAR_AUTH_SUBPROTOCOL});
 	const connections: RecordedConnection[] = [];
 	const frameListeners = new Set<() => void>();
 	function recordedFrame(type: string, sinceConnection: number): Record<string, unknown> | undefined {

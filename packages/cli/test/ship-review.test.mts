@@ -11,6 +11,8 @@ import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
 
+import { storedRunFixture } from "./support/review-panel-fixtures.mts";
+
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 const expected = "a".repeat(40);
 type Result = { ok: boolean; kind: string; runDir: string; envelope: PanelEnvelope;
@@ -242,4 +244,19 @@ void test("ship reads linked records through the authenticated local route", pos
     readback = [];
     assert.equal((await run(args, execution)).result.kind, "history-missing");
   } finally { await listener.close(); }
+});
+
+void test("ship run prints its result before the saved run is sent", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const printed: string[] = [];
+  const printedAtSend: string[][] = [];
+  let asked = 0;
+  const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], line => printed.push(line),
+    { ...fixture.execution, readCompanies: () => { asked += 1; return Promise.resolve({ state: "unknown" as const }); },
+      sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
+  assert.equal(exitCode, 0);
+  assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
+  assert.deepEqual(printedAtSend, [printed]);
+  assert.equal(asked, 0, "an unreached host is not asked a second time");
 });

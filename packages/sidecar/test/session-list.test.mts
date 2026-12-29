@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
@@ -157,7 +158,7 @@ function pageOn(sessionListReader: Pick<SessionListReader, "list">) {
   });
   const socket = new PageSocket();
   router.onConnection({ socket: socket as unknown as WebSocket, version: 33, peerCapabilities: [], ownerId: "page",
-    inputOrigin: "operator", operatorAuthenticated: true });
+    inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS });
   const ask = async (message: AgentSessionsListMessage) => {
     socket.emit("message", Buffer.from(JSON.stringify(message)), false);
     await new Promise<void>((resolve) => setImmediate(resolve));

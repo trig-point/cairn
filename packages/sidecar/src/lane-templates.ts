@@ -66,7 +66,7 @@ async function serve(
   verifier: AccessAssertionVerifier | undefined,
   serialize: (save: () => Promise<void>) => Promise<void>,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (request.method === "GET") {
     const templates = toSavedLaneTemplates(await readTemplateMap(filePath));

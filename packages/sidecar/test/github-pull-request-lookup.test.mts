@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GITHUB_PULL_REQUEST_PATH, githubPullRequestResponseSchema, type GitHubPullRequestResponse } from "@cairn/contract";
@@ -11,7 +12,7 @@ import { repositoryNames } from "../src/repository-names.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { allowsRepository } from "../src/tracked-work-read.ts";
-import { ALLOWED_ORIGIN, VALID_TOKEN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar } from "./helpers.mts";
+import { VALID_TOKEN, startLocalSignInTestSidecar, localPageCredentials } from "./helpers.mts";
 
 type Fields = Record<string, unknown>;
 type Reply = { data: Fields; errors?: Fields[] };
@@ -380,17 +381,15 @@ void test("a repository is refused again once its last agent leaves, though its 
   assert.deepEqual([first.outcome, second, lookup.calls.length], ["read", { outcome: "refused", reason: "not-connected" }, 1]);
 });
 
-const post = (body: string): RequestInit =>
-  ({ method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" }, body });
-
 void test("the route takes only a repository name and a pull request number", async (context) => {
   const asked: unknown[] = [];
   const reply: GitHubPullRequestResponse = { outcome: "refused", reason: "unavailable" };
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), {
+  const handle = await startLocalSignInTestSidecar(context, {
     githubPullRequests: { lookUp: (request) => { asked.push(request); return Promise.resolve(() => reply); }, diagnostics: () => {} },
   });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${GITHUB_PULL_REQUEST_PATH}`;
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + GITHUB_PULL_REQUEST_PATH;
+  const post = (body: string): RequestInit => ({ method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin, "content-type": "application/json" }, body });
   const rows: readonly (readonly [string, unknown, number])[] = [
     ["a name and number", MERGED, 200],
     ["an address", { ...MERGED, repository: `${GITHUB_WEB_ORIGIN}/trig-point/cairn` }, 400],

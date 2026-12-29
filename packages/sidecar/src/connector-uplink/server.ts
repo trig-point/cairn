@@ -921,9 +921,9 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   public useSpawnRelay(port: SpawnRelayPort): void { this.spawnRelay = port; }
   private readLaneAttempts: ((after: number) => LaneAttemptsResult) | undefined;
   public useLaneAttempts(read: (after: number) => LaneAttemptsResult): void { this.readLaneAttempts = read; }
-  private githubAccess: ((owner: string) => Promise<GitHubTokenResult>) | undefined;
+  private githubAccess: ((owner: string, nodeId: string) => Promise<GitHubTokenResult>) | undefined;
   private githubCredentialGeneration: ((nodeId: string) => number | undefined) | undefined;
-  public useGitHubAccess(read: (owner: string) => Promise<GitHubTokenResult>, generation: (nodeId: string) => number | undefined): void {
+  public useGitHubAccess(read: (owner: string, nodeId: string) => Promise<GitHubTokenResult>, generation: (nodeId: string) => number | undefined): void {
     this.githubAccess = read;
     this.githubCredentialGeneration = generation;
   }
@@ -2071,7 +2071,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         reply({ kind: "unavailable" });
         return;
       }
-      const result = await read(frame.owner).then(
+      const result = await read(frame.owner, leg.nodeId).then(
         (value): GitHubTokenResult => { kind = value.kind; return value; },
         (): GitHubTokenResult => { kind = "error"; return { kind: "unavailable" }; });
       if (current()) reply(result);

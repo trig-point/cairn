@@ -11,7 +11,7 @@ import { directorRoleDisposition, directorStarts, operatorStartRole } from "../s
 import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-identity.ts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const NODE = "laptop";
 const timeout = TEST_HANG_CEILING_MILLISECONDS;
@@ -91,7 +91,7 @@ void test("the operator's choice drops the director's role under the agent's oth
   roster[1] = agent("a-lane", false);
   assert.equal(await send("maple", "set", "a-lane"), "done");
   roster[1] = agent("a-lane");
-  const operator = { operatorAuthenticated: true, inputOrigin: "operator", revoked: new AbortController().signal, send: () => undefined };
+  const operator = { operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator", revoked: new AbortController().signal, send: () => undefined };
   const roles = createAgentRolesDisposition(identities, () => roster);
   assert.equal(roles.disposition.kind, "handler");
   if (roles.disposition.kind === "handler") {

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
+import { configSchema } from "@cairn/contract/config";
+import { startSidecar } from "@cairn/sidecar";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { runOpenCommand } from "../src/open-command.ts";
 
@@ -51,6 +54,10 @@ void test("cairn open prints address and code on separate lines when no browser 
   assert.equal(await refused.run(), 1);
   assert.deepEqual(refused.printed, ["Another program answers on this port at localhost"]);
   assert.deepEqual(refused.opened, []);
+  const unreadable = await world(context, { status: 503, body: { error: LOCAL_SIGN_IN_REPAIR } }, true);
+  assert.equal(await unreadable.run(), 1);
+  assert.deepEqual(unreadable.printed, [LOCAL_SIGN_IN_REPAIR]);
+  assert.deepEqual(unreadable.opened, []);
 });
 
 void test("cairn open names a host that does not answer by its error code only", async context => {
@@ -58,4 +65,54 @@ void test("cairn open names a host that does not answer by its error code only",
   await gone.stop();
   assert.equal(await gone.run(), 1);
   assert.deepEqual(gone.printed, ["Cairn's host is not answering on this computer (ECONNREFUSED)."]);
+});
+
+void test("cairn open recovers a damaged sign-in file and tells the operator how to recover an unreadable one", async context => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-open-repair-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  for (const damage of ["damaged", "unreadable"] as const) {
+    const root = join(home, damage);
+    const environment = { HOME: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, APPDATA: root };
+    const configDirectory = join(root, "cairn");
+    await mkdir(configDirectory, { recursive: true });
+    const path = join(configDirectory, LOCAL_SIGN_IN_FILE_NAME);
+    if (damage === "damaged") await writeFile(path, "{", { mode: 0o600 });
+    else await mkdir(path);
+    const built = buildInstallConfig({ role: "host", nodeId: "open-host", browserOrigin: "https://127.0.0.1", tunnelName: "none", environment });
+    const sidecarConfig = { ...built.sidecar, authToken: "passphrase-of-this-test", port: 0 };
+    const sidecar = await startSidecar(configSchema.parse({ ...built, sidecar: sidecarConfig }).sidecar, { localSignIns: { path } });
+    try {
+      await writeFile(join(configDirectory, "config.json"), JSON.stringify({ ...built, sidecar: { ...sidecarConfig, port: sidecar.address.port } }), { mode: 0o600 });
+      const printed: string[] = [];
+      const signedIn: boolean[] = [];
+      const run = () => runOpenCommand([], {
+        environment, signal: new AbortController().signal,
+        browser: { open: async address => {
+          const { origin, hash } = new URL(address);
+          const code = new URLSearchParams(hash.slice(1)).get("code");
+          assert.ok(code);
+          const redeemed = await fetch(origin + LOCAL_SIGN_IN_PATH, {
+            method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code }),
+          });
+          assert.equal(redeemed.status, 200, damage);
+          const { signIn } = await redeemed.json() as { signIn: string };
+          const reading = await fetch(origin + LOCAL_SIGN_IN_PATH, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } });
+          signedIn.push(reading.ok && (await reading.json() as { person: boolean }).person);
+          return true;
+        }, highlight: text => text },
+        print: line => printed.push(line), warn: line => printed.push(line),
+      });
+      if (damage === "unreadable") {
+        assert.equal(await run(), 1);
+        assert.deepEqual(printed.splice(0), [LOCAL_SIGN_IN_REPAIR]);
+        assert.deepEqual(signedIn, []);
+        await rename(path, path + ".backup");
+      }
+      assert.equal(await run(), 0, damage);
+      assert.deepEqual(signedIn, [true], damage);
+      assert.deepEqual(printed, ["Opened Cairn in your browser."]);
+    } finally {
+      await sidecar.close();
+    }
+  }
 });

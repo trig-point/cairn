@@ -5,7 +5,11 @@ const PROFILE_SEPARATION_REFUSAL = "Profile storage isolation is unverified.";
 /** "accepted-gap": lanes can write the store and the operator's ruling accepts it; the caller must say so. */
 export type ProfileSeparation = "isolated" | "accepted-gap";
 
-type ProfileOperator = Readonly<{ email: string; isLive: () => boolean }>;
+type ProfileOperatorIdentity = Readonly<{ email: string; localOwnerId?: string }>;
+type ProfileOperator = ProfileOperatorIdentity & Readonly<{ isLive: () => boolean }>;
+
+const reviewOwner = ({ email, localOwnerId }: ProfileOperatorIdentity): string =>
+  localOwnerId === undefined ? `access:${email}` : `local:${localOwnerId}`;
 
 type Review = {
   inspect: (operator: string) => Promise<unknown>;
@@ -50,14 +54,15 @@ export class ProfileConfirmations {
     return id;
   }
 
-  async inspect(id: string, operator: string): Promise<{ confirmation: string; preview: unknown }> {
+  async inspect(id: string, operator: ProfileOperatorIdentity): Promise<{ confirmation: string; preview: unknown }> {
     const entry = this.#reviews.get(id);
     const operation = entry?.operation;
-    if (entry === undefined || operation === undefined || (entry.operator !== undefined && entry.operator !== operator)) {
+    const owner = reviewOwner(operator);
+    if (entry === undefined || operation === undefined || (entry.operator !== undefined && entry.operator !== owner)) {
       throw new Error("Profile review unavailable.");
     }
-    entry.operator = operator;
-    const preview = await operation.inspect(operator);
+    entry.operator = owner;
+    const preview = await operation.inspect(operator.email);
     if (entry.operation !== operation) throw new Error("Profile review unavailable.");
     return { confirmation: entry.confirmation, preview };
   }
@@ -66,7 +71,7 @@ export class ProfileConfirmations {
     if (operator.isLive() !== true) throw new Error("Profile operator sign-in expired.");
     const entry = this.#reviews.get(id);
     const operation = entry?.operation;
-    if (entry === undefined || operation === undefined || entry.operator !== operator.email || entry.confirmation !== confirmation) {
+    if (entry === undefined || operation === undefined || entry.operator !== reviewOwner(operator) || entry.confirmation !== confirmation) {
       throw new Error("Profile confirmation refused.");
     }
     entry.operation = undefined;
