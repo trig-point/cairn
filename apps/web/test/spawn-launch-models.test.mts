@@ -270,6 +270,8 @@ void test("Spawn offers the five Helium efforts on the base model", () => {
 });
 
 void test("a machine's reported muse models replace the built-in list", () => {
+  assert.deepEqual(knownModelsForKind("muse"), ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"]);
+  assert.equal(effortOptionsForKind("muse", "muse-ember-1.1").includes("max"), true);
   const snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("member", { muse: ["muse-reported-1"] }), OBSERVED_AT);
   const feed = snapshot.feeds.find((candidate) => candidate.machine === "member");
   assert.deepEqual(knownModelsForKind("muse", feed), ["muse-reported-1"]);
