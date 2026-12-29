@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import {
-  AgentMessageDelivery, agentMessageTargetKey, MESSAGE_ABSENT_MS, MESSAGE_KEPT_MS, MESSAGE_LIFE_MS, openAgentMessages,
-} from "../src/agent-message-delivery.ts";
+  AgentMessageDelivery, agentMessageTargetKey, MESSAGE_ABSENT_MS, MESSAGE_KEPT_MS, MESSAGE_LIFE_MS, openAgentMessages, type MayWrite } from "../src/agent-message-delivery.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
@@ -25,7 +24,7 @@ function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
   const world = {
-    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, screen: undefined as string | undefined,
+    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, waits: new Set<string>(), screen: undefined as string | undefined,
     answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, targets: [] as unknown[],
   };
   let ticks: (() => void)[] = [];
@@ -54,6 +53,7 @@ function host(context: TestContext) {
       },
       leases: new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined }),
       holderOf: () => world.holder === undefined ? undefined : ({ ownerId: world.holder, epoch: 1 }) as never,
+      mayWrite: (saved) => (world.waits.has(saved.id) ? "wait" : world.may),
       holdsOperatorView: (owner) => owner === "view", machines: () => ["m5", "jetragon", "um870"],
       input: {
         occupiedLine: () => { world.reads += 1; world.duringRead(); return Promise.resolve(world.screen); },
@@ -503,4 +503,62 @@ void test("a Gemini turn that shows an empty line is occupied only for what wait
   const working = readPromptFixture("agy-queued-turn-plain.txt");
   assert.equal(occupiedLineReason(working, "gemini"), undefined);
   assert.equal(typeof occupiedLineReason(working, "gemini", false, true), "string");
+});
+
+void test("a message its sender may no longer write is given up with the reason, also while its target is away", async (context) => {
+  for (const away of [false, true]) {
+    await context.test(away ? "target away" : "target listed", async (cut) => {
+      const { world, agent, start, tick } = host(cut);
+      const target = agent();
+      agent(lane);
+      const { delivery, store } = start();
+      world.screen = "draft";
+      assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
+      if (away) world.agents.splice(world.agents.indexOf(target), 1);
+      world.may = "wait";
+      world.screen = undefined;
+      await tick();
+      assert.equal(world.typed.length, 0, "an unreadable fleet keeps it waiting");
+      world.may = { refused: "your parent is now other. Send it again" };
+      await tick();
+      assert.deepEqual(store.hear(message("a")), { kind: "saved", state: "given-up", reason: "your parent is now other. Send it again" });
+      assert.match(world.typed.at(-1)!.prompt, /not delivered.*your parent is now other/su);
+    });
+  }
+});
+
+void test("the right to write is asked at the write itself", async (context) => {
+  const { world, agent, start } = host(context);
+  agent();
+  agent(lane);
+  const { delivery } = start();
+  world.beforeWrite = () => { world.may = { refused: "your parent changed" }; };
+  // The next pass may already have given it up, so only what was typed counts.
+  assert.notEqual((await delivery.submit(message("a"))).state, "delivered");
+  assert.deepEqual(world.events.filter((event) => event.startsWith("written")), []);
+});
+
+void test("the right is asked while the target is busy, not only when it can be typed to", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  agent();
+  agent(lane);
+  const { delivery, store } = start();
+  world.answers = ["hangs"];
+  void delivery.submit(message("a"));
+  assert.deepEqual(await delivery.submit(message("b")), { state: "pending" });
+  world.may = { refused: "your parent is now other. Send it again" };
+  await tick();
+  assert.partialDeepStrictEqual(store.hear(message("b")), { state: "given-up" });
+});
+
+void test("a message that waits keeps its target's later ones behind it, unread", async (context) => {
+  const { world, agent, start } = host(context);
+  agent();
+  agent(lane);
+  const { delivery } = start();
+  world.waits.add("a");
+  assert.deepEqual(await delivery.submit(message("a")), { state: "pending" });
+  assert.deepEqual(await delivery.submit(message("b", { senderKey: "m5:p2" })), { state: "pending" });
+  assert.equal(world.reads, 0, "no screen is read for one that waits");
+  assert.deepEqual(world.typed, []);
 });

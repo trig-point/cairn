@@ -36,6 +36,10 @@
       "types": "./dist/review-report.d.ts",
       "import": "./dist/review-report.js"
     },
+    "./command-help": {
+      "types": "./dist/command-help.d.ts",
+      "import": "./dist/command-help.js"
+    },
     "./guides": {
       "types": "./dist/guides.d.ts",
       "import": "./dist/guides.js"
