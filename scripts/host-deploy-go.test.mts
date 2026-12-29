@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildGo, classifyJournal, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, takeOverLateReceipt, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
-import { JOURNAL_DEAD_AFTER_MS, parseGo, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
+import { adoptHeld, buildGo, classifyJournal, classifyReading, cleanOldStages, copyToStage, stageCleanupScript, decide, factsScript, gateProblems, holdBuild, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, stagePlan, STEPS, takeOverLateReceipt, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type Plan, type Reading, type WatchdogState } from "./host-deploy-go.mts";
+import { JOURNAL_DEAD_AFTER_MS, parseGo, RUN_DEADLINE_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
 import type { RunJournal } from "../packages/contract/src/run-journal.ts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -883,11 +883,28 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
 
   const backJournal = makeJournal({
     direction: "back",
-    steps: UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: name === "install" ? "undoing" : name === "stop-tasks" ? "finished" : "waiting", at: "2026-12-29T10:01:00.000Z", reason: null })),
+    steps: [...UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: name === "stop-tasks" ? "finished" as const : "waiting" as const, at: "2026-12-29T10:01:00.000Z", reason: null })),
+      { name: "rollback-restore", state: "undoing" as const, at: "2026-12-29T10:01:30.000Z", reason: null }],
   });
   const goingBack = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Running", receipt: null, journal: backJournal, journalMtime: mtime, hostNow: freshNow, stoppedList: true }, 10_000, 10_000);
   assert.equal(goingBack.done, false);
-  assert.equal(journalStatusLine(goingBack.progress.journalStatus), "Update is going back (install)");
+  assert.equal(journalStatusLine(goingBack.progress.journalStatus), "Update is going back (rollback-restore)");
+
+  // Rule 4: a live run (runner OR resume task Running) is never called dead, even past 2 min.
+  assert.equal(classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: false }, "Running", "Ready").kind, "running");
+  assert.equal(classifyJournal({ journal: backJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready", "Running").kind, "running");
+  // Rule 4: one unreadable reading is not an answer; a second consecutive one stops polling.
+  const firstUnread = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Running", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 10_000, 10_000);
+  assert.equal(firstUnread.done, false);
+  const secondUnread = pollNext(firstUnread.progress, { claimed: true, taskState: "Running", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 15_000, 15_000);
+  assert.equal(secondUnread.done, true);
+  assert.ok(pollScript(digest).includes("-Encoding UTF8"));
+  assert.equal(POLL_DEADLINE_MS, RUN_DEADLINE_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
+  assert.equal(RUN_TASK_MINUTES, 80);
+
+  // Rule 1: dead before stop restores watchdog in decide().
+  assert.deepEqual(decide("run", "claimed", "confirmed", undefined, 0, { kind: "dead", direction: "forward", step: "preflight", beforeStop: true }), { watchdog: "restore", exitCode: 1 });
+  assert.deepEqual(decide("run", "claimed", "confirmed", undefined, 0, { kind: "dead", direction: "forward", step: "install", beforeStop: false }), { watchdog: "keep", exitCode: 1 });
 
   // classifyReading uses the ended journal, not taskState alone.
   assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", journal: prepJournal, journalMtime: mtime, hostNow: freshNow }), "contradicted");
@@ -895,26 +912,82 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.equal(classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready").kind, "dead");
 });
 
-void test("takeOverLateReceipt settles an installing watchdog record before the next update or publication", (context) => {
-  const folder = mkdtempSync(join(tmpdir(), "host-deploy-late-"));
-  context.after(() => { rmSync(folder, { recursive: true, force: true }); });
-  const statePath = join(folder, "state.json");
-  const installing = watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261229", watchdog.deploy!, Date.now(), digest);
+void test("takeOverLateReceipt uses sender run folder, settles from journal without receipt, supports --adopt-held for both held outcomes, and handles unread host", (context) => {
+  const root = mkdtempSync(join(tmpdir(), "host-deploy-late-"));
+  context.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const statePath = join(root, "state.json");
+  const runsRoot = join(root, "sender-runs");
+  const senderFolder = join(runsRoot, "20261229-run-1");
+  mkdirSync(senderFolder, { recursive: true });
+  const beforeState: WatchdogState = { expected: live, deploy: { release: live, previous: "f".repeat(40), stage: "C:/work/cairn-stage-1642a099-20261208", previousStage: "C:/work/cairn-stage-ffffffff-20261208", mode: "live", goDigest: "9".repeat(64) } };
+  const beforeBytes = Buffer.from(`${JSON.stringify(beforeState, null, 2)}\n`);
+  const goObj = buildGo({ mode: "run", track: "cairn", nodeId: "host-a", now: Date.now(), target, targetStage: "cairn-stage-a226ca4a-ci-20261229", digest: "3".repeat(64), watchdog: beforeState, rollbackArchiveSha256: "4".repeat(64), agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64) });
+  const goBytes = Buffer.from(`${JSON.stringify(goObj, null, 2)}\n`);
+  const runDigest = sha256(goBytes);
+  writeFileSync(join(senderFolder, "go.json"), goBytes);
+  writeFileSync(join(senderFolder, "watchdog-before.json"), beforeBytes);
+  const installing = watchdogRecord("installing", target, "cairn-stage-a226ca4a-ci-20261229", beforeState.deploy!, Date.now(), runDigest);
+  context.mock.method(console, "error", () => {});
 
+  // Late DONE keeps previous and goDigest.
   writeFileSync(statePath, installing);
-  const liveTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "DONE" } }));
+  const liveTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "DONE" } }), runsRoot);
   assert.equal(liveTaken.takenOver, "DONE");
   assert.equal(liveTaken.watchdog.deploy?.mode, "live");
-  assert.equal(liveTaken.watchdog.expected, target);
+  assert.equal(liveTaken.watchdog.deploy?.goDigest, runDigest);
+  assert.equal(liveTaken.watchdog.deploy?.previous, live);
 
+  // Late ROLLED-BACK restores exact original bytes (keeping original goDigest and previous).
   writeFileSync(statePath, installing);
-  const rolledTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "ROLLED-BACK" } }));
+  const rolledTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome: "ROLLED-BACK" } }), runsRoot);
   assert.equal(rolledTaken.takenOver, "ROLLED-BACK");
-  assert.equal(rolledTaken.watchdog.deploy?.mode, "live");
-  assert.equal(rolledTaken.watchdog.expected, live);
+  assert.deepEqual(readFileSync(statePath), beforeBytes);
+
+  // Late held outcomes (EXTERNAL-OUTAGE and ROLLBACK-UNSAFE) point at senderFolder's watchdog-before.json so adoptHeld works.
+  for (const outcome of ["EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"] as const) {
+    writeFileSync(statePath, installing);
+    const heldTaken = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: { outcome } }), runsRoot);
+    assert.equal(heldTaken.takenOver, outcome);
+    assert.equal(heldTaken.watchdog.deploy, null);
+    adoptHeld(statePath, readFileSync(statePath), runDigest, () => ({
+      served: target, health: "ok", claimed: true, taskState: "Ready", unfinishedRestores: 0,
+      journal: makeJournal({ id: runDigest, end: "stayed" }),
+      receipt: { digest: runDigest, mode: "run", outcome, target: goObj.target, rollback: goObj.rollback },
+    }));
+    const adopted = JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
+    assert.equal(adopted.deploy?.mode, "live");
+    assert.equal(adopted.expected, target);
+  }
+
+  // Without a receipt: dead before stop restores original bytes so gateProblems accepts the next update.
+  const mtime = "2026-12-29T10:00:00.000Z";
+  const deadNow = new Date(Date.parse(mtime) + JOURNAL_DEAD_AFTER_MS).toISOString();
+  writeFileSync(statePath, installing);
+  const deadPrep = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({
+    receipt: null, taskState: "Ready", resumeTaskState: "Ready", stoppedList: false,
+    journal: makeJournal({ id: runDigest }), journalMtime: mtime, hostNow: deadNow,
+  }), runsRoot);
+  assert.equal(deadPrep.takenOver, "dead-before-stop");
+  assert.deepEqual(readFileSync(statePath), beforeBytes);
+  assert.deepEqual(gateProblems({ ...facts(), watchdog: deadPrep.watchdog }), []);
+
+  // Without a receipt: close-journal `went-back` restores original; `stayed` follows healthy served build; dead after stop stays.
+  writeFileSync(statePath, installing);
+  const wentBack = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({
+    receipt: null, taskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }),
+  }), runsRoot);
+  assert.equal(wentBack.takenOver, "went-back");
+  assert.deepEqual(readFileSync(statePath), beforeBytes);
 
   writeFileSync(statePath, installing);
-  const none = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({ receipt: null }));
-  assert.equal(none.takenOver, undefined);
-  assert.equal(none.watchdog.deploy?.mode, "installing");
+  const stayedLive = takeOverLateReceipt(statePath, readFileSync(statePath), () => ({
+    receipt: null, taskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }),
+  }), runsRoot);
+  assert.equal(stayedLive.takenOver, "stayed-live");
+  assert.equal(stayedLive.watchdog.expected, target);
+
+  writeFileSync(statePath, installing);
+  const unreadHost = takeOverLateReceipt(statePath, readFileSync(statePath), () => { throw new Error("ssh timed out"); }, runsRoot);
+  assert.equal(unreadHost.takenOver, undefined);
+  assert.equal(unreadHost.watchdog.deploy?.mode, "installing");
 });

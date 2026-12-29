@@ -4,7 +4,8 @@ import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export type JournalDirection = "forward" | "open" | "back";
-export type JournalEnd = "completed" | "went-back" | "refused" | "stayed" | "failed";
+export const JOURNAL_ENDS = ["completed", "went-back", "refused", "stayed", "failed"] as const;
+export type JournalEnd = (typeof JOURNAL_ENDS)[number];
 export type JournalAhead = { machine: string; role: "host" | "gateways"; number: number; runsOn: string | null };
 
 type JournalStep = {
@@ -71,7 +72,7 @@ export function isRunJournal(value: unknown): value is RunJournal {
     && value.version === 1 && isJournalName(value.run) && nonempty(value.id) && timestamp(value.startedAt)
     && ["forward", "open", "back"].some(direction => direction === value.direction)
     && (value.directionAt === undefined || timestamp(value.directionAt)) && reason(value.reason)
-    && (value.end === null || ["completed", "went-back", "refused", "stayed", "failed"].some(end => end === value.end))
+    && (value.end === null || JOURNAL_ENDS.some(end => end === value.end))
     && Array.isArray(value.steps) && value.steps.length > 0 && value.steps.every(isStep)
     && new Set(value.steps.map(step => step.name)).size === value.steps.length;
 }

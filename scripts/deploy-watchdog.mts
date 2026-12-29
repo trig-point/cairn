@@ -44,7 +44,7 @@ type Update = { digest: string; release: string };
  * which never come back, and `update` one still without a result. Host readiness reads `pending`
  * as the phone queue, since agent delivery goes through the host.
  */
-type Outbox = { open: string[]; reported: string[]; pending: string[]; pendingAgents?: string[]; update?: Update };
+type Outbox = { open: string[]; reported: string[]; pending: string[]; pendingAgents?: string[]; update?: Update; unreadableJournal?: string };
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -74,8 +74,8 @@ async function writeJson(path: string, value: unknown): Promise<void> {
   await rename(temporary, path);
 }
 
-const result = (digest: string, outcome: string, release: string): Incident =>
-  ({ key: `result:${digest}`, what: `Cairn update ended ${outcome}`, release });
+const result = (digest: string, outcome: string, release: string, noWayBack?: true): Incident =>
+  ({ key: `result:${digest}`, what: `Cairn update ended ${outcome}`, release, ...(noWayBack ? { noWayBack } : {}) });
 
 /** A held update removes the deploy from the state file, so its outcome is in the go script's hold file. */
 async function heldResult(machine: Machine, state: State): Promise<Incident | undefined> {
@@ -92,7 +92,7 @@ function isGood(outcome: string): boolean {
 }
 
 /** What one reading settles. `unjudged` names standing conditions it could not look at, so they stay. */
-type Look = { events: Incident[]; conditions: Incident[]; unjudged: (key: string) => boolean; settled?: boolean; outcome?: string | undefined };
+type Look = { events: Incident[]; conditions: Incident[]; unjudged: (key: string) => boolean; settled?: boolean; outcome?: string | undefined; unreadableJournal?: string | undefined };
 const nothing = (events: Incident[] = [], conditions: Incident[] = []): Look => ({ events, conditions, unjudged: () => true });
 
 /** The update to ask the host about: one still without a result, else the one the state file records. */
@@ -101,33 +101,39 @@ function updateToRead(state: State, remembered: Update | undefined): Update | un
   return remembered ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
 }
 
-/**
- * What happened to the update itself. `waiting` means it waits for a review judge and has stopped nothing, so Cairn is
- * judged as always; `running` means it is inside its window, so nothing else is judged.
- */
-function judgeJournalUpdate(installing: Deploy, host: HostReading): Incident | "running" | "waiting" | "continue" | undefined {
+function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadable: boolean): Incident | "running" | "waiting" | "continue" | undefined {
   const lost = (kind: string, what: string, noWayBack?: true): Incident =>
     ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release, ...(noWayBack ? { noWayBack } : {}) });
-  const status = classifyJournal(host, host.taskState);
-  if (status.kind === "ended") return status.end === "completed" ? undefined : result(String(installing.goDigest), status.end, installing.release);
-  if (status.kind === "unreadable") return lost("dead", `Cairn update journal is unreadable (${status.cause})`);
+  const status = classifyJournal(host, host.taskState, host.resumeTaskState);
+  if (status.kind === "ended") {
+    if (status.end === "completed" || status.end === "went-back" || status.end === "stayed") return undefined;
+    return result(String(installing.goDigest), status.end, installing.release, status.end === "refused" ? true : undefined);
+  }
+  if (status.kind === "unreadable") return seenUnreadable ? lost("dead", `Cairn update journal is unreadable (${status.cause})`) : "running";
   if (status.kind === "dead") {
     return status.beforeStop
       ? lost("dead", "Cairn update died before it stopped anything; interrupted runs do not go on by themselves yet", true)
       : lost("dead", `Cairn update died at ${status.step ?? "an unknown step"} without a result; interrupted runs do not go on by themselves yet`);
   }
-  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState)) return lost("dead", "Cairn update runner died without a result");
+  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState) && host.resumeTaskState !== "Running") {
+    return lost("dead", "Cairn update runner died without a result");
+  }
   if (status.kind === "interrupted") return status.beforeStop ? "waiting" : "running";
   return "continue";
 }
 
-function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number): Incident | "running" | "waiting" | undefined {
+/**
+ * What happened to the update itself. `waiting` means it waits for a review judge and has stopped nothing, so Cairn is
+ * judged as always; `running` means it is inside its window, so nothing else is judged.
+ */
+function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined, host: HostReading, now: number, seenUnreadable: boolean): Incident | "running" | "waiting" | undefined {
   if (host.receipt) {
     const outcome = receiptOutcome(host.receipt);
-    return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release) : undefined;
+    const noWayBack = outcome === "REFUSED" && host.stoppedList !== true ? true : undefined;
+    return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release, noWayBack) : undefined;
   }
   if (!installing) return undefined;
-  const fromJournal = judgeJournalUpdate(installing, host);
+  const fromJournal = judgeJournalUpdate(installing, host, seenUnreadable);
   if (fromJournal !== "continue" && fromJournal !== "running" && fromJournal !== "waiting") return fromJournal;
   if (now - Date.parse(String(installing.startedAt)) - judgeWaitMs(host.wait, now) < UPDATE_WINDOW_MS) {
     return fromJournal === "continue" ? (host.wait?.since === undefined ? "running" : "waiting") : fromJournal;
@@ -135,12 +141,12 @@ function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined
   return { key: `unfinished:${String(installing.goDigest)}`, what: `Cairn update has not finished after ${String(Math.round(UPDATE_WINDOW_MS / 60_000))} min`, release: installing.release };
 }
 
-/** Which builds may be served: the receipt settles an installing record the go script has not rewritten. */
-function acceptedBuilds(expected: string, installing: Deploy | undefined, outcome: string | undefined): string[] {
+/** Which builds may be served: the receipt or ended journal settles an installing record the go script has not rewritten. */
+function acceptedBuilds(expected: string, installing: Deploy | undefined, outcome: string | undefined, journalEnd?: string): string[] {
   if (!installing) return [expected];
   const plan = outcome === undefined ? undefined : receiptPlan("run", "confirmed", outcome).watchdog;
-  if (plan === "live") return [installing.release];
-  if (plan === "restore") return [installing.previous];
+  if (plan === "live" || journalEnd === "completed") return [installing.release];
+  if (plan === "restore" || journalEnd === "went-back" || journalEnd === "refused") return [installing.previous];
   return [installing.release, installing.previous];
 }
 
@@ -188,7 +194,7 @@ function judgeDisks(disks: HostReading["disks"]): { low: Incident[]; stands: (ke
 }
 
 /** Changes nothing: the caller saves what it settles only if the state file held still. */
-async function look(machine: Machine, state: State, deps: Deps, remembered: Update | undefined): Promise<Look> {
+async function look(machine: Machine, state: State, deps: Deps, remembered: Update | undefined, prevUnreadable: string | undefined): Promise<Look> {
   const { deploy, expected } = state;
   const held = await heldResult(machine, state);
   const installing = deploy?.mode === "installing" ? deploy : undefined;
@@ -203,21 +209,26 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
   if (!Array.isArray(host.disks)) console.error(`disks ${host.disks?.slice(0, 200) ?? "unread"}`);
   const disks = judgeDisks(host.disks);
   const outcome = host.receipt ? receiptOutcome(host.receipt) : undefined;
-  const judged = judgeUpdate(installing, updated, host, deps.now());
+  const journalStatus = classifyJournal(host, host.taskState, host.resumeTaskState);
+  const unreadableJournal = journalStatus.kind === "unreadable" ? installing?.goDigest : undefined;
+  const seenUnreadable = installing?.goDigest !== undefined && prevUnreadable === installing.goDigest;
+  const judged = judgeUpdate(installing, updated, host, deps.now(), seenUnreadable);
   // The host was read, so an earlier outage is over even though only the disks are being judged.
-  if (judged === "running") return { events: [], conditions: disks.low, unjudged: (key) => key.startsWith(DISK_KEY) ? disks.stands(key) : key !== "unreachable" && key !== BLIND };
+  if (judged === "running") return { events: [], conditions: disks.low, unjudged: (key) => key.startsWith(DISK_KEY) ? disks.stands(key) : key !== "unreachable" && key !== BLIND, unreadableJournal };
   const event = judged === "waiting" ? undefined : judged ?? held;
   const up = host.health === "ok";
-  const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome), release, deps), ...disks.low];
+  const journalEnd = journalStatus.kind === "ended" ? journalStatus.end : undefined;
+  const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome, journalEnd), release, deps), ...disks.low];
   const addressUnread = conditions.some((incident) => incident.key === "address-unchecked");
   return {
     events: event ? [event] : [],
     conditions,
     unjudged: (key) => disks.stands(key) || (addressUnread && (key === "address" || key === "open"))
       || (!up && (key === "address" || key === "sign-in-off" || (key === "build" && !isSha(host.served)))),
-    // A result, or an update that never reached the runner, ends the wait.
-    settled: outcome !== undefined || (!installing && host.claimed === false),
+    // A result, an ended journal, or an update that never reached the runner ends the wait.
+    settled: outcome !== undefined || journalEnd !== undefined || (!installing && host.claimed === false),
     outcome,
+    unreadableJournal,
   };
 }
 
@@ -246,7 +257,7 @@ export async function runCycle(machine: Machine, deps: Deps, saveJson = writeJso
     // The go script restores the state file as soon as an update is refused or rolled back, so its digest is kept here.
     const { deploy } = state;
     if (deploy?.mode === "installing" && deploy.goDigest !== undefined) outbox.update = { digest: deploy.goDigest, release: deploy.release };
-    seen = await look(machine, state, deps, outbox.update);
+    seen = await look(machine, state, deps, outbox.update, outbox.unreadableJournal);
     // A state file that changed during the reading makes it stale; the next cycle reads the new record.
     if (await readFile(machine.stateFile, "utf8") !== before) seen = nothing();
   } catch (error) {
@@ -258,6 +269,8 @@ export async function runCycle(machine: Machine, deps: Deps, saveJson = writeJso
   const added = seen.conditions.filter((incident) => !outbox.open.includes(incident.key));
   outbox.open = [...new Set([...seen.conditions.map((incident) => incident.key), ...outbox.open.filter(seen.unjudged)])];
   outbox.reported = [...outbox.reported, ...events.map((incident) => incident.key)].slice(-REPORTED_KEPT);
+  if (seen.unreadableJournal === undefined) delete outbox.unreadableJournal;
+  else outbox.unreadableJournal = seen.unreadableJournal;
   if (seen.settled) delete outbox.update;
   const alerts = [...events, ...added];
   if (alerts.length > 0) {

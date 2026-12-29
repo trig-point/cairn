@@ -28,10 +28,15 @@ If this prints a file, start no task. Windows tries that restore again when you 
 If the file is still there, run the block in [Find the update and its backup](#find-the-update-and-its-backup), then
 the restore steps beginning at step 2. If it prints nothing, start each stopped task with
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
-again. If Cairn works now, stop here.
+again. If Cairn works now, and a refusal named an open or damaged update journal, run the block in
+[Find the update and its backup](#find-the-update-and-its-backup) and close that journal with
+`& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here.
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
-  `ROLLED-BACK`. Going back would only lose data.
+  `ROLLED-BACK`. Going back would only lose data. If a later update refused because an earlier
+  update's journal is still open or damaged, run the block in
+  [Find the update and its backup](#find-the-update-and-its-backup) and close it with
+  `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`.
 - **The alert says the update died before it stopped anything: do not go back.** Nothing was stopped
   or changed. Interrupted updates do not go on by themselves yet; the next update ends that journal
   and goes on.
@@ -71,12 +76,14 @@ Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Forma
 
 `No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
 
-An update that died has no receipt, so start from its claim:
+An update that died has no receipt. If a refusal named a 64-character digest, put it in `$digest`
+first; otherwise start from the newest claim:
 
 ```powershell
 $runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
 $plan    = Get-ChildItem "$runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue | Select-Object -First 1
-$digest  = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name
+$digest  = ''  # paste the 64-character digest from the refusal, if one was named
+if (-not $digest) { $digest = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name }
 if ($plan) { $digest = $plan.Directory.Name -replace '\.stores$' }
 $goFile  = "$runner\go-$digest.json"
 if (-not (Test-Path $goFile)) { $goFile = "$runner\go.json" }
@@ -160,7 +167,7 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
 
    ```powershell
    $tasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
-   node "$runner\host-deploy-runner.mts" close-journal $digest stayed
+   & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
    ```
 
    If it does not work, run the command that the restore printed, with `--replace-changed`. It goes back and
@@ -179,7 +186,7 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
    run (if the journal was damaged, this keeps the damaged copy beside it under another name):
 
    ```powershell
-   node "$runner\host-deploy-runner.mts" close-journal $digest went-back
+   & $node "$runner\host-deploy-runner.mts" close-journal $digest went-back
    ```
 
 ## If the restore fails

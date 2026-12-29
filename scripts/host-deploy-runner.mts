@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  isRunJournal, programRunProgress, readRunJournal, RUN_JOURNAL_FILENAME, saveRunJournal, showJournalAlive,
+  isRunJournal, JOURNAL_ENDS, JOURNAL_REPLACE_DELAYS_MS, programRunProgress, readRunJournal, RUN_JOURNAL_FILENAME, saveRunJournal, showJournalAlive,
   type JournalEnd, type RunJournal,
 } from "./run-journal.mts";
 
@@ -36,13 +36,16 @@ const CONHOST = `${SYSTEM32}\\conhost.exe`;
 const GO_LIMIT_BYTES = 16_384;
 const GO_VALIDITY_MS = 10 * 60_000;
 const CLOCK_SKEW_MS = 30_000;
-/** Without the time spent waiting for a review judge. The watchdog's window and the sender's poll leave that out too. */
-const RUN_DEADLINE_MS = 14 * 60_000;
+/** Without the time spent waiting for a review judge. The watchdog's window and the sender's poll derive from this. */
+export const RUN_DEADLINE_MS = 14 * 60_000;
 /** The same as judgeLeaseMilliseconds in packages/review-store/src/judge-owner.ts. */
 const JUDGE_LEASE_MS = 3_600_000;
 /** For all waits before the stop together: a little longer than one judge may take. */
 export const JUDGE_WAIT_MS = JUDGE_LEASE_MS + 2 * 60_000;
 const ROLLBACK_JUDGE_WAIT_MS = 30_000;
+/** Room for the run and its longest wait. */
+export const RUN_TASK_MINUTES = 80;
+const RESUME_TASK_MINUTES = 15;
 // Match bootstrap-checkout's FIRST_ANSWER_CEILING_MS without importing it.
 export const FIRST_ANSWER_CEILING_MS = 300_000;
 export const CANARY_CEILING_MS = 60_000;
@@ -61,7 +64,6 @@ const UPDATE_NOTICE_MS = 2_000;
 const FACTS_READ_MS = 60_000;
 const HERDR_JOB_READ_MS = 30_000;
 const HERDR_LIST_MS = 20_000;
-const HERDR_READ_MS = HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
 const TAR_LIST_MS = 120_000;
 const TAR_EXTRACT_MS = 300_000;
 const INSTALL_CHECK_MS = 180_000;
@@ -75,22 +77,12 @@ const START_TASKS_MS = 120_000;
 const REVIEW_HISTORY_MS = 30_000;
 const HERDR_RESUME_CHECK_MS = 30_000;
 const PAGE_OFF_MS = 60_000;
-const TASK_LIMIT_MARGIN_MS = 180_000;
-const RESUME_TASK_MARGIN_MS = 120_000;
-export const PREP_LIMIT_MS = FACTS_READ_MS * 2 + HERDR_READ_MS + LOOPBACK_READ_MS * 2
-  + TAR_LIST_MS * 2 + TAR_EXTRACT_MS + FIRST_ANSWER_CEILING_MS + INSTALL_CHECK_MS
-  + HERDR_LIST_MS + HERDR_READ_MS + TASK_EXPORT_MS + RUNNING_TASKS_READ_MS + UPDATE_NOTICE_MS;
-export const FORWARD_LIMIT_MS = STOP_TASKS_MS + HOST_STATE_MS + INSTALL_MS + HERDR_READ_MS + RESIDUAL_CHECK_MS + START_TASKS_MS;
-export const CHECK_LIMIT_MS = REVIEW_HISTORY_MS + CANARY_CEILING_MS + Math.max(HERDR_READ_MS, HERDR_RESUME_CHECK_MS);
-export const WAY_BACK_LIMIT_MS = HERDR_READ_MS + PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS
-  + HOST_STATE_MS + Math.max(STOP_TASKS_MS, HERDR_READ_MS) + START_TASKS_MS;
-export const RUN_LIMIT_MS = PREP_LIMIT_MS + FORWARD_LIMIT_MS + CHECK_LIMIT_MS + WAY_BACK_LIMIT_MS;
-export const RESUME_LIMIT_MS = FACTS_READ_MS * 2 + STOP_TASKS_MS + HOST_STATE_MS + STOP_TASKS_MS + START_TASKS_MS;
-/** Room for the run and its longest wait, derived from the step ceilings. */
-export const RUN_TASK_MINUTES = Math.ceil((RUN_LIMIT_MS + JUDGE_WAIT_MS + TASK_LIMIT_MARGIN_MS) / 60_000);
-export const RESUME_TASK_MINUTES = Math.ceil((RESUME_LIMIT_MS + RESUME_TASK_MARGIN_MS) / 60_000);
 export const JOURNAL_HEARTBEAT_MS = 30_000;
 export const JOURNAL_DEAD_AFTER_MS = 2 * 60_000;
+export const CLAIMS_DIR = "claims";
+export const RUNS_DIR = "runs";
+export const JOURNAL_FILE = "journal.json";
+export const STOPPED_SUFFIX = ".stopped.json";
 const CANARY_KIND = "claude";
 // Match the connector's LANE_CANARY_NAME and LANE_CANARY_FOLDER without importing the candidate.
 const CANARY_NAME = "cairn-lane-canary";
@@ -792,12 +784,17 @@ $clock=[Diagnostics.Stopwatch]::StartNew()
 do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=$(if($present -contains $name){ (Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }else{'Gone'}); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -notin 'Ready','Disabled','Gone' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
 [pscustomobject]@{tasks=$tasks;stoppingAt=$stoppingAt} | ConvertTo-Json -Compress -Depth 3`;
 
-/** Runs `change` again while another program holds the file for a moment. */
-export function whileHeld<Result>(change: () => Result): Result {
+const syncPauseBuffer = new Int32Array(new SharedArrayBuffer(4));
+const syncPause = (milliseconds: number): void => { Atomics.wait(syncPauseBuffer, 0, 0, milliseconds); };
+
+/** Runs `change` again with escalating pauses while another program holds the file for a moment. */
+export function whileHeld<Result>(change: () => Result, pause: (milliseconds: number) => void = syncPause): Result {
   for (let attempt = 0; ; attempt += 1) {
     try { return change(); } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if ((code !== "EPERM" && code !== "EBUSY") || attempt >= 5) throw error;
+      const waitMs = JOURNAL_REPLACE_DELAYS_MS[attempt];
+      if ((code !== "EPERM" && code !== "EBUSY") || waitMs === undefined) throw error;
+      pause(waitMs);
     }
   }
 }
@@ -837,7 +834,12 @@ async function loopbackRead(configPath: string, timeoutMs = LOOPBACK_READ_MS): P
   return { served, health };
 }
 
-type Run = { go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>; left: (ceiling: number) => number; step: (name: string, fields?: Record<string, unknown>) => void; updateFacts?: (patch: Record<string, unknown>) => void };
+type Run = {
+  go: Go; paths: Paths; digest: string; receipt: Record<string, unknown>;
+  left: (ceiling: number) => number; step: (name: string, fields?: Record<string, unknown>) => void;
+  updateFacts?: (patch: Record<string, unknown>) => void;
+  flushJournal?: () => Promise<void>; markPastStop?: () => void;
+};
 type Checked = {
   managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
   readHerdr?: (left?: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
@@ -1483,6 +1485,8 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   let stopped = false;
   try {
     step("stop-tasks");
+    await run.flushJournal?.();
+    run.markPastStop?.();
     const { stoppingAt } = await stopTasks(io, cairnTasks(run.go), left(STOP_TASKS_MS));
     stopped = true;
     receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt, gapMs: Date.parse(stoppingAt) - lookedAt };
@@ -1875,10 +1879,8 @@ export const OUTCOME_JOURNAL_ENDS = {
   "EXTERNAL-OUTAGE": "stayed",
   "ROLLBACK-UNSAFE": "stayed",
 } as const satisfies Record<ReceiptOutcome, JournalEnd>;
-const VALID_JOURNAL_ENDS: readonly JournalEnd[] = ["completed", "went-back", "refused", "stayed", "failed"];
-
-export const runDir = (paths: Pick<Paths, "owned">, digest: string): string => join(paths.owned, "runs", digest);
-export const runJournalPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "journal.json");
+export const runDir = (paths: Pick<Paths, "owned">, digest: string): string => join(paths.owned, RUNS_DIR, digest);
+export const runJournalPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), JOURNAL_FILE);
 export const runFactsPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "facts.json");
 export const runResultPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "result.json");
 const runLockPath = (paths: Pick<Paths, "owned">): string => join(paths.owned, "run.lock");
@@ -1899,8 +1901,8 @@ const SQLITE_BUSY = 5;
 const isSqliteBusy = (error: unknown): boolean =>
   (error as { errcode?: unknown } | undefined)?.errcode === SQLITE_BUSY || /database is locked/u.test(message(error));
 
-/** Process-scoped SQLite lock: released by the OS if the holder dies. */
-export async function withRunLock<Result>(paths: Pick<Paths, "owned">, action: () => Promise<Result>): Promise<Result | undefined> {
+/** Acquires the process-scoped SQLite lock; released by the OS if the holder dies. */
+function acquireRunLock(paths: Pick<Paths, "owned">): { release: () => void } | undefined {
   mkdirSync(paths.owned, { recursive: true });
   const lock = runLockPath(paths);
   const database = new DatabaseSync(lock);
@@ -1915,20 +1917,34 @@ export async function withRunLock<Result>(paths: Pick<Paths, "owned">, action: (
     }
     throw error;
   }
-  try { return await action(); }
-  finally {
-    try { database.exec("ROLLBACK"); } finally { database.close(); }
-  }
+  return { release: () => { try { database.exec("ROLLBACK"); } finally { database.close(); } } };
 }
 
-/** Ends an open journal, or moves a damaged one aside and records the end so later updates can run. */
-export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: string, end: JournalEnd, reason: string): Promise<void> {
+/** Process-scoped SQLite lock: released by the OS if the holder dies. */
+export async function withRunLock<Result>(paths: Pick<Paths, "owned">, action: () => Promise<Result>): Promise<Result | undefined> {
+  const held = acquireRunLock(paths);
+  if (held === undefined) return undefined;
+  try { return await action(); }
+  finally { held.release(); }
+}
+
+/** Ends an open journal (or replaces an ended one when requested), copying a damaged journal aside first. */
+async function closeRunJournalUnlocked(
+  paths: Pick<Paths, "owned">,
+  digest: string,
+  end: JournalEnd,
+  reason: string,
+  options: { ignoreMissing?: boolean; replaceEnded?: boolean } = {},
+): Promise<string> {
   const path = runJournalPath(paths, digest);
   const reading = await readRunJournal(path);
-  if (reading.kind === "none") return;
+  if (reading.kind === "none") {
+    if (options.ignoreMissing) return `No journal for ${digest}`;
+    throw new Error(`No journal found for ${digest}`);
+  }
   if (reading.kind === "unreadable") {
     const kept = join(runDir(paths, digest), `journal.damaged.${new Date().toISOString().replaceAll(":", "-")}.json`);
-    whileHeld(() => { renameSync(path, kept); });
+    whileHeld(() => { copyFileSync(path, kept); });
     const now = new Date().toISOString();
     const replaced: RunJournal = {
       version: 1, run: HOST_UPDATE_RUN, id: digest, startedAt: now, direction: end === "went-back" ? "back" : "forward",
@@ -1936,9 +1952,11 @@ export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: strin
       steps: UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: "waiting", at: null, reason: null })),
     };
     await saveRunJournal(path, replaced);
-    return;
+    return `Closed journal ${digest} as ${end} (damaged copy kept at ${kept})`;
   }
-  if (reading.run.end !== null) return;
+  if (reading.run.end !== null && !options.replaceEnded) {
+    throw new Error(`Journal for ${digest} is already ended (${reading.run.end})`);
+  }
   const now = new Date().toISOString();
   const steps = reading.run.steps.map((entry) => {
     if (end === "went-back" && entry.state === "undoing") return { ...entry, state: "undone" as const, at: now };
@@ -1946,6 +1964,14 @@ export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: strin
     return entry;
   });
   await saveRunJournal(path, { ...reading.run, direction: end === "went-back" ? "back" : reading.run.direction, reason, end, steps });
+  return `Closed journal ${digest} as ${end}`;
+}
+
+/** Ends an open or damaged journal under the run lock, failing if none is open or another run holds the lock. */
+export async function closeRunJournal(paths: Pick<Paths, "owned">, digest: string, end: JournalEnd, reason: string): Promise<string> {
+  const closed = await withRunLock(paths, () => closeRunJournalUnlocked(paths, digest, end, reason));
+  if (closed === undefined) throw new Error(`Cannot close journal ${digest}: another host update holds the lock`);
+  return closed;
 }
 
 const AUTO_CLOSE_FROM_RECEIPT: readonly ReceiptOutcome[] = ["DONE", "DRY", "REFUSED", "ROLLED-BACK", "RESUME-UNCONFIRMED", "EXTERNAL-OUTAGE"];
@@ -1974,7 +2000,7 @@ async function reconcileOpenJournals(paths: Pick<Paths, "owned" | "receipts">, c
     const settled = settledReceiptOutcome(paths, name);
     if (settled !== undefined) {
       const note = `Earlier update ${name} ended ${settled} by its receipt`;
-      await closeRunJournal(paths, name, OUTCOME_JOURNAL_ENDS[settled], note);
+      await closeRunJournalUnlocked(paths, name, OUTCOME_JOURNAL_ENDS[settled], note);
       console.error(note);
       closed.push(note);
       continue;
@@ -1984,7 +2010,7 @@ async function reconcileOpenJournals(paths: Pick<Paths, "owned" | "receipts">, c
     }
     if (!journalHasStopped(reading.run, paths, name)) {
       const note = `Earlier update ${name} ended before it stopped anything`;
-      await closeRunJournal(paths, name, "failed", note);
+      await closeRunJournalUnlocked(paths, name, "failed", note);
       console.error(note);
       closed.push(note);
       continue;
@@ -2002,29 +2028,15 @@ const STEP_MAP: Partial<Record<string, UpdateJournalStep>> = {
   canary: "canary", "herdr-check": "herdr-check", "herdr-resume-check": "herdr-check",
 };
 
+/** Way-back steps carry their own step names at the end of `steps` so `programRunProgress` names the way-back step itself. */
 function applyRollbackStep(journal: RunJournal, name: string, at: string, steps: RunJournal["steps"]): RunJournal {
-  const byName = (stepName: UpdateJournalStep) => steps.find((entry) => entry.name === stepName)!;
-  const set = (stepName: UpdateJournalStep, state: RunJournal["steps"][number]["state"], reason: string | null = null) => {
-    const entry = byName(stepName);
-    entry.state = state;
-    entry.at = at;
-    entry.reason = reason;
-  };
-  const back = { ...journal, direction: "back" as const, directionAt: journal.directionAt ?? at, steps };
-  if (name === "rollback-check" || name === "rollback-page-off" || name === "rollback-review-wait" || name === "rollback-stop") {
-    const target: UpdateJournalStep | undefined = byName("start-tasks").state !== "waiting" ? "start-tasks"
-      : byName("install").state !== "waiting" ? "install" : undefined;
-    if (target !== undefined) set(target, "undoing", name);
-    return back;
+  for (const entry of steps) {
+    if (entry.state === "undoing") { entry.state = "undone"; entry.at = at; }
   }
-  if (name === "rollback-restore" || name === "rollback-refused-restart") {
-    if (byName("start-tasks").state !== "waiting") set("start-tasks", "undone");
-    set("install", "undoing", name);
-    return back;
-  }
-  for (const done of ["install", "store-backup"] as const) if (byName(done).state !== "waiting") set(done, "undone");
-  set("stop-tasks", "undoing", name);
-  return back;
+  const existing = steps.find((entry) => entry.name === name);
+  if (existing !== undefined) { existing.state = "undoing"; existing.at = at; existing.reason = null; }
+  else steps.push({ name, state: "undoing", at, reason: null });
+  return { ...journal, direction: "back", directionAt: journal.directionAt ?? at, steps };
 }
 
 function applyStepToJournal(journal: RunJournal, name: string, at: string, fields?: Record<string, unknown>): RunJournal {
@@ -2039,8 +2051,7 @@ function applyStepToJournal(journal: RunJournal, name: string, at: string, field
   if (name === "judge-wait-over") { set("preflight", "begun", null); return { ...journal, steps }; }
   if (name === "crossing") { set("herdr-snapshot", "finished"); return { ...journal, steps }; }
   if (name === "canary-reply" || name === "canary-cleanup") { steps.find((candidate) => candidate.name === "canary")!.at = at; return { ...journal, steps }; }
-  if (name === "restart-tasks" || name === "refused-restart") { set("stop-tasks", "undoing", name); return { ...journal, direction: "back", directionAt: journal.directionAt ?? at, steps }; }
-  if (name.startsWith("rollback-")) return applyRollbackStep(journal, name, at, steps);
+  if (name === "restart-tasks" || name === "refused-restart" || name.startsWith("rollback-")) return applyRollbackStep(journal, name, at, steps);
   const mapped = STEP_MAP[name];
   if (mapped === undefined) return journal;
   for (const prior of steps.slice(0, UPDATE_JOURNAL_STEPS.indexOf(mapped))) {
@@ -2060,7 +2071,8 @@ type UpdateJournalHandle = {
   stopHeartbeat: () => void;
 };
 
-async function openUpdateJournal(paths: Paths, digest: string, started: number, go: Go, receipt: Record<string, unknown>): Promise<UpdateJournalHandle> {
+async function openUpdateJournal(paths: Paths, digest: string, started: number, go: Go, receipt: Record<string, unknown>,
+  heartbeatMs = JOURNAL_HEARTBEAT_MS): Promise<UpdateJournalHandle> {
   const folder = runDir(paths, digest);
   mkdirSync(folder, { recursive: true });
   const jPath = runJournalPath(paths, digest);
@@ -2095,11 +2107,10 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
   };
   const heartbeat = setInterval(() => {
     void showJournalAlive(jPath).catch((error: unknown) => { receipt.heartbeatError = message(error); });
-  }, JOURNAL_HEARTBEAT_MS);
+  }, heartbeatMs);
   heartbeat.unref();
   return {
     step: (name, fields) => {
-      if (name === "stop-tasks") pastStop = true;
       const next = applyStepToJournal(journal, name, new Date().toISOString(), fields);
       if (next === journal) return;
       journal = next;
@@ -2152,18 +2163,29 @@ function recordRollbackFailure(receipt: Record<string, unknown>, failure: unknow
   return { outcome: "FAILED", reason: `rollback failed at ${String(receipt.step)}: ${reason}` };
 }
 
+function removeRunFolder(folder: string, left: string[]): void {
+  const entries = readdirSync(folder);
+  if (entries.some((entry) => entry.startsWith("journal.damaged."))) {
+    for (const entry of entries) if (!entry.startsWith("journal.damaged.")) rmSync(join(folder, entry), { recursive: true, force: true });
+    return;
+  }
+  const problem = removeUnpacked(folder);
+  if (problem !== undefined) left.push(problem);
+}
+
 function dropOlderRuns(owned: string, digest: string, left: string[]): void {
-  const runsRoot = join(owned, "runs");
+  const runsRoot = join(owned, RUNS_DIR);
   if (!existsSync(runsRoot)) return;
   for (const name of readdirSync(runsRoot)) {
     if (name === digest || !DIGEST.test(name)) continue;
-    // Never remove an open or unreadable journal.
+    const jPath = runJournalPath({ owned }, name);
+    if (!existsSync(jPath)) continue;
+    // Never remove an open or unreadable journal, and preserve any damaged journal copy.
     try {
-      const parsed: unknown = JSON.parse(readFileSync(runJournalPath({ owned }, name), "utf8"));
+      const parsed: unknown = JSON.parse(readFileSync(jPath, "utf8"));
       if (!isRunJournal(parsed) || parsed.end === null) continue;
     } catch (error) { left.push(`run ${name}: ${message(error)}`); continue; }
-    const problem = removeUnpacked(join(runsRoot, name));
-    if (problem !== undefined) left.push(problem);
+    removeRunFolder(join(runsRoot, name), left);
   }
 }
 
@@ -2189,6 +2211,16 @@ async function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<s
 function removeDryStaging(releaseDir: string): void {
   const problem = removeUnpacked(releaseDir);
   if (problem !== undefined) throw new Refused(problem);
+}
+
+function retireOrRecord(paths: Paths, digest: string, folders: string[], active: UpdateJournalHandle, makeBody: () => string): void {
+  try { retireGoFile(paths, digest); } catch (error) {
+    active.recordProblem(paths.go, error);
+    const updated = makeBody();
+    for (const folder of folders) {
+      try { replaceFile(join(folder, `${digest}.json`), updated); } catch (rewriteError) { console.error(`Could not record go retirement problem: ${message(rewriteError)}`); }
+    }
+  }
 }
 
 /** Appends each step to the steps log and writes the one receipt, in the folders where the go file's mode is polled. */
@@ -2219,9 +2251,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
     }
     const body = makeBody();
     for (const folder of folders) (over ? replaceFile : writeOnce)(join(folder, `${digest}.json`), body);
-    if (active !== undefined && !over) {
-      try { retireGoFile(paths, digest); } catch (error) { active.recordProblem(paths.go, error); }
-    }
+    if (active !== undefined && !over) retireOrRecord(paths, digest, folders, active, makeBody);
     return EXIT_CODES[outcome];
   };
   return { step, finish };
@@ -2229,28 +2259,26 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
 
 type ClaimOutcome = { exit: number } | { error: unknown } | { go?: Go; journal?: UpdateJournalHandle };
 
-async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: number, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>): Promise<ClaimOutcome> {
+async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: number, mode: "dry" | "run" | undefined,
+  receipt: Record<string, unknown>, heartbeatMs = JOURNAL_HEARTBEAT_MS): Promise<ClaimOutcome> {
   if (mode !== "run") return writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`) ? {} : { exit: 3 };
-  const claimed = await withRunLock(paths, async (): Promise<ClaimOutcome> => {
-    const resultFile = runResultPath(paths, digest);
-    const receiptFile = join(paths.receipts.run, `${digest}.json`);
-    if (existsSync(resultFile) && !existsSync(receiptFile)) {
-      const saved = readFileSync(resultFile, "utf8");
-      const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
-      const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
-      await closeRunJournal(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome);
-      writeOnce(receiptFile, saved);
-      retireGoFile(paths, digest);
-      return { exit: EXIT_CODES[outcome] };
-    }
-    if (!writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`)) return { exit: 3 };
-    try {
-      const go = parseGo(bytes, started);
-      await reconcileOpenJournals(paths, digest, receipt);
-      return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt) };
-    } catch (error) { return { error }; }
-  });
-  return claimed ?? { exit: 3 };
+  const resultFile = runResultPath(paths, digest);
+  const receiptFile = join(paths.receipts.run, `${digest}.json`);
+  if (existsSync(resultFile) && !existsSync(receiptFile)) {
+    const saved = readFileSync(resultFile, "utf8");
+    const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
+    const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
+    await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true });
+    writeOnce(receiptFile, saved);
+    retireGoFile(paths, digest);
+    return { exit: EXIT_CODES[outcome] };
+  }
+  if (!writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`)) return { exit: 3 };
+  try {
+    const go = parseGo(bytes, started);
+    await reconcileOpenJournals(paths, digest, receipt);
+    return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt, heartbeatMs) };
+  } catch (error) { return { error }; }
 }
 
 /**
@@ -2258,124 +2286,134 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
  * 3 when already claimed, and 5 for RESUME-UNCONFIRMED.
  * `join` is `win32.join` on the host; it also lets tests use folders on any platform.
  */
-export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: Clock = WINDOWS_IO): Promise<number> {
+export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: Clock = WINDOWS_IO, options: { heartbeatMs?: number } = {}): Promise<number> {
   const started = clock.now();
   const waits = { waitedMs: 0 };
   const bytes = readFileSync(paths.go);
   const digest = sha256(bytes);
-  for (const folder of [paths.claims, paths.receipts.run, paths.receipts.dry, paths.owned]) mkdirSync(folder, { recursive: true });
   const { mode, track } = declared(bytes);
-  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
-    ...(track === undefined ? {} : { track }) };
-  const claim = await claimRun(paths, bytes, digest, started, mode, receipt);
-  if ("exit" in claim) return claim.exit;
-  if ("error" in claim) return receiptWriter(paths, digest, mode, receipt).finish("REFUSED", message(claim.error));
-  const { go: parsedGo, journal: activeJournal } = claim;
-  let crossed = false;
-  let unpacked: string | undefined;
-  let checked: Checked | undefined;
-  let before: HerdrSnapshot | undefined;
-  let rollBack: (() => Promise<void>) | undefined;
-  let recoverRefusal: StoreBackup["recoverRefusal"];
-  const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal);
-  const finishFailure = async (error: unknown): Promise<number> => {
-    const held = canaryHoldOutcome(error);
-    if (held !== undefined) return finish(held, message(error));
-    const parts = [message(error)];
-    if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
-    // The first failure stays first; what Herdr looks like afterwards is appended to it.
-    if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
-    if (error instanceof InstallRefused && recoverRefusal !== undefined) {
-      const recovery = await recoverRefusal();
-      if (recovery.skip === undefined) {
-        if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
-        await error.freeTarget();
-        return finish("REFUSED", parts.filter(Boolean).join("; "));
-      }
-      parts.push(`refused restart skipped: ${recovery.skip}`);
-    }
-    let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
-    if (rollBack !== undefined) {
-      try {
-        await rollBack();
-        outcome = "ROLLED-BACK";
-      } catch (failure) {
-        const result = recordRollbackFailure(receipt, failure);
-        outcome = result.outcome;
-        parts.push(result.reason);
-      }
-    }
-    if (outcome === "ROLLED-BACK" && error instanceof InstallRefused) await error.freeTarget();
-    return finish(outcome, parts.filter(Boolean).join("; "));
-  };
+  const heldLock = mode === "run" ? acquireRunLock(paths) : undefined;
+  if (mode === "run" && heldLock === undefined) return 3;
   try {
-    const go = parsedGo ?? parseGo(bytes, started);
-    Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-    const run: Run = { go, paths, digest, receipt, left: (ceiling) => Math.min(ceiling, started + waits.waitedMs + RUN_DEADLINE_MS - clock.now()), step,
-      ...(activeJournal === undefined ? {} : { updateFacts: activeJournal.updateFacts }) };
-    // The host can change during a wait, so all of its facts are read again after one.
-    const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
-      let current = ready;
-      while (await waitForJudges(run, current, waits, clock)) {
-        step("preflight");
-        current = await steps.preflight(run, current.archiveBytes);
+    for (const folder of [paths.claims, paths.receipts.run, paths.receipts.dry, paths.owned]) mkdirSync(folder, { recursive: true });
+    const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
+      ...(track === undefined ? {} : { track }) };
+    const claim = await claimRun(paths, bytes, digest, started, mode, receipt, options.heartbeatMs);
+    if ("exit" in claim) return claim.exit;
+    if ("error" in claim) return receiptWriter(paths, digest, mode, receipt).finish("REFUSED", message(claim.error));
+    const { go: parsedGo, journal: activeJournal } = claim;
+    let crossed = false;
+    let unpacked: string | undefined;
+    let checked: Checked | undefined;
+    let before: HerdrSnapshot | undefined;
+    let rollBack: (() => Promise<void>) | undefined;
+    let recoverRefusal: StoreBackup["recoverRefusal"];
+    const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal);
+    const finishFailure = async (error: unknown): Promise<number> => {
+      const held = canaryHoldOutcome(error);
+      if (held !== undefined) return finish(held, message(error));
+      const parts = [message(error)];
+      if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
+      // The first failure stays first; what Herdr looks like afterwards is appended to it.
+      if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
+      if (error instanceof InstallRefused && recoverRefusal !== undefined) {
+        const recovery = await recoverRefusal();
+        if (recovery.skip === undefined) {
+          if (recovery.problem !== undefined) return finish("FAILED", [...parts, `refused-restart: ${recovery.problem}`].filter(Boolean).join("; "));
+          await error.freeTarget();
+          return finish("REFUSED", parts.filter(Boolean).join("; "));
+        }
+        parts.push(`refused restart skipped: ${recovery.skip}`);
       }
-      return current;
+      let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
+      if (rollBack !== undefined) {
+        try {
+          await rollBack();
+          outcome = "ROLLED-BACK";
+        } catch (failure) {
+          const result = recordRollbackFailure(receipt, failure);
+          outcome = result.outcome;
+          parts.push(result.reason);
+        }
+      }
+      if (outcome === "ROLLED-BACK" && error instanceof InstallRefused) await error.freeTarget();
+      return finish(outcome, parts.filter(Boolean).join("; "));
     };
-    const unfinished = unfinishedRestores(paths);
-    if (unfinished.length > 0) throw new Refused(`an earlier restore is unfinished: ${unfinished.map((name) => join(paths.owned, `${name}.stores`, RESTORE_PLAN_FILE)).join(", ")}`);
-    step("preflight");
-    checked = await steps.preflight(run);
-    if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
-    step("unpack");
-    const { releaseDir, bin, staging } = await steps.unpack(run, checked);
-    unpacked = staging ?? releaseDir;
-    if (go.mode === "dry") {
-      unpacked = undefined;
-      removeDryStaging(staging ?? releaseDir);
-      return await finish("DRY");
+    // Decide the final outcome inside try/catch; write the finished receipt outside so nothing steers DONE back.
+    let settled: { outcome: ReceiptOutcome; reason?: string } | undefined;
+    try {
+      const go = parsedGo ?? parseGo(bytes, started);
+      Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+      const run: Run = { go, paths, digest, receipt, left: (ceiling) => Math.min(ceiling, started + waits.waitedMs + RUN_DEADLINE_MS - clock.now()), step,
+        ...(activeJournal === undefined ? {} : { updateFacts: activeJournal.updateFacts, flushJournal: () => activeJournal.flush(), markPastStop: () => { activeJournal.setPastStop(true); } }) };
+      // The host can change during a wait, so all of its facts are read again after one.
+      const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
+        let current = ready;
+        while (await waitForJudges(run, current, waits, clock)) {
+          step("preflight");
+          current = await steps.preflight(run, current.archiveBytes);
+        }
+        return current;
+      };
+      const unfinished = unfinishedRestores(paths);
+      if (unfinished.length > 0) throw new Refused(`an earlier restore is unfinished: ${unfinished.map((name) => join(paths.owned, `${name}.stores`, RESTORE_PLAN_FILE)).join(", ")}`);
+      step("preflight");
+      checked = await steps.preflight(run);
+      if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
+      step("unpack");
+      const { releaseDir, bin, staging } = await steps.unpack(run, checked);
+      unpacked = staging ?? releaseDir;
+      if (go.mode === "dry") {
+        unpacked = undefined;
+        removeDryStaging(staging ?? releaseDir);
+        settled = { outcome: "DRY" };
+      } else {
+        let backup: StoreBackup | undefined;
+        for (;;) {
+          before = await lastReadBeforeLine(run, checked);
+          requireTimeToSwitch(run);
+          step("crossing");
+          await activeJournal?.flush();
+          crossed = true;
+          backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
+            // The tasks are running the rollback release again, so nothing has changed.
+            if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
+            throw error;
+          });
+          if (backup !== undefined) break;
+          crossed = false;
+          activeJournal?.setPastStop(false);
+          checked = await onceNoJudgeRuns(checked);
+        }
+        const saving = checked, { folder } = backup;
+        rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
+        recoverRefusal = backup.recoverRefusal;
+        const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
+        if (checked.readReviewHistory !== undefined) {
+          step("review-history-read");
+          requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir));
+        }
+        await steps.canary(run, checked, bin, releaseDir);
+        if (trackPlan(go).driftCheck) {
+          await requireHerdrUnchanged(receipt, before, checked.readHerdr, step);
+          activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter });
+        } else {
+          const problems = await checkResumes(run, checked, before);
+          receipt.herdrResumeProblems = problems;
+          if (problems.length > 0) settled = { outcome: "RESUME-UNCONFIRMED", reason: problems.join("; ") };
+        }
+        settled ??= resumeWarning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: resumeWarning };
+      }
+    } catch (error) {
+      activeJournal?.stopHeartbeat();
+      return await finishFailure(error);
     }
-    let backup: StoreBackup | undefined;
-    for (;;) {
-      before = await lastReadBeforeLine(run, checked);
-      requireTimeToSwitch(run);
-      step("crossing");
-      await activeJournal?.flush();
-      crossed = true;
-      activeJournal?.setPastStop(true);
-      backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
-        // The tasks are running the rollback release again, so nothing has changed.
-        if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
-        throw error;
-      });
-      if (backup !== undefined) break;
-      crossed = false;
-      activeJournal?.setPastStop(false);
-      checked = await onceNoJudgeRuns(checked);
-    }
-    const saving = checked, { folder } = backup;
-    rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
-    recoverRefusal = backup.recoverRefusal;
-    const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
-    if (checked.readReviewHistory !== undefined) {
-      step("review-history-read");
-      requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir));
-    }
-    await steps.canary(run, checked, bin, releaseDir);
-    if (trackPlan(go).driftCheck) {
-      await requireHerdrUnchanged(receipt, before, checked.readHerdr, step);
-      activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter });
-    } else {
-      const problems = await checkResumes(run, checked, before);
-      receipt.herdrResumeProblems = problems;
-      if (problems.length > 0) return await finish("RESUME-UNCONFIRMED", problems.join("; "));
-    }
-    if (resumeWarning !== undefined) return await finish("RESUME-UNCONFIRMED", resumeWarning);
-    const done = await finish("DONE");
-    await dropOlderSets(paths, digest, receipt, () => finish("DONE", undefined, true));
-    return done;
-  } catch (error) { return await finishFailure(error); }
-  finally { activeJournal?.stopHeartbeat(); }
+    try {
+      const done = await finish(settled.outcome, settled.reason);
+      if (settled.outcome === "DONE") await dropOlderSets(paths, digest, receipt, () => finish("DONE", undefined, true));
+      return done;
+    } finally { activeJournal?.stopHeartbeat(); }
+  } finally { heldLock?.release(); }
 }
 
 /** Why a restore that stopped is no longer this program's to end. The restore itself refuses the changes only it can see. */
@@ -2389,53 +2427,91 @@ function repairedByHand(planPath: string, recordPath: string, tasks: Record<stri
   return running.length > 0 ? `Cairn was started after the restore stopped: ${running.join(", ")}` : undefined;
 }
 
+/** Reopens an existing journal (including one ended `stayed`) in direction `back` with a heartbeat while `resumeRestore` runs. */
+async function openResumeJournal(paths: Pick<Paths, "owned">, digest: string, receipt: Record<string, unknown>, heartbeatMs = JOURNAL_HEARTBEAT_MS) {
+  const jPath = runJournalPath(paths, digest);
+  const reading = await readRunJournal(jPath);
+  if (reading.kind !== "run") return undefined;
+  let journal: RunJournal = { ...reading.run, direction: "back", directionAt: reading.run.directionAt ?? new Date().toISOString(), end: null, reason: "Resuming restore after restart" };
+  const recordProblem = (error: unknown) => {
+    const list = (receipt.journalWriteProblems as { file: string; error: string }[] | undefined) ?? [];
+    list.push({ file: jPath, error: message(error) });
+    receipt.journalWriteProblems = list;
+  };
+  try { await saveRunJournal(jPath, journal); } catch (error) { recordProblem(error); }
+  let pending = Promise.resolve();
+  const heartbeat = setInterval(() => {
+    void showJournalAlive(jPath).catch((error: unknown) => { receipt.heartbeatError = message(error); });
+  }, heartbeatMs);
+  heartbeat.unref();
+  return {
+    step: (name: string) => {
+      if (!name.startsWith("rollback-")) return;
+      journal = applyRollbackStep(journal, name, new Date().toISOString(), journal.steps.map((entry) => ({ ...entry })));
+      const snapshot = journal;
+      pending = pending.then(async () => { try { await saveRunJournal(jPath, snapshot); } catch (error) { recordProblem(error); } });
+    },
+    stop: async () => { clearInterval(heartbeat); await pending; },
+  };
+}
+
 /**
  * Ends the restore that a restart of Windows cut off, and starts the old release. Without one it does nothing at all.
  * Exits 0 when there is nothing to do or the host is back, and 1 when the restore stays unfinished.
  */
-export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Promise<number> {
-  const digest = unfinishedRestores(paths)[0];
-  if (digest === undefined) return 0;
-  const started = Date.now();
-  const left = (ceiling: number): number => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now());
-  const budget = (ceiling: number): number => {
-    if (left(ceiling) <= 0) throw new Error("no time left");
-    return left(ceiling);
-  };
-  const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
-  mkdirSync(paths.receipts.run, { recursive: true });
-  const { step, finish } = receiptWriter(paths, digest, "run", receipt);
+export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, options: { heartbeatMs?: number } = {}): Promise<number> {
+  if (unfinishedRestores(paths)[0] === undefined) return 0;
+  const heldLock = acquireRunLock(paths);
+  if (heldLock === undefined) return 0;
   try {
-    const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
-    if (update === "Running") return 0;
-    step("resume");
-    const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
-    const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
-    const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
-    Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-    const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
-    if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
-    step("rollback-stop");
-    const { stopped } = await stopTasks(io, list, budget(STOP_TASKS_MS), true);
-    await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
-    step("resumed");
-    const first = join(paths.receipts.run, `${digest}.json`);
-    if (existsSync(first)) receipt.earlier = readJson(first);
-    const reason = "The restore went on after a restart of Windows";
-    try { await closeRunJournal(paths, digest, "went-back", reason); } catch (error) {
-      receipt.journalCloseProblem = {
-        file: runJournalPath(paths, digest),
-        error: message(error),
-        howToEnd: `node "${paths.runner}" close-journal ${digest} went-back`,
-      };
+    const digest = unfinishedRestores(paths)[0];
+    if (digest === undefined) return 0;
+    const started = Date.now();
+    const left = (ceiling: number): number => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now());
+    const budget = (ceiling: number): number => {
+      if (left(ceiling) <= 0) throw new Error("no time left");
+      return left(ceiling);
+    };
+    const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
+    mkdirSync(paths.receipts.run, { recursive: true });
+    let resumeJournal: Awaited<ReturnType<typeof openResumeJournal>>;
+    const writer = receiptWriter(paths, digest, "run", receipt);
+    const step = (name: string, fields?: Record<string, unknown>): void => { writer.step(name, fields); resumeJournal?.step(name); };
+    try {
+      const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
+      if (update === "Running") return 0;
+      resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
+      step("resume");
+      const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
+      const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
+      const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
+      Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+      const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
+      if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
+      step("rollback-stop");
+      const { stopped } = await stopTasks(io, list, budget(STOP_TASKS_MS), true);
+      await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
+      step("resumed");
+      await resumeJournal?.stop();
+      const first = join(paths.receipts.run, `${digest}.json`);
+      if (existsSync(first)) receipt.earlier = readJson(first);
+      const reason = "The restore went on after a restart of Windows";
+      try { await closeRunJournalUnlocked(paths, digest, "went-back", reason, { ignoreMissing: true, replaceEnded: true }); } catch (error) {
+        receipt.journalCloseProblem = {
+          file: runJournalPath(paths, digest),
+          error: message(error),
+          howToEnd: `node "${paths.runner}" close-journal ${digest} went-back`,
+        };
+      }
+      await writer.finish("ROLLED-BACK", reason, true);
+      return 0;
+    } catch (error) {
+      await resumeJournal?.stop();
+      receipt.reason = message(error);
+      step("resume-stopped", { reason: receipt.reason });
+      return 1;
     }
-    await finish("ROLLED-BACK", reason, true);
-    return 0;
-  } catch (error) {
-    receipt.reason = message(error);
-    step("resume-stopped", { reason: receipt.reason });
-    return 1;
-  }
+  } finally { heldLock.release(); }
 }
 
 // SetAccessControl, because without admin rights Set-Acl fails on a folder that is protected already.
@@ -2500,10 +2576,10 @@ if (isEntryPoint()) {
   else if (process.argv[2] === "resume") process.exitCode = await resumeRestore(paths);
   else if (process.argv[2] === "close-journal") {
     const [, , , digest, end, ...rest] = process.argv;
-    if (digest === undefined || !DIGEST.test(digest) || end === undefined || !VALID_JOURNAL_ENDS.includes(end as JournalEnd)) {
-      throw new Error(`usage: host-deploy-runner.mts close-journal <64-hex-digest> <${VALID_JOURNAL_ENDS.join("|")}> [reason]`);
+    if (digest === undefined || !DIGEST.test(digest) || end === undefined || !JOURNAL_ENDS.includes(end as JournalEnd)) {
+      throw new Error(`usage: host-deploy-runner.mts close-journal <64-hex-digest> <${JOURNAL_ENDS.join("|")}> [reason]`);
     }
-    await closeRunJournal(paths, digest, end as JournalEnd, rest.join(" ") || "Ended by hand after following go-back.md");
+    console.log(await closeRunJournal(paths, digest, end as JournalEnd, rest.join(" ") || "Ended by hand after following go-back.md"));
   }
   else if (process.argv.length === 2) process.exitCode = await runGo(paths);
   else throw new Error("usage: host-deploy-runner.mts [register | resume | close-journal <digest> <end> [reason]]");

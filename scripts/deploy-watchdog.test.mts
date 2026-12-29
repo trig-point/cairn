@@ -572,4 +572,30 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   const back = await setup(context, installing);
   back.world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: freshNow, stoppedList: true };
   assert.deepEqual((await back.cycle()).incidents, []);
+
+  // Rule 4: a live run (runner OR resume task Running) is never called dead even after 2+ min.
+  const liveRunner = await setup(context, installing);
+  liveRunner.world.host = { health: "unanswered", claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: journal("install"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
+  assert.deepEqual((await liveRunner.cycle()).incidents, []);
+  const liveResume = await setup(context, installing);
+  liveResume.world.host = { health: "unanswered", claimed: true, taskState: "Ready", resumeTaskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
+  assert.deepEqual((await liveResume.cycle()).incidents, []);
+
+  // Rule 4: one unreadable journal reading is quiet; a second consecutive one alerts.
+  const unread = await setup(context, installing);
+  unread.world.host = { served: previous, health: "ok", claimed: true, taskState: "Running", receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
+  assert.deepEqual((await unread.cycle()).incidents, []);
+  assert.equal((await unread.cycle()).incidents.length, 1);
+
+  // Rule 8: after close-journal (ended went-back/stayed without receipt), watchdog is quiet; pre-stop REFUSED has no go-back.md link.
+  const closed = await setup(context, installing);
+  closed.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: null, journal: { ...journal("install", "back"), end: "went-back" } };
+  assert.deepEqual((await closed.cycle()).incidents, []);
+  assert.deepEqual(closed.world.sent, []);
+
+  const refused = await setup(context, installing);
+  refused.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "REFUSED" }, stoppedList: false };
+  await refused.cycle();
+  assert.equal(refused.world.sent.length, 1);
+  assert.ok(!refused.world.sent[0]!.includes("go-back.md"), "pre-stop REFUSED never gets the way-back link");
 });

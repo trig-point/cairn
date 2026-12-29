@@ -209,7 +209,7 @@ void test("writeRunJournalAtomically retries replacement while the target is hel
     await writeFile(dest, await readFile(temporary, "utf8"));
   }, (ms) => { waits.push(ms); return Promise.resolve(); });
   assert.equal(attempts, 3);
-  assert.deepEqual(waits, [JOURNAL_REPLACE_DELAYS_MS[0], JOURNAL_REPLACE_DELAYS_MS[1]]);
+  assert.deepEqual(waits, [20, 40]);
   assert.equal(await readFile(target, "utf8"), "{\"ok\":1}\n");
 
   let exhausted = 0;
@@ -221,7 +221,7 @@ void test("writeRunJournalAtomically retries replacement while the target is hel
     }, (ms) => { fullWaits.push(ms); return Promise.resolve(); }),
     /still held/u,
   );
-  assert.equal(exhausted, JOURNAL_REPLACE_DELAYS_MS.length + 1);
-  assert.deepEqual(fullWaits, [...JOURNAL_REPLACE_DELAYS_MS]);
-  assert.equal(fullWaits.reduce((sum, ms) => sum + ms, 0), 500);
+  assert.equal(exhausted, 6);
+  assert.deepEqual(fullWaits, [20, 40, 80, 140, 220]);
+  assert.equal(JOURNAL_REPLACE_DELAYS_MS.length, 5);
 });

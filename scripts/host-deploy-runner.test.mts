@@ -2,7 +2,7 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, lstatSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +26,7 @@ import {
   readLiveJudges, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
+import { programRunProgress, type RunJournal } from "./run-journal.mts";
 import { UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const rollback = "a226ca4ad0000000000000000000000000000000";
@@ -2367,17 +2368,6 @@ void test("the update notice goes out before the last judge look and is removed 
   assert.equal(existsSync(failNotice), false, "notice is removed when writing the stopped list fails");
 });
 
-void test("derived phase limits and scheduled task limits follow the steps' own ceilings", () => {
-  assert.equal(runner.PREP_LIMIT_MS, 1_432_000);
-  assert.equal(runner.FORWARD_LIMIT_MS, 1_000_000);
-  assert.equal(runner.CHECK_LIMIT_MS, 190_000);
-  assert.equal(runner.WAY_BACK_LIMIT_MS, 680_000);
-  assert.equal(runner.RUN_LIMIT_MS, runner.PREP_LIMIT_MS + runner.FORWARD_LIMIT_MS + runner.CHECK_LIMIT_MS + runner.WAY_BACK_LIMIT_MS);
-  assert.equal(runner.RESUME_LIMIT_MS, 600_000);
-  assert.equal(runner.RUN_TASK_MINUTES, Math.ceil((runner.RUN_LIMIT_MS + runner.JUDGE_WAIT_MS + 180_000) / 60_000));
-  assert.equal(runner.RESUME_TASK_MINUTES, Math.ceil((runner.RESUME_LIMIT_MS + 120_000) / 60_000));
-});
-
 void test("OUTCOME_JOURNAL_ENDS maps every receipt outcome to one of the five journal ends", () => {
   assert.deepEqual(runner.OUTCOME_JOURNAL_ENDS, {
     DONE: "completed",
@@ -2499,11 +2489,12 @@ void test("failed journal, facts and result writes refuse in preparation, never 
   {
     const { paths, steps } = harness(context, trackGo("cairn"));
     const digest = sha256(readFileSync(paths.go));
-    const origSave = steps.saveStores;
-    steps.saveStores = async (run, checked, bin, releaseDir) => {
+    const origDeploy = steps.deploy;
+    steps.deploy = async (run, checked, bin, releaseDir) => {
+      run.markPastStop?.();
       blockRunDir(paths, digest);
       run.updateFacts?.({ backupFolder: "x" });
-      return origSave(run, checked, bin, releaseDir);
+      return origDeploy(run, checked, bin, releaseDir);
     };
     assert.equal(await runGo(paths, steps), 0);
     const receipt = receiptOf(paths) as { outcome?: string; journalWriteProblems?: { file: string; error: string }[] };
@@ -2517,7 +2508,7 @@ void test("failed journal, facts and result writes refuse in preparation, never 
   // 3. Fails during way-back -> ends ROLLED-BACK with a receipt naming the failed file.
   {
     const { paths, steps } = harness(context, trackGo("cairn"), {
-      deploy: () => Promise.reject(new Error("install failed")),
+      deploy: (run) => { run.markPastStop?.(); return Promise.reject(new Error("install failed")); },
       rollBack: (run) => {
         blockRunDir(paths, run.digest);
         run.step("rollback-restore");
@@ -2576,6 +2567,7 @@ void test("an open journal whose receipt ended DONE lets the next update close i
   const dir = runner.runDir(paths, firstDigest);
   const origCanary = steps.canary;
   steps.canary = async (run, checked, bin, releaseDir) => {
+    run.markPastStop?.();
     await origCanary(run, checked, bin, releaseDir);
     // Block the final journal end write while leaving the open post-stop journal on disk.
     chmodSync(dir, 0o500);
@@ -2613,4 +2605,77 @@ void test("an open journal whose receipt ended DONE lets the next update close i
     assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED, outcome);
     await runner.closeRunJournal(paths, blocked, "failed", "cleanup");
   }
+});
+
+void test("whileHeld retries with the five escalating pauses, runGo holds the lock and heartbeats, way-back names its own step, and closeRunJournal preserves damaged copies", async (context) => {
+  // whileHeld pauses [20, 40, 80, 140, 220].
+  const pauses: number[] = [];
+  assert.throws(() => runner.whileHeld(() => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); }, (ms) => { pauses.push(ms); }), /busy/u);
+  assert.deepEqual(pauses, [20, 40, 80, 140, 220]);
+
+  // runGo takes the SQLite lock (exits 3 while held) and heartbeats journal.json during a step.
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  mkdirSync(paths.owned, { recursive: true });
+  const worker = new Worker(
+    `const { parentPort, workerData } = require("node:worker_threads");
+     const { DatabaseSync } = require("node:sqlite");
+     const db = new DatabaseSync(workerData);
+     db.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
+     parentPort.postMessage("held");
+     setInterval(() => {}, 10_000);`,
+    { eval: true, workerData: join(paths.owned, "run.lock") },
+  );
+  context.after(() => worker.terminate());
+  await new Promise((resolve) => worker.once("message", resolve));
+  context.mock.method(console, "error", () => {});
+  assert.equal(await runGo(paths, steps), 3, "runGo returns 3 while another process holds run.lock");
+  await worker.terminate();
+
+  const digest = sha256(readFileSync(paths.go));
+  let mtimeBefore = 0, mtimeAfter = 0;
+  const origUnpack = steps.unpack;
+  steps.unpack = async (run, checked) => {
+    const jPath = runner.runJournalPath(paths, digest);
+    mtimeBefore = lstatSync(jPath).mtimeMs;
+    await new Promise<void>((resolve) => {
+      const watcher = watch(jPath, () => {
+        if (lstatSync(jPath).mtimeMs > mtimeBefore) { watcher.close(); resolve(); }
+      });
+    });
+    mtimeAfter = lstatSync(jPath).mtimeMs;
+    return origUnpack(run, checked);
+  };
+  assert.equal(await runGo(paths, steps, undefined, { heartbeatMs: 15 }), 0);
+  assert.ok(mtimeAfter > mtimeBefore, "heartbeat advances journal mtime during a long step");
+
+  // Way-back step is named by its own step name (rollback-restore), and resumeRestore replaces an earlier `stayed`.
+  const { paths: rPaths, resume } = await cutOff(context, "files", false);
+  const rDigest = goDigestOf(rPaths);
+  const rJournalPath = runner.runJournalPath(rPaths, rDigest);
+  const prior = JSON.parse(readFileSync(rJournalPath, "utf8")) as { steps: unknown[] };
+  writeFileSync(rJournalPath, JSON.stringify({ ...prior, end: "stayed", reason: "ROLLBACK-UNSAFE" }));
+  let stepDuringResume: string | null = null;
+  const after = await resume({ child: (args) => {
+    if (args[2] === "restore") {
+      stepDuringResume = programRunProgress(JSON.parse(readFileSync(rJournalPath, "utf8")) as RunJournal).step;
+      rmSync(planOf(rPaths));
+    }
+    return undefined;
+  } });
+  assert.equal(after.code, 0);
+  assert.equal(stepDuringResume, "rollback-restore");
+  assert.equal((JSON.parse(readFileSync(rJournalPath, "utf8")) as { end: string }).end, "went-back");
+
+  // closeRunJournal fails when no open journal exists, copies damaged journal aside, and next DONE keeps the damaged copy.
+  await assert.rejects(runner.closeRunJournal(paths, "f".repeat(64), "went-back", "none"), /No journal found/u);
+  const damaged = "e".repeat(64);
+  mkdirSync(runner.runDir(paths, damaged), { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, damaged), "{broken");
+  const summary = await runner.closeRunJournal(paths, damaged, "went-back", "manual");
+  assert.match(summary, /Closed journal .* as went-back \(damaged copy kept at /u);
+  const now = Date.now();
+  writeFileSync(paths.go, JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(now - 1_000).toISOString(), notAfter: new Date(now + 300_000).toISOString() }));
+  steps.unpack = origUnpack;
+  assert.equal(await runGo(paths, steps), 0);
+  assert.ok(readdirSync(runner.runDir(paths, damaged)).some((name) => name.startsWith("journal.damaged.")), "damaged journal copy survives next DONE");
 });

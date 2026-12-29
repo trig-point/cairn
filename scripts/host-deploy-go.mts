@@ -9,7 +9,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,7 +21,7 @@ import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { isRunJournal, programRunProgress, type JournalDirection, type JournalEnd, type RunJournal } from "../packages/contract/src/run-journal.ts";
-import { agentProblems, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, RUN_LIMIT_MS, runnerBundleHash, RUN_JOURNAL_FILENAME, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
+import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUN_DEADLINE_MS, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -37,8 +37,8 @@ const RUNNER_ACTION = /^--headless "([A-Za-z]:\\[^"]+\\node\.exe)" "[A-Za-z]:\\[
 const MAX_SKEW_MS = 30_000;
 const GO_VALID_MS = 10 * 60_000;
 const START_WINDOW_MS = 90_000;
-/** Without the runner's waits for a review judge; derived from the runner's exported phase ceilings. */
-export const POLL_DEADLINE_MS = RUN_LIMIT_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
+/** Without the runner's waits for a review judge; derived from the runner's deadline. */
+export const POLL_DEADLINE_MS = RUN_DEADLINE_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
@@ -214,6 +214,7 @@ export type JournalReadingInput = {
   journalMtime?: string | null;
   hostNow?: string | null;
   stoppedList?: boolean;
+  resumeTaskState?: unknown;
 };
 
 export type JournalStatus =
@@ -224,8 +225,8 @@ export type JournalStatus =
   | { kind: "interrupted"; direction: JournalDirection; step: string | null; beforeStop: boolean }
   | { kind: "dead"; direction: JournalDirection; step: string | null; beforeStop: boolean };
 
-/** Classifies a run journal using the host's own clock. Dead means silent for at least two 1-minute bells. */
-export function classifyJournal(reading: JournalReadingInput | undefined, taskState: unknown): JournalStatus {
+/** Classifies a run journal using the host's own clock. Dead means no sign for two minutes and neither update task is Running. */
+export function classifyJournal(reading: JournalReadingInput | undefined, taskState: unknown, resumeTaskState: unknown = reading?.resumeTaskState): JournalStatus {
   const raw = reading?.journal;
   if (raw === undefined || raw === null) return { kind: "none" };
   if (typeof raw === "object" && "unreadable" in raw && raw.unreadable === true) {
@@ -240,8 +241,9 @@ export function classifyJournal(reading: JournalReadingInput | undefined, taskSt
   const mtimeMs = Date.parse(String(reading?.journalMtime ?? ""));
   const ageMs = Number.isFinite(hostNowMs) && Number.isFinite(mtimeMs) ? hostNowMs - mtimeMs : 0;
   const { step, reason } = programRunProgress(raw);
-  if (ageMs >= JOURNAL_DEAD_AFTER_MS) return { kind: "dead", direction: raw.direction, step, beforeStop };
-  if (isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop };
+  const taskRunning = taskState === "Running" || resumeTaskState === "Running";
+  if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS) return { kind: "dead", direction: raw.direction, step, beforeStop };
+  if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop };
   return { kind: "running", direction: raw.direction, step, reason };
 }
 
@@ -263,7 +265,7 @@ export type Step = (typeof STEPS)[number];
 /** What the retire's reading of the host says about the step reached; an unread host never confirms anything. */
 export type Reading = "confirmed" | "contradicted" | "unread";
 export type Plan = { watchdog: "untouched" | "restore" | "keep" | "live" | "alert-only"; exitCode: number };
-type Progress = { reached: Step; outcome?: string; wait?: JudgeWait; journalStatus?: JournalStatus };
+type Progress = { reached: Step; outcome?: string; wait?: JudgeWait; journalStatus?: JournalStatus; unreadableCount?: number };
 
 /** The time the runner has spent waiting for review judges. A running wait counts up to its latest end, so a host that is not read again stops counting there. */
 export function judgeWaitMs(wait: JudgeWait | null | undefined, now: number): number {
@@ -298,8 +300,9 @@ const later = (left: Step, right: Step): Step => (STEPS.indexOf(left) >= STEPS.i
  * stopped, on a host that shows no runner after an unacknowledged publish or after a start, on a no-start past the
  * start window, and at the deadline, which waits for a review judge push back. A reading that never came decides nothing.
  */
-function pollDoneFromClaim(status: JournalStatus, taskState: unknown): boolean {
-  if (status.kind === "dead" || status.kind === "unreadable") return true;
+function pollDoneFromClaim(status: JournalStatus, taskState: unknown, unreadableCount: number): boolean {
+  if (status.kind === "dead") return true;
+  if (status.kind === "unreadable") return unreadableCount >= 2;
   if (status.kind === "ended" || status.kind === "none") return isStopped(taskState);
   return false;
 }
@@ -314,16 +317,18 @@ export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartM
   const wait = poll?.wait ?? progress.wait;
   let reached = progress.reached;
   let journalStatus = progress.journalStatus;
+  let unreadableCount = progress.unreadableCount ?? 0;
   if (poll !== undefined) {
     if (poll.receipt != null) return { progress: { reached: "receipt", outcome: receiptOutcome(poll.receipt) }, done: true };
     const status = classifyJournal(poll, poll.taskState);
+    unreadableCount = status.kind === "unreadable" ? unreadableCount + 1 : 0;
     journalStatus = status.kind === "none" ? journalStatus : status;
     const claimed = poll.claimed || status.kind !== "none";
-    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
+    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState, unreadableCount) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
     reached = step.reached;
-    if (step.done) return { progress: { reached, ...(journalStatus === undefined ? {} : { journalStatus }) }, done: true };
+    if (step.done) return { progress: { reached, ...(journalStatus === undefined ? {} : { journalStatus }), ...(unreadableCount > 0 ? { unreadableCount } : {}) }, done: true };
   }
-  return { progress: { reached, ...(wait === undefined ? {} : { wait }), ...(journalStatus === undefined ? {} : { journalStatus }) },
+  return { progress: { reached, ...(wait === undefined ? {} : { wait }), ...(journalStatus === undefined ? {} : { journalStatus }), ...(unreadableCount > 0 ? { unreadableCount } : {}) },
     done: sinceArmMs - judgeWaitMs(wait, now) >= POLL_DEADLINE_MS };
 }
 
@@ -359,7 +364,7 @@ export function receiptPlan(mode: Go["mode"], reading: Reading, outcome: string 
  * The watchdog result and exit code for every step reached and reading; the PR body holds the same table. Only a
  * host-confirmed reading restores the watchdog's state file, a dry go never touches it, and a dry go with M5 problems cannot pass.
  */
-export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: string | undefined, m5Problems: number): Plan {
+export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: string | undefined, m5Problems: number, journalStatus?: JournalStatus): Plan {
   const keep: Plan = { watchdog: "keep", exitCode: 1 };
   const confirmed = reading === "confirmed";
   let plan: Plan;
@@ -367,7 +372,7 @@ export function decide(mode: Go["mode"], step: Step, reading: Reading, outcome: 
   else if (step === "staged" || step === "placed") plan = { watchdog: "untouched", exitCode: 1 };
   else if (step === "armed" || step === "started") plan = confirmed ? { watchdog: "restore", exitCode: 1 } : keep;
   else if (step === "published") plan = confirmed ? { watchdog: "restore", exitCode: 2 } : keep;
-  else if (step === "claimed") plan = keep;
+  else if (step === "claimed") plan = confirmed && journalStatus?.kind === "dead" && journalStatus.beforeStop ? { watchdog: "restore", exitCode: 1 } : keep;
   else plan = receiptPlan(mode, reading, outcome);
   if (mode === "dry") plan = { watchdog: "untouched", exitCode: plan.exitCode };
   if (mode === "dry" && plan.exitCode === 0 && m5Problems > 0) plan = { watchdog: "untouched", exitCode: 2 };
@@ -594,17 +599,19 @@ $unfinishedRestores=@(Get-ChildItem -LiteralPath $private -Directory -ErrorActio
 const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health;unfinishedRestores=$unfinishedRestores")}`;
 
 function hostReading(digest: string, more = ""): string {
-  return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`claims\\${digest}`)})
+  return String.raw`$claimed=Test-Path -LiteralPath (Join-Path $root ${literal(`${CLAIMS_DIR}\\${digest}`)})
 $state=(Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}).State.ToString()
-$receipt=$null; foreach($folder in @('receipts','receipts-dry')){ $path=Join-Path (Join-Path $root $folder) ${literal(`${digest}.json`)}; if(Test-Path -LiteralPath $path){ $receipt=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } }
+$resumeTask=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue
+$resumeState=$(if($resumeTask){$resumeTask.State.ToString()}else{''})
+$receipt=$null; foreach($folder in @('receipts','receipts-dry')){ $path=Join-Path (Join-Path $root $folder) ${literal(`${digest}.json`)}; if(Test-Path -LiteralPath $path){ $receipt=Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json } }
 $wait=$null; $steps=Join-Path $root ${literal(`receipts\\${digest}.steps.jsonl`)}
 if(Test-Path -LiteralPath $steps){ $line=Get-Content -LiteralPath $steps -Encoding UTF8 | Where-Object { $_.Contains('"waitedMs"') } | Select-Object -Last 1; if($line){ $wait=$line | ConvertFrom-Json } }
 $hostNow=[DateTime]::UtcNow.ToString('o')
-$jPath=Join-Path $root ${literal(`private\\runs\\${digest}\\journal.json`)}
+$jPath=Join-Path $root ${literal(`private\\${RUNS_DIR}\\${digest}\\${JOURNAL_FILE}`)}
 $journal=$null; $journalMtime=$null
-if(Test-Path -LiteralPath $jPath){ $journalMtime=(Get-Item -LiteralPath $jPath).LastWriteTimeUtc.ToString('o'); try { $journal=Get-Content -LiteralPath $jPath -Raw | ConvertFrom-Json } catch { $journal=[pscustomobject]@{unreadable=$true;cause=$_.Exception.Message} } }
-$stoppedList=Test-Path -LiteralPath (Join-Path $root ${literal(`private\\${digest}.stopped.json`)})
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;receipt=$receipt;wait=$wait;hostNow=$hostNow;journal=$journal;journalMtime=$journalMtime;stoppedList=$stoppedList${more}})`;
+if(Test-Path -LiteralPath $jPath){ $journalMtime=(Get-Item -LiteralPath $jPath).LastWriteTimeUtc.ToString('o'); try { $journal=Get-Content -LiteralPath $jPath -Encoding UTF8 -Raw | ConvertFrom-Json } catch { $journal=[pscustomobject]@{unreadable=$true;cause=$_.Exception.Message} } }
+$stoppedList=Test-Path -LiteralPath (Join-Path $root ${literal(`private\\${digest}${STOPPED_SUFFIX}`)})
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;resumeTaskState=$resumeState;receipt=$receipt;wait=$wait;hostNow=$hostNow;journal=$journal;journalMtime=$journalMtime;stoppedList=$stoppedList${more}})`;
 }
 
 /**
@@ -918,40 +925,127 @@ function deployArgs(args: string[]) {
   return { ...options, targetStage: options.targetStage ?? `cairn-stage-${options.target.slice(0, 8)}-ci-${day}` };
 }
 
-/** Takes over a receipt that arrived after the sender left an installing watchdog record behind. */
-export function takeOverLateReceipt(statePath: string, watchdogBytes: Buffer, readHost: (digest: string) => Record<string, unknown>): { watchdogBytes: Buffer; watchdog: WatchdogState; takenOver?: string } {
+const defaultSenderRunsRoot = (): string => join(homedir(), ".local", "state", "cairn", "host-deploy");
+
+/** Finds the sender's run folder holding the go file of `digest` and its `watchdog-before.json`. */
+export function findSenderRunFolder(digest: string, runsRoot = defaultSenderRunsRoot()): string | undefined {
+  if (!existsSync(runsRoot)) return undefined;
+  const entries = readdirSync(runsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort().reverse();
+  for (const name of entries) {
+    const folder = join(runsRoot, name);
+    const goFile = join(folder, "go.json"), beforeFile = join(folder, "watchdog-before.json");
+    if (!existsSync(goFile) || !existsSync(beforeFile)) continue;
+    try {
+      if (sha256(readFileSync(goFile)) === digest) return folder;
+    } catch (error) { console.error(`Skipping unreadable sender folder ${folder}: ${errorMessage(error)}`); }
+  }
+  return undefined;
+}
+
+function previousDeployFrom(beforeBytes: Buffer | undefined, deploy: WatchdogDeploy): WatchdogDeploy {
+  if (beforeBytes !== undefined) {
+    const parsed = JSON.parse(beforeBytes.toString("utf8")) as WatchdogState;
+    if (parsed.deploy !== null) return parsed.deploy;
+  }
+  return { release: deploy.previous, previous: deploy.previous, stage: deploy.previousStage, previousStage: deploy.previousStage, mode: "live" };
+}
+
+function restoreFromBefore(statePath: string, digest: string, beforeBytes: Buffer | undefined): boolean {
+  if (beforeBytes === undefined) {
+    console.error(`Cannot restore watchdog record for ${digest}: sender folder with watchdog-before.json not found`);
+    return false;
+  }
+  replaceFile(statePath, beforeBytes);
+  return true;
+}
+
+function settleStayed(
+  statePath: string,
+  deploy: WatchdogDeploy,
+  digest: string,
+  reading: Record<string, unknown>,
+  beforeBytes: Buffer | undefined,
+  setLive: () => void,
+): string | undefined {
+  if (reading.health === "ok" && reading.served === deploy.release) { setLive(); return "stayed-live"; }
+  if (reading.health === "ok" && reading.served === deploy.previous) return restoreFromBefore(statePath, digest, beforeBytes) ? "stayed-previous" : undefined;
+  console.error(`Update ${digest} ended stayed, but the host does not serve either release healthily; follow docs/wiki/install/go-back.md`);
+  return undefined;
+}
+
+function settleLateFromJournal(
+  statePath: string,
+  deploy: WatchdogDeploy,
+  digest: string,
+  reading: Record<string, unknown>,
+  beforeBytes: Buffer | undefined,
+): string | undefined {
+  const status = classifyJournal(reading, reading.taskState, reading.resumeTaskState);
+  if ((status.kind === "dead" && status.beforeStop) || (status.kind === "ended" && (status.end === "went-back" || status.end === "refused"))) {
+    return restoreFromBefore(statePath, digest, beforeBytes) ? (status.kind === "dead" ? "dead-before-stop" : status.end) : undefined;
+  }
+  const setLive = () => { replaceFile(statePath, watchdogRecord("live", deploy.release, basename(deploy.stage.replaceAll("\\", "/")), previousDeployFrom(beforeBytes, deploy), Date.now(), digest)); };
+  if (status.kind === "ended" && status.end === "completed") { setLive(); return "completed"; }
+  if (status.kind === "ended" && status.end === "stayed") return settleStayed(statePath, deploy, digest, reading, beforeBytes, setLive);
+  if (status.kind === "dead" && !status.beforeStop) {
+    console.error(`Earlier update ${digest} died after stopping tasks (at ${status.step ?? "an unknown step"}); follow docs/wiki/install/go-back.md`);
+  }
+  return undefined;
+}
+
+/** Takes over a late receipt or ended/dead-before-stop journal that arrived after the sender left an installing record behind. */
+export function takeOverLateReceipt(
+  statePath: string,
+  watchdogBytes: Buffer,
+  readHost: (digest: string) => Record<string, unknown>,
+  runsRoot = defaultSenderRunsRoot(),
+): { watchdogBytes: Buffer; watchdog: WatchdogState; takenOver?: string } {
   const watchdog = JSON.parse(watchdogBytes.toString("utf8")) as WatchdogState;
   const deploy = watchdog.deploy;
   if (deploy?.mode !== "installing" || deploy.goDigest === undefined) return { watchdogBytes, watchdog };
   const digest = deploy.goDigest;
-  const reading = readHost(digest);
-  const receipt = record(reading.receipt);
-  if (receipt === undefined) return { watchdogBytes, watchdog };
-  const outcome = receiptOutcome(receipt);
-  const plan = receiptPlan("run", "confirmed", outcome);
-  if (plan.watchdog === "live") {
-    const previous: WatchdogDeploy = { release: deploy.previous, previous: deploy.previous, stage: deploy.previousStage, previousStage: deploy.previousStage, mode: "live" };
-    replaceFile(statePath, watchdogRecord("live", deploy.release, basename(deploy.stage.replaceAll("\\", "/")), previous, Date.now(), digest));
-  } else if (plan.watchdog === "restore") {
-    const restored: WatchdogState = { expected: deploy.previous, deploy: { release: deploy.previous, previous: deploy.previous, stage: deploy.previousStage, previousStage: deploy.previousStage, mode: "live" } };
-    replaceFile(statePath, `${JSON.stringify(restored, null, 2)}\n`);
-  } else if (plan.watchdog === "alert-only") {
-    const beforePath = join(dirname(statePath), "watchdog-before.json");
-    applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target: deploy.release, digest, folder: dirname(beforePath), receipt }, () => "");
-  } else {
+  const began = Date.now();
+  console.error(`Checking earlier update ${digest.slice(0, 12)} on the host...`);
+  let reading: Record<string, unknown>;
+  try { reading = readHost(digest); } catch (error) {
+    console.error(`Could not check earlier update ${digest.slice(0, 12)} (${String(Math.round((Date.now() - began) / 1000))} s): ${errorMessage(error)}`);
     return { watchdogBytes, watchdog };
   }
+  console.error(`Checked earlier update ${digest.slice(0, 12)} (${String(Math.round((Date.now() - began) / 1000))} s)`);
+  const senderFolder = findSenderRunFolder(digest, runsRoot);
+  const beforeBytes = senderFolder === undefined ? undefined : readFileSync(join(senderFolder, "watchdog-before.json"));
+  const receipt = record(reading.receipt);
+  let takenOver: string | undefined;
+  if (receipt !== undefined) {
+    const outcome = receiptOutcome(receipt);
+    const plan = receiptPlan("run", "confirmed", outcome);
+    if (plan.watchdog === "live") {
+      replaceFile(statePath, watchdogRecord("live", deploy.release, basename(deploy.stage.replaceAll("\\", "/")), previousDeployFrom(beforeBytes, deploy), Date.now(), digest));
+      takenOver = outcome;
+    } else if (plan.watchdog === "restore") {
+      if (beforeBytes === undefined) { console.error(`Cannot restore watchdog record for ${digest}: sender folder with watchdog-before.json not found`); return { watchdogBytes, watchdog }; }
+      replaceFile(statePath, beforeBytes);
+      takenOver = outcome;
+    } else if (plan.watchdog === "alert-only") {
+      if (senderFolder === undefined || beforeBytes === undefined) { console.error(`Cannot hold late receipt ${digest}: sender folder with watchdog-before.json and go.json not found`); return { watchdogBytes, watchdog }; }
+      applyWatchdogPlan(plan, { statePath, originalState: beforeBytes, outcome, target: deploy.release, digest, folder: senderFolder, receipt }, () => "");
+      takenOver = outcome;
+    }
+  } else {
+    takenOver = settleLateFromJournal(statePath, deploy, digest, reading, beforeBytes);
+  }
+  if (takenOver === undefined) return { watchdogBytes, watchdog };
   const updatedBytes = readFileSync(statePath);
-  return { watchdogBytes: updatedBytes, watchdog: JSON.parse(updatedBytes.toString("utf8")) as WatchdogState, takenOver: outcome };
+  return { watchdogBytes: updatedBytes, watchdog: JSON.parse(updatedBytes.toString("utf8")) as WatchdogState, takenOver };
 }
 
-export function readDeployRequest(args: string[], readHost?: (alias: string, digest: string) => Record<string, unknown>) {
+export function readDeployRequest(args: string[], readHost?: (alias: string, digest: string) => Record<string, unknown>, runsRoot?: string) {
   const request = args[0] === "--publish-only" ? readPublishOnlyArgs(args) : deployArgs(args);
   const statePath = readMachine(request.machinePath).stateFile;
   const current = readFileSync(statePath);
   const { watchdogBytes, watchdog } = readHost === undefined
     ? { watchdogBytes: current, watchdog: JSON.parse(current.toString("utf8")) as WatchdogState }
-    : takeOverLateReceipt(statePath, current, (digest) => readHost(request.alias, digest));
+    : takeOverLateReceipt(statePath, current, (digest) => readHost(request.alias, digest), runsRoot);
   return { request, statePath, watchdogBytes, watchdog, live: requireLiveDeploy(statePath, watchdog) };
 }
 
@@ -1007,7 +1101,7 @@ async function main(): Promise<number> {
     return 0;
   }
   const { request, statePath, watchdogBytes, watchdog, live } = readDeployRequest(args, (host, digest) =>
-    hostJson(host, "host-deploy-late-receipt", pollScript(digest)));
+    hostJson(host, "host-deploy-late-receipt", adoptionScript(digest)));
   if ("digest" in request) return publishOnly(request.digest, statePath, watchdog, watchdogBytes, readPublicationFacts(request.alias, watchdog, request.digest));
   const { target, mode, track, nodeId, alias, machinePath, targetStage } = request;
   const folder = join(homedir(), ".local", "state", "cairn", "host-deploy", `${new Date().toISOString().replaceAll(":", "")}-${target.slice(0, 8)}-${String(process.pid)}`);
@@ -1065,7 +1159,7 @@ async function main(): Promise<number> {
   writeFileSync(join(folder, "go.json"), goBytes, { flag: "wx", mode: 0o600 });
   const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest);
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired, journalStatus?: JournalStatus): Promise<number> => {
-    const plan = decide(mode, step, reading, outcome, checked.problems.length);
+    const plan = decide(mode, step, reading, outcome, checked.problems.length, journalStatus);
     journal(folder, { step: "unwind", reached: step, reading, outcome, plan, receipt, retired });
     const liveRecord = applyWatchdogPlan(plan, { statePath, originalState: watchdogBytes, outcome, target, digest, folder, receipt },
       () => record("live", Date.now()));
