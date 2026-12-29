@@ -730,9 +730,9 @@ type TableSources = Readonly<{
 }>;
 
 function tableRequest(sources: TableSources, { receipt, quote, different }: ReceiptRowCase): Request {
-  const words = quote === "whole" ? sources.full : quote === "part" ? sources.part : sources.otherSentence;
+  const wordsByQuote = { whole: sources.full, part: sources.part, other: sources.otherSentence } as const;
   const base: Request = {
-    ...NO_RECEIPT, words, saidAt: sources.typedAfterEnd, different,
+    ...NO_RECEIPT, words: wordsByQuote[quote], saidAt: sources.typedAfterEnd, different,
     covers: different ? "How Muse reviews reach their model" : MUSE.covers,
   };
   if (receipt === "entry") return { ...base, message: sources.msgEntry, machine: "m1" };
@@ -740,10 +740,8 @@ function tableRequest(sources: TableSources, { receipt, quote, different }: Rece
   if (receipt === "made") return { ...base, ask: sources.madeAskId };
   if (receipt === "kept") return { ...base, ask: sources.keptAskId, words: quote === "whole" ? "Keep it" : "Keep" };
   if (receipt === "ended") {
-    const endWords = sources.old === "ended"
-      ? (quote === "whole" ? "End it" : "End")
-      : (quote === "whole" ? "Use direct instead." : "direct instead");
-    return { ...base, ask: sources.endedAskId, words: endWords };
+    const pair = sources.old === "ended" ? { whole: "End it", part: "End" } : { whole: "Use direct instead.", part: "direct instead" };
+    return { ...base, ask: sources.endedAskId, words: quote === "whole" ? pair.whole : pair.part };
   }
   if (receipt === "before") return { ...base, message: sources.msgBefore, machine: "m1" };
   if (receipt === "after") return { ...base, message: sources.msgAfter, machine: "m1" };
