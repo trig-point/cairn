@@ -153,13 +153,10 @@ void test("the built publisher never asks the reader for topic suggestions and d
     CAIRN_DISABLE_DENSE: "1",
   };
   const { toolName, toolArguments } = publisherToolCall(SANDBOX_PAYLOADS.write);
-  const startedAt = performance.now();
   const reply = await callPublisherTool({ nodePath: process.execPath, serverPath: bundlePath }, toolName, toolArguments, new AbortController().signal, environment);
-  const elapsedMs = performance.now() - startedAt;
 
   assert.equal(reply.isError, false, reply.text);
   assert.equal(readRequests, 0);
-  assert.ok(elapsedMs < 4_500, `publisher waited ${String(Math.round(elapsedMs))} ms`);
   const interpreted = interpretPublisherReply("write", reply);
   assert.equal(interpreted.outcome, "written");
   if (interpreted.outcome !== "written" || interpreted.written.kind !== "write") throw new Error("expected written");

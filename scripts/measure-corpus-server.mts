@@ -40,6 +40,7 @@ export type MixedMeasurement = Readonly<{
   totalCalls: number;
   writeCalls: number;
   rankedWrites: number;
+  modelLoaded: boolean;
   failedCalls: number;
   peakMemoryBytes: number;
   finalMemoryBytes: number;
@@ -266,12 +267,30 @@ function mixedReadCall(callIndex: number, query: string): Readonly<{ name: strin
   return { name: "index_status", args: {} };
 }
 
-function mixedFailureReason(failedCalls: number, totalCalls: number, peakMemoryBytes: number): string | undefined {
-  if (failedCalls > 0) return `${String(failedCalls)} of ${String(totalCalls)} mixed calls returned isError`;
-  if (peakMemoryBytes > MAX_SERVER_MEMORY_BYTES) {
-    return `mixed server peak memory ${formatMegabytes(peakMemoryBytes)} exceeded ${formatMegabytes(MAX_SERVER_MEMORY_BYTES)}`;
+export function evaluateMixedMeasurement(summary: Readonly<{
+  totalCalls: number;
+  writeCalls: number;
+  rankedWrites: number;
+  modelLoaded: boolean;
+  failedCalls: number;
+  peakMemoryBytes: number;
+  maxMemoryBytes?: number;
+}>): Readonly<{ passed: boolean; failureReason?: string }> {
+  const maxMemoryBytes = summary.maxMemoryBytes ?? MAX_SERVER_MEMORY_BYTES;
+  if (summary.failedCalls > 0) {
+    return { passed: false, failureReason: `${String(summary.failedCalls)} of ${String(summary.totalCalls)} mixed calls returned isError` };
   }
-  return undefined;
+  if (summary.modelLoaded && summary.writeCalls > 0 && summary.rankedWrites === 0) {
+    return { passed: false, failureReason: `0 of ${String(summary.writeCalls)} topicless writes received ranked suggestions with a loaded search model` };
+  }
+  if (summary.peakMemoryBytes > maxMemoryBytes) {
+    return { passed: false, failureReason: `mixed server peak memory ${formatMegabytes(summary.peakMemoryBytes)} exceeded ${formatMegabytes(maxMemoryBytes)}` };
+  }
+  return { passed: true };
+}
+
+function indexStatusShowsLoadedModel(statusText: string): boolean {
+  return statusText.includes("engine: hybrid") && !statusText.includes("dense: DEGRADED");
 }
 
 /** Runs 100 mixed read/write calls (20 topicless writes) against scratch state with a real warm reader. */
@@ -332,40 +351,48 @@ export async function measureCorpusServerMixedScratch(
       CAIRN_FASTEMBED_CACHE: (options.environment ?? process.env).CAIRN_FASTEMBED_CACHE ?? join(accountCacheFolder(homedir()), "fastembed"),
     };
     delete environment.CAIRN_CORPUS_WRITE_LOCK_DB;
-    await relay.startReader(environment as Record<string, string>);
+    await withStepProgress("Starting host corpus reader", options.onProgress, progressIntervalMs, () =>
+      relay.startReader(environment as Record<string, string>));
     return await withMeasuredServer(bundlePath, clientName, environment, timeoutMs, options.onProgress, progressIntervalMs,
       async (pid, callTool) => {
         let failedCalls = 0;
         let writesSent = 0;
         let rankedWrites = 0;
+        let modelLoaded = false;
         let peakMemoryBytes = 0;
         let finalMemoryBytes = 0;
         const writeStride = writeCalls > 0 ? Math.max(1, Math.floor(totalCalls / writeCalls)) : totalCalls + 1;
-        for (let callIndex = 0; callIndex < totalCalls; callIndex += 1) {
-          const isWrite = writesSent < writeCalls && callIndex % writeStride === 0;
-          const nextCall = isWrite
-            ? {
-              name: "aidb_write",
-              args: {
-                relative_path: `notes/mixed-${String(++writesSent).padStart(3, "0")}.md`,
-                content: `# Mixed note ${String(writesSent)}\n\nArchitecture design notes for mixed write ${String(writesSent)}.\n`,
-                source: "mcp:measure-mixed",
-              },
+        await withStepProgress(`Running ${String(totalCalls)} mixed corpus calls`, options.onProgress, progressIntervalMs, async () => {
+          for (let callIndex = 0; callIndex < totalCalls; callIndex += 1) {
+            const isWrite = writesSent < writeCalls && callIndex % writeStride === 0;
+            const nextCall = isWrite
+              ? {
+                name: "aidb_write",
+                args: {
+                  relative_path: `notes/mixed-${String(++writesSent).padStart(3, "0")}.md`,
+                  content: `# Mixed note ${String(writesSent)}\n\nArchitecture design notes for mixed write ${String(writesSent)}.\n`,
+                  source: "mcp:measure-mixed",
+                },
+              }
+              : mixedReadCall(callIndex, query);
+            const reply = await callTool(nextCall.name, nextCall.args);
+            if (nextCall.name === "index_status" && !reply.isError && indexStatusShowsLoadedModel(reply.text)) {
+              modelLoaded = true;
             }
-            : mixedReadCall(callIndex, query);
-          const reply = await callTool(nextCall.name, nextCall.args);
-          if (isWrite && !reply.isError && reply.text.includes("`home` | Home | confidence ")) rankedWrites += 1;
-          if (reply.isError) failedCalls += 1;
-          if (callIndex === 0 || (callIndex + 1) % 25 === 0 || callIndex === totalCalls - 1) {
-            finalMemoryBytes = await readMemory(pid);
-            peakMemoryBytes = Math.max(peakMemoryBytes, finalMemoryBytes);
+            if (isWrite && !reply.isError && reply.text.includes("`home` | Home | confidence ")) rankedWrites += 1;
+            if (reply.isError) failedCalls += 1;
+            if (callIndex === 0 || (callIndex + 1) % 25 === 0 || callIndex === totalCalls - 1) {
+              finalMemoryBytes = await readMemory(pid);
+              peakMemoryBytes = Math.max(peakMemoryBytes, finalMemoryBytes);
+            }
           }
-        }
-        const failureReason = mixedFailureReason(failedCalls, totalCalls, peakMemoryBytes);
+        });
+        const verdict = evaluateMixedMeasurement({
+          totalCalls, writeCalls: writesSent, rankedWrites, modelLoaded, failedCalls, peakMemoryBytes, maxMemoryBytes: MAX_SERVER_MEMORY_BYTES,
+        });
         return {
-          totalCalls, writeCalls: writesSent, rankedWrites, failedCalls,
-          peakMemoryBytes, finalMemoryBytes, maxMemoryBytes: MAX_SERVER_MEMORY_BYTES, passed: failureReason === undefined,
-          ...(failureReason === undefined ? {} : { failureReason }),
+          totalCalls, writeCalls: writesSent, rankedWrites, modelLoaded, failedCalls,
+          peakMemoryBytes, finalMemoryBytes, maxMemoryBytes: MAX_SERVER_MEMORY_BYTES, ...verdict,
         };
       });
   } finally {
@@ -388,6 +415,9 @@ async function runCli(argumentsList: readonly string[]): Promise<number> {
       onProgress: (line) => { process.stderr.write(`${line}\n`); },
     });
     process.stdout.write(`mixed (${String(mixed.totalCalls)} calls, ${String(mixed.writeCalls)} topicless writes, ${String(mixed.rankedWrites)} ranked): failed=${String(mixed.failedCalls)}, peak=${formatMegabytes(mixed.peakMemoryBytes)} (${String(mixed.peakMemoryBytes)} bytes), final=${formatMegabytes(mixed.finalMemoryBytes)} (${String(mixed.finalMemoryBytes)} bytes)\n`);
+    if (!mixed.modelLoaded) {
+      process.stdout.write("no search model loaded; ranked topic suggestions not required\n");
+    }
     if (!mixed.passed) {
       process.stderr.write(`FAIL: ${mixed.failureReason ?? "mixed measurement failed"}\n`);
       return 1;

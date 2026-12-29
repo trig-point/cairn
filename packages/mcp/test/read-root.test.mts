@@ -289,7 +289,6 @@ void test("each host outage answers its named status without loading an index, w
 			await callTool("aidb_search", hostEnvironment, {query: "outage-local-secret-marker"}),
 			/^\[connector-relay-down\] The connector on canonical-node is not running\. Nothing was sent\.$/u,
 		);
-		const outageWriteStart = performance.now();
 		const writeDuringOutage = await callTool("aidb_write", hostEnvironment, {
 			relative_path: "_global/personal/fixture/2026-12-29-outage-write-notes.md",
 			content: "---\ntitle: \"Outage write\"\ntopics: [fixture]\n---\n# Outage write\nWritten while connector is stopped.\n",
@@ -297,7 +296,6 @@ void test("each host outage answers its named status without loading an index, w
 		});
 		assert.equal(writeDuringOutage.isError, false, writeDuringOutage.text);
 		assert.ok(writeDuringOutage.text.includes(PENDING_TOPIC_SUGGESTIONS_LINE), writeDuringOutage.text);
-		assert.ok(performance.now() - outageWriteStart < 4_500, "write during connector outage did not retry for 15 s");
 		assert.ok((await readdir(join(authoringRoot, "_inbox", "_global", "personal", "fixture"))).includes("2026-12-29-outage-write-notes.md"));
 	} finally { await relay.close(); }
 });

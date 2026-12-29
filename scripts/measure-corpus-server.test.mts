@@ -9,6 +9,7 @@ import {
   MAX_SERVER_MEMORY_BYTES,
   MEASURE_CLIENT_NAME,
   evaluateMeasurement,
+  evaluateMixedMeasurement,
   measureCorpusServer,
   measureCorpusServerMixedScratch,
   parsePsRssBytes,
@@ -36,6 +37,16 @@ void test("evaluateMeasurement fails above 200 MB or when search or status fails
   assert.equal(evaluateMeasurement(ok, ok, 60 * 1024 * 1024, MAX_SERVER_MEMORY_BYTES + 1).passed, false);
   assert.equal(evaluateMeasurement(ok, fail, 60 * 1024 * 1024, 60 * 1024 * 1024).passed, false);
   assert.equal(evaluateMeasurement(fail, ok, 60 * 1024 * 1024, 60 * 1024 * 1024).passed, false);
+});
+
+void test("evaluateMixedMeasurement fails when a loaded model ranks 0 of 20 writes and passes without a model", () => {
+  const base = { totalCalls: 100, writeCalls: 20, failedCalls: 0, peakMemoryBytes: 180 * 1024 * 1024 };
+  assert.deepEqual(evaluateMixedMeasurement({ ...base, rankedWrites: 20, modelLoaded: true }), { passed: true });
+  const unrankedWithModel = evaluateMixedMeasurement({ ...base, rankedWrites: 0, modelLoaded: true });
+  assert.equal(unrankedWithModel.passed, false);
+  assert.match(unrankedWithModel.failureReason ?? "", /0 of 20 topicless writes/u);
+  assert.deepEqual(evaluateMixedMeasurement({ ...base, rankedWrites: 0, modelLoaded: false }), { passed: true });
+  assert.equal(evaluateMixedMeasurement({ ...base, rankedWrites: 20, modelLoaded: true, peakMemoryBytes: MAX_SERVER_MEMORY_BYTES + 1 }).passed, false);
 });
 
 void test("measureCorpusServer uses an ordinary client name, calls index_status and aidb_search, and refuses the reader name", async () => {

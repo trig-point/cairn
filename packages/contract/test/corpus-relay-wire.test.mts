@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   CORPUS_MCP_TOOL_NAMES,
   CORPUS_READ_TOOL_NAMES,
+  CORPUS_WIRE_READ_TOOL_NAMES,
   SUGGEST_TOPICS_INTERNAL_READ,
 } from "../src/corpus-mcp-tools.ts";
 import {
@@ -252,6 +253,22 @@ for (const [name, text, parse] of CROSSED_FRAMES) {
 void test("the internal topic-suggestion read round-trips on read and serve frames without joining agent tool lists", () => {
   assert.equal((CORPUS_MCP_TOOL_NAMES as readonly string[]).includes(SUGGEST_TOPICS_INTERNAL_READ), false);
   assert.equal((CORPUS_READ_TOOL_NAMES as readonly string[]).includes(SUGGEST_TOPICS_INTERNAL_READ), false);
+  assert.deepEqual(CORPUS_WIRE_READ_TOOL_NAMES, [
+    "aidb_backlinks",
+    "aidb_conventions",
+    "aidb_disposition_lookup",
+    "aidb_find_duplicates",
+    "aidb_get",
+    "aidb_graph",
+    "aidb_recurrence",
+    "aidb_search",
+    "aidb_suggest_bridges",
+    "aidb_suggest_labels",
+    "aidb_topics",
+    "index_status",
+    "knowledge_read",
+    "aidb_suggest_topics_for_content",
+  ]);
   const internalRead: ConnectorCorpusReadFrame = {
     type: "connector.corpus.read",
     requestId: "suggest-1",

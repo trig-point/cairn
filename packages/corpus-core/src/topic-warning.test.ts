@@ -463,10 +463,16 @@ describe("post-write topic suggestions from the warm reader", () => {
 		const sharedBuild = new Promise<VecIndex | null>((resolve) => { resolveIndex = resolve; });
 		let markIndexStarted: () => void = () => undefined;
 		const indexStarted = new Promise<void>((resolve) => { markIndexStarted = resolve; });
+		const seenBodies: Corpus["bodies"][] = [];
+		const builtCorpora = new WeakSet<Corpus["bodies"]>();
 		let startedBuilds = 0;
-		getVecIndex.mockImplementation(() => {
-			startedBuilds += 1;
-			markIndexStarted();
+		getVecIndex.mockImplementation((corpus: Corpus) => {
+			seenBodies.push(corpus.bodies);
+			if (!builtCorpora.has(corpus.bodies)) {
+				builtCorpora.add(corpus.bodies);
+				startedBuilds += 1;
+				markIndexStarted();
+			}
 			return sharedBuild;
 		});
 
@@ -477,7 +483,6 @@ describe("post-write topic suggestions from the warm reader", () => {
 		await indexStarted;
 		await vi.advanceTimersByTimeAsync(TOPIC_SUGGESTION_READER_WAIT_MS);
 		await expect(firstCall).resolves.toEqual({status: "loading", reason: "still loading"});
-		expect(startedBuilds).toBe(1);
 		expect(embedPassages).not.toHaveBeenCalled();
 
 		// When the single running load resolves, a subsequent call reuses it and ranks suggestions.
@@ -501,6 +506,9 @@ describe("post-write topic suggestions from the warm reader", () => {
 		if (secondResult.status === "ok") {
 			expect(secondResult.suggestions[0]?.slug).toBe("home");
 		}
+		expect(startedBuilds).toBe(1);
+		expect(seenBodies).toHaveLength(2);
+		expect(seenBodies[0]).toBe(seenBodies[1]);
 		expect(embedPassages).toHaveBeenCalledTimes(1);
 	});
 
@@ -516,6 +524,7 @@ describe("post-write topic suggestions from the warm reader", () => {
 				arguments: {embed_text: "# Hello\n"},
 			});
 			expect(refused.isError).toBe(true);
+			expect(responseText(refused)).toContain("disabled");
 
 			const allowed = await readerClient.callTool({
 				name: SUGGEST_TOPICS_INTERNAL_READ,
