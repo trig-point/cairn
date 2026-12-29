@@ -1,0 +1,13 @@
+{
+  "quickPullRequests": false,
+  "mergeTogether": [
+    "packages/(?!(?:cli/src/command-telemetry\\.ts|contract/src/config-values\\.ts)(?![\\s\\S]))",
+    "apps/",
+    "docs/",
+    "openspec/",
+    "site/",
+    "[\\s\\S]*\\.md(?![\\s\\S])",
+    "scripts/lane-allowlist\\.json(?![\\s\\S])",
+    "scripts/(?:powershell-choke-point|no-swallowed-error|test-shape|windows-hide)-allowances\\.json(?![\\s\\S])"
+  ]
+}

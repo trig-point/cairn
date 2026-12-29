@@ -277,7 +277,7 @@ void test("the restart note says to resume only for kinds a resume gives the set
   assert.equal(roleRestartHint({ agentKind: "muse" }), undefined);
 });
 
-void test("Restart to apply is a button with a confirm row, a menu entry where the start role is unknown, and a note for Codex", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+void test("Restart to apply is a button with a confirm row for Claude and Codex, and a menu entry where the start role is unknown", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
   const codex = "scratch-grok";
   const withRoles = (startedRole: "lane" | undefined) => storyFleet((rows) => rows.map((row) => row.name === NAME || row.name === codex
     ? { ...row, occurrenceId: `occurrence-${row.name}`, cairnAgentId: `id-${row.name}`, cairnAgentIdStatus: "bound" as const, role: "orchestrator" as const,
@@ -286,16 +286,20 @@ void test("Restart to apply is a button with a confirm row, a menu entry where t
   const view = { route: "/agents/new", roles: true } as const;
   const known = await openDashboardPage(browser, { width: 1280, height: 900 }, { ...view, snapshot: withRoles("lane") });
   try {
-    // Two notes, one button: the Codex one only says what to do.
-    assert.equal(await known.getByText("Restart to apply").count(), 2);
-    const note = known.getByRole("button", { name: "Restart to apply" });
-    assert.equal(await note.count(), 1);
+    const notes = known.getByRole("button", { name: "Restart to apply" });
+    assert.equal(await notes.count(), 2);
+    const note = notes.first();
     await note.click();
     const confirm = known.getByRole("group", { name: "Restart to apply" });
     await confirm.getByText("Restart with the new role?").waitFor();
     assert.equal(await confirm.getByRole("button", { name: "Restart", exact: true }).count(), 1);
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await note.waitFor();
+    await openMenu(known, codex);
+    await known.getByRole("menuitem", { name: /^Permissions/u }).press("ArrowRight");
+    const permissions = known.getByRole("menuitem", { name: "Switch to bypass permissions" });
+    await permissions.waitFor();
+    assert.equal(await permissions.getAttribute("aria-disabled"), "true");
   } finally {
     await closeDashboardPage(known);
   }

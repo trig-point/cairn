@@ -822,3 +822,62 @@ void test("returning to the terminal with a saved input line keeps the pane geom
     await page.close();
   }
 });
+
+void test("a paused agent keeps its last status when the roster goes away", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    const status = page.locator("[data-agent-status]");
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { role: "orchestrator", parentId: null, parentRef: undefined, assignment: "working", background: true },
+    }));
+    await page.locator('[data-agent-status="working"]').waitFor();
+    await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
+    await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+    assert.equal(await status.getAttribute("data-agent-status"), "working");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a sessionless page header says stale when its agent's feed stops", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { sessionId: null, liveness: "starting", assignment: "waiting", feed: "dropped" },
+    }, "/agents/on/orbit/invoice-retry?occurrence=occurrence-invoice-retry"));
+    const header = page.locator("header").filter({ hasText: /starting agent|stale/u }).first();
+    await header.waitFor();
+    assert.equal(await header.locator('[data-agent-status="stale"]').count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("the agent status popover separates the word and age from its reason", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    const cases = [
+      { fields: { assignment: "unknown", inputUnknownReason: "screen-unreadable" }, word: "input unknown",
+        lines: ["input unknown, 4m", "The screen could not be read."] },
+      { fields: { assignment: "working", background: true }, word: "background",
+        lines: ["background, 4m", "turn ended, a background shell is still running"] },
+      { fields: { assignment: "waiting", activeRun: { label: "web tests", elapsedSeconds: 720 } }, word: "waiting on run",
+        lines: ["waiting on run, 12m", "web tests"] },
+      { fields: { assignment: "waiting", activeRun: undefined }, word: "idle", lines: ["idle, 4m"] },
+    ];
+    for (const { fields, word, lines } of cases) {
+      await page.evaluate((reading) => window.terminalPage.agentRows({
+        "session-invoice-retry": { liveness: "idle", quietSeconds: 240, ...reading },
+      }), fields);
+      const status = page.locator(`[data-agent-status="${word}"]`);
+      await page.locator("[data-agent-readings] button").filter({ has: status }).click();
+      const popover = page.getByRole("dialog", { name: "Agent status" });
+      await popover.waitFor();
+      assert.deepEqual(await popover.locator("p").allTextContents(), lines);
+      await page.keyboard.press("Escape");
+      await popover.waitFor({ state: "hidden" });
+    }
+  } finally {
+    await page.close();
+  }
+});
