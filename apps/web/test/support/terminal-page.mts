@@ -30,6 +30,7 @@ declare global {
       /** Changes agents' rows by session, then opens one of them. */
       agentRows: (rows: Record<string, Record<string, unknown>>, open?: string) => void;
       agentRoute: () => string;
+      holdPromptOverInputLine: (requestId: string) => void;
       /** A lease frame for the invoice-retry agent, as the host sends it. */
       lease: (message: Record<string, unknown>) => void;
       emit: (message: Record<string, unknown>) => void;
@@ -75,6 +76,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const { createTerminalTransport } = await load("/src/features/transport/terminals.ts") as typeof import("../../src/features/transport/terminals.ts");
     const { FixtureFleetSource, createFixtureSnapshot } = await load("/src/shared/fleet/fixtureSource.ts") as typeof import("../../src/shared/fleet/fixtureSource.ts");
     const { TerminalProvider } = await load("/src/shared/fleet/terminals.ts") as typeof import("../../src/shared/fleet/terminals.ts");
+    const { PaneSizeContext } = await load("/src/shared/paneSize.ts") as typeof import("../../src/shared/paneSize.ts");
     const { installFakePaneSocket } = await load("/test/support/fake-pane-socket.mts") as typeof import("./fake-pane-socket.mts");
     const socket = installFakePaneSocket();
     const sent: Wire[] = socket.sent;
@@ -136,6 +138,10 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
       machine: (fields) => source.push(fleetWith({ ...feedFields, ...fields })),
       sent,
       agentRoute: () => history.location.href,
+      holdPromptOverInputLine: (requestId) => sendTransport.store.receive({
+        type: "error", requestId, code: "operator-session-required",
+        message: "Prompt not typed: Input line has text", inputLine: { rows: ["half a draft"] },
+      }),
       closed: socket.closed,
       asked: () => listRequestId !== "",
       drop: () => {
@@ -163,7 +169,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     leases.beginClaim(key, "claim-1");
     leases.receive({ type: "lease.granted", ...key, requestId: "claim-1", ownerId: leaseOwner, epoch: 1, expiresAt: "2099-01-01T00:00:00.000Z" });
     const kills = new KillStateStore();
-    createRoot(host).render(createElement(TerminalProvider, { value: transport.client }, createPageStory(path, "allLive", {
+    const story = createPageStory(path, "allLive", {
       killTransport: { store: kills, sendKill: (target, epoch, request) => {
         const requestId = "kill";
         if (!kills.beginKill({ ...target, ...request, requestId })) return false;
@@ -184,18 +190,23 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         if (keys[4] === "stop") sendTransport.keyboardStore.begin("stop", keys[0], undefined, true);
         sent.push({ type: "agent.keys", requestId: "", keys });
         return true;
-      }, sendPrompt: () => {
-        sent.push({ type: "agent.prompt", requestId: "" });
+      }, sendPrompt: (key, _epoch, text) => {
+        const requestId = `fixture-prompt-${String(sent.length)}`;
+        if (!sendTransport.store.begin({ ...key, requestId, kind: "prompt", text })) return false;
+        sent.push({ type: "agent.prompt", requestId });
         return true;
       }, sendInput: (...input: unknown[]) => {
         sent.push({ type: "agent.paste", requestId: "", input });
         return true;
       } },
-    }), createElement(JoinDialog, { source: joins, answerJoin: (requestId, decision) => {
-      sent.push({ type: "fleet.join.answer", requestId, decision });
-      joins.receive({ type: "fleet.join.requests", requests: [] });
-      return true;
-    } })));
+    });
+    createRoot(host).render(createElement(TerminalProvider, { value: transport.client },
+      createElement(PaneSizeContext.Provider, { value: () => Promise.resolve(true) }, story),
+      createElement(JoinDialog, { source: joins, answerJoin: (requestId, decision) => {
+        sent.push({ type: "fleet.join.answer", requestId, decision });
+        joins.receive({ type: "fleet.join.requests", requests: [] });
+        return true;
+      } })));
   }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null, away,
     joinVersion: PROTOCOL_VERSION_MIN, joinCapability: JOIN_REQUESTS_CAPABILITY, leaseOwner });
   // The page asks for the list once it has rendered; an answer before that is ignored.

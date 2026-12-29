@@ -411,8 +411,8 @@
       "kind": "store",
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
-      "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work, lane attempts and agents seen in rosters, asks and their output, design decisions, the director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
+      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -482,6 +482,10 @@
         {
           "path": "packages/contract/src/host-state-list.ts",
           "symbol": "export const HOST_STATE: readonly HostStateEntry[] = ["
+        },
+        {
+          "path": "packages/sidecar/src/lifted-stops.ts",
+          "symbol": "export class LiftedStopStore {"
         }
       ]
     },
@@ -521,7 +525,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, and workflow changes and their press. Other routes serve the built page, never paths outside its folder. Static HTML has a CSP. /ws upgrades pass the access check and hello handshake before routing.",
+      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, settings (provider, GitHub, Linear), sent images, sign-in, a move's plan and yes, lifted stops, and workflow changes and their press. Other routes serve the built page, only from its folder. Static HTML has a CSP. /ws upgrades pass access and hello checks before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -539,6 +543,10 @@
         {
           "path": "packages/sidecar/src/workflow-change-route.ts",
           "symbol": "export function createWorkflowChangeRoute("
+        },
+        {
+          "path": "packages/sidecar/src/lifted-stops-route.ts",
+          "symbol": "export function createLiftedStopsRoute("
         }
       ]
     },
@@ -582,7 +590,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "This starts an agent for a browser request. It checks the machine and working directory, refuses one a gateway has no account for, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass before creating a pane where it cannot show the mode, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -631,7 +639,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on a Mac, model and effort. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
+      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on a Mac, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -646,7 +654,7 @@
       "name": "Host herdr reader",
       "technology": "@cairn/herdr-client",
       "description": "Reads the host machine's panes and agents directly, for the feed and input checks.",
-      "details": "This is the sidecar's own read-only link to the host machine's herdr. It connects to herdr's local socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. It never changes a pane. Paid-key panes are marked from the connector's files.",
+      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -825,7 +833,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings (past Muse and Gemini too), gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands. Rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, and gateway keys (not during a move). Manages lane worktrees. Takes back waiting sends, cancels actions. Refuses Muse bypass before Herdr calls if it cannot read the session.",
       "parent": "connector",
       "pointers": [
         {
@@ -1097,6 +1105,10 @@
         {
           "path": "apps/web/src/features/settings/github-access/GitHubAccessSection.tsx",
           "symbol": "queryFn: async ("
+        },
+        {
+          "path": "apps/web/src/features/lifted-stops/requests.ts",
+          "symbol": "const response = await fetch(path"
         }
       ]
     },
@@ -1428,6 +1440,19 @@
         {
           "path": "packages/sidecar/src/connector-uplink/revocation-store.ts",
           "symbol": "await handle.writeFile(contents"
+        }
+      ]
+    },
+    {
+      "id": "uplink-checks-receipts",
+      "from": "sidecar-uplink",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Receipt checks: reads kept messages, stores ruling results",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "const receiptChecks = "
         }
       ]
     },
@@ -2243,7 +2268,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Tracked work, director, workflow, PR, decision calls; reads",
+      "label": "Tracked work, director, PR, decision, agent messages; reads",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2436,6 +2461,19 @@
         {
           "path": "packages/cli/src/receipt-command.ts",
           "symbol": "const connection = await openPlaneConnection("
+        }
+      ]
+    },
+    {
+      "id": "cli-rulings",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn ruling: changes and lists rulings with their checks",
+      "pointers": [
+        {
+          "path": "packages/cli/src/ruling-command.ts",
+          "symbol": "const connection = await (io.open ?? openPlaneConnection)"
         }
       ]
     },

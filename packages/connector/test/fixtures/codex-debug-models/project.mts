@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reduces a raw `codex debug models` capture (500 KB of prompts per model) to the four fields the
+// Reduces a raw `codex debug models` capture (500 KB of prompts per model) to the fields the
 // connector reads, so a fixture is the vendor's own output rather than a list someone typed.
 // Usage: node project.mts <raw-capture.json> <machine> <codex-version> <captured-at> > <out.json>
 import { readFileSync } from "node:fs";
@@ -18,6 +18,8 @@ const projection = {
     display_name: model.display_name,
     visibility: model.visibility,
     priority: model.priority,
+    supported_reasoning_levels: (model.supported_reasoning_levels as Array<{ effort: unknown }> | undefined)
+      ?.map(({ effort }) => ({ effort })),
   })),
 };
 process.stdout.write(`${JSON.stringify(projection, null, 2)}\n`);
