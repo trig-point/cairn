@@ -20,6 +20,7 @@ import {
   type ReviewHistoryServeReply,
 } from "@cairn/contract/fleet";
 
+import type { HostReviewResult } from "../host-review-reads.ts";
 import type { ReviewHistorySender } from "@cairn/contract/fleet";
 
 export type ReviewHistoryControlLeg = ReviewHistoryLeg & { sender: ReviewHistorySender };
@@ -102,16 +103,22 @@ export class ReviewHistoryRouter {
   }
 
   /** The host's own reads, on the data host connection with a connector request's reply checks and time limit. */
-  readForHost(hostNodeId: string, operation: HostReviewOperation): Promise<ReviewHistoryResult> {
+  readForHost(hostNodeId: string, operation: HostReviewOperation, signal?: AbortSignal): Promise<HostReviewResult> {
     const dataHost = this.dataHostNodeId;
     const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
-    if (dataHost === undefined || host === undefined || this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
-      return Promise.resolve(reviewHistoryDeliveryFailure(false));
-    }
+    if (dataHost === undefined || host === undefined || signal?.aborted) return Promise.resolve(reviewHistoryDeliveryFailure(false));
+    if (this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) return Promise.resolve({ outcome: "busy" });
     const requester: ReviewHistoryLeg = { nodeId: hostNodeId, role: "control", current: true, protocolVersion: host.protocolVersion };
     const relay = prepareReviewHistoryRelay(hostReviewRequest(randomUUID(), dataHost, operation), randomUUID(), dataHost, requester, host);
     if (relay.outcome !== "forward") return Promise.resolve(relay);
-    return new Promise((resolve) => { this.forward(relay, host, resolve); });
+    return new Promise((resolve) => {
+      const stop = () => this.fail(relay.frame.requestId);
+      signal?.addEventListener("abort", stop, { once: true });
+      this.forward(relay, host, (result) => {
+        signal?.removeEventListener("abort", stop);
+        resolve(result);
+      });
+    });
   }
 
   private forward(relay: ReviewHistoryRelay, host: ReviewHistoryControlLeg, answer: Pending["answer"]): void {

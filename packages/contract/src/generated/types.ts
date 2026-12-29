@@ -2174,6 +2174,14 @@ export type AgentMessageRequestMessage = {
   };
 };
 
+export type AgentCompactRequestMessage = {
+  type: "agent.compact.request";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  step: "start" | "cancel" | "anyway";
+};
+
 export type LaneCopiesRequestMessage = {
   type: "lane.copies.request";
   requestId: string;
@@ -3220,6 +3228,11 @@ export type AgentStateMessage = {
   nativeRows?: number | undefined;
   nativeColumns?: number | undefined;
   paneSize?: "off" | "kept" | "setting" | "cannot-keep" | "unavailable" | undefined;
+  compactPress?: {
+    step: "handoff" | "compacting" | "ended";
+    reason?: "compacted" | "already-compacted" | "not-confirmed" | "out-of-date" | "send-refused" | "agent-changed" | "cancelled" | "compaction-unconfirmed" | "compact-sent" | "host-restarted" | undefined;
+    detail?: string | undefined;
+  } | undefined;
   inputReady?: boolean | undefined;
   hasWorked?: boolean | undefined;
   cairnAgentId?: string | null | undefined;
@@ -3452,6 +3465,13 @@ export type AgentMessageResultMessage = {
     machine: string;
   } | undefined;
   unsearched?: Array<string> | undefined;
+};
+
+export type AgentCompactResultMessage = {
+  type: "agent.compact.result";
+  requestId: string;
+  outcome: "accepted" | "refused";
+  reason?: string | undefined;
 };
 
 export type LaneCopiesResultMessage = {
@@ -4273,6 +4293,7 @@ export type ClientMessage =
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
   | AgentMessageRequestMessage
+  | AgentCompactRequestMessage
   | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
@@ -4373,6 +4394,7 @@ export type ServerMessage =
   | PaneRecentMessage
   | AgentCommandResultMessage
   | AgentMessageResultMessage
+  | AgentCompactResultMessage
   | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage

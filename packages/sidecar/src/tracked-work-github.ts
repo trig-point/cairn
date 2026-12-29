@@ -4,9 +4,9 @@ import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
-import { GitHubRest, type GitHubRestReply } from "./github-rest.ts";
+import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, readGitHubBody, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -89,8 +89,7 @@ export type SingleReply = Readonly<{ failure: string; record: boolean }> | Reado
 
 /**
  * Reads the merge state of pull requests through GitHub's GraphQL API, one alias per PR and one owner per call.
- * Reads queue behind each other and each key owner has one call in flight at a time; only `sendCall` goes between a
- * queued read's calls. Every failure comes back as a `failed` result for each PR it touched, and a PR is only `absent` when GitHub reports it missing inside a visible repository.
+ * Each owner has a board send slot and a separate slot for fresh reads. Every failure comes back as a `failed` result for each PR it touched, and a PR is only `absent` when GitHub reports it missing inside a visible repository.
  */
 export class GitHubMergeReader {
   readonly #access: GitHubMergeReaderOptions["access"];
@@ -112,6 +111,8 @@ export class GitHubMergeReader {
   #names: () => RepositoryNames = () => repositoryNames();
   /** Per owner, settles once every send in line so far has freed the slot. */
   readonly #slots = new Map<string, Promise<unknown>>();
+
+  readonly #freshSlots = new Map<string, Promise<unknown>>();
 
   constructor(options: GitHubMergeReaderOptions) {
     this.#access = options.access;
@@ -238,9 +239,9 @@ export class GitHubMergeReader {
    * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
    * still reaches the owner's shared gate.
    */
-  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey): Promise<SingleReply> {
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey, fresh: boolean | "verify" = false): Promise<SingleReply> {
     const key = owner.toLowerCase();
-    return this.#inSlot(key, signal, async (): Promise<SingleReply> => {
+    const send = async (): Promise<SingleReply> => {
       // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
       const access = held ?? await this.#resolveAccess(key);
       if (held !== undefined && this.#deniedGeneration.get(key) === held.generation) return { failure: GITHUB_NO_ACCESS, record: true };
@@ -253,36 +254,61 @@ export class GitHubMergeReader {
         return { reply, report: "failure" in reply ? null : reply.report };
       }, share);
       return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
-    }, () => ({ failure: "aborted", record: false }));
+    };
+    const aborted = (): SingleReply => ({ failure: "aborted", record: false });
+    return fresh === "verify" ? send() : this.#inSlot(key, signal, send, aborted, fresh ? this.#freshSlots : this.#slots);
   }
 
   /** GitHub's REST answer for one branch, sent in the owner's send slot. */
   readBranch(repository: string, branch: string, signal: AbortSignal): Promise<GitHubRestReply> {
-    const owner = repository.split("/")[0]!.toLowerCase();
+    return this.#readRest(repository.split("/")[0]!, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, false);
+  }
+
+  /** Final verification shares the budget and skips the queues to preserve its deadline. */
+  verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal): Promise<SingleReply> {
+    return this.sendCall(owner, call, signal, "lookup", undefined, "verify");
+  }
+
+  /** Live source reads share quota and cooldown with the board and use a separate slot. */
+  freshSource(owner: string, signal: AbortSignal) {
+    return {
+      readBranch: (repository: string, branch: string) =>
+        this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, true),
+      query: (call: SingleCall) => this.sendCall(owner, call, signal, "lookup", undefined, true),
+      rest: (path: string) => this.#readRest(owner, "actions", path, signal, true),
+    };
+  }
+
+  #readRest(owner: string, resource: GitHubRestResource, path: string, signal: AbortSignal, fresh: boolean): Promise<GitHubRestReply> {
+    owner = owner.toLowerCase();
     return this.#inSlot<GitHubRestReply>(owner, signal, async () => {
       const access = await this.#resolveAccess(owner);
       if (access.kind !== "ready") return { failure: access.reason };
-      const held = this.#rest.held(owner, "branches");
+      if (signal.aborted) return { failure: "aborted" };
+      const held = this.#rest.held(owner, resource);
       if (held !== undefined) return { failure: held };
-      return this.#rest.get(owner, access.token, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`,
-        AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
-    }, () => ({ failure: "aborted" }));
+      return this.#rest.get(owner, access.token, resource, path, AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
+    }, () => ({ failure: "aborted" }), fresh ? this.#freshSlots : this.#slots);
   }
 
   /**
    * Runs `send` when the owner's slot is free, first come first served, and frees it however `send` ends.
    * An abort while waiting returns `aborted` immediately, and the senders behind still wait for the one holding the slot.
    */
-  async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result): Promise<Result> {
-    const ahead = this.#slots.get(owner) ?? Promise.resolve();
+  async #inSlot<Result>(owner: string, signal: AbortSignal, send: () => Promise<Result>, aborted: () => Result, slots = this.#slots): Promise<Result> {
+    const ahead = slots.get(owner) ?? Promise.resolve();
     const held = Promise.withResolvers<void>();
-    this.#slots.set(owner, ahead.then(() => held.promise));
-    try {
-      await settledOnAbort(ahead, signal, () => undefined);
-      return signal.aborted ? aborted() : await send();
-    } finally {
-      held.resolve();
-    }
+    slots.set(owner, ahead.then(() => held.promise));
+    const run = async () => {
+      try {
+        await settledOnAbort(ahead, signal, () => undefined);
+        return signal.aborted ? aborted() : await send();
+      } finally {
+        held.resolve();
+      }
+    };
+    const sending = run();
+    return slots === this.#freshSlots ? settledOnAbort(sending, signal, aborted) : sending;
   }
 
   async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
@@ -421,7 +447,9 @@ export class GitHubMergeReader {
       const { cost, limit, resetsAt } = outcome.report;
       spend.points = cost ?? spend.points;
       spend.resetsAt = resetsAt ?? spend.resetsAt;
-      if (limit !== null && resetsAt !== null) this.#hourlyPoints.set(owner, { limit, resetsAt });
+      if (limit !== null && resetsAt !== null) {
+        this.#hourlyPoints.set(owner, { limit, resetsAt });
+      }
     }
     return outcome;
   }
@@ -507,13 +535,14 @@ export class GitHubMergeReader {
   async #post(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, request: Readonly<{ query: string; variables: Fields; aliases: number }>, signal: AbortSignal, time: RunsTime = runsTime()): Promise<Readonly<{ failure: string }> | Readonly<{ data: Fields; errors: Fields[]; report: SendReport; readAt: Date }>> {
     const gate = this.#gateFor(owner);
     let response: Response;
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
     try {
       response = await this.#fetch(GITHUB_GRAPHQL_ENDPOINT, {
         method: "POST",
         headers: { authorization: `Bearer ${access.token}`, accept: "application/vnd.github+json", "content-type": "application/json" },
         body: JSON.stringify({ query: request.query, variables: request.variables }),
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        signal: requestSignal,
       });
     } catch {
       return { failure: signal.aborted ? "aborted" : "unreachable" };
@@ -527,11 +556,12 @@ export class GitHubMergeReader {
     const retryAfter = Number(response.headers.get("retry-after"));
     const secondaryUntil = this.#now().getTime() + Math.max(retryAfter > 0 ? retryAfter * 1000 : 0, SECONDARY_LIMIT_MINIMUM_MS);
     // Read before the body so an interrupted body cannot let the next chunk send; 401 and 5xx keep their own paths.
-    if (retryAfter > 0 && (response.status === 200 || response.status === 403 || response.status === 429)) {
+    if (response.status === 429 || (retryAfter > 0 && (response.status === 200 || response.status === 403))) {
       gate.coolDown(gated, secondaryUntil);
       return { failure: RATE_LIMITED_SENT };
     }
-    const body: unknown = await response.json().catch(() => undefined);
+    const decoded = await readGraphqlBody(response, requestSignal, () => gate.coolDown(gated, secondaryUntil));
+    const body = "body" in decoded ? decoded.body : undefined;
     const reply = record(body) ?? {};
     const errors = Array.isArray(reply.errors) ? reply.errors.map((error) => record(error) ?? {}) : [];
     const data = record(reply.data);
@@ -541,7 +571,7 @@ export class GitHubMergeReader {
       gate.latch(gated, GITHUB_NO_ACCESS);
       return { failure: GITHUB_NO_ACCESS };
     }
-    const limited = response.status === 429 || (response.status === 403 && response.headers.has("retry-after"))
+    const limited = response.status === 403 && ("error" in decoded || ("text" in decoded && namesRateLimit(decoded.text)))
       || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || namesRateLimit(error.message));
     if (limited) {
       gate.coolDown(gated, secondaryUntil);
@@ -550,12 +580,27 @@ export class GitHubMergeReader {
     if (!response.ok) return { failure: `http-${response.status}` };
     if (data === undefined) return { failure: "malformed-response" };
     const readAt = this.#now();
-    const report: SendReport = { owner, aliases: request.aliases, cost: count(limit?.cost), remaining: count(limit?.remaining), limit: count(limit?.limit), resetsAt: resetTime(limit?.resetAt) };
+    const report: SendReport = { owner, aliases: request.aliases, cost: count(limit?.cost), remaining: count(limit?.remaining), limit: count(limit?.limit),
+      resetsAt: resetTime(limit?.resetAt) };
     if (report.remaining !== null && report.limit !== null && report.remaining < report.limit * this.#caps.reservePercent / 100) {
       gate.coolDown(gated, report.resetsAt);
     }
     await this.#workflowRuns.addTo(owner, access.token, data, errors, time, signal);
     return { data, errors, report, readAt };
+  }
+}
+
+async function readGraphqlBody(response: Response, signal: AbortSignal, assumeLimit: () => void) {
+  const forbidden = response.status === 403;
+  if (forbidden && signal.aborted) {
+    assumeLimit();
+    return { error: signal.reason as unknown };
+  }
+  if (forbidden) signal.addEventListener("abort", assumeLimit, { once: true });
+  try {
+    return await readGitHubBody(response);
+  } finally {
+    if (forbidden) signal.removeEventListener("abort", assumeLimit);
   }
 }
 
