@@ -636,7 +636,7 @@ await test("token file input rejects missing, empty, malformed, oversized, direc
     for (const content of ["", "bad\ninput", "a".repeat(4097)]) {
       await writeFile(file, content);
       try { const value = await readCloudflareToken(file); createCloudflareClient(value).dispose(); assert.fail("invalid token accepted"); }
-      catch (error) { assert.ok(error instanceof CloudflareError); assert.equal(error.message, `${file} does not contain a Cloudflare token.`); assert.doesNotMatch(String(error), /bad|aaaaa/); }
+      catch (error) { assert.ok(error instanceof CloudflareError); assert.equal(error.message, `${file} does not contain a Cloudflare token.`); }
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
 }));

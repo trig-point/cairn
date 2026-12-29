@@ -58,7 +58,6 @@ function authorizeLocalSignIn(
   const token = signIns[0]!.slice(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX.length);
   const signIn = config.localSignIns?.find(token);
   if (signIn === undefined) return rejection(403, "Signed out");
-  config.localSignIns!.use(token);
   return { accepted: true, operatorAccess: signIn.operatorAccess, localSignIn: signIn };
 }
 

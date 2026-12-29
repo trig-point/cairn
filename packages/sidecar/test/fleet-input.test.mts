@@ -323,6 +323,28 @@ void test("remote prompt forwards a late ok correction after reporting delivery 
 
 
 
+void test("a retry's prompt carries only its failed turn, and the write is heard before it leaves", async () => {
+  const seen: unknown[] = [];
+  const failed = { sessionId: SESSION_ID, turnId: "turn-1" };
+  const remote = createRemoteInputPort({
+    authority: { dispatch: (_nodeId, _caller, _action, payload) => {
+      seen.push(payload);
+      return { kind: "dispatched" as const, settled: Promise.resolve({
+        settlement: { requestId: "retry", action: "agent.prompt" as const, outcome: "refused" as const, reason: "failed-turn-changed" as const },
+        provenance: "unknown" as const,
+      }) };
+    } },
+    capabilitiesFor: () => ["agent.prompt"],
+    callDeadlineMs: 2_000,
+    clock: () => 0,
+    onWrite: () => { seen.push("heard"); },
+  });
+  await assert.rejects(remote.submitPrompt(HARNESS_NODE_ID, PANE_ID, "go on", { ...inputAdmission(OWNER_ID, 1), expectedTerminalId: "terminal-1" },
+    undefined, undefined, { composerGuard: true, requireFailedTurn: failed }),
+    (error: unknown) => (error as { refusal?: string }).refusal === "failed-turn-changed");
+  assert.deepEqual(seen, ["heard", { paneId: PANE_ID, text: "go on", requireFailedTurn: failed }]);
+});
+
 void test("remote refusal codes preserve the input handler's existing error vocabulary", async () => {
   const refusalCases: readonly Readonly<{ reason: UplinkRefusalCode; code: string }>[] = [
     { reason: "unsupported-action", code: "validation-failed" },
