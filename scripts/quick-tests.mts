@@ -23,31 +23,38 @@ function nodeLaunch(file: string, directory: string, scripts: PackageScripts): L
   return undefined;
 }
 
-export function quickTestLaunches(files: string[], packages: WorkspacePackage[], scriptsFor: (directory: string) => PackageScripts): Launch[] {
-  const byPackage = Map.groupBy(files, file => {
+export function planQuickTests(files: string[], packages: WorkspacePackage[], scriptsFor: (directory: string) => PackageScripts,
+  nightly: readonly string[] = [],
+): { launches: Launch[]; deferred: Map<string, string> } {
+  const deferred = new Map<string, string>(nightly.map(file => [file, "Windows touched nightly-only tests"]));
+  const byPackage = Map.groupBy(files.filter(file => !deferred.has(file)), file => {
     const owner = packages.find(({ directory }) => file.startsWith(directory + "/"));
     if (!owner || file.split("/").includes("..") || !/^[\w./ -]+\.test\.[cm]?[jt]sx?$/u.test(file)) throw new Error(`Invalid quick test path: ${file}`);
     return owner;
   });
-  return [...byPackage].flatMap(([owner, paths]) => {
+  const launches = [...byPackage].flatMap(([owner, paths]) => {
     const { directory } = owner;
     const local = paths.map(path => path.slice(directory.length + 1));
     if (directory === "apps/web") return [{ command: "pnpm", args: ["run", "test:direct", ...local], directory }];
     const scripts = scriptsFor(directory);
-    return local.map(file => {
+    return local.flatMap(file => {
       if (file.endsWith(".test.mts")) {
         const launch = nodeLaunch(file, directory, scripts);
-        if (launch) return launch;
+        if (launch) return [launch];
       } else {
         const vitest = scripts["test:direct"]?.split(" && ").filter(command => command.startsWith("vitest run"));
         const configs = vitest?.map(command => command.split(" ").slice(2)) ?? [];
         const args = configs.find(options => options[0] === "--config" && file.startsWith(options[1]!.split("/")[0] + "/"))
           ?? configs.find(options => options.length === 0);
-        if (args) return { command: "pnpm", args: ["exec", "vitest", "run", ...args, file], directory };
+        if (args) return [{ command: "pnpm", args: ["exec", "vitest", "run", ...args, file], directory }];
       }
-      throw new Error(`No package test runner for ${directory}/${file}`);
+      deferred.set(`${directory}/${file}`, directory === "packages/journeys"
+        ? "web-tests (PR Playwright journeys) or nightly journeys"
+        : `full bundle package tests for ${owner.name}`);
+      return [];
     });
   });
+  return { launches, deferred };
 }
 
 function run(command: string, args: string[], cwd: string): void {
@@ -58,25 +65,28 @@ function run(command: string, args: string[], cwd: string): void {
 }
 
 function main(): void {
-  const { CI_QUICK_FILES, CI_SELECTION } = process.env;
-  if (!CI_QUICK_FILES) throw new Error("Missing quick test file selection");
+  const { CI_QUICK_FILES, CI_QUICK_NIGHTLY, CI_SELECTION } = process.env;
+  if (!CI_QUICK_FILES || !CI_QUICK_NIGHTLY) throw new Error("Missing quick or nightly test file selection");
   const files = readTouchedNightlyFiles(CI_QUICK_FILES);
   const nightly = new Set(readNightlyEntries().map(({ file }) => file));
-  if (files.some(file => nightly.has(file))) throw new Error("Nightly-only files must run in the full Windows job");
+  const touchedNightly = readTouchedNightlyFiles(CI_QUICK_NIGHTLY);
+  if (touchedNightly.some(file => !nightly.has(file))) throw new Error("Quick CI reported an unlisted nightly-only test");
   const workspace = readPackages(process.cwd());
-  const launches = quickTestLaunches(files, workspace, directory => {
+  const { launches, deferred } = planQuickTests(files, workspace, directory => {
     const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8")) as { scripts: PackageScripts };
     return manifest.scripts;
-  });
+  }, [...new Set([...touchedNightly, ...files.filter(file => nightly.has(file))])]);
   if (!CI_SELECTION) throw new Error("Missing quick typecheck package selection");
   const selection = JSON.parse(CI_SELECTION) as { packages: string[] };
   if (!Array.isArray(selection.packages) || selection.packages.some(name => !workspace.some(entry => entry.name === name))) throw new Error("Invalid quick typecheck package selection");
+  const planned = [...new Set([...files, ...deferred.keys()])];
+  const plan = planned.length === 0 ? "No touched package test files." : ["Touched package tests", ...planned.map(file =>
+    `- ${file}: ${deferred.get(file) ?? "quick tests on " + process.platform}`)].join("\n");
+  process.stdout.write(`${plan}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${plan}\n`);
   if (selection.packages.length > 0) run("pnpm", ["turbo", "run", "typecheck", ...selection.packages.map(name => `--filter=${name}`)], process.cwd());
   const testPackages = new Set(launches.map(({ directory }) => workspace.find(entry => entry.directory === directory)!.name));
   if (testPackages.size > 0) run("pnpm", ["turbo", "run", "build", ...[...testPackages].map(name => `--filter=${name}${name === "@cairn/web" ? "^" : ""}...`)], process.cwd());
-  const plan = files.length === 0 ? "No touched package test files." : [`Touched package tests on ${process.platform}`, ...files.map(file => `- ${file}`)].join("\n");
-  process.stdout.write(`${plan}\n`);
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${plan}\n`);
   for (const { command, args, directory } of launches) run(command, args, resolve(directory));
 }
 

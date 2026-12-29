@@ -979,7 +979,9 @@ void test("a ready PR keeps the full job set when either quick switch is off", a
     const quickJobs = ["route", "checks", "quick-tests", "ci-result", "platform-result"];
     assert.deepEqual(start(quick), quickJobs.toSorted());
     assert.deepEqual(start("queue", "push"), [...full.filter(job => job !== "coverage"), "queue-result"].sort());
-    const context = (form: string, event_name: string, ref: string) => ({ github: { event_name, ref }, needs: { route: { outputs: { form } } } });
+    const context = (form: string, event_name: string, ref: string) => ({
+      github: { event_name, ref, event: { pull_request: { draft: false } } }, needs: { route: { result: "success", outputs: { form } } },
+    });
     assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("quick", "pull_request", "refs/pull/7/merge")), "ci-result-quick");
     assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("full", "pull_request", "refs/pull/7/merge")), "ci-result");
     assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("queue", "push", "refs/heads/mergify/merge-queue/bundle")), "ci-result");
@@ -994,5 +996,28 @@ void test("six macOS shards partition the package test files exactly once", () =
   for (const files of suites) {
     const assignment = [1, 2, 3, 4, 5, 6].flatMap(index => selectShardFiles(files, { index, total: 6 }));
     assert.deepEqual(assignment.sort(), files.toSorted());
+  }
+});
+
+
+void test("only a ready pull request with a successful quick route gets the quick result name", async () => {
+  const { workflow } = await readWorkflow("ci.yml");
+  if (!workflow.jobs["queue-result"]) return;
+  const job = workflow.jobs["ci-result"]!;
+  for (const [label, event_name, draft, result, form, expected] of [
+    ["draft", "pull_request", true, "skipped", "", "ci-result"],
+    ["red PR route", "pull_request", false, "failure", "quick", "ci-result"],
+    ["red main route", "workflow_dispatch", false, "failure", "", "ci-result"],
+    ["cancelled route", "pull_request", false, "cancelled", "", "ci-result-cancelled"],
+    ["unknown form", "pull_request", false, "success", "unknown", "ci-result"],
+    ["quick", "pull_request", false, "success", "quick", "ci-result-quick"],
+    ["full", "pull_request", false, "success", "full", "ci-result"],
+    ["queue", "push", false, "success", "queue", "ci-result"],
+  ] as const) {
+    const github = { event_name, ref: event_name === "push" ? "refs/heads/mergify/merge-queue/example" : "refs/heads/main", event: { pull_request: { draft } } };
+    const context = { github, needs: { route: { result, outputs: { form } } } };
+    assert.equal(evaluateExpression(job.name, context), expected, label);
+    assert.equal(evaluateJob(job, context, { cancelled: true }), false, label);
+    if (result !== "cancelled") assert.equal(evaluateJob(job, context), true, label);
   }
 });

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { GITHUB_API_ORIGIN } from "../packages/contract/src/config.ts";
-import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
+import { CAIRN_SOURCE_REPOSITORY, GITHUB_API_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isCiRunnerJob, MATRIX_SHARDS } from "./ci-runner.mts";
 import { REST_PARTS } from "./ci-test-selection.mts";

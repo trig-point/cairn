@@ -307,6 +307,7 @@ void test("queue CI requires upstream results and accepts only confirmed unaffec
     }
   }
   assert.match(checkQueueResult({ ...needs, windows: { result: "failure" } }, bundle).join("\n"), /windows: failure/u);
+  assert.match(checkQueueResult({ ...needs, "unknown-job": { result: "success" } }, bundle).join("\n"), /unknown queue CI dependency/u);
   for (const output of [{ windows_reason: "left-for-queue" }, { nightly_touched: '["packages/cli/test/nightly.test.mts"]' }, { nightly_touched: "" }]) {
     assert.notDeepEqual(checkQueueResult({ ...needs, route: { ...needs.route, outputs: { ...outputs, ...output } } }, bundle), []);
   }

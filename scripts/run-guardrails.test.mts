@@ -274,9 +274,20 @@ function queueLayoutFixture() {
       "cancel-in-progress": `\${{ github.event_name == 'pull_request' || (${queuePush}) }}`,
     },
     jobs: {
-      route: { steps: ["config:guard", "depcruise:baseline", "knip:baseline", "depcruise:cross-package"].map(command => ({ run: "pnpm " + command })) },
+      route: { "timeout-minutes": 5,
+        outputs: Object.fromEntries(["form", "base", "nightly_touched", "quick_selection", "quick_files"].map(key => [key, `\${{ steps.selection.outputs.${key} }}`])),
+        steps: [
+          { name: "Install the import scanner", if: "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}", run: 'npm install --no-save --no-package-lock --ignore-scripts --prefix "$RUNNER_TEMP/selector" typescript@5.8.3' },
+          { id: "selection", run: "node scripts/ci-package-selection.mts --merge-queue", env: { MERGE_QUEUE: "${{ vars.MERGE_QUEUE }}", CAIRN_SELECTOR_TYPESCRIPT: "${{ format('{0}/selector/node_modules/typescript/lib/typescript.js', runner.temp) }}" } },
+          ...["config:guard", "depcruise:baseline", "knip:baseline", "depcruise:cross-package"].map(command => ({ run: "pnpm " + command })),
+        ] },
       ...Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "coverage"].map(job => [
-        job, { if: "${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && true }}", steps: [] },
+        job, {
+          if: ["windows", "macos"].includes(job)
+            ? `\${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && ${onlyReady} && (github.event_name == 'pull_request' || needs.route.outputs.form == 'queue') && needs.route.outputs.${job} == 'true' }}`
+            : "${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && true }}",
+          "timeout-minutes": ["windows", "macos"].includes(job) ? 150 : 35, steps: [],
+        },
       ])),
     } as Record<string, unknown>,
   };
@@ -290,16 +301,22 @@ function queueLayoutFixture() {
   jobs["quick-tests"] = {
     needs: "route", "runs-on": "ubuntu-latest",
     if: `\${{ !cancelled() && needs.route.result == 'success' && ${onlyReady} && needs.route.outputs.form == 'quick' }}`,
-    steps: [{ run: "node scripts/quick-tests.mts", "timeout-minutes": 10 }],
+    steps: [{ run: "node scripts/quick-tests.mts", "timeout-minutes": 10, env: {
+      CI_QUICK_FILES: "${{ needs.route.outputs.quick_files }}", CI_QUICK_NIGHTLY: "${{ needs.route.outputs.nightly_touched }}",
+      CI_SELECTION: "${{ needs.route.outputs.quick_selection }}",
+    } }],
   };
   const ci = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks", "quick-tests"];
   const platforms = ["route", "windows", "macos"];
   const verdict = (args: string) => [{ run: "node scripts/ci-result.mts " + args, env: { CI_NEEDS: "${{ toJSON(needs) }}" } }];
+  const token = "${{ (needs.route.outputs.form == 'quick' || needs.route.outputs.form == 'queue' || (github.event_name == 'pull_request' && (vars.CI_PILOT == 'on' || needs.route.outputs.nightly_touched != '[]'))) && github.token || '' }}";
   jobs["ci-result"] = { if: "${{ !cancelled() }}",
-    name: "${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-result-off-main' || (needs.route.outputs.form == 'full' || needs.route.outputs.form == 'queue') && 'ci-result' || 'ci-result-quick' }}", needs: ci, steps: verdict("--routed") };
+    name: "${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-result-off-main' || needs.route.result == 'cancelled' && 'ci-result-cancelled' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.route.result == 'success' && needs.route.outputs.form == 'quick') && 'ci-result-quick' || 'ci-result' }}",
+    needs: ci, "timeout-minutes": "${{ needs.route.outputs.nightly_touched != '[]' && 160 || vars.CI_PILOT == 'on' && 45 || 5 }}",
+    steps: verdict("--routed").map(step => ({ ...step, env: { ...step.env, CI_ACTIONS_TOKEN: token } })) };
   jobs["platform-result"] = { if: `\${{ !cancelled() && ${onlyReady} }}`, name: dispatchJobName("platform-result"), needs: platforms, steps: verdict("--platforms --routed") };
   jobs["queue-result"] = { if: "${{ !cancelled() && github.event_name == 'push' }}", name: `\${{ ${queuePush} && 'queue-result' || 'queue-result-off-queue' }}`,
-    needs: [...ci, "windows", "macos", "ci-result"], permissions: { contents: "read", checks: "write" },
+    needs: [...ci, "windows", "macos", "ci-result"], "timeout-minutes": 5, permissions: { contents: "read", checks: "write" },
     steps: [
       { uses: "actions/checkout@v4", with: { path: "bundle", "fetch-depth": 0, "persist-credentials": false } },
       { uses: "actions/checkout@v4", with: { ref: "refs/heads/main", path: ".queue-main", "persist-credentials": false } },
@@ -372,4 +389,34 @@ void test("CI layout allows only the bounded new result and quick test timing en
   assert.doesNotThrow(() => checkTargetEdits(JSON.stringify(previous), JSON.stringify(targets)));
   const tooLong = { ...targets, prMinutes: { ...targets.prMinutes, "quick-tests": 16 } };
   assert.throws(() => checkTargetEdits(JSON.stringify(previous), JSON.stringify(tooLong)), /may only add bounded/u);
+});
+
+
+void test("Mergify waits longer than the longest suite plus routing and result jobs", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const config = readFileSync(".mergify.yml", "utf8");
+  const source = stringify(workflow);
+  const timings = JSON.stringify(targets);
+  const withQueueBudget = (minutes: number) => config.replace(/checks_timeout: \d+ minutes/u, `checks_timeout: ${minutes} minutes`);
+  assert.doesNotThrow(() => checkCiLayout(source, guardrails, timings, withQueueBudget(321)));
+  for (const minutes of [120, 320]) assert.throws(() => checkCiLayout(source, guardrails, timings, withQueueBudget(minutes)), /must exceed 320 minutes/u);
+});
+
+
+void test("the layout guard protects the scanner, result token, platforms and quick selections on bundles", () => {
+  for (const [job, replace, message] of [
+    ["route", "github.event_name == 'pull_request' || github.event_name == 'push'", /install and use the import scanner/u],
+    ["ci-result", "CI_ACTIONS_TOKEN:", /read touched nightly steps/u],
+    ["windows", " || needs.route.outputs.form == 'queue'", /windows must run when selected/u],
+    ["macos", " || needs.route.outputs.form == 'queue'", /macos must run when selected/u],
+    ["route", "steps.selection.outputs.quick_files", /publish its quick_files selection/u],
+    ["route", "steps.selection.outputs.quick_selection", /publish its quick_selection selection/u],
+  ] as const) {
+    const { workflow, guardrails, targets } = queueLayoutFixture();
+    const rendered = stringify(workflow.jobs[job]);
+    assert.ok(rendered.includes(replace), job);
+    const altered = replace.endsWith(":") ? "MODIFIED:" : "modified";
+    workflow.jobs[job] = parse(rendered.replace(replace, altered)) as object;
+    assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), message, job);
+  }
 });

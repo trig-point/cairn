@@ -46,6 +46,7 @@ const LINUX_RESULTS: readonly [job: string, reason: string, selected: string][] 
   ["web-tests", "web_reason", "web_tests"],
 ];
 const REQUIRED_LINUX_RESULTS = [...LINUX_RESULTS, ["checks", "checks_reason", ""] as const];
+const QUEUE_NEEDS = new Set(["route", "ci-result", "quick-tests", "windows", "macos", ...REQUIRED_LINUX_RESULTS.map(([job]) => job)]);
 const OTHER_DEFERRED: readonly [job: string, reason: string, selected?: string][] = [
   ["windows", "windows_reason", "windows"], ["macos", "macos_reason", "macos"], ["storybook", "storybook_reason"], ["coverage", "coverage_reason"],
 ];
@@ -140,6 +141,7 @@ function platformFailures(needs: Record<string, NeededJob | undefined>, required
 export function checkQueueResult(needs: Record<string, NeededJob | undefined>, event: CiEvent): string[] {
   if (resultForm(event, needs.route?.outputs?.form) !== "queue") throw new Error("queue-result requires a queue branch push");
   const failures = [...linuxResultFailures(needs, true), ...platformFailures(needs, ["windows", "macos"])];
+  for (const job of Object.keys(needs)) if (!QUEUE_NEEDS.has(job)) failures.push(`${job}: unknown queue CI dependency`);
   if (needs["ci-result"]?.result !== "success") failures.push(`ci-result: ${needs["ci-result"]?.result ?? "missing"}`);
   if (needs[QUICK_TESTS_JOB]?.result !== "skipped") failures.push(`${QUICK_TESTS_JOB}: expected skipped in the queue`);
   const nightly = needs.route?.outputs?.nightly_touched;
@@ -226,7 +228,9 @@ async function readDeferredJobs(env = process.env): Promise<Record<string, Neede
   return Object.fromEntries(OTHER_DEFERRED.flatMap(([name]) => {
     const found = jobs.filter(job => job.name === name || job.name.startsWith(`${name} (`));
     if (found.length === 0) return [];
-    return [[name, { result: found.find(job => job.conclusion !== "skipped")?.conclusion ?? (found.every(job => job.conclusion === "skipped") ? "skipped" : "incomplete") }]];
+    const running = found.find(job => job.status !== "completed");
+    const unexpected = found.find(job => job.conclusion !== "skipped");
+    return [[name, { result: running ? running.status : unexpected ? unexpected.conclusion ?? "missing" : "skipped" }]];
   }));
 }
 
