@@ -2711,7 +2711,7 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   assert.equal(await runGo(paths, steps), 0);
   assert.ok(readdirSync(runner.runDir(paths, damaged)).some((name) => name.startsWith("journal.damaged.")), "damaged journal copy survives next DONE");
 
-  // Item 7: closeRunJournal refuses an open journal active < 2 min, accepts only went-back/stayed, and allows closing ended `failed`.
+  // Manual close refuses an open journal active < 2 min, accepts only went-back/stayed, and allows closing ended `failed`.
   const freshOpen = "d".repeat(64);
   mkdirSync(runner.runDir(paths, freshOpen), { recursive: true });
   writeFileSync(runner.runJournalPath(paths, freshOpen), JSON.stringify({
@@ -2729,7 +2729,7 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   }));
   assert.match(await runner.closeRunJournal(paths, failedEnd, "stayed", "host healthy"), /Closed journal .* as stayed/u);
 
-  // Item 9: a pre-stop journal failure inside saveStores throws Refused, clears the update notice, and never calls stopTasks/restart-tasks.
+  // A pre-stop journal or step-log failure inside saveStores throws Refused, clears the update notice, and never calls stopTasks/restart-tasks.
   const { paths: prePaths } = harness(context, trackGo("cairn"));
   mkdirSync(prePaths.owned, { recursive: true });
   const noticeDir = join(prePaths.root, "config");
@@ -2748,16 +2748,32 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   };
   await assert.rejects(
     saveStores(preRun, preChecked, "bin.js", prePaths.root, preIo.io),
-    (error: unknown) => error instanceof Refused && /run journal cannot be written/u.test(error.message),
+    (error: unknown) => error instanceof Refused && /run journal or step log cannot be written/u.test(error.message),
   );
   assert.equal(existsSync(join(noticeDir, UPDATE_NOTICE_FILE_NAME)), false, "update notice is cleared on pre-stop journal failure");
   assert.equal(preIo.events.some((event) => event.startsWith("stop ") || event.startsWith("start ")), false, "pre-stop journal failure must not stop or restart tasks");
 
-  // Item 12: task time limits are derived from RUN_DEADLINE_MS and judge waits.
+  // A failed steps-log write on step("stop-tasks") also throws Refused, clears the update notice, and stops nothing.
+  const stepFailIo = fakeIo(undefined, { tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running" } });
+  const stepFailRun = {
+    go: trackGo("cairn"), paths: prePaths, digest: "b".repeat(64), receipt: {} as Record<string, unknown>,
+    left: () => runner.RUN_DEADLINE_MS,
+    step: (name: string) => { if (name === "stop-tasks") throw new Error("steps log write failed"); },
+    flushJournal: () => Promise.resolve(),
+    markPastStop: () => { throw new Error("markPastStop must not run when step('stop-tasks') fails"); },
+  };
+  await assert.rejects(
+    saveStores(stepFailRun, preChecked, "bin.js", prePaths.root, stepFailIo.io),
+    (error: unknown) => error instanceof Refused && /steps log write failed/u.test(error.message),
+  );
+  assert.equal(existsSync(join(noticeDir, UPDATE_NOTICE_FILE_NAME)), false, "update notice is cleared on stop-tasks step write failure");
+  assert.equal(stepFailIo.events.some((event) => event.startsWith("stop ") || event.startsWith("start ")), false, "stop-tasks step write failure stops nothing");
+
+  // Task time limits are derived from RUN_DEADLINE_MS and judge waits.
   assert.equal(runner.RUN_TASK_MINUTES, Math.ceil((runner.RUN_DEADLINE_MS + runner.JUDGE_WAIT_MS + runner.JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
   assert.equal(runner.RESUME_TASK_MINUTES, Math.ceil((runner.RUN_DEADLINE_MS + runner.ROLLBACK_JUDGE_WAIT_MS) / 60_000));
 
-  // Item 15: resumeRestore writes its own heartbeat sign of life during restore and stops/ends cleanly.
+  // resumeRestore writes its own heartbeat sign of life during restore and stops/ends cleanly.
   const { paths: hbPaths } = await cutOff(context, "files", false);
   const hbDigest = goDigestOf(hbPaths);
   const hbJournalPath = runner.runJournalPath(hbPaths, hbDigest);

@@ -573,7 +573,7 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   back.world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: freshNow, stoppedList: true };
   assert.deepEqual((await back.cycle()).incidents, []);
 
-  // Rule 4: a live run (runner OR resume task Running) is never called dead even after 2+ min.
+  // A live run (runner OR resume task Running) is never called dead even after 2+ min.
   const liveRunner = await setup(context, installing);
   liveRunner.world.host = { health: "unanswered", claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: journal("install"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
   assert.deepEqual((await liveRunner.cycle()).incidents, []);
@@ -581,7 +581,7 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   liveResume.world.host = { health: "unanswered", claimed: true, taskState: "Ready", resumeTaskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
   assert.deepEqual((await liveResume.cycle()).incidents, []);
 
-  // Rule 4 & item 8: an unreadable journal while either task is Running stays quiet; when both tasks are stopped, one reading is quiet and a second consecutive one alerts.
+  // An unreadable journal while either task is Running stays quiet; when both tasks are stopped, one reading is quiet and a second consecutive one alerts.
   for (const running of [{ taskState: "Running", resumeTaskState: "Ready" }, { taskState: "Ready", resumeTaskState: "Running" }] as const) {
     const unreadRunning = await setup(context, installing);
     unreadRunning.world.host = { served: previous, health: "ok", claimed: true, ...running, receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
@@ -593,7 +593,7 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   assert.deepEqual((await unread.cycle()).incidents, []);
   assert.equal((await unread.cycle()).incidents.length, 1);
 
-  // Rule 8: after close-journal (ended went-back/stayed without receipt), watchdog is quiet; pre-stop REFUSED has no go-back.md link.
+  // After close-journal (ended went-back/stayed without receipt), watchdog is quiet; pre-stop REFUSED has no go-back.md link.
   const closed = await setup(context, installing);
   closed.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: null, journal: { ...journal("install", "back"), end: "went-back" } };
   assert.deepEqual((await closed.cycle()).incidents, []);

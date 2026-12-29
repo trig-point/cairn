@@ -906,7 +906,7 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   // Rule 4: a live run (runner OR resume task Running) is never called dead, even past 2 min.
   assert.equal(classifyJournal({ journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: false }, "Running", "Ready").kind, "running");
   assert.equal(classifyJournal({ journal: backJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: true }, "Ready", "Running").kind, "running");
-  // Rule 4 & item 8: unreadable while either task is Running never stops polling or confirms; when both tasks are stopped, a second consecutive unreadable stops polling.
+  // Unreadable while either task is Running never stops polling or confirms; when both tasks are stopped, a second consecutive unreadable stops polling.
   const unreadRunning1 = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 10_000, 10_000);
   const unreadRunning2 = pollNext(unreadRunning1.progress, { claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }, 15_000, 15_000);
   assert.equal(unreadRunning2.done, false);
@@ -921,7 +921,7 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.equal(POLL_DEADLINE_MS, RUN_DEADLINE_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
   assert.equal(RUN_TASK_MINUTES, 80);
 
-  // Rule 1: dead before stop restores watchdog in settleUpdate.
+  // Dead before stop restores watchdog in settleUpdate.
   assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, true), { watchdog: "restore", exitCode: 1 });
   assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, false), { watchdog: "keep", exitCode: 1 });
 
@@ -991,56 +991,60 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "row 1: mode=dry", input: { mode: "dry", host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Dry run does not take over/u, nextUpdateAllowed: false },
     // 2. Host unread.
     { name: "row 2: host unread", input: { host: { unread: true, error: "ssh timed out", seconds: 4 } }, record: "untouched", retireGo: false, sentence: /Could not check earlier update .*ssh timed out/u, nextUpdateAllowed: false },
-    // 3 & B. Never arrived: expired restores + retires; younger waits.
-    { name: "row 3: never arrived (expired)", input: { nowMs: expiredNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "restore", retireGo: true, sentence: /never reached the host; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row B: never arrived (younger than GO_VALID_MS + skew)", input: { nowMs: youngNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /was sent 3 min ago and has not started; wait until/u, nextUpdateAllowed: false },
-    // C. Receipt present while update or resume task is still Running.
-    { name: "row C1: receipt while runner Running", input: { host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Running", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /still finishing/u, nextUpdateAllowed: false },
-    { name: "row C2: receipt while resume Running", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Running" } } }, record: "untouched", retireGo: false, sentence: /still finishing/u, nextUpdateAllowed: false },
-    // 4. Running or interrupted (< 2 min).
-    { name: "row 4: active interrupted (<2m)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: postStopJournal, journalMtime: mtime, hostNow: freshNow } } }, record: "untouched", retireGo: false, sentence: /still active/u, nextUpdateAllowed: false },
-    // 5. Receipt DONE / RESUME-UNCONFIRMED (works even without sender folder per F!).
-    { name: "row 5a: receipt DONE without sender folder (F)", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: true, sentence: /ended DONE; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "row 5b: receipt RESUME-UNCONFIRMED", input: { host: { unread: false, reading: { receipt: { outcome: "RESUME-UNCONFIRMED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: true, sentence: /ended RESUME-UNCONFIRMED; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    // 6. Receipt REFUSED / ROLLED-BACK.
-    { name: "row 6a: receipt REFUSED", input: { host: { unread: false, reading: { receipt: { outcome: "REFUSED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended REFUSED; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 6b: receipt ROLLED-BACK", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended ROLLED-BACK; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    // 7. Held receipts.
-    { name: "row 7a: receipt EXTERNAL-OUTAGE", input: { host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(EXTERNAL-OUTAGE\); run --adopt-held/u, nextUpdateAllowed: false },
-    { name: "row 7b: receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(ROLLBACK-UNSAFE\); run --adopt-held/u, nextUpdateAllowed: false },
-    // 8-12. Receipt FAILED + manual close-journal override.
-    { name: "row 8: FAILED + closed went-back", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /closed as went-back; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 9: FAILED + closed stayed on release (no folder ok, F)", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "row 10: FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 11: FAILED + closed stayed unhealthy", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /not healthy on either release; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
-    { name: "row 12: FAILED without close", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /ended FAILED; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
-    // 13-14. No receipt + dead journal (before vs after stop).
-    { name: "row 13: dead before stop (no go-back.md)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false, journal: makeJournal({ id: runDigest }), journalMtime: mtime, hostNow: deadNow } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed and previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 14: dead after stop", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true, journal: postStopJournal, journalMtime: mtime, hostNow: deadNow } } }, record: "untouched", retireGo: false, sentence: /died at .*; interrupted runs do not go on by themselves yet; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
-    // D. Claimed, no journal, no receipt, tasks stopped.
-    { name: "row D1: claimed, no journal, no stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row D2: claimed, no journal, with stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true } } }, record: "untouched", retireGo: false, sentence: /died after stopping tasks without a journal.*go-back\.md/u, nextUpdateAllowed: false },
-    // 15-21. No receipt + ended/unreadable journal.
-    { name: "row 15: journal ended completed (no folder ok, F)", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "completed" }) } } }, record: "live", retireGo: true, sentence: /completed by its journal; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "row 16a: journal ended went-back", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /ended went-back by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 16b: journal ended refused", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "refused" }) } } }, record: "restore", retireGo: true, sentence: /ended refused by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 17: journal ended stayed on release (no folder ok, F)", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "row 18: journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "row 19: journal ended stayed unhealthy", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /ended stayed, but host is not healthy.*go-back\.md/u, nextUpdateAllowed: false },
-    { name: "row 20: journal ended failed", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "failed" }) } } }, record: "untouched", retireGo: false, sentence: /ended failed by its journal; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
-    { name: "row 21: unreadable journal (tasks stopped)", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "corrupt" } } } }, record: "untouched", retireGo: false, sentence: /unreadable journal \(corrupt\); follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
-    // E. Unfinished restore blocks restore and live.
-    { name: "row E1: unfinishedRestores blocks live", input: { host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 1 } } }, record: "untouched", retireGo: false, sentence: /unfinished restore.*go-back\.md/u, nextUpdateAllowed: false },
-    { name: "row E2: unfinishedRestores blocks restore", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 1 } } }, record: "untouched", retireGo: false, sentence: /unfinished restore.*go-back\.md/u, nextUpdateAllowed: false },
-    // 22 & F. Missing or broken sender folder blocks restore and hold.
-    { name: "row 22a: missing folder blocks restore", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update/u, nextUpdateAllowed: false },
-    { name: "row 22b: broken JSON blocks hold", input: { sender: brokenSender, host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update/u, nextUpdateAllowed: false },
-    // Unwind pre-claim, unread, DONE, and DRY rows in the same table (saying "This update ..." / "Dry run ...", never "Earlier update ..." or "record updated to live" on DRY).
+    // Never arrived: expired restores + retires; younger waits; missing startedAt leaves untouched.
+    { name: "never arrived (expired)", input: { nowMs: expiredNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "restore", retireGo: true, sentence: /never reached the host; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "never arrived (younger than valid window)", input: { nowMs: youngNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /was sent 3 min ago and has not started; wait until/u, nextUpdateAllowed: false },
+    { name: "never arrived without valid startedAt", input: { deploy: { ...installingDeploy, startedAt: "not-a-date" }, nowMs: expiredNowMs, host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /no valid start time.*go-back\.md/u, nextUpdateAllowed: false },
+    // Receipt present while update or resume task is still Running.
+    { name: "receipt while runner Running", input: { host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Running", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /still finishing/u, nextUpdateAllowed: false },
+    { name: "receipt while resume Running", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Running" } } }, record: "untouched", retireGo: false, sentence: /still finishing/u, nextUpdateAllowed: false },
+    // Active run: interrupted (< 2 min) or only the resume task Running without receipt and journal.
+    { name: "active interrupted (<2m)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: postStopJournal, journalMtime: mtime, hostNow: freshNow } } }, record: "untouched", retireGo: false, sentence: /still active/u, nextUpdateAllowed: false },
+    { name: "only resume task Running without receipt or journal", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Running", receipt: null } } }, record: "untouched", retireGo: false, sentence: /still active/u, nextUpdateAllowed: false },
+    // Receipt DONE / RESUME-UNCONFIRMED (works even without sender folder).
+    { name: "receipt DONE without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: true, sentence: /ended DONE; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "receipt RESUME-UNCONFIRMED", input: { host: { unread: false, reading: { receipt: { outcome: "RESUME-UNCONFIRMED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: true, sentence: /ended RESUME-UNCONFIRMED; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    // Receipt REFUSED / ROLLED-BACK.
+    { name: "receipt REFUSED", input: { host: { unread: false, reading: { receipt: { outcome: "REFUSED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended REFUSED; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "receipt ROLLED-BACK", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended ROLLED-BACK; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    // Held receipts.
+    { name: "receipt EXTERNAL-OUTAGE", input: { host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(EXTERNAL-OUTAGE\); run --adopt-held/u, nextUpdateAllowed: false },
+    { name: "receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(ROLLBACK-UNSAFE\); run --adopt-held/u, nextUpdateAllowed: false },
+    // Receipt FAILED + manual close-journal override.
+    { name: "FAILED + closed went-back", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /closed as went-back; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "FAILED + closed stayed unhealthy", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /not healthy on either release; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    { name: "FAILED without close", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /ended FAILED; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    // No receipt + dead journal (before vs after stop).
+    { name: "dead before stop (no go-back.md)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false, journal: makeJournal({ id: runDigest }), journalMtime: mtime, hostNow: deadNow } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed and previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "dead after stop", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true, journal: postStopJournal, journalMtime: mtime, hostNow: deadNow } } }, record: "untouched", retireGo: false, sentence: /died at .*; interrupted runs do not go on by themselves yet; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    // Claimed, no journal, no receipt: stopped tasks (with or without stoppedList) and Queued/Unknown task.
+    { name: "claimed, no journal, no stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "claimed, no journal, with stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true } } }, record: "untouched", retireGo: false, sentence: /died after stopping tasks without a journal.*go-back\.md/u, nextUpdateAllowed: false },
+    { name: "claimed with Queued task and no journal", input: { host: { unread: false, reading: { claimed: true, taskState: "Queued", resumeTaskState: "Ready", receipt: null } } }, record: "untouched", retireGo: false, sentence: /unknown task state; wait for it to finish/u, nextUpdateAllowed: false },
+    // No receipt + ended/unreadable journal.
+    { name: "journal ended completed without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "completed" }) } } }, record: "live", retireGo: true, sentence: /completed by its journal; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "journal ended went-back", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /ended went-back by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended refused", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "refused" }) } } }, record: "restore", retireGo: true, sentence: /ended refused by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended stayed unhealthy", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /ended stayed, but host is not healthy.*go-back\.md/u, nextUpdateAllowed: false },
+    { name: "journal ended failed", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "failed" }) } } }, record: "untouched", retireGo: false, sentence: /ended failed by its journal; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    { name: "unreadable journal (tasks stopped)", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "corrupt" } } } }, record: "untouched", retireGo: false, sentence: /unreadable journal \(corrupt\); follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    // Unfinished restore blocks restore and live.
+    { name: "unfinishedRestores blocks live", input: { host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 1 } } }, record: "untouched", retireGo: false, sentence: /unfinished restore.*go-back\.md/u, nextUpdateAllowed: false },
+    { name: "unfinishedRestores blocks restore", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 1 } } }, record: "untouched", retireGo: false, sentence: /unfinished restore.*go-back\.md/u, nextUpdateAllowed: false },
+    // Missing or broken sender folder blocks restore and hold and names the watchdog state file as next step.
+    { name: "missing folder blocks restore", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update.*watchdog state file/u, nextUpdateAllowed: false },
+    { name: "broken JSON blocks hold", input: { sender: brokenSender, host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /Cannot settle earlier update.*watchdog state file/u, nextUpdateAllowed: false },
+    // Unwind pre-claim, unread, DONE, polled-receipt unread, and DRY rows in the same table.
     { name: "unwind staged", input: { phase: "unwind", step: "staged", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /^This update stopped before arming/u, nextUpdateAllowed: false },
     { name: "unwind placed", input: { phase: "unwind", step: "placed", host: { unread: true } }, record: "untouched", retireGo: false, sentence: /^This update stopped before arming/u, nextUpdateAllowed: false },
     { name: "unwind armed confirmed", input: { phase: "unwind", step: "armed", host: { unread: false, reading: { claimed: false, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: false, sentence: /^This update did not run on the host; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "unwind published unread", input: { phase: "unwind", step: "published", host: { unread: true } }, record: "keep", retireGo: false, sentence: /could not be read after the go/u, nextUpdateAllowed: false },
     { name: "unwind receipt DONE", input: { phase: "unwind", step: "receipt", host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "live", retireGo: false, sentence: /^This update .* ended DONE; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "unwind polled DONE with unread host warns about go.json", input: { phase: "unwind", step: "receipt", polledReceipt: { outcome: "DONE" }, host: { unread: true } }, record: "live", retireGo: false, sentence: /The host could not be read after the go: check that .*go\.json is moved aside/u, nextUpdateAllowed: true, servedForGate: target },
     { name: "unwind dry DRY", input: { phase: "unwind", mode: "dry", step: "receipt", host: { unread: false, reading: { receipt: { outcome: "DRY" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /^Dry run ended DRY; watchdog record untouched\.$/u, nextUpdateAllowed: false },
   ];
 
@@ -1049,7 +1053,8 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
       phase: row.input.phase ?? "takeover",
       mode: row.input.mode ?? "run",
       step: row.input.step,
-      deploy: installingDeploy,
+      polledReceipt: row.input.polledReceipt,
+      deploy: row.input.deploy ?? installingDeploy,
       host: row.input.host ?? { unread: true },
       sender: row.input.sender ?? okSender,
       nowMs: row.input.nowMs ?? expiredNowMs,
@@ -1074,7 +1079,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     assert.equal(checkGate(afterState, row.servedForGate ?? live), row.nextUpdateAllowed, `${row.name}: gateProblems agrees`);
   }
 
-  // Correction A: failed retire leaves watchdog record untouched; CommandLengthError is rethrown loudly.
+  // Failed retire leaves watchdog record untouched; CommandLengthError is rethrown loudly.
   writeFileSync(statePath, installingStr);
   const doneDecision = settleUpdate({ phase: "takeover", mode: "run", deploy: installingDeploy, host: { unread: false, reading: { receipt: { outcome: "DONE" }, taskState: "Ready" } }, sender: okSender, nowMs: expiredNowMs });
   const failedRetire = applySettlement(doneDecision, {
@@ -1085,7 +1090,21 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
   assert.equal(readFileSync(statePath, "utf8"), installingStr, "failed retire leaves record untouched");
   assert.throws(() => settleInstallingRecord(statePath, readFileSync(statePath), "run", () => { throw new CommandLengthError("too long"); }, expiredNowMs, () => {}), CommandLengthError);
 
-  // --adopt-held retires go.json BEFORE changing record, leaves held state untouched if retire fails, and settles DONE receipt with open journal (item 10).
+  // readDeployRequest with runHost settles an installing record at startup and retires go.json before updating the state file.
+  writeFileSync(statePath, installingStr);
+  const startupOps: string[] = [];
+  const startedRequest = hostDeploy.readDeployRequest(
+    ["--target", nextTarget, "--track", "cairn", "--mode", "run", "--node-id", "host-a", "--ssh-host", "host", "--watchdog", machineFile(root)],
+    (_alias, operation) => {
+      startupOps.push(operation);
+      return { receipt: { outcome: "DONE" }, taskState: "Ready", resumeTaskState: "Ready" };
+    },
+  );
+  assert.deepEqual(startupOps, ["host-deploy-late-receipt", "host-deploy-late-retire"]);
+  assert.equal(startedRequest.live.mode, "live");
+  assert.equal(startedRequest.live.release, target);
+
+  // --adopt-held retires go.json before changing record, leaves held state untouched if retire fails, and settles DONE receipt with open journal.
   for (const outcome of ["EXTERNAL-OUTAGE", "ROLLBACK-UNSAFE"] as const) {
     writeFileSync(statePath, installingStr);
     const heldResult = settleInstallingRecord(statePath, readFileSync(statePath), "run", () => ({ receipt: { outcome }, taskState: "Ready" }), expiredNowMs, () => {});
@@ -1111,7 +1130,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     assert.equal((JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState).deploy?.mode, "live");
   }
 
-  // Item 10: DONE receipt with stopped tasks settles even if journal stayed open (end === null).
+  // DONE receipt with stopped tasks settles even if journal stayed open (end === null).
   const liveState: WatchdogState = { expected: target, deploy: { release: target, previous: live, stage: `C:/work/${goObj.target.stage}`, previousStage: `C:/work/${goObj.rollback.stage}`, mode: "live", goDigest: runDigest } };
   assert.equal(hostDeploy.retryDeployPublication(liveState, runDigest, {
     served: target, claimed: true, taskState: "Ready", resumeTaskState: "Ready",
@@ -1119,7 +1138,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     receipt: { digest: runDigest, mode: "run", outcome: "DONE", target: goObj.target, rollback: goObj.rollback },
   }, () => "v0.25.0"), "v0.25.0");
 
-  // Item 11 & Point 1: all encoded host commands stay under cmd.exe's 8,191-character limit and name -TaskPath and -TaskName explicitly.
+  // All encoded host commands stay under cmd.exe's 8,191-character limit and name -TaskPath and -TaskName explicitly.
   const encodedLen = (script: string): number =>
     `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(hostScriptWithHeader(script), "utf16le").toString("base64")}`.length;
   for (const [label, script] of [

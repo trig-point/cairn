@@ -1568,8 +1568,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
     run.updateFacts?.({ tasks: run.go.expectedTasks });
     try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
-    step("stop-tasks");
-    try { await run.flushJournal?.(); } catch (error) { throw new Refused(`the run journal cannot be written: ${message(error)}`, { cause: error }); }
+    try { step("stop-tasks"); await run.flushJournal?.(); } catch (error) { throw new Refused(`the run journal or step log cannot be written: ${message(error)}`, { cause: error }); }
     run.markPastStop?.();
   } catch (error) {
     clearUpdateNotice(receipt);

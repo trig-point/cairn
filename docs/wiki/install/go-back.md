@@ -30,13 +30,15 @@ the restore steps beginning at step 2. If it prints nothing, start each stopped 
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
 again. If Cairn works now, and a refusal named an open or damaged update journal, run the block in
 [Find the update and its backup](#find-the-update-and-its-backup) and close that journal with
-`& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here.
+`& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here (if
+`close-journal` says the journal is already ended, that is fine; there is nothing left to end).
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data. If the alert says `FAILED`, or a later update
   refused because an earlier update's journal is still open or damaged, run the block in
   [Find the update and its backup](#find-the-update-and-its-backup) and close it with
-  `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`.
+  `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed` (if `close-journal` says
+  the journal is already ended, that is fine; there is nothing left to end).
 - **The alert says the update died before it stopped anything: do not go back.** Nothing was stopped
   or changed. Interrupted updates do not go on by themselves yet; the next update ends that journal
   and goes on.
@@ -77,7 +79,8 @@ Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Forma
 `No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
 
 An update that died has no receipt. If a refusal named a 64-character digest, put it in `$digest`
-first; otherwise find the newest run whose journal is still open or unreadable:
+first; otherwise find the newest run whose journal did not end `refused` (an unreadable journal
+counts too):
 
 ```powershell
 $runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
@@ -89,7 +92,7 @@ if (-not $digest) {
     Where-Object {
       $jp = Join-Path $_.FullName 'journal.json'
       if (-not (Test-Path $jp)) { return $false }
-      try { $null -eq (Get-Content $jp -Encoding UTF8 -Raw | ConvertFrom-Json).end } catch { $true }
+      try { (Get-Content $jp -Encoding UTF8 -Raw | ConvertFrom-Json).end -ne 'refused' } catch { $true }
     } | Select-Object -First 1).Name
 }
 if ($plan) { $digest = $plan.Directory.Name -replace '\.stores$' }
@@ -178,6 +181,8 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
    & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
    ```
 
+   If `close-journal` says the journal is already ended, that is fine; there is nothing left to end.
+
    If it does not work, run the command that the restore printed, with `--replace-changed`. It goes back and
    keeps each changed file beside the saved one. Read first
    [what comes back with it](reference.md#rollback).
@@ -196,6 +201,8 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
    ```powershell
    & $node "$runner\host-deploy-runner.mts" close-journal $digest went-back
    ```
+
+   If `close-journal` says the journal is already ended, that is fine; there is nothing left to end.
 
 ## If the restore fails
 
