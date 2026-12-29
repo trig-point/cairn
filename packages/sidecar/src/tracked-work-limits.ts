@@ -28,9 +28,8 @@ export const BOARD_PASS_MISSED_AFTER_MS = 2 * BOARD_PASS_INTERVAL_MS;
 export const BOARD_STOP_COUNTS_AFTER_MS = 5 * BOARD_PASS_INTERVAL_MS;
 /** How often a repository with an open pull request is asked what its target branches require. */
 export const REQUIRED_CHECKS_INTERVAL_MS = 60 * 60_000;
+/** From one pull-request status poll to the next; the same interval also holds for the ledger's list of open pull requests. */
 export const PR_STATUS_INTERVAL_MS = 120_000;
-/** How often each watched repository's open pull requests are read for the readiness ledger. */
-export const OPEN_PULLS_INTERVAL_MS = PR_STATUS_INTERVAL_MS;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */
 export const REVIEW_STAMP_INTERVAL_MS = 30_000;

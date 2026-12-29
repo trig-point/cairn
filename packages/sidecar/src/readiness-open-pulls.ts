@@ -5,7 +5,7 @@ import { addContexts, CONTEXTS, refusesChecks } from "./readiness-checks-reader.
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
 import type { OpenPullCheck, OpenPullConflict, ReadinessOpenPullsStore, StoredOpenPull } from "./readiness-open-pulls-store.ts";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
-import { OPEN_PULLS_INTERVAL_MS } from "./tracked-work-limits.ts";
+import { PR_STATUS_INTERVAL_MS } from "./tracked-work-limits.ts";
 
 const MERGE_QUEUE_BUNDLE_PREFIX = "mergify/merge-queue/";
 const MAX_INLINE_CHECKS = 100;
@@ -330,7 +330,7 @@ export class ReadinessOpenPullsLoop {
     }
     if (!this.#stopped) {
       const schedule = this.#options.schedule ?? defaultSchedule;
-      this.#cancelTimer = schedule(this.#options.intervalMs ?? OPEN_PULLS_INTERVAL_MS, () => {
+      this.#cancelTimer = schedule(this.#options.intervalMs ?? PR_STATUS_INTERVAL_MS, () => {
         this.#cancelTimer = undefined;
         this.#tick();
       });

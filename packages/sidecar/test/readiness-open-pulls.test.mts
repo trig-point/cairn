@@ -10,7 +10,7 @@ import type { LeaseScheduler } from "../src/lease/index.ts";
 import { compareOpenPull, ReadinessOpenPullsLoop, type ReadOpenPull } from "../src/readiness-open-pulls.ts";
 import { openReadinessDatabase, ReadinessOpenPullsStore, type OpenPullCheck, type StoredOpenPull } from "../src/readiness-open-pulls-store.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
-import { OPEN_PULLS_INTERVAL_MS, REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
+import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 
 const START = Date.parse("2026-12-29T12:00:00.000Z");
 const HEAD_ONE = "a".repeat(40);
@@ -154,9 +154,9 @@ async function createWorld(context: TestContext, respond: (call: GraphqlCall, co
     return loop;
   };
   const stepTick = async (loop: ReadinessOpenPullsLoop) => {
-    assert.equal(scheduledDelay, OPEN_PULLS_INTERVAL_MS);
+    assert.equal(scheduledDelay, PR_STATUS_INTERVAL_MS);
     assert.ok(pendingTick !== undefined, "expected a scheduled poll");
-    clock.now += OPEN_PULLS_INTERVAL_MS;
+    clock.now += PR_STATUS_INTERVAL_MS;
     const next = pendingTick;
     pendingTick = undefined;
     next();
@@ -330,7 +330,7 @@ void test("preserves change times across a host restart and shares the file acro
   sibling.prepare("INSERT INTO answers VALUES ('ok')").run();
   sibling.close();
 
-  world.clock.now += OPEN_PULLS_INTERVAL_MS;
+  world.clock.now += PR_STATUS_INTERVAL_MS;
   const secondStore = world.openStore();
   const secondLoop = world.startLoop(secondStore);
   await secondLoop.settled();

@@ -35,7 +35,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 4.6 CAI-7533: on the board, the step to merge follows the ledger's answer wherever the stops are on, and the operator lifts a stop beside the pull request. A failed check that isn't required stays visible beside the answer (learning-orch)
 - [ ] 4.7 CAI-7893: the host refreshes and stores each open pull request's merge answer when a fact changes or a read failed, and exposes the open pull request list through the MCP tool of 2.4
 - [ ] 4.8 CAI-7895: the host watches the open pull requests of its repositories' main branch on its own GitHub points share, storing each pull request's head, base, conflict state, checks, bundle mark, and last change time
-- [ ] 4.9 CAI-7896: the host lifts commit stops and shows the ledger's merge answer through the command and MCP tool of 2.4
+- [ ] 4.9 CAI-7896: the fresh reading of 2.3 and 2.4 names the kind of check a pull request waits for: in a merge queue, brought by the queue, still running right after a merge, and it carries each check's run ID
 
 ## 5. The ledger's check on GitHub
 
