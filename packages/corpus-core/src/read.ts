@@ -520,6 +520,19 @@ export interface SuggestBridgesResult {
 	total?: number;
 }
 
+export async function suggestBridgesFromCorpus(
+	corpus: Corpus,
+	limit?: number,
+	signal?: AbortSignal,
+): Promise<SuggestBridgesResult> {
+	assertCorpusComplete(corpus);
+	const index = await getChunkedIndex(corpus);
+	if (!index) return withUnavailableReason<SuggestBridgesResult>({mode: "scan", available: false, bridges: [], total: 0});
+	const all = await runInTurns(bridgeScan(corpus, index), signal);
+	const cap = limit && limit > 0 ? limit : BRIDGE_SCAN_LIMIT;
+	return withUnavailableReason<SuggestBridgesResult>({mode: "scan", available: true, bridges: all.slice(0, cap), total: all.length});
+}
+
 /** Cross-domain bridge funnel (CAI-120). No `relativePath` → full-corpus scan;
  *  with one → bridges anchored on that doc. The Stage-1 of a two-stage pipeline:
  *  a deterministic funnel emitting judge-ready candidates (an LLM judge is a
@@ -527,21 +540,18 @@ export interface SuggestBridgesResult {
  *  a cache miss. See bridges.ts for the measured funnel. */
 export async function suggestBridges(req: SuggestBridgesRequest): Promise<SuggestBridgesResult> {
 	const corpus = await loadCorpus(req.corpus);
+	if (!req.relativePath) {
+		return suggestBridgesFromCorpus(corpus, req.limit, req.signal);
+	}
 	assertCorpusComplete(corpus);
 	const index = await getChunkedIndex(corpus);
-	if (req.relativePath) {
-		const path = req.relativePath;
-		if (corpus.bodies.get(`${corpus.root}/${path}`) === undefined) {
-			throw new ReadError("NOT_FOUND", `no such doc in corpus: ${path}`);
-		}
-		if (!index) return withUnavailableReason<SuggestBridgesResult>({mode: "doc", available: false, anchor: path, hits: []});
-		const hits = await runInTurns(docBridgeScan(corpus, index, path), req.signal);
-		return withUnavailableReason<SuggestBridgesResult>({mode: "doc", available: hits !== null, anchor: path, hits: hits ?? []});
+	const path = req.relativePath;
+	if (corpus.bodies.get(`${corpus.root}/${path}`) === undefined) {
+		throw new ReadError("NOT_FOUND", `no such doc in corpus: ${path}`);
 	}
-	if (!index) return withUnavailableReason<SuggestBridgesResult>({mode: "scan", available: false, bridges: [], total: 0});
-	const all = await runInTurns(bridgeScan(corpus, index), req.signal);
-	const limit = req.limit && req.limit > 0 ? req.limit : BRIDGE_SCAN_LIMIT;
-	return withUnavailableReason<SuggestBridgesResult>({mode: "scan", available: true, bridges: all.slice(0, limit), total: all.length});
+	if (!index) return withUnavailableReason<SuggestBridgesResult>({mode: "doc", available: false, anchor: path, hits: []});
+	const hits = await runInTurns(docBridgeScan(corpus, index, path), req.signal);
+	return withUnavailableReason<SuggestBridgesResult>({mode: "doc", available: hits !== null, anchor: path, hits: hits ?? []});
 }
 
 export interface GetDocRequest {

@@ -325,7 +325,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal((await refusal(legacyOperator, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     assert.equal((await designation()).designation, null);
     assert.deepEqual((await designation()).directed, listedCrews);
-    const push = once(watcher, "message");
+    const push = once(legacyWatcher, "message");
     assert.equal((await refusal(access, { ...operation, occurrenceId: "older-launch" }))[0], "not-found");
     const set = await setDirector();
     assert.equal(set.state, "Live");

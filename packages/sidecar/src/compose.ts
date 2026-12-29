@@ -23,6 +23,7 @@ import { readRecentLaneHistory } from "./recent-lanes.ts";
 import { createSpawnProfileReader, createAgentProfileStore, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import { SpawnRelay } from "./spawn-relay.ts";
 import { fleetMachines } from "./spawn-relay-fleet.ts";
+import { HostUpdateNotice } from "./host-update-notice.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
@@ -68,7 +69,7 @@ import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
 import { composeMachineCheck } from "./machine-check.ts";
-import { createMachineUpdates, type MachineUpdates } from "./machine-update.ts";
+import { createMachineUpdates, type MachineUpdates, updateHoldReader } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { fleetDisks } from "./fleet-disks.ts";
 import { createTerminalView } from "./terminal-view.ts";
@@ -132,7 +133,7 @@ import {
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
-import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readEndedMoveSync, readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -214,6 +215,7 @@ import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
 import { agentMessageDisposition, hiddenPanes, mayStillType } from "./agent-message.ts";
+import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
@@ -1248,6 +1250,7 @@ async function composeStartedSidecar(
   });
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const githubVault = githubAccessVault(cairnStateDirectory);
+  const hostUpdateNotice = new HostUpdateNotice(cairnStateDirectory, (error) => diagnostics(error));
   const github = githubReaderFor(githubVault);
   const machineReports = new MachineReports({
     path: resolveMachineReportsPath(statePath),
@@ -1389,8 +1392,12 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
-        gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
-          (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
+        gatewaysMoving: () => {
+          const move = readRunningMoveSync(options.stateEnvironment ?? process.env, diagnostics);
+          return move === "unread" ? "move-unknown" : move?.role === "gateways";
+        },
+        endedMove: (move) => readEndedMoveSync(move, options.stateEnvironment ?? process.env,
+          (error) => diagnostics(error)),
         onCorpusTools: (nodeId, report) => {
           if (isDeepStrictEqual(reportedCorpusTools.get(nodeId), report)) return;
           reportedCorpusTools.set(nodeId, report);
@@ -1592,6 +1599,7 @@ async function composeStartedSidecar(
   composedConsumer.current = consumer;
   consumer.useLaneReservations(reservations);
   fleetDefaultsSource?.start(() => consumer.republishStatus(config.daemon.nodeId));
+  hostUpdateNotice.start();
   // Every fleet machine reaches the consumer through the reloader, at composition exactly as on a
   // later SIGHUP, so the duplicate-id check and the ordered apply phase have one home each.
   // Which machines THIS process registered a feed source for. The store now remembers admissions
@@ -1732,6 +1740,7 @@ async function composeStartedSidecar(
       // that came up anyway would serve an empty fleet and look healthy doing it.
       await uplink?.close();
       fleetDefaultsSource?.close();
+      hostUpdateNotice.close();
       consumer.close();
       turnCheckpoint.close();
       starts.close();
@@ -2166,6 +2175,8 @@ async function composeStartedSidecar(
   const updates = machineUpdates.current = createMachineUpdates({ ...runOptions, reportedBuilds, hostBuild: options.releaseBuild,
     updateFor, onFailedChange: nodeId => consumer.restateStatuses([nodeId]),
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
+    moving: updateHoldReader(options.stateEnvironment ?? process.env, diagnostics),
+    onMoveChange: () => consumer.restateStatuses(consumer.availability().keys()),
     admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
     runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
@@ -2247,6 +2258,14 @@ async function composeStartedSidecar(
   const providerEndpoints = createProviderEndpointsDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const providerKeys = createProviderKeysDispatch({ pause: gatewayPause, relay: config.modelRelay, authority: () => machineAuthority, uplink: () => uplink });
   const transportReports = createTransportReports(asks.openDatabase, diagnostics);
+  const compactPresses = new CompactPresses({ feed: consumer, identities: senderIdentity, leases,
+    holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
+    input: inputHandler, authority: machineAuthority,
+    capabilitiesFor: nodeId => uplink?.actionCapabilitiesFor(nodeId) ?? [],
+    isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    diagnostics });
+  consumer.setCompactPresses((nodeId, sessionId) => compactPresses.view(nodeId, sessionId));
   const laneModelSettings = composeLaneModelSettings(options.laneTemplatesPath, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
@@ -2270,6 +2289,7 @@ async function composeStartedSidecar(
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
       "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages, inbox, diagnostics }),
+      "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
@@ -2415,6 +2435,7 @@ async function composeStartedSidecar(
       nodeId => uplink?.laneCredentialsFor(nodeId, admittedGeneration(nodeId)),
     ),
     pendingJoins,
+    hostUpdate: hostUpdateNotice,
     paneRefusal: (message, context) => paneProtection.requestRefusal(message, context),
     nodeIdDefault: config.daemon.nodeId,
     diagnostics,
@@ -2563,6 +2584,7 @@ async function composeStartedSidecar(
     removeAuthorityLeaseSubscription?.();
     transcripts.removeSubscription();
     fleetDefaultsSource?.close();
+    hostUpdateNotice.close();
     consumer.close();
     turnCheckpoint.close();
     starts.close();
@@ -2576,10 +2598,13 @@ async function composeStartedSidecar(
   void sentImages?.open();
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
+  // The port is this process's now, so no other host is still running a press it is about to end.
+  compactPresses.settleAfterRestart();
   reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
   recoverLaneReservations();
   const loadTimer = setInterval(() => {
     recoverLaneReservations();
+    updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
@@ -2641,6 +2666,7 @@ async function composeStartedSidecar(
         reviewLine?.close();
         inboxWake.close();
         retries.current?.close();
+        compactPresses.close();
         agentMessages?.close();
         startupAsks.current?.close();
         reportPrompts.close();
@@ -2678,6 +2704,7 @@ async function composeStartedSidecar(
           removeAuthorityLeaseSubscription?.();
           transcripts.removeSubscription();
           fleetDefaultsSource?.close();
+          hostUpdateNotice.close();
           consumer.close();
           turnCheckpoint.close();
           starts.close();
@@ -3013,6 +3040,7 @@ function createSpawnDirectoryResolver(options: Readonly<{
         path,
       });
       if (response.type === "directory.resolved" && "absolutePath" in response) return { absolutePath: response.absolutePath };
+      if (response.type === "error" && response.fieldPath === "workingDirectory") return { reason: "invalid", detail: response.message };
       if (response.type === "directory.resolved" && "reason" in response) {
         return { reason: response.reason };
       }
@@ -3107,7 +3135,7 @@ function composeLaneReservations(options: Readonly<{
 /** Without a host connection or a configured data host the review store cannot be read. */
 function hostReviewReadFor(uplink: ConnectorUplinkServer | undefined, config: CairnConfig, hostNodeId: string): HostReviewRead | undefined {
   if (uplink === undefined || config.reviewHistory?.dataHostNodeId === undefined) return undefined;
-  return (operation) => uplink.readReviewHistory(hostNodeId, operation);
+  return (operation, signal) => uplink.readReviewHistory(hostNodeId, operation, signal);
 }
 
 /** Without a host connection no machine can be asked. */
@@ -3250,7 +3278,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
     reasons: () => tracked()?.startReasons,
     lifts: (issue) => lifts.list({ kind: "start", ...issue }),
     earlier: {
-      attempts: attempts ?? { workedOn: () => "unread" },
+      attempts: attempts ?? { workedOn: () => "unread", sessionWorkedOn: () => "unread" },
       sessions,
       starts,
       pulls: async (issue, beforeMs, signal) => await tracked()?.startPulls?.(issue, beforeMs, signal) ?? "unread",

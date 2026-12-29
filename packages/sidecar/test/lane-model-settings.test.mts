@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { LANE_MODEL_SETTINGS_PATH, laneModelSettingsAnswerSchema, laneModelSettingsSchema, type ServerMessage } from "@cairn/contract";
+import { DEFAULT_LANE_MODEL_SETTINGS, LANE_MODEL_SETTINGS_PATH, laneModelSettingsAnswerSchema, type ServerMessage } from "@cairn/contract";
 import { createLaneModelSettings } from "../src/lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "../src/lane-model-settings-socket.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
-const fixture = laneModelSettingsSchema.parse(JSON.parse(await readFile(new URL("./fixtures/lane-model-settings.json", import.meta.url), "utf8")));
+const fixture = DEFAULT_LANE_MODEL_SETTINGS;
 
 void test("lane model settings survive a host restart and reset a broken file at its current revision", async context => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-lane-model-settings-"));

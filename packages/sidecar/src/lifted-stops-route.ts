@@ -35,6 +35,7 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
   blockers: "The blockers could not be read", plan: "The plan could not be read", "plan-link": "The plan's link could not be read",
   "earlier-tickets": "The earlier tickets could not be read", "no-time": "Reading took too long", description: "The description could not be read",
   "earlier-task": "An earlier task could not be read", "plan-not-ready": "The plan shows the task as not ready",
+  lifts: "The lifted stops could not be read",
 };
 
 /** Null when the starts can't be read or can't tell. */

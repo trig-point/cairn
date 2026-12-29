@@ -3,8 +3,9 @@
 A review has a few AI models read a change and say whether to ship it. Your agent starts it, checks
 what the models found and records its decisions. Nothing is posted to the pull request.
 
-One login is enough: with one company set up, two of its models review. With more companies, each of
-them does.
+One login is enough: with one company set up, two of its models review.
+While only one company is set up, `cairn setup` and every review say so and name the step that adds another.
+With more companies, each of them does.
 
 ## Before the first review
 
@@ -98,6 +99,14 @@ cairn review-panel record my-change-1 --file decisions.json
 `cairn review-panel --help` shows what goes in the file. Put the pull
 request's number in it as `pr`. The answer holds the count and what is still open.
 
+## Let Cairn choose the panel
+
+Use `cairn review-panel --panel auto`. If the host enables panel selection and
+knows the pull request, it can choose fewer reviewers or skip a text-only change.
+Cairn runs the full panel whenever it cannot verify that a smaller panel applies.
+
+A skipped panel prints `panelStatus: "not-needed"` and records no review verdict.
+
 ## Check a repair
 
 If a review passed with findings and you then changed the branch, another model can read what changed
@@ -123,7 +132,7 @@ The command prints one line of JSON. `result` is one of:
 - `fail`: a finding is still open, the changes bring a new fault, or they hold something unrelated.
   `text` has the reasons, or `receipt` has them for an answer the host
   already had. Push a new commit and check that one.
-- `not-needed`: this commit has a passed review of its own.
+- `result: "not-needed"` means this commit already has a passed review of its own.
 - `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID, unless it says
   to repeat the same request.
 - `not-read`: the stored reviews could not be read. `cause` says why.

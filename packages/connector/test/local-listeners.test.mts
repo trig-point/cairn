@@ -15,7 +15,7 @@ void privateFixtureTest("spawn startup diagnostics retain the credential failure
   await setFixturePrivacy(credentialPath, "file", true);
   const startListeners = await prepareConnectorLocalListeners({
     stateRoot: root, credentialPath, secret: "private-test-secret",
-    connector: { resumeInPane: () => Promise.reject(new Error("not-used")), resumeReady: () => false, gatewaysMoving: () => false, relayCorpusRead: () => Promise.reject(new Error("not-used")), relayCorpusWrite: () => Promise.reject(new Error("not-used")), revokeSelf: () => Promise.reject(new Error("not-used")), relaySpawn: () => Promise.reject(new Error("not-used")), requestGitHubToken: () => Promise.reject(new Error("not-used")),
+    connector: { resumeInPane: () => Promise.reject(new Error("not-used")), resumeReady: () => false, gatewaysMoving: () => false, hostSaysMoving: () => false, relayCorpusRead: () => Promise.reject(new Error("not-used")), relayCorpusWrite: () => Promise.reject(new Error("not-used")), revokeSelf: () => Promise.reject(new Error("not-used")), relaySpawn: () => Promise.reject(new Error("not-used")), requestGitHubToken: () => Promise.reject(new Error("not-used")),
       readLaneAttempts: () => Promise.reject(new Error("not-used")) },
     onDiagnostic(_message, error) { failures.push(error); },
   });
@@ -41,7 +41,7 @@ void test("an unsafe original root disables spawn before other listeners normali
   const startListeners = await prepareConnectorLocalListeners({
     stateRoot: root, credentialPath, secret: "private-test-secret",
     connector: {
-      resumeInPane: () => Promise.reject(new Error("not-used")), resumeReady: () => false, gatewaysMoving: () => false,
+      resumeInPane: () => Promise.reject(new Error("not-used")), resumeReady: () => false, gatewaysMoving: () => false, hostSaysMoving: () => false,
       relayCorpusRead: () => Promise.reject(new Error("not-used")),
       relayCorpusWrite: () => Promise.reject(new Error("not-used")),
       revokeSelf: () => Promise.reject(new Error("not-used")),

@@ -36,6 +36,7 @@ import {
   SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_HEALTHZ_PATH,
   SIDECAR_WEBSOCKET_PATH,
+  UPDATE_NOTICE_CAPABILITY,
   type LinearTeamKeysResponse,
   type RecentLaneHistory,
 } from "@cairn/contract";
@@ -373,6 +374,10 @@ function localSignInCapabilities(hosted: boolean | undefined): readonly (typeof 
   return hosted === true ? [LOCAL_SIGN_IN_CAPABILITY] : [];
 }
 
+function updateNoticeCapabilities(options: BrowserSocketOptions, capabilities: readonly string[]): readonly (typeof UPDATE_NOTICE_CAPABILITY)[] {
+  return options.browserSocket === true && capabilities.includes(UPDATE_NOTICE_CAPABILITY) ? [UPDATE_NOTICE_CAPABILITY] : [];
+}
+
 /** Runs the browser hello on an authenticated socket, then hands it to the router with the frames sent meanwhile. */
 export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketOptions): void {
   webSocket.on("error", () => undefined);
@@ -408,7 +413,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
       if (options.railGroupsHosted === true && isLiveOperator(options)) supported.push(RAIL_GROUPS_CAPABILITY);
       if (options.laneNodeId === undefined || LANE_READS_SLICES) supported.push(TRACKED_WORK_SLICES_CAPABILITY);
       if (options.laneNodeId !== undefined && hello.capabilities.includes(REPORT_QUEUED_CAPABILITY)) supported.push(REPORT_QUEUED_CAPABILITY);
-      supported.push(...localSignInCapabilities(options.localSignInHosted));
+      supported.push(...updateNoticeCapabilities(options, hello.capabilities), ...localSignInCapabilities(options.localSignInHosted));
       return joinRequestsEligible
         ? [...supported, JOIN_REQUESTS_CAPABILITY,
           ...(hello.capabilities.includes(JOIN_ANSWER_CAPABILITY) ? [

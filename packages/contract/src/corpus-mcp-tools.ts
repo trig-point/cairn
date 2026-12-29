@@ -59,7 +59,7 @@ export const SETUP_CHECK_CORPUS_TOOL = "index_status" satisfies CorpusReadToolNa
 
 const toolRegistration = z.enum(["registered", "missing"]).optional();
 /** Per kind, whether a start there gets Cairn's tool server; an absent kind is not reported. */
-export const corpusToolsReportSchema = z.object({ claude: toolRegistration, codex: toolRegistration, gemini: toolRegistration });
+export const corpusToolsReportSchema = z.object({ claude: toolRegistration, codex: toolRegistration, gemini: z.enum(["registered", "missing", "disabled"]).optional() });
 export type CorpusToolsReport = z.infer<typeof corpusToolsReportSchema>;
 
 const provenanceText = z.string().min(1).max(4_096);

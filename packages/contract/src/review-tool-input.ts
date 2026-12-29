@@ -119,6 +119,20 @@ export const riskReadInput = z.strictObject({
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
 
+const riskLevel = z.enum(["none", "quick", "full"]);
+/** What review_risk_read answers, as `--panel auto` reads it. A level or state it doesn't know fails the parse. */
+export const riskReadReply = z.object({
+  state: z.enum(["calculating", "could-not-decide", "answered"]),
+  /** The host's switch; false means the full panel, whatever the level. */
+  picksPanel: z.boolean(),
+  level: riskLevel.optional(), reasons: z.array(text).optional(), mergeBase: text.nullable().optional(),
+  /** Judged at the pull request's present head, not at the asked commit. */
+  fromHead: z.literal(true).optional(),
+  pr: z.number().int().positive().nullable().optional(),
+  quickSeats: z.array(text).min(1).optional(), scoreVersion: count.optional(), rulesVersion: count.optional(),
+});
+export type RiskReadReply = z.output<typeof riskReadReply>;
+
 /** The operator's word that a risk decision was wrong, or taking it back. */
 export const riskWrongInput = z.strictObject({
   number: z.number().int().positive().describe("The change's number in the daily report."),
@@ -240,6 +254,8 @@ export const pullRequestAgentRecord = z.strictObject({
 });
 export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
 
+const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+
 export const panelRunInput = z.strictObject({
   pullRequestAgent: pullRequestAgentRecord.optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
@@ -251,11 +267,31 @@ export const panelRunInput = z.strictObject({
   seats: z.array(storedSeat).min(1).max(40)
     .refine((seats) => new Set(seats.map((seat) => seat.seatId)).size === seats.length, { message: "Name each seat once" }),
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
-  setUp: z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100).optional(),
+  setUp: setUpReviewers.optional(),
+  setUpAt: dateTime.optional(),
+  /** What the risk level said and which panel ran for it: code whose level was "none" gets the quick panel. */
+  panelChoice: z.strictObject({ panel: z.enum(["quick", "full"]), level: riskLevel, reasons: z.array(text),
+    scoreVersion: count, rulesVersion: count }).optional(),
 }).refine((run) => run.complete === (run.stopCode === null), { message: "Only an incomplete run has a stop code" });
 export type PanelRunRecord = z.output<typeof panelRunInput>;
 export type PanelRunWrite = z.input<typeof panelRunInput>;
 export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.enum(["recorded", "already_recorded"]), runId: text });
+
+/** Asks the host to store that a commit needs no panel. The level and its reasons come from the host's own answer, never from here. */
+export const noPanelInput = z.strictObject({ runId: storedRunId, repository: repositoryName, commit: commitId, targetBranch: text,
+  mergeBase: commitId, scoreVersion: count, rulesVersion: count });
+export type NoPanelRecord = z.output<typeof noPanelInput>;
+
+/** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
+export const companiesNowSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("one"), line: z.string() }),
+  z.strictObject({ state: z.enum(["none", "several", "unknown", "not-read"]) }),
+]);
+export type CompaniesNow = z.output<typeof companiesNowSchema>;
+
+/** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
+export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 
 const decidedFinding = {
   summary: trimmedText, severity: z.enum(["high", "medium", "low"]), locations: z.array(text).default([]),
@@ -342,7 +378,7 @@ export const MAX_REVIEWS_TICKETS = 1_000;
 const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });
 /** The host's own read. The sizes of `pullRequests` and `tickets` are checked where they are answered, so a list that is too long gets a named reason. */
 export const reviewsInput = z.strictObject({
-  /** With a `head`, the answer is the count of that commit's stored reviews; no host sends one yet. */
+  /** With a `head`, the answer is the count of that commit's stored reviews. */
   pullRequests: z.array(reviewedPullRequest.extend({ head: commitId.exactOptional(), targetBranch: trimmedText.exactOptional(),
     mergeBase: commitId.exactOptional() })),
   tickets: z.array(trimmedText),

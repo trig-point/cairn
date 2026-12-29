@@ -49,7 +49,8 @@ const THREAD_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const ITEM_ID_SHAPE = /^cx-[A-Za-z0-9_-]{32}$/u;
 const BASE64URL_SHAPE = /^[A-Za-z0-9_-]+$/u;
 const VENDOR_KIND_SHAPE = /^[A-Za-z][A-Za-z0-9]{0,39}$/u;
-const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "declined"]);
+const FAILED_STATUSES: ReadonlySet<string> = new Set(["failed", "declined"]);
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", ...FAILED_STATUSES]);
 
 export type CodexTranscriptReaderOptions = Readonly<{
   server: CodexTranscriptServer;
@@ -643,6 +644,7 @@ function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask, skills: 
           text: finished ? mask(recordedOutput(entry.kind, item, false) ?? "") : null,
           clip: { clipped: false },
           abandoned: false,
+          ...(tool.status !== undefined && FAILED_STATUSES.has(tool.status) ? { failed: true as const } : {}),
         },
       };
     }

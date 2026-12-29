@@ -34,17 +34,13 @@ export function checkMergifyConfig(source: string, settingsSource = readFileSync
   const rules = config.queue_rules;
   if (!Array.isArray(rules) || rules.length !== 1) throw new Error("Mergify must have one main queue");
   const main = rules[0]!;
-  const baseRuleKeys = [
-    "batch_max_wait_time", "batch_size", "branch_protection_injection_mode", "checks_timeout",
-    "merge_conditions", "merge_method", "name", "queue_conditions",
-  ];
-  // Mergify refuses "merge" beside a required_status_checks rule; allow "none" with mhaslinsky alongside "merge" during the switch.
-  const hasLegacyMode = main?.branch_protection_injection_mode === "merge"
-    && isDeepStrictEqual(Object.keys(main).sort(), baseRuleKeys);
-  const hasNoneMode = main?.branch_protection_injection_mode === "none"
-    && main.merge_bot_account === "mhaslinsky"
-    && isDeepStrictEqual(Object.keys(main).sort(), [...baseRuleKeys, "merge_bot_account"].sort());
-  if (main?.name !== "main" || main.merge_method !== "squash" || (!hasLegacyMode && !hasNoneMode)) {
+  // Mergify refuses "merge" beside a required_status_checks rule; require "none" with mhaslinsky.
+  if (main?.name !== "main" || main.merge_method !== "squash"
+    || main.branch_protection_injection_mode !== "none" || main.merge_bot_account !== "mhaslinsky"
+    || !isDeepStrictEqual(Object.keys(main).sort(), [
+      "batch_max_wait_time", "batch_size", "branch_protection_injection_mode", "checks_timeout",
+      "merge_bot_account", "merge_conditions", "merge_method", "name", "queue_conditions",
+    ])) {
     throw new Error("Mergify must squash from the main queue without automatic queueing");
   }
   const required = ["check-success = ci-result", "check-success = guardrails"];

@@ -3,7 +3,8 @@ merge_queue:
 
 queue_rules:
   - name: main
-    branch_protection_injection_mode: merge
+    branch_protection_injection_mode: none
+    merge_bot_account: mhaslinsky
     queue_conditions:
       - base = main
       - check-success = guardrails

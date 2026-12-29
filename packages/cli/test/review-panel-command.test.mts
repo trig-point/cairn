@@ -18,7 +18,7 @@ import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter } from "@cairn/review-store";
-import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
+import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile,
   refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
@@ -30,34 +30,19 @@ import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
-import { ReviewStoreRefusal, type HistoryAsk, type PanelSend } from "../src/review-request.ts";
-import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
+import { ReviewStoreRefusal, type HistoryAsk } from "../src/review-request.ts";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
-import { gitIn } from "./support/backup-sandbox.mts";
+import { admissionFixture, echoingCodex, fixtureBirth, fixtureHost, gitIn, modelHost, poolClaude, posix, repoAnswer, requestSandbox,
+  storedRunFixture } from "./support/review-panel-fixtures.mts";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
-
-const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
-const fixtureBirth = "fixture-process";
-
-function fixtureHost(now = () => 100, inspect = () => fixtureBirth) {
-  return { boot: reviewBootIdentity(), wall: () => 100, now, inspect };
-}
 
 function calibrationHost(now: () => number, inspect?: () => string, wall = now) {
   return { ...fixtureHost(now, inspect), wall, observeLaunches: () => ({ complete: true, live: [],
     baseline: { identities: new Set<string>(), groups: new Set<number>() } }) };
-}
-
-async function admissionFixture(context: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-admission-")));
-  context.after(() => rmSync(root, { recursive: true, force: true }));
-  const directory = join(root, "admission");
-  await provisionReviewAdmission("review-fixture", directory);
-  return directory;
 }
 
 function snapshotService(directory: string): ReviewAdmissionService {
@@ -75,36 +60,6 @@ function approvalFixture(
     measuredAt: 99, expiresAt: limits.expiresAt, evidenceRef: createHash("sha256").update(evidence).digest("hex") };
   const measurementDigest = createHash("sha256").update(JSON.stringify(measurement)).digest("hex");
   return { key: resolved.key, approval: { nodeId: "review-fixture", profile, measurement, measurementDigest }, evidence };
-}
-
-// On macOS /usr/bin/git only looks up and starts the real one, which doubles the cost of every Git call in this file.
-const gitFolders = process.platform === "darwin" ? [gitIn(tmpdir(), ["--exec-path"]).trim()] : [];
-
-function requestSandbox(context: TestContext) {
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
-  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME, codex: process.env.CODEX_HOME };
-  process.env.XDG_STATE_HOME = scratch;
-  process.env.XDG_CONFIG_HOME = scratch;
-  // A Claude seat with no sign-in on record is not set up, so the stand-ins get one, not this machine's.
-  process.env.HOME = join(scratch, "signed-in-home");
-  mkdirSync(join(process.env.HOME, ".claude"), { recursive: true });
-  writeFileSync(join(process.env.HOME, ".claude", ".credentials.json"), "{}", { mode: 0o600 });
-  process.env.PATH = [dirname(process.execPath), ...gitFolders, "/usr/bin", "/bin"].join(delimiter);
-  delete process.env.CRITIC_BILLING;
-  delete process.env.CODEX_HOME;
-  context.after(() => {
-    if (prior.codex !== undefined) process.env.CODEX_HOME = prior.codex;
-    if (prior.state === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior.state;
-    if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
-    if (prior.config === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.config;
-    if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
-    if (prior.home === undefined) delete process.env.HOME; else process.env.HOME = prior.home;
-    rmSync(scratch, { recursive: true, force: true });
-  });
-  const prompt = join(scratch, "focus.md");
-  writeFileSync(prompt, "Check the committed change.");
-  const args = (id: string) => ["--prompt-file", prompt, "--request-id", id, "--repo", scratch, "--base-remote", "fixture", "--include", "qwen3.8"];
-  return { scratch, prompt, args };
 }
 
 function approachArgs(file: string, id: string) {
@@ -384,17 +339,17 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const errors: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
   const header = writeGatewayHeader(scratch, baseUrl);
-  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8") => {
+  const run = async (id: string, promptBytes: number, include = "sonnet,qwen3.8", ...flags: string[]) => {
     writeFileSync(prompt, "x".repeat(promptBytes));
     process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
     errors.length = 0;
     requests = 0;
     const output: string[] = [];
     const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
-      "--include", include], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+      ...(include ? ["--include", include] : []), ...flags], line => output.push(line), { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
     const sizes = /no seat started\. (?:sonnet|conventions): Committed patch is (\d+) bytes and the prompt has room for (\d+)\n/u.exec(errors.join(""));
     const seats = output[0] ? (JSON.parse(output[0]) as { seats: unknown[] }).seats.length : 0;
-    return { exitCode, sizes, seats, requests };
+    return { exitCode, sizes, seats, requests, words: errors.join("") };
   };
   const far = 100_000;
   const over = await run("patch-fit", far);
@@ -436,6 +391,15 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   gitIn(repo, ["update-ref", "refs/remotes/fixture/main", "HEAD~1"]);
   const leftOut = await run("patch-left-out", 100);
   assert.deepEqual([leftOut.sizes, leftOut.seats], [null, 2]);
+  writeFileSync(join(repo, "large.ts"), lines(5_000));
+  writeFileSync(join(repo, "small.ts"), "export const kept = true;\n");
+  commit("expand the large file");
+  const automatic = await run("automatic-patch-fit", far, "", "--panel", "auto");
+  assert.deepEqual([automatic.exitCode, automatic.seats, automatic.requests], [2, 0, 0]);
+  assert.ok(automatic.sizes);
+  const retried = await run("automatic-patch-fit", far, "", "--panel", "auto", "--leave-out", "large.ts");
+  assert.ok(retried.seats > 0, retried.words);
+
 });
 
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
@@ -550,19 +514,6 @@ async function codexSeatOutcomes(context: TestContext, models: readonly string[]
   }
   return outcomes;
 }
-
-// Answers with the prompt it was given, so a case can read what a reviewer was told.
-const echoingCodex = `#!${process.execPath}
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-if (args[0] === "--version") console.log("codex-cli 0.179.0");
-else if (args.includes("login")) console.log("Logged in using ChatGPT");
-else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }, { slug: "gpt-6.1-terra" }] }));
-else require("node:stream/consumers").text(process.stdin).then(prompt => {
-  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: prompt + "\\nVERDICT: SHIP" }));
-  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
-});
-`;
 
 void test("a panel given --leave-out passes the size check and its reviewer reads no left-out file", posix, async context => {
   const { scratch, prompt } = requestSandbox(context);
@@ -1446,46 +1397,6 @@ function emptyCommitCheckout(repo: string): void {
   writeFileSync(join(repo, ".git", "HEAD"), `${head}\n`);
   writeFileSync(join(repo, ".git", "refs", "remotes", "fixture", "main"), `${head}\n`);
 }
-
-// Joined so the config guard does not read a fixture tunnel target as a configured host.
-const modelHost = ["anthropic", "com"].join(".");
-
-// Answers auth status only after a request through its proxy, which a check that blocks the event loop cannot get.
-const poolClaude = `#!/usr/bin/env node
-const fs = require("node:fs");
-const options = process.argv.slice(2);
-const proxy = process.env.HTTPS_PROXY;
-const emit = value => console.log(JSON.stringify(value));
-const tunnel = (name, next) => {
-  const head = ["CONNECT", [name, 443].join(":"), "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n";
-  const socket = require("node:net").connect(Number(new URL(proxy).port), "127.0.0.1",
-    () => socket.write(head));
-  socket.once("data", () => next(socket));
-};
-if (options[0] === "--version") console.log("2.1.333 (Claude Code)");
-else if (options[0] === "auth") {
-  if (proxy) fs.writeFileSync(__dirname + "/port", new URL(proxy).port);
-  const report = () => emit({
-    loggedIn: !fs.existsSync(__dirname + "/signed-out") && (Boolean(proxy) || !fs.existsSync(__dirname + "/no-own-login")),
-    authMethod: proxy ? "oauth_token" : ["claude", "ai"].join("."), apiProvider: "firstParty" });
-  if (proxy) tunnel("auth.${modelHost}", socket => { socket.destroy(); report(); });
-  else report();
-} else {
-  fs.appendFileSync(__dirname + "/launches", JSON.stringify({ options, env: process.env }) + "\\n");
-  process.stdin.resume().on("end", () => {
-    const model = options[options.indexOf("--model") + 1];
-    const tools = options.indexOf("--allowedTools");
-    const finish = () => {
-      emit({ type: "system", subtype: "init", tools: tools < 0 ? [] : options[tools + 1].split(","),
-        mcp_servers: tools < 0 ? [] : [{ name: "committed_view", status: "connected" }], plugins: [], skills: [] });
-      emit({ type: "result", is_error: false, result: model.includes("opus") ? "APPROVE" : "No findings. The supplied commit evidence holds an empty tree, so there is no changed line to cite and nothing that could regress at run time.",
-        modelUsage: { [model]: { inputTokens: 1, outputTokens: 1 } } });
-    };
-    if (proxy && fs.existsSync(__dirname + "/hang")) tunnel("review.${modelHost}", () => {});
-    else finish();
-  });
-}
-`;
 
 // Tells the gateway fixture that it started, and in one round first needs the event loop that serves the pool listener.
 const panelCodex = `#!/usr/bin/env node
@@ -2790,61 +2701,6 @@ void test("a record failure through the seat gate keeps its words after the refu
 });
 
 // A checkout of a GitHub repository with one committed change, and stand-ins whose seats answer or are unavailable.
-async function storedRunFixture(context: TestContext) {
-  const { scratch, prompt } = requestSandbox(context);
-  const directory = await admissionFixture(context);
-  const repo = join(scratch, "checkout");
-  mkdirSync(repo);
-  const commit = () => {
-    gitIn(repo, ["add", "-A"]);
-    gitIn(repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "change"]);
-    return gitIn(repo, ["rev-parse", "HEAD"]).trim();
-  };
-  gitIn(repo, ["init", "-q"]);
-  writeFileSync(join(repo, "kept.txt"), "kept row\n");
-  const base = commit();
-  gitIn(repo, ["update-ref", "refs/remotes/fixture/main", base]);
-  gitIn(repo, ["config", "remote.fixture.url", "http://127.0.0.1:1/cairn-github/Owner/Repo"]);
-  writeFileSync(join(repo, "kept.txt"), "changed row\n");
-  writeFileSync(join(repo, "generated.txt"), "generated row\n");
-  const head = commit();
-  const codexHome = process.env.CODEX_HOME;
-  context.after(() => { if (codexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = codexHome; });
-  process.env.CODEX_HOME = join(scratch, "authority");
-  mkdirSync(process.env.CODEX_HOME);
-  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "fixture", { mode: 0o600 });
-  const bin = join(scratch, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
-  process.env.PATH = [bin, process.env.PATH].join(delimiter);
-  const errors: string[] = [];
-  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
-  let answer: Awaited<ReturnType<PanelSend>> = { kind: "stored" };
-  let beforeSend: ((runId: string) => void) | undefined;
-  const sent: { operationId?: string; arguments: PanelRunWrite }[] = [];
-  const unsentRoot = join(scratch, "cairn", "review-unsent");
-  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), isRunStored: () => Promise.resolve(false),
-    beforeDelivery: () => { for (const name of beforeSend ? unsent() : []) beforeSend!(name.slice(0, -".json".length)); },
-    sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve(answer); }) as PanelSend };
-  const run = async (id: string, ...more: string[]) => {
-    const output: string[] = [];
-    const exitCode = await runReviewPanelCommand(["--prompt-file", prompt, "--request-id", id, "--repo", repo, "--base-remote", "fixture",
-      "--include", "codex-gpt-6.2-sol", ...more], line => output.push(line), execution);
-    return { exitCode, output };
-  };
-  const store = async (id: string) => {
-    const output: string[] = [];
-    const exitCode = await runReviewPanelCommand(["store", id], line => output.push(line), execution);
-    return { exitCode, output };
-  };
-  const unsent = () => { try { return readdirSync(unsentRoot).sort(); } catch { return []; } };
-  // Runs inside the stand-in seat, before it answers.
-  const seatAlso = (code: string) => writeFileSync(join(bin, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',
-    `${code}\n  fs.writeFileSync(args[args.indexOf("-o") + 1]`), { mode: 0o700 });
-  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, unsentRoot, execution, seatAlso,
-    answers: (next: typeof answer, before?: typeof beforeSend) => { answer = next; beforeSend = before; } };
-}
-
 void test("a pull request panel stores each answer for the exact commit without a call from an agent", posix, async context => {
   const fixture = await storedRunFixture(context);
   assert.equal((await fixture.run("stored-run-1", "--leave-out", "generated.txt", "--include", "neon-agy")).exitCode, 0);
@@ -3100,16 +2956,61 @@ void test("a run whose command ends badly after its seats is not stored as compl
   assert.deepEqual([write.complete, write.stopCode, write.seats[0]!.status], [false, "results-not-written", "reviewed"]);
 });
 
+void test("a review's result says on stderr that one company reviews, and its JSON stays as it was", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const asked: string[] = [];
+  Object.assign(fixture.execution, { readCompanies: (runId: string) => {
+    asked.push(runId);
+    return Promise.resolve({ state: "one" as const, line: "Reduced: only Codex reviews." });
+  } });
+  const { exitCode, output } = await fixture.run("alone-run-1");
+  assert.equal(exitCode, 0);
+  assert.deepEqual(asked, ["alone-run-1"]);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reduced: only Codex reviews\.$/mu);
+  assert.ok(!output.join("").includes("Reduced:"), output.join(""));
+});
+
+void test("after a review the person hears about the companies, also on a replay and when the host is away", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  let asked = 0;
+  Object.assign(fixture.execution, { readCompanies: () => { asked += 1; return Promise.resolve({ state: "not-read" as const }); } });
+  await fixture.run("heard-run-1");
+  await fixture.run("heard-run-1");
+  assert.equal(asked, 2, "a replay sends nothing and still asks");
+  fixture.errors.length = 0;
+  fixture.answers({ kind: "unreached", why: "host down" });
+  await fixture.run("heard-run-2");
+  assert.equal(asked, 2);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
+});
+
+void test("a replay skips the companies read when the stored-run lookup fails", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  await fixture.run("replay-offline");
+  fixture.errors.length = 0;
+  let storedLookups = 0, companiesLookups = 0;
+  Object.assign(fixture.execution, {
+    isRunStored: () => { storedLookups++; return Promise.reject(new Error("host down")); },
+    readCompanies: () => { companiesLookups++; return Promise.resolve({ state: "several" as const }); },
+  });
+  assert.equal((await fixture.run("replay-offline")).exitCode, 0);
+  assert.deepEqual([fixture.sent.length, storedLookups, companiesLookups], [1, 1, 0]);
+  assert.match(fixture.errors.join(""), /^cairn review-panel: Reviewer companies: not read$/mu);
+});
+
 void test("ship run prints its result before the saved run is sent", posix, async context => {
   const fixture = await storedRunFixture(context);
   const printed: string[] = [];
   const printedAtSend: string[][] = [];
+  let asked = 0;
   const exitCode = await runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "ship-run-1", "--prompt-file", fixture.prompt,
     "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], line => printed.push(line),
-    { ...fixture.execution, sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
+    { ...fixture.execution, readCompanies: () => { asked += 1; return Promise.resolve({ state: "unknown" as const }); },
+      sendPanelRun: () => { printedAtSend.push([...printed]); return Promise.resolve({ kind: "unreached", why: "host down" }); } });
   assert.equal(exitCode, 0);
   assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
   assert.deepEqual(printedAtSend, [printed]);
+  assert.equal(asked, 0, "an unreached host is not asked a second time");
 });
 
 void test("a round nobody works on starts no seat, and its request ID starts after an agent is named and keeps that first answer", posix, async context => {
@@ -3135,9 +3036,6 @@ void test("a round nobody works on starts no seat, and its request ID starts aft
   };
   assert.equal(await replay(), "builder");
 });
-
-const repoAnswer = (state: "nobody" | "worker" | "not-known", reason?: string) =>
-  ({ kind: "answer" as const, repository: "owner/repo", number: 5, state, agents: [], ...reason === undefined ? {} : { reason } });
 
 void test("a caller stopped while asking keeps no answer, and the same request ID asks again", posix, async context => {
   const fixture = await storedRunFixture(context);

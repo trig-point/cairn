@@ -1,8 +1,8 @@
-import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
 import type { CliproxyVolumeNames } from "@cairn/host-service/cliproxy-endpoints";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
-export const GEMINI_VOLUME = "cliproxyapi-data";
+export const GEMINI_VOLUME = MODEL_GATEWAY_VOLUME_NAMES.gemini;
 
 /** What a removal says about the endpoints and paid keys that go with the Gemini volume; neither, no line. */
 export function endpointLine(names: CliproxyVolumeNames | Error): string | undefined {

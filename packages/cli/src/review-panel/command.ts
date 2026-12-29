@@ -5,19 +5,19 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
+import { pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, signedInReviewSeatPins, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { storeApproachCheck } from "../review-request.ts";
-import { askRiskQuestion, type RiskAsk } from "./risk-question.ts";
+import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
+import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
-import { pullRequestAgentRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
@@ -27,11 +27,12 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
-import { parseReviewPanelOptions, requiredPromptFile, REVIEW_PANEL_USAGE } from "./options.ts";
+import { parseReviewPanelOptions, quickPanelSeats, requiredPromptFile, REVIEW_PANEL_USAGE } from "./options.ts";
+import { decidePanel, fullPanel, noPanelEnvelope, type PanelDecision } from "./panel-choice.ts";
+import { repositoryOf } from "./repository-of.ts";
 import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
-import { deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
+import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, singleMergeBase, storeSavedRun } from "./stored-run.ts";
 import { recordFindings } from "./record-findings.ts";
-import type { HistoryAsk, PanelSend } from "../review-request.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
@@ -46,6 +47,7 @@ interface PreparedStart {
   /** For a result that counts only once it is stored: stores it and returns what to print. */
   storeFirst?: ((result: ReviewRequestResult) => Promise<ReviewRequestResult>) | undefined;
   patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
+  beforeAccept?: (() => Promise<void>) | undefined;
   /** Asks the host who works on the pull request; unset where a round has none. */
   whoWorks?: ((signal: AbortSignal) => ReturnType<typeof askWhoWorks>) | undefined;
   run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number,
@@ -248,6 +250,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
     runId, repo: options.repo, ...(options.promptFile !== undefined && { promptFile: basename(options.promptFile) }), targetBranch: options.targetBranch,
     baseRemote: options.baseRemote, startedAt: new Date().toISOString(), pid: process.pid,
     selectedSeatIds: options.seats.map(seat => seat.id), expectedSeats: options.seats.length,
+    ...(options.panelChoice && { panelChoice: options.panelChoice }),
     ...(sidecarDir !== runDir ? { sidecarDir } : {}),
   };
   writeReviewRunManifest(runDir, manifest);
@@ -258,6 +261,8 @@ export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; 
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
+  /** Asks the host which companies review now; the installed route unless given. */
+  readCompanies?: CompaniesRead;
   /** Asks the host whether it has a run, and sends the decisions about one. */
   isRunStored?: (runId: string, signal: AbortSignal) => Promise<boolean>;
   askHistory?: HistoryAsk;
@@ -266,7 +271,9 @@ export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; 
   /** Stores an approach check and returns why it could not. */
   storeApproach?: typeof storeApproachCheck; askRisk?: RiskAsk; askWhoWorks?: WhoWorksAsk;
   /** Gets the line that says why no seat started. */
-  onRefusal?: (line: string) => void };
+  onRefusal?: (line: string) => void;
+  /** Ends the wait for the risk level of `--panel auto`. */
+  riskLimit?: AbortSignal };
 type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTerminalStatus) => void; stored?: StoredRunEnd | undefined };
 
 function failure(error: unknown): ReviewRequestResult {
@@ -325,6 +332,7 @@ export function calibrationPanelIdentity(args: string[]) {
   if (parsed === "help") throw new Error("Expected calibration panel options");
   requiredPromptFile(parsed);
   if (parsed.leftOutPaths) throw new Error("Calibration does not take --leave-out");
+  if (parsed.panel) throw new Error("Calibration does not take --panel");
   const billing = requestedBilling() ?? "work";
   const config = readReviewConfig();
   const options = joinAloneSeats(parsed, config);
@@ -383,32 +391,141 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : [])])).digest("hex");
 }
 
-/** Returns a recorded result to replay, or undefined once this caller holds the accepted run. */
-async function acceptRequest(admission: ReviewAdmission, id: string, profile: string, fingerprint: string,
-  signal: AbortSignal, timeoutMs: number): Promise<ReviewRequestResult | undefined> {
+function automaticFingerprint(options: StartOptions, prompt: string, calibration: string | undefined): string | undefined {
+  if (calibration !== undefined || options.mode !== undefined || options.panel !== "auto") return undefined;
+  const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
+  return createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", repo, targetBranch, baseRemote, expectedHead, timeoutMs,
+    toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
+    ...(options.promptFile === undefined ? ["standard-brief"] : [])])).digest("hex");
+}
+
+async function requestedCommits(options: PanelOptions): Promise<Commits> {
+  const commits = await pinnedCommits(options);
+  if (options.expectedHead !== undefined && commits.head !== options.expectedHead) throw new Error("Checkout HEAD differs from --expected-head");
+  return commits;
+}
+
+const errorWords = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function availableQuickSeats(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
+  const seats = quickPanelSeats(ids);
+  if (typeof seats === "string") return seats;
+  const login = readSeatLogin(seats, config);
+  if (login.kind === "unreadable") return login.reason;
+  const profile = panelProfile({ ...options, seats }, billing, routes, login);
+  const missing = seats.find(seat => seatNotSetUp(seat, login, options.codexCommand) !== undefined ||
+    (seat.kind !== "gateway" && seat.kind !== "direct" && seat.kind !== "neon" && profile[seat.kind] === null));
+  return missing ? `quick reviewer ${missing.id} is not set up here` : seats;
+}
+
+class ReviewCheckoutChanged extends Error {}
+
+async function stillClean(options: PanelOptions, head: string): Promise<boolean> {
+  const repo = realpathSync.native(options.repo);
+  const checkout = await checkoutSnapshot(repo, reviewGit(repo));
+  if (checkout.treeClean && checkout.headSha === head) return true;
+  if (options.expectedHead !== undefined) throw new ReviewCheckoutChanged("Checkout changed while choosing the review panel");
+  return false;
+}
+
+type RiskChoice = Readonly<{ billing: Billing["requested"] | undefined; routes: ApiRoutes; config: ReviewConfig; execution: ReviewExecution; signal: AbortSignal }>;
+type NoPanel = Extract<PanelDecision, { panel: "none" }>;
+type PickedPanel = (Exclude<PanelDecision, NoPanel> & { recordRisk?: true }) | (NoPanel & { change: NoPanelRecord });
+type AutomaticRun = Readonly<{ fingerprint: string; commits: Commits; recordRisk: boolean; message: string; worker: PullRequestAgentRecord | undefined }>;
+
+async function pickPanel(options: PanelOptions, commits: Commits, { billing, routes, config, execution, signal }: RiskChoice): Promise<PickedPanel> {
+  if (options.leftOutPaths) return fullPanel("the request leaves files out");
+  if (options.baseRemote !== "origin") return fullPanel(`base remote ${options.baseRemote} is not origin`);
+  if (options.finalDisposition) return { ...fullPanel("the request carries a disposition"), recordRisk: true };
+  const { head, base } = commits;
+  if (!head || !base) return fullPanel("the checkout or its base could not be read");
+  try {
+    const repo = realpathSync.native(options.repo);
+    const git = reviewGit(repo);
+    const checkout = await checkoutSnapshot(repo, git);
+    if (!checkout.treeClean || checkout.headSha !== head) return { ...fullPanel("the checkout is not a clean copy of the commit"), recordRisk: true };
+    const repository = await repositoryOf(git, options.baseRemote);
+    const mergeBase = await singleMergeBase(git, base, head);
+    const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base }, signal, execution.askRisk, execution.riskLimit);
+    const picked = decidePanel(answer, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
+    if (picked.panel === "full") return picked;
+    if (picked.panel === "quick") return await stillClean(options, head) ? picked : fullPanel("the checkout changed while asking for risk", picked.said);
+    const { scoreVersion, rulesVersion } = picked.said;
+    return { ...picked, change: { runId: options.requestId, repository, commit: head, targetBranch: options.targetBranch, mergeBase, scoreVersion, rulesVersion } };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ReviewCheckoutChanged) throw error;
+    return { ...fullPanel(errorWords(error)), recordRisk: true };
+  }
+}
+
+async function recordNoPanel(options: PanelOptions, picked: NoPanel & { change: NoPanelRecord },
+  admission: ReviewAdmission, fingerprint: string, { execution, signal }: RiskChoice, worker: PullRequestAgentRecord | undefined) {
+  const { change, said } = picked;
+  const replay = await acceptRequest(admission, change.runId, null, fingerprint, signal, options.timeoutMs);
+  if (replay) {
+    announceReplay(change.runId);
+    return replay;
+  }
+  let result: ReviewRequestResult | undefined;
+  try {
+    if (!await stillClean(options, change.commit)) return fullPanel("the checkout changed while choosing the panel", said);
+    const stored = await (execution.sendPanelRun ?? sendPanelRun)({ name: "review_no_panel_record", arguments: change,
+      operationId: `no-panel-${createHash("sha256").update(change.runId).digest("hex")}` }, AbortSignal.any([signal, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)]));
+    signal.throwIfAborted();
+    if (stored.kind !== "stored") return fullPanel(`"no panel" was not stored: ${stored.why}`, said);
+    const envelope = { ...noPanelEnvelope(change, said), ...(worker && { pullRequestAgent: worker }) };
+    result = { exitCode: 0, stdout: JSON.stringify(envelope), stderr: "" };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ReviewCheckoutChanged) throw error;
+    return fullPanel(errorWords(error), said);
+  } finally {
+    await admission.finish(change.runId, true, result);
+  }
+  process.stderr.write(`Review panel: no panel needed, ${picked.why}\n`);
+  reportWorker(worker);
+  return result;
+}
+
+/** Claims a free ID or replays the owner. A null profile claims it without a panel. */
+async function acceptRequest(admission: ReviewAdmission, id: string, profile: string | null, fingerprint: string,
+  signal: AbortSignal, timeoutMs: number, beforeAccept?: () => Promise<void>): Promise<ReviewRequestResult | undefined> {
   // Wall time, so a sleep counts: the caller's credentials run out on it.
   const began = admission.wall();
-  let shown = performance.now();
+  const progress = { shown: performance.now() };
   for (;;) {
-    let state: ReviewRequestState | undefined = admission.admit(id, profile, fingerprint);
-    if (state.kind === "queued") {
-      // A caller that takes over keeps the limit it started with, as do its credentials.
-      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs); return undefined; }
-      catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
+    const state = admission.admit(id, profile, fingerprint);
+    if (state.kind !== "queued") {
+      const replay = await waitForRequest(admission, id, fingerprint, signal, timeoutMs, began, progress, state);
+      if (replay) return replay;
+      continue;
     }
-    while (state?.kind === "wait") {
-      const elapsed = admission.wall() - began;
-      // The first caller may wait for a slot and then run.
-      if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
-      if (performance.now() - shown >= 2_000) {
-        process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
-        shown = performance.now();
-      }
-      await delay(250, undefined, { signal });
-      state = admission.lookup(id, fingerprint);
-    }
-    if (state?.kind === "finished") return state.result;
+    if (profile === null) return undefined;
+    // A caller that takes over keeps the limit it started with, as do its credentials.
+    try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs, beforeAccept); return undefined; }
+    catch (error) { if (!(error instanceof ReviewRequestTaken)) throw error; }
   }
+}
+
+async function waitForRequest(admission: ReviewAdmission, id: string, fingerprint: string, signal: AbortSignal, timeoutMs: number,
+  began = admission.wall(), progress = { shown: performance.now() }, state = admission.lookup(id, fingerprint)): Promise<ReviewRequestResult | undefined> {
+  while (state?.kind === "wait") {
+    const elapsed = admission.wall() - began;
+    // The first caller may wait for a slot and then run.
+    if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
+    if (performance.now() - progress.shown >= 2_000) {
+      process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
+      progress.shown = performance.now();
+    }
+    await delay(250, undefined, { signal });
+    state = admission.lookup(id, fingerprint);
+  }
+  return state?.kind === "finished" ? state.result : undefined;
+}
+
+function announceReplay(id: string): void {
+  process.stderr.write(`Returned recorded run ${id}; a new run needs a new --request-id\n`);
 }
 
 function emit(result: ReviewRequestResult, output: (text: string) => void): number {
@@ -427,8 +544,10 @@ async function emitAndStore(result: ReviewRequestResult, output: (text: string) 
   return exitCode || 1;
 }
 
+type ReviewerSetup = Readonly<{ setUp: ReturnType<typeof reviewersSetUp>; setUpAt: string }>;
+
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig): Promise<PreparedStart> {
+  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig, setUpAt: string, auto?: AutomaticRun): Promise<PreparedStart> {
   if (options.mode === "repair") return options.start;
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
@@ -457,39 +576,52 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
+  const reviewerSetup = { setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
   let setup: Promise<SeatSetup> | undefined;
   const seatSetup = (repo: string | undefined) => setup ??= readSeatSetup(repo, enabled);
   let exclusion: PatchExclusion | undefined;
+  let quickCheckout: Checkout | undefined;
   const snapshotCache: ReviewSnapshotCache = new Map();
   return {
     key: profile.key,
     fingerprint: async () => {
-      commits = await pinnedCommits(options);
-      if (options.expectedHead !== undefined && commits.head !== options.expectedHead) {
-        throw new Error("Checkout HEAD differs from --expected-head");
-      }
+      commits = auto?.commits ?? await requestedCommits(options);
       exclusion = await patchExclusion(options, commits);
       // Named without the joined seats, so a repeat of this ID still finds its run if the machine's setup changed.
-      return requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
+      return auto?.fingerprint ?? requestFingerprint(options, prompt, billing, routes, commits, readSeatLogin(options.seats, config));
     },
     verifyReplay: undefined,
     store: undefined,
     patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => notSetUp.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion, snapshotCache),
+    beforeAccept: options.panelChoice?.panel === "quick" ? async () => {
+      const repo = realpathSync.native(options.repo);
+      const checkout = await checkoutSnapshot(repo, reviewGit(repo));
+      if (!checkout.treeClean || checkout.headSha !== commits?.head) throw new ReviewCheckoutChanged("Checkout changed while waiting for the quick panel");
+      quickCheckout = checkout;
+    } : undefined,
     whoWorks: (signal: AbortSignal) => askWhoWorks(options, commits, execution.askWhoWorks, signal),
     run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void,
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
-        { seatSetup, login, notSetUp, snapshotCache, setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+        { seatSetup, login, notSetUp, snapshotCache, reviewerSetup, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
+          quickCheckout, recordRisk: !options.panel || auto?.recordRisk === true,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
 
 async function askWhoWorks(options: PanelOptions, commits: Commits | undefined, ask: WhoWorksAsk | undefined, signal: AbortSignal) {
   if (!commits?.head || !commits.base) return undefined;
-  return whoWorks({ git: reviewGit(realpathSync.native(options.repo)), baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: commits.head },
-    AbortSignal.any([signal, AbortSignal.timeout(WHO_WORKS_LIMIT_MILLISECONDS)]), ask);
+  let seconds = 0;
+  const progress = setInterval(() => process.stderr.write(
+    `Review panel: asking who works on the pull request, ${seconds += 2}s elapsed\n`), 2_000).unref();
+  try {
+    const answer = await whoWorks({ git: reviewGit(realpathSync.native(options.repo)), baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: commits.head },
+      AbortSignal.any([signal, AbortSignal.timeout(WHO_WORKS_LIMIT_MILLISECONDS)]), ask);
+    signal.throwIfAborted();
+    return answer;
+  } finally { clearInterval(progress); }
 }
 
 async function readSeatSetup(repo: string | undefined, enabled: boolean) {
@@ -526,12 +658,7 @@ async function patchRefusal(selected: readonly Seat[], checkout: string, brief: 
 async function refusalForNobody(admission: ReviewAdmission, id: string, fingerprint: string,
   start: Awaited<ReturnType<typeof prepareStart>>, signal: AbortSignal): Promise<string | undefined> {
   if (admission.note(id, fingerprint) !== undefined) return undefined;
-  let seconds = 0;
-  const progress = setInterval(() => process.stderr.write(
-    `Review panel: asking who works on the pull request, ${seconds += 2}s elapsed\n`), 2_000).unref();
-  let answer: Awaited<ReturnType<typeof whoWorks>> | undefined;
-  try { answer = await start.whoWorks?.(signal); }
-  finally { clearInterval(progress); }
+  const answer = await start.whoWorks?.(signal);
   // A stopped caller learned nothing, so the next one asks again.
   signal.throwIfAborted();
   if (answer === undefined) return undefined;
@@ -544,10 +671,12 @@ async function refusalForNobody(admission: ReviewAdmission, id: string, fingerpr
 }
 
 async function startRefusal(admission: ReviewAdmission, id: string, fingerprint: string,
-  start: Awaited<ReturnType<typeof prepareStart>>, signal: AbortSignal): Promise<string | undefined> {
+  start: PreparedStart, signal: AbortSignal, automatic: boolean): Promise<string | undefined> {
+  if (!automatic && admission.lookup(id, fingerprint)) return undefined;
   const tooLarge = await start.patchRefusal?.(signal);
   if (tooLarge) return `${tooLarge.id}: ${tooLarge.reason}`;
-  return refusalForNobody(admission, id, fingerprint, start, signal);
+  if (!automatic) return refusalForNobody(admission, id, fingerprint, start, signal);
+  return undefined;
 }
 
 function refuseStart(reason: string, execution: ReviewExecution): number {
@@ -559,11 +688,19 @@ function refuseStart(reason: string, execution: ReviewExecution): number {
 
 function keptWorker(admission: ReviewAdmission, id: string, fingerprint: string | undefined): PullRequestAgentRecord | undefined {
   const note = fingerprint === undefined ? undefined : admission.note(id, fingerprint);
-  if (note === undefined) return undefined;
-  const record = pullRequestAgentRecord.parse(JSON.parse(note));
-  const line = unknownWorkerLine(record);
+  return note === undefined ? undefined : pullRequestAgentRecord.parse(JSON.parse(note));
+}
+
+function reportWorker(record: PullRequestAgentRecord | undefined): void {
+  const line = record && unknownWorkerLine(record);
   if (line !== undefined) process.stderr.write(`${line}\n`);
-  return record;
+}
+
+function workerAtStart(admission: ReviewAdmission, id: string, fingerprint: string, auto: AutomaticRun | undefined) {
+  if (auto) process.stderr.write(auto.message);
+  const worker = auto ? auto.worker : keptWorker(admission, id, fingerprint || undefined);
+  reportWorker(worker);
+  return worker;
 }
 
 async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: ReviewRequestResult) => Promise<void>) {
@@ -593,9 +730,68 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   return { result, unwritten };
 }
 
+async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, fingerprint: string, choice: RiskChoice) {
+  const commits = await requestedCommits(options);
+  const representative = await askWhoWorks(options, commits, choice.execution.askWhoWorks, choice.signal);
+  if (representative?.kind === "nobody") return { refusal: representative.message };
+  const worker = representative?.record;
+  let picked = await pickPanel(options, commits, choice);
+  choice.signal.throwIfAborted();
+  if (picked.panel === "none") {
+    const saved = await recordNoPanel(options, picked, admission, fingerprint, choice, worker);
+    if ("exitCode" in saved) return { result: saved };
+    picked = saved;
+  }
+  const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
+    ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
+  const roundCommits = picked.panel === "full" && options.expectedHead === undefined ? await requestedCommits(options) : commits;
+  const auto: AutomaticRun = { fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,
+    message: `Review panel: ${picked.panel} panel, ${picked.why}\n` };
+  return { round, auto };
+}
+
+async function replayAutomatic(admission: ReviewAdmission, options: StartOptions, fingerprint: string | undefined, signal: AbortSignal) {
+  if (fingerprint === undefined) return undefined;
+  const recorded = await waitForRequest(admission, options.requestId, fingerprint, signal, options.timeoutMs);
+  if (recorded) announceReplay(options.requestId);
+  return recorded;
+}
+
+type PanelRequestDecision = { result: ReviewRequestResult } | { refusal: string };
+type PreparedPanelRequest = PanelRequestDecision | { start: PreparedStart; fingerprint: string; auto?: AutomaticRun };
+
+async function preparePanelRequest(options: StartOptions, prompt: string, admission: ReviewAdmission, execution: ReviewExecution,
+  signal: AbortSignal, autoFingerprint: string | undefined, initialBilling: Billing["requested"] | undefined): Promise<PreparedPanelRequest> {
+  const recorded = await replayAutomatic(admission, options, autoFingerprint, signal);
+  if (recorded) return { result: recorded };
+  const billing = autoFingerprint === undefined ? initialBilling : requestedBilling();
+  const setUpAt = new Date(Date.now()).toISOString();
+  const config = readReviewConfig();
+  admission.panelSlots = reviewPanelSlots(config);
+  const routes = providerRoutes();
+  const plan = options.mode === undefined && autoFingerprint !== undefined
+    ? await planAutomatic(options, admission, autoFingerprint, { billing, routes, config, execution, signal }) : undefined;
+  if (plan?.result) return { result: plan.result };
+  if (plan?.refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, plan.refusal);
+  const start = await prepareStart(plan?.round ?? options, prompt, billing, routes, execution, config, setUpAt, plan?.auto);
+  if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
+  if (execution.calibration !== undefined) return { start, fingerprint: "" };
+  const fingerprint = await start.fingerprint();
+  const refusal = await startRefusal(admission, options.requestId, fingerprint, start, signal, plan?.auto !== undefined);
+  if (refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, refusal);
+  return { start, fingerprint, ...(plan?.auto && { auto: plan.auto }) };
+}
+
+async function replayOrRefuse(admission: ReviewAdmission, options: StartOptions, autoFingerprint: string | undefined, signal: AbortSignal,
+  refusal: string): Promise<PanelRequestDecision> {
+  const winner = await replayAutomatic(admission, options, autoFingerprint, signal);
+  return winner ? { result: winner } : { refusal };
+}
+
 export async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
   execution: ReviewExecution): Promise<number> {
-  const billing = options.mode === undefined ? requestedBilling() : undefined;
+  const autoFingerprint = automaticFingerprint(options, prompt, execution.calibration);
+  const initialBilling = options.mode === undefined && autoFingerprint === undefined ? requestedBilling() : undefined;
   const runId = options.requestId;
   const abort = new AbortController();
   // A process signal passes its name; a caller's abort passes an event.
@@ -606,32 +802,26 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
   let admission: ReviewAdmission | undefined;
   let held = false;
   let drained = true;
-  let fingerprint: string | undefined;
   try {
     // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
-    const config = readReviewConfig();
-    admission.panelSlots = reviewPanelSlots(config);
-    const start = await prepareStart(options, prompt, billing, providerRoutes(), execution, config);
+    const prepared = await preparePanelRequest(options, prompt, admission, execution, abort.signal, autoFingerprint, initialBilling);
+    if ("result" in prepared) return emit(prepared.result, output);
+    if ("refusal" in prepared) return refuseStart(prepared.refusal, execution);
+    const { start, fingerprint, auto } = prepared;
     const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
-    if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
-      fingerprint = await start.fingerprint();
-      // Before admission, so a refused ID stays free. A recorded ID is replayed without measuring.
-      const known = admission.lookup(runId, fingerprint);
-      const refusal = known ? undefined : await startRefusal(admission, runId, fingerprint, start, abort.signal);
-      if (refusal !== undefined) return refuseStart(refusal, execution);
-      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs);
+      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs, start.beforeAccept);
       if (recorded) {
         start.verifyReplay?.(recorded);
-        process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
+        announceReplay(runId);
         return await settle(recorded);
       }
     }
     held = true;
-    const worker = keptWorker(admission, runId, fingerprint);
+    const worker = workerAtStart(admission, runId, fingerprint, auto);
     const budget = AbortSignal.timeout(options.timeoutMs);
     const deadline = Date.now() + options.timeoutMs;
     const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; }, deadline, worker)
@@ -716,11 +906,12 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 }
 
 async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
-  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], setUp: ReturnType<typeof reviewersSetUp>, pullRequestAgent: PullRequestAgentRecord | undefined) {
+  cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], reviewerSetup: ReviewerSetup, pullRequestAgent: PullRequestAgentRecord | undefined) {
   try {
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
-      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, pullRequestAgent,
+      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, ...reviewerSetup, pullRequestAgent,
+      ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
       seats: results.map(result => {
         const selected = options.seats.find(seat => seat.id === result.seat.id);
@@ -764,13 +955,13 @@ function saveStoredRun(end: StoredRunEnd, result: ReviewRequestResult, unwritten
 }
 
 /** The last look at the checkout. `problem` ends a pinned run whose checkout moved, and `stored` is what is kept either way. */
-async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined; setUp: ReturnType<typeof reviewersSetUp>; pullRequestAgent: PullRequestAgentRecord | undefined },
+async function endOfPinnedRun(options: PanelOptions, execution: { calibration: boolean; isolated: string | undefined; budget: AbortSignal; exclusion: PatchExclusion | undefined; reviewerSetup: ReviewerSetup; pullRequestAgent: PullRequestAgentRecord | undefined },
   context: { repo: string; head: string; baseRef: string; prompt: string } | null, run: { results: readonly PanelSeatResult[];
     cleanBefore: boolean; sidecarDir: string; unwritten: boolean; signal: AbortSignal; stopReason: () => string | undefined }) {
   const { calibration, isolated, budget, exclusion } = execution;
   // Drafted from the results in memory, before the last look at the checkout can end the run.
   const draft = calibration || isolated !== undefined || !context ? undefined
-    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results, execution.setUp, execution.pullRequestAgent);
+    : await draftStoredRun(options, context, run.cleanBefore, exclusion?.files ?? [], run.results, execution.reviewerSetup, execution.pullRequestAgent);
   const pinned = options.expectedHead !== undefined;
   const look = context && (draft || pinned) ? await lookAtCheckout(context) : undefined;
   const checkout = pinned && look && look.state !== "unchanged" ? look.state : undefined;
@@ -792,8 +983,9 @@ function watchCalibration(calibration: boolean, admission: ReviewAdmission, runI
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
-    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; setUp: ReturnType<typeof reviewersSetUp>; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
+    login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; reviewerSetup: ReviewerSetup; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; snapshotCache: ReviewSnapshotCache; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
+    quickCheckout: Checkout | undefined; recordRisk: boolean;
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -832,7 +1024,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const repo = realpathSync.native(options.repo);
       git = reviewGit(repo, preparationGate && { signal, gate: preparationGate });
       const checkout = git;
-      snapshot = await sharedStep("Review checkout", abort, () => checkoutSnapshot(repo, checkout));
+      snapshot = execution.quickCheckout ?? await sharedStep("Review checkout", abort, () => checkoutSnapshot(repo, checkout));
       // The base the request fingerprint names; the ref may have moved while this run was queued.
       baseCommit = commits === undefined ? await sharedStep("Review base", abort, () => resolveBase(checkout, baseRef))
         : commits.base ?? undefined;
@@ -849,7 +1041,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const billed = await sharedStep("Review origin", abort,
       () => billingFor(options, context ? git : undefined, routes, billingOverride, profile.muse !== null, url => { originUrl = url; }));
     // Not awaited: the seats start as before. With files left out the panel doesn't review the whole commit.
-    if (context && !exclusion && !calibration) {
+    if (context && !exclusion && !calibration && execution.recordRisk) {
       void askRiskQuestion({ head: context.head, remote: options.baseRemote, base: options.targetBranch, baseCommit: context.baseRef, originUrl },
         AbortSignal.any([signal, riskQuestion.signal]), execution.askRisk);
     }
@@ -940,13 +1132,25 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
+async function printCompanies(runId: string, reached: boolean, { sendPanelRun, readCompanies }: ReviewExecution) {
+  // A caller with its own way to the store has its own way to read it.
+  const read = readCompanies ?? (sendPanelRun ? undefined : readCompaniesNow);
+  if (reached && !read) return;
+  // A host that was just not reached is not asked again.
+  const companies: CompaniesNow = reached && read ? await read(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)) : { state: "not-read" };
+  const line = companiesLine(companies);
+  if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
+}
+
 async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
   const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {
     execution.beforeDelivery?.(exitCode);
-    const kept = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
-    await nameRecordCommand(options.requestId, kept, execution.isRunStored);
+    const { kept, reached } = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+    const recordReachable = await nameRecordCommand(options.requestId, kept, execution.isRunStored);
+    // After delivery, so that this run's own report counts.
+    await printCompanies(options.requestId, reached && recordReachable, execution);
   }
   return exitCode;
 }

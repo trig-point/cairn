@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Readable } from "node:stream";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
+import { admissionClock } from "../src/admission-probe.ts";
 import { waitForHistory } from "../src/review-busy.ts";
-import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer } from "../src/review-request.ts";
+import { isUnenrolledMember, runReviewReport, runReviewRequest, panelAnswer, companiesLine, companiesAnswer } from "../src/review-request.ts";
 
 void test("preserves the caller mutation ID and raw tool result", async () => {
   const operation = { name: "review_record", arguments: { repo: "réview" }, operationId: "caller-edit-1" };
@@ -645,4 +646,46 @@ void test("only the store's confirmation of that run counts, and only a named re
   ] as const) assert.equal(panelAnswer(answer, "run-1").kind, expected, name);
   const failed = panelAnswer(reply({ code: "STORE_FAILED", message: "The store\nis locked" }, true), "run-1");
   assert.deepEqual(failed, { kind: "unreached", why: "The store is locked" });
+});
+
+void test("the reviewer notice prints the host’s line and is silent when no notice is needed", () => {
+  const one = { state: "one", line: "Reduced: only Codex reviews." } as const;
+  assert.equal(companiesLine(one), one.line);
+  assert.equal(companiesLine({ state: "not-read" }), "Reviewer companies: not read");
+  for (const state of ["none", "several", "unknown"] as const) assert.equal(companiesLine({ state }), undefined, state);
+});
+
+void test("a busy host is asked again about the companies, and a refusal is not read without a dump", async context => {
+  const reply = (text: string, isError: boolean) => ({ kind: "fleet", result: { outcome: "tool-result", result: { isError, content: [{ type: "text", text }] } } }) as never;
+  const replies = [reply('{"message":"Review history lock is busy"}', true), reply('{"companies":{"state":"several"}}', false)];
+  const clock = { ...admissionClock, now: () => 0, wait: () => Promise.resolve() };
+  const signal = new AbortController().signal;
+  const logged = context.mock.method(console, "error", () => undefined);
+  const progress = context.mock.method(process.stderr, "write", () => true);
+  await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"companies":{"state":"several"}}', false)), signal, clock);
+  assert.equal(progress.mock.callCount(), 0, "setup shows its own progress line only");
+  assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(replies.shift()!), signal, clock), { state: "several" });
+  assert.deepEqual(await companiesAnswer("review_set_up_record", () => Promise.resolve(reply('{"code":"BAD_INPUT"}', true)), signal, clock), { state: "not-read" });
+  assert.equal(logged.mock.callCount(), 0);
+});
+
+void test("ending setup interrupts a busy reviewer retry without a second ask or a late diagnostic", async context => {
+  const controller = new AbortController();
+  const stopped = new Error("setup deadline");
+  const logged = context.mock.method(console, "error", () => undefined);
+  const paused = Promise.withResolvers<AbortSignal | undefined>();
+  const clock = { ...admissionClock, now: () => 0, wait: (_milliseconds: number, signal?: AbortSignal) => {
+    paused.resolve(signal);
+    return new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+  } };
+  let asks = 0;
+  const answer = companiesAnswer("review_set_up_record", () => {
+    asks++;
+    return Promise.resolve({ kind: "local-unavailable", reason: "busy" });
+  }, controller.signal, clock);
+  assert.equal(await paused.promise, controller.signal);
+  controller.abort(stopped);
+  await assert.rejects(answer, stopped);
+  assert.equal(asks, 1);
+  assert.equal(logged.mock.callCount(), 0);
 });

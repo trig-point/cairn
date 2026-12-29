@@ -8,7 +8,7 @@ import { resolveConfigFilePath, resolveFleetStatePath, withSystemHome, resolveMa
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "./config-values.ts";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { readOwnerOnlyText } from "./fleet-revocation-file.ts";
-import { compareRoleNumber, machineRoleSchema, recordedRolesSchema, recordNumberSchema, type RoleNumber } from "./fleet/role-number.ts";
+import { compareRoleNumber, endedMoveOf, machineRoleSchema, recordedRolesSchema, recordNumberSchema, type EndedMove, type RoleNumber } from "./fleet/role-number.ts";
 
 /** Every yes from the operator for a machine taking a role. Only a yes adds an entry; a fault goes in its own file. */
 export const HOST_RECORD_FILE_NAME = "host-record.json";
@@ -271,11 +271,16 @@ export async function readGatewayWritesPaused(environment: ConfigEnvironment = p
 
 export const gatewaysRunOn = (machine: string) => `${machine} runs the gateways.`;
 
+const SEE_STATUS = "See: cairn role-move status";
+/** The one line for whatever a running move refuses. */
+export const movingLine = ({ role, machine }: Pick<HostRecordEntry, "role" | "machine">, next = SEE_STATUS): string =>
+  `${role === "host" ? "Host is" : "Gateways are"} moving to ${machine}. ${next}`;
+
 /** Why a command that changes a gateway must not run here, in one line, or undefined. An unreadable record refuses too. */
 export async function readGatewayMoveRefusal(environment: ConfigEnvironment = process.env, nodeId?: string): Promise<string | undefined> {
   try {
     const move = await readRunningMove(environment);
-    if (move?.role === "gateways") return `Gateways are moving to ${move.machine}. See: cairn role-move status`;
+    if (move?.role === "gateways") return movingLine(move);
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     return error.message;
@@ -301,21 +306,32 @@ export async function readGatewayUnreadable(environment: ConfigEnvironment = pro
  * no start, the host's word still does.
  */
 export function readGatewaysMovingSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): boolean {
+  const move = readRunningMoveSync(environment, onUnreadable);
+  return move !== "unread" && move?.role === "gateways";
+}
+
+/** The move of either role that is open or started here, for a caller that can't wait. */
+export function readRunningMoveSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): HostRecordEntry | "unread" | undefined {
+  const entries = readEntriesSync(environment, onUnreadable);
+  return entries === "unread" ? entries : runningMove(entries);
+}
+
+function readEntriesSync(environment: ConfigEnvironment, onUnreadable: (error: Error) => void): readonly HostRecordEntry[] | "unread" {
   const { recordPath } = resolveHostRecordPaths(environment);
-  let text: string;
   try {
-    text = readFileSync(recordPath, "utf8");
+    return recordSchema.parse(JSON.parse(readFileSync(recordPath, "utf8"))).entries;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     onUnreadable(new UnreadableHostFile(recordPath, error));
-    return false;
+    return "unread";
   }
-  try {
-    return runningMove(recordSchema.parse(JSON.parse(text)).entries)?.role === "gateways";
-  } catch (error) {
-    onUnreadable(new UnreadableHostFile(recordPath, error));
-    return false;
-  }
+}
+
+/** The host's answer to a machine whose record still has this move running; undefined while it runs, or for one the host doesn't know. */
+export function readEndedMoveSync({ role, number }: RoleNumber, environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): EndedMove | undefined {
+  const entries = readEntriesSync(environment, onUnreadable);
+  const entry = entries === "unread" ? undefined : entries.find((one) => one.role === role && one.number === number);
+  return entry === undefined ? undefined : endedMoveOf({ role, number, machine: entry.machine, at: entry.at, outcome: entry.outcome });
 }
 
 export type AnnouncedRole = RoleNumber & Readonly<{ machine: string }>;
@@ -459,6 +475,16 @@ const mayBecome = (from: Outcome, to: Outcome): boolean => from === to || (to !=
 /** After a restore a number can be given twice, so a number alone doesn't name a move. */
 export const isSameMove = (one: Omit<HostRecordEntry, "outcome">, other: Omit<HostRecordEntry, "outcome">) =>
   one.role === other.role && one.number === other.number && one.machine === other.machine && one.previousMachine === other.previousMachine && one.at === other.at;
+
+/** Ends this machine's running move as the host says it ended. Returns whether the record changed: only the same move, and never backwards. */
+export async function endRunningMove({ role, number, machine, at, outcome }: EndedMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<boolean> {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  const running = runningMove(record?.entries ?? []);
+  if (record === undefined || running === undefined || !isSameMove(running, { ...running, role, number, machine, at }) || !mayBecome(running.outcome, outcome)) return false;
+  await saveEntries(recordPath, record, record.entries.map((entry) => entry === running ? withOutcome(entry, outcome) : entry), { flushFolder: true }, operations);
+  return true;
+}
 
 /** A copy says something that the host's record doesn't, so it is never written over. */
 export class RecordMisfit extends Error {

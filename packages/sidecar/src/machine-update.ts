@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
+import { updateHoldReason, machineUpdateOutcome, type ErrorMessage, type MachineUpdateRun, type ServerMessage } from "@cairn/contract";
+import { readUpdatesHeldSync } from "@cairn/contract/program-run";
 import { createCommandRuns, SLOW_MS, unrefTimer, type AskRunOptions } from "./ask-run.ts";
 import { runEnded, runView } from "./ask-run-store.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -10,7 +11,7 @@ import { uncertain, type MachineCheck } from "./machine-check.ts";
 import { createOperatorList } from "./operator-list.ts";
 import { live, SIGN_IN, type Failure } from "./terminal-operator.ts";
 import type { RouterDispositionTable } from "./router/router.ts";
-import type { MachineUpdate, UpdateBlock } from "./update-command.ts";
+import type { MachineUpdate, UpdateBlock, UpdateHold } from "./update-command.ts";
 
 export type MachineUpdateOptions = AskRunOptions & Readonly<{
   /** Undefined for a machine with nothing to update to, the host and Linux included. Read at the click. */
@@ -19,6 +20,10 @@ export type MachineUpdateOptions = AskRunOptions & Readonly<{
   onFailedChange?: ((nodeId: string) => void) | undefined;
   /** Called for each machine whose run starts or stops holding back its Update. */
   onBusyChange?: ((nodeId: string) => void) | undefined;
+  /** Why every update is held back: a move of the host or the gateways, or nobody can tell. Read at the click. */
+  moving: () => UpdateHold | undefined;
+  /** Called once `checkMove` finds that a move began or ended. */
+  onMoveChange?: (() => void) | undefined;
   /** The machines admitted now; undefined while the fleet state cannot be read. */
   admitted: () => ReadonlySet<string> | undefined;
   /** Whether the machine is connected and opens terminals now. */
@@ -39,10 +44,28 @@ type Click = Readonly<{ nodeId: string; runId: string; build: string; endedRunId
 
 /** Of a stopping host's 10 seconds, the drain takes up to 5 and closing the pages 2, which leaves one spare. */
 const STOP_WAIT_MS = 2_000;
+/** Asked for each machine at each status, so an unreadable file is logged once, and again only after it could be read. */
+export function updateHoldReader(environment: NodeJS.ProcessEnv, diagnostics: (error: Error) => void): () => UpdateHold | undefined {
+  let logged: string | undefined;
+  return () => {
+    const failures: Error[] = [];
+    const held = readUpdatesHeldSync(environment, (error) => failures.push(error));
+    const [failure] = failures;
+    if (failure !== undefined && failure.message !== logged) diagnostics(failure);
+    logged = failure?.message;
+    return held;
+  };
+}
+
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const UNAVAILABLE: Failure = { code: "internal", message: "Machine updates unavailable" };
 const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for this machine" };
 const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine cannot open a terminal" };
+const HELD: Readonly<Record<UpdateHold, Failure>> = {
+  "moving": { code: "validation-failed", message: updateHoldReason("moving") },
+  "move-stuck": { code: "validation-failed", message: updateHoldReason("move-stuck") },
+  "move-unknown": { code: "validation-failed", message: updateHoldReason("move-unknown") },
+};
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
 
 const NO_CHECK: Failure = { code: "not-found", message: "No check for this machine" };
@@ -204,6 +227,8 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   function check(nodeId: string, isReady: (nodeId: string) => boolean): Failure | MachineUpdate {
     const update = options.admitted()?.has(nodeId) === true ? options.updateFor(nodeId) : undefined;
     if (update === undefined) return NO_UPDATE;
+    const held = options.moving();
+    if (held !== undefined) return HELD[held];
     // Before the terminal: a refused machine opens none, and its copied command still asks for the password.
     if (update.needsPassword === true) return NEEDS_PASSWORD;
     return isReady(nodeId) ? update : NO_TERMINAL;
@@ -308,6 +333,15 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     });
   }
 
+  let wasMoving = options.moving();
+  /** The move program writes the record from another process, so its begin and end are polled. */
+  function checkMove(): void {
+    const isMoving = options.moving();
+    if (isMoving === wasMoving) return;
+    wasMoving = isMoving;
+    options.onMoveChange?.();
+  }
+
   /** The terminals first, then each check that a stopped host left going. */
   function resume(): void {
     runs.resume();
@@ -346,6 +380,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       return run !== undefined && machineUpdateOutcome(run) === "failed";
     }),
     keepAdmitted,
+    checkMove,
     /** Whether a terminal holds an update that a close would end. */
     isGoing: (terminalId: string): boolean => guarded(false, db => {
       const run = terminalUpdate(db, terminalId);
@@ -357,6 +392,9 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       if (guarded(false, db => isBusy(latestUpdate(db, nodeId))) && options.updateFor(nodeId) !== undefined
         && options.runsCommands(nodeId)) return "updating";
       const checked = check(nodeId, options.runsCommands);
+      if (checked === HELD.moving) return "moving";
+      if (checked === HELD["move-stuck"]) return "move-stuck";
+      if (checked === HELD["move-unknown"]) return "move-unknown";
       if (checked === NEEDS_PASSWORD) return "mac-password";
       return checked === NO_TERMINAL ? "no-terminal" : undefined;
     },

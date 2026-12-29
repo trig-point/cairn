@@ -33,6 +33,7 @@ export type IndexedItem = {
   sentIds: readonly SentId[];
   /** Where a tool call's result record starts, once it is there. */
   resultOffset: number | undefined;
+  failed?: true;
   changedAt: number;
 };
 
@@ -62,12 +63,13 @@ export abstract class JsonlSessionIndex<TRecord extends ParsedJsonlRecord> {
 
   protected abstract applyBody(record: TRecord): void;
 
-  protected setResult(record: TRecord, item: IndexedItem | undefined, text: ClippedText): void {
+  protected setResult(record: TRecord, item: IndexedItem | undefined, text: ClippedText, failed = false): void {
     if (item === undefined || item.resultOffset !== undefined) {
       countDrop(this.drops, item === undefined ? "orphan-tool-result" : "duplicate-tool-result");
       return;
     }
     item.text = text;
+    if (failed) item.failed = true;
     item.resultOffset = record.startOffset;
     item.changedAt = record.startOffset;
   }
@@ -268,6 +270,7 @@ function toTranscriptItem(item: IndexedItem): MaskedItem {
     return {
       ...base, revision: item.resultOffset === undefined ? 0 : 1, kind: "tool", toolName: item.toolName,
       inputSummary: item.inputSummary, text: item.text?.text ?? null, clip: clipOf(item.text), abandoned: false,
+      ...(item.failed === true ? { failed: item.failed } : {}),
     };
   }
   return {

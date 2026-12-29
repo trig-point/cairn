@@ -431,9 +431,9 @@ void test("review history validates direction, wire size and mutation IDs", () =
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
-    "review_findings_record", "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_repair_record", "review_repair_start", "review_report", "review_risk_read", "review_risk_wrong",
+    "review_findings_record", "review_judge_round", "review_no_panel_record", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_repair_record", "review_repair_start", "review_report", "review_risk_read", "review_risk_wrong",
     "review_run_read", "review_run_record",
-    "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
+    "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify", "review_set_up_record",
   ];
   assert.deepEqual([...REVIEW_HISTORY_MCP_TOOLS].sort(), expectedTools);
   for (const tool of expectedTools) assert.equal(reviewHistoryToolRoute(tool), tool === "review_judge_round" ? "execution-node" : "history");
@@ -2242,7 +2242,7 @@ void test("the heartbeat pair round-trips its nonce and its monotonic stamp", ()
 
 void test("a heartbeat carries the tool report, and an unknown one is left out without costing the heartbeat", () => {
   const heartbeat = { type: "connector.heartbeat", nonce: "tools", sentAtMilliseconds: 1 } as const;
-  const corpusTools = { claude: "registered", codex: "missing" } as const;
+  const corpusTools = { claude: "registered", codex: "missing", gemini: "disabled" } as const;
   assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ nonce: "tools", sentAtMilliseconds: 1, corpusTools })), { ...heartbeat, corpusTools });
   assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...heartbeat, corpusTools: { claude: "maybe" } })), heartbeat);
 });

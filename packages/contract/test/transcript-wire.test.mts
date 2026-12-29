@@ -41,6 +41,7 @@ const items: readonly TranscriptItem[] = [
     text: "1\n2\n3\n",
     clip: { clipped: true, shownBytes: 6, totalBytes: 3_893 },
     abandoned: false,
+    failed: true,
   },
   {
     itemId: "t-2",

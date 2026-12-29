@@ -1,4 +1,4 @@
-import type { AgentSpawnedMessage, FleetJoinResultMessage, ServerMessage } from "@cairn/contract";
+import type { AgentSpawnedMessage, FleetJoinResultMessage, ServerMessage, UpdateNoticeMessage } from "@cairn/contract";
 import { JOIN_ANSWER_CAPABILITY } from "@cairn/contract";
 
 import type { DepartedAgent, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
@@ -12,10 +12,13 @@ import {
   type FleetFeedMessage,
 } from "./liveMapper.ts";
 import { retainUnreachableAgents } from "./pendingRows.ts";
-import type { FleetTransportState } from "./model.js";
+import type { FleetTransport, FleetTransportState } from "./model.js";
 import type { FleetSource } from "./source.js";
 
 import { inputInferenceAvailable, withoutScreenInference } from "./inputReading.ts";
+
+/** Cap for "Updating" when past update duration is unknown, so a stuck notice falls back to lost connection. */
+const UNKNOWN_UPDATE_NOTICE_MAX_MS = 10 * 60 * 1_000;
 
 export interface LiveFleetSourceOptions {
   initialSnapshot?: FleetSnapshot;
@@ -27,6 +30,8 @@ export interface LiveFleetSourceOptions {
    * row is trusted as a screen inference. Fixture and story sources leave it off.
    */
   requireInputInference?: boolean;
+  /** Runs once after the delay and returns its cancel. */
+  after?: (milliseconds: number, run: () => void) => () => void;
 }
 
 export class LiveFleetSource implements FleetSource {
@@ -41,6 +46,8 @@ export class LiveFleetSource implements FleetSource {
   private readonly requireInputInference: boolean;
   private negotiatedVersion: number | undefined;
   private hostNodeId: string | undefined;
+  private readonly after: (milliseconds: number, run: () => void) => () => void;
+  private cancelLate: (() => void) | undefined;
   private joinRequests: FleetJoinRequestsState = joinRequestsForConnection(undefined, []);
   private joinAnswerAvailable = false;
   private readonly joinAnswers = new Map<string, {
@@ -51,6 +58,10 @@ export class LiveFleetSource implements FleetSource {
   }>();
 
   public constructor(options: LiveFleetSourceOptions = {}) {
+    this.after = options.after ?? ((milliseconds, run) => {
+      const timer = setTimeout(run, milliseconds);
+      return () => clearTimeout(timer);
+    });
     this.currentSnapshot = options.initialSnapshot === undefined
       ? {
           agents: [],
@@ -153,6 +164,7 @@ export class LiveFleetSource implements FleetSource {
   }
 
   public reset(): void {
+    this.cancelLate?.();
     this.hostNodeId = undefined;
     this.joinAnswers.clear();
     this.joinAnswerAvailable = false;
@@ -251,33 +263,51 @@ export class LiveFleetSource implements FleetSource {
     }
   }
 
-  public setTransportState(state: FleetTransportState, reason?: string | null): void {
+  private setUpdate(update: FleetTransport["update"]): void {
+    const transport = { ...this.currentSnapshot.transport };
+    if (update === undefined) delete transport.update;
+    else transport.update = update;
+    this.currentSnapshot = { ...this.currentSnapshot, transport };
+    this.publish();
+  }
+
+  private receiveUpdateNotice(message: UpdateNoticeMessage): void {
+    this.cancelLate?.();
+    this.cancelLate = undefined;
+    if (message.state === "ended") {
+      this.setUpdate(undefined);
+      return;
+    }
+    const usual = message.usualSeconds === undefined ? {} : { usualSeconds: message.usualSeconds };
+    this.setUpdate({ ...usual, late: false });
+    this.cancelLate = message.usualSeconds === undefined
+      ? this.after(UNKNOWN_UPDATE_NOTICE_MAX_MS, () => this.setUpdate(undefined))
+      : this.after(message.usualSeconds * 1_500, () => this.setUpdate({ ...usual, late: true }));
+  }
+
+  public clearUpdateNotice(): void {
+    this.cancelLate?.();
+    this.cancelLate = undefined;
+    if (this.currentSnapshot.transport.update !== undefined) this.setUpdate(undefined);
+  }
+
+  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean }>): void {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
-      if (
-        currentTransport.state === "live"
-        && currentTransport.since === null
-        && currentTransport.reason === null
-      ) {
-        return;
-      }
-      this.currentSnapshot = {
-        ...this.currentSnapshot,
-        transport: { state: "live", since: null, reason: null },
-      };
+      if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
+      // Coming back from a lost connection is the host answering again.
+      const update = currentTransport.state === "live" ? currentTransport.update : undefined;
+      if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }) } };
       this.publish();
       return;
     }
-
     const since = currentTransport.since ?? this.now();
     const nextReason = reason === undefined ? currentTransport.reason : reason;
-    if (
-      currentTransport.state === state
-      && currentTransport.since === since
-      && currentTransport.reason === nextReason
-    ) {
-      return;
-    }
+    const dropUpdate = state === "unauthenticated" || options?.clearUpdate === true;
+    if (dropUpdate) { this.cancelLate?.(); this.cancelLate = undefined; }
+    const nextUpdate = dropUpdate ? undefined : currentTransport.update;
+    if (currentTransport.state === state && currentTransport.since === since && currentTransport.reason === nextReason && currentTransport.update === nextUpdate) return;
     this.currentSnapshot = {
       ...this.currentSnapshot,
       // A lost browser connection cannot establish that its last machine sample is still current.
@@ -289,7 +319,7 @@ export class LiveFleetSource implements FleetSource {
           ...(withdrawn.harness === undefined ? {} : { harness: { ...withdrawn.harness, freshness: "stale" } }),
         };
       }),
-      transport: { state, since, reason: nextReason },
+      transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }) },
     };
     this.publish();
   }
@@ -312,6 +342,10 @@ export class LiveFleetSource implements FleetSource {
   public receive(message: ServerMessage): void {
     if (message.type === "fleet.join.result") {
       this.receiveJoinResult(message);
+      return;
+    }
+    if (message.type === "update.notice") {
+      this.receiveUpdateNotice(message);
       return;
     }
     if (message.type === "fleet.join.requests") {

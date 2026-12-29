@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { readGatewayMoveRefusal, readGatewayStanding } from "@cairn/contract/host-record";
-import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_VOLUME_NAMES, MODEL_GATEWAY_STOP_SECONDS, TEAMCLAUDE_ACCOUNT_PREDICATES_SCRIPT, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, CODEX_LB_OAUTH_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -2297,7 +2297,7 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     kind: "teamclaude",
     name: override?.teamClaudeName ?? MODEL_GATEWAY_CONTAINER_NAMES.claude,
     image: TEAMCLAUDE_IMAGE,
-    volume: override?.teamClaudeVolume ?? "teamclaude-data",
+    volume: override?.teamClaudeVolume ?? MODEL_GATEWAY_VOLUME_NAMES.claude,
     mountPath: "/data",
     ports: [{ hostPort: override?.teamClaudeHostPort ?? TEAMCLAUDE_HOST_PORT, containerPort: 3456 }],
     command: ["server", "--headless"],

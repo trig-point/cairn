@@ -6,13 +6,14 @@ import { REVIEW_TOKENS_BATCH } from "./tracked-work-limits.ts";
 import { pullKey } from "./tracked-work-review-tokens.ts";
 
 /** The host's own reads of the review store, over the data host's connection. */
-export type HostReviewRead = (operation: HostReviewOperation) => Promise<ReviewHistoryResult>;
+export type HostReviewResult = ReviewHistoryResult | Readonly<{ outcome: "busy" }>;
+export type HostReviewRead = (operation: HostReviewOperation, signal?: AbortSignal) => Promise<HostReviewResult>;
 
 const REASON_CHARACTERS = 120;
 const oneLine = (text: string): string => Array.from(text.replaceAll(/\s+/gu, " ").trim()).slice(0, REASON_CHARACTERS).join("");
 
 /** The JSON a review store tool answered, or why there is none. A body that is not JSON is undefined. */
-export function reviewStoreAnswer(answer: ReviewHistoryResult): Readonly<{ body: unknown }> | Readonly<{ reason: string }> {
+export function reviewStoreAnswer(answer: HostReviewResult): Readonly<{ body: unknown }> | Readonly<{ reason: string }> {
   if (answer.outcome !== "tool-result") return { reason: "reason" in answer ? answer.reason : answer.outcome };
   const [content] = answer.result.content;
   const text = typeof content?.text === "string" ? content.text : "";
@@ -25,8 +26,8 @@ export function reviewStoreAnswer(answer: ReviewHistoryResult): Readonly<{ body:
 }
 
 /** Asks for the last review round of each pull request and the last approach check of each ticket, all in one request. */
-export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now: () => Date): Promise<RefreshResult<"reviews">> {
-  const answer = reviewStoreAnswer(await read({ name: "host_reviews", arguments: asked }));
+export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now: () => Date, signal?: AbortSignal): Promise<RefreshResult<"reviews">> {
+  const answer = reviewStoreAnswer(await read({ name: "host_reviews", arguments: asked }, signal));
   const readAt = now().toISOString();
   if ("reason" in answer) return { outcome: "failed", failure: answer.reason, readAt };
   const snapshot = sourceSnapshotSchemas.reviews.safeParse(answer.body);
@@ -36,7 +37,7 @@ export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now
 
 type TokensSnapshot = SourceSnapshot<"review-tokens">;
 
-function tokensAnswer(answer: ReviewHistoryResult): TokensSnapshot | string {
+function tokensAnswer(answer: HostReviewResult): TokensSnapshot | string {
   const stored = reviewStoreAnswer(answer);
   if ("reason" in stored) return stored.reason;
   const snapshot = sourceSnapshotSchemas["review-tokens"].safeParse((stored.body as { tokens?: unknown } | null | undefined)?.tokens);

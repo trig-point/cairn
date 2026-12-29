@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { reopenAgentName, SEEN_AGENTS_SCHEMA } from "@cairn/connector";
+import { laneCopiesPath, reopenAgentName, SEEN_AGENTS_SCHEMA } from "@cairn/connector";
 import { isValidAgentName } from "@cairn/contract";
 import { resolveConfigFilePath, resolveFleetStatePath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { LaneAttemptsResult, SpawnRelayRequest } from "@cairn/contract/fleet";
@@ -52,6 +52,22 @@ async function makeSandbox(context: test.TestContext, role: "host" | "member" = 
   };
   return { environment, folder, writeRows, attemptsPath };
 }
+
+void test("local reopen reports a copy removed after its merge", async context => {
+  const sandbox = await makeSandbox(context);
+  const config = buildInstallConfig({ role: "member", nodeId: "node-alpha", uplinkUrl: "ws://127.0.0.1:1/uplink", environment: sandbox.environment });
+  const state = config.connector!.paths.stateRoot;
+  const folder = join(sandbox.folder, "removed");
+  await mkdir(state, { recursive: true });
+  const database = new DatabaseSync(laneCopiesPath(state, "node-alpha"));
+  try {
+    database.exec("CREATE TABLE lane_copies (attempt TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+    database.prepare("INSERT INTO lane_copies VALUES (?, ?)").run("copy", JSON.stringify({ root: folder, phase: "removed", removedAfterMerge: true }));
+  } finally { database.close(); }
+  sandbox.writeRows([closedRow({ folder })]);
+  const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
+  assert.deepEqual(result.warnings, ["cairn: Its copy was removed after the merge."]);
+});
 
 function closedRow(overrides: Readonly<{ name?: string; machine?: string; session?: string; folder?: string; parent?: string; ended?: string | null; phase?: string;
   managed?: boolean; ticket?: string | null; bypass?: boolean; kind?: string; parentNode?: string | null; pinless?: boolean }> = {}) {

@@ -236,7 +236,7 @@ export { fleetModeRecordPath, keepingRecorded, knownGateways, readFleetModeRecor
 export { PublicationJobReader } from "./corpus/publication-job.ts";
 
 export { authenticateLocalClient, deriveLaneStartKey } from "./local-socket.ts";
-export { askGatewaysMoving, type GatewaysMovingAnswer } from "./gateway-move.ts";
+export { askGatewaysMoving, hostSaysGatewaysMove, type GatewaysMovingAnswer } from "./gateway-move.ts";
 export { localResumeReady, requestLocalResume, parseLocalResume, LOCAL_RESUME_BUDGET_MS, UnwrittenResumeFenceError } from "./local-resume.ts";
 export { herdrUpgradeLockPath } from "./herdr-upgrade-lock.ts";
 export { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
@@ -303,3 +303,5 @@ export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 export { recordedPaidKey, paidConversationsPath } from "./paid-conversations.ts";
 export { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 export { GIT_RELAY_PATH } from "./github-git-relay.ts";
+
+export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";

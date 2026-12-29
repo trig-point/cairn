@@ -38,6 +38,22 @@ export async function readRequiredChecks(reader: Pick<GitHubMergeReader, "sendCa
   return { ...failure === undefined ? {} : { failure }, branches };
 }
 
+/** Keeps the reason for a single live read, even when the transport refused before sending. */
+export async function readRequiredBranch(source: Readonly<{
+  query(call: SingleCall): Promise<SingleReply>;
+  readBranch(repository: string, branch: string): Promise<GitHubRestReply>;
+}>, repository: string, number: number, branch: string): Promise<BranchChecks> {
+  const [owner, name] = repository.split("/") as [string, string];
+  const reply = await source.query(requiredChecksCall(owner, name, [number]));
+  if ("failure" in reply) return { failure: reply.failure };
+  const targets = new Map<string, Part>();
+  const failure = interpret(repository, reply, 1, targets);
+  if (failure !== undefined) return { failure };
+  const rules = targets.get(branch);
+  if (rules === undefined) return { failure: "base-changed-or-pull-closed" };
+  return "failure" in rules ? rules : judge(rules, await source.readBranch(repository, branch));
+}
+
 function requiredChecksCall(owner: string, name: string, numbers: readonly number[]): SingleCall {
   const parameters = numbers.map((_number, index) => `, $number${index}: Int!`).join("");
   const pulls = numbers.map((_number, index) => `pr${index}: pullRequest(number: $number${index}) { state baseRefName baseRef { ...Required } }`);
