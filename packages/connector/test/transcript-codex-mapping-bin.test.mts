@@ -171,7 +171,7 @@ function configInput(uplinkPort: number, credentialPath: string, stateRoot: stri
         baselineTimeoutMilliseconds: 5_000,
       },
       modelGateway: { mode: "client", relayUrl: "ws://127.0.0.1:18454", clientKeyPath: join(fixtureRoot, "client-key"), codex: { port: 18_455 } },
-      transcript: { claudeHome: join(fixtureRoot, "claude"), geminiHome: join(fixtureRoot, "gemini"), inlineClipBytes: CONFIGURED_CLIP_BYTES, replyFrameBytes: CONFIGURED_FRAME_BYTES },
+      transcript: { claudeHome: join(fixtureRoot, "claude"), codexHome: join(fixtureRoot, "codex"), geminiHome: join(fixtureRoot, "gemini"), inlineClipBytes: CONFIGURED_CLIP_BYTES, replyFrameBytes: CONFIGURED_FRAME_BYTES },
     },
   };
 }
@@ -186,8 +186,25 @@ void test("a connector built from config serves transcript.read at the configure
   const frames: Frame[] = [];
   let control: WebSocket | undefined;
   const itemsReply = (data: readonly unknown[]) => standardReply({ "thread/items/list": (id) => JSON.stringify({ id, result: { data, nextCursor: null } }) });
+  const noThreadReadController = new AbortController();
+  let threadReadCalls = 0;
+  const pastSkillReply = standardReply({
+    "thread/read": () => {
+      threadReadCalls += 1;
+      queueMicrotask(() => noThreadReadController.abort());
+      return undefined;
+    },
+    "thread/items/list": (id) => JSON.stringify({
+      id,
+      result: { data: [{ turnId: "turn-1", item: { type: "userMessage", id: "msg-1", content: [{ type: "text", text: "$past-skill" }] } }], nextCursor: null },
+    }),
+  });
   const [commands, keys] = [itemsReply([0, 1, 2, 3].map(commandEntry)), itemsReply([{ item: { type: "agentMessage", id: "reply", text: KEYS_TEXT } }])];
-  const world = fakeAppServerWorld((request) => (JSON.stringify(request).includes(KEYS_SESSION_ID) ? keys : commands)(request));
+  const world = fakeAppServerWorld((request) => {
+    const raw = JSON.stringify(request);
+    if (raw.includes(FAKE_THREAD_ID)) return pastSkillReply(request);
+    return (raw.includes(KEYS_SESSION_ID) ? keys : commands)(request);
+  });
   let connector: Awaited<ReturnType<typeof buildConnector>> | undefined;
   let testFailure: unknown;
   try {
@@ -229,6 +246,19 @@ void test("a connector built from config serves transcript.read at the configure
         const page = await readers[vendor]?.read({ sessionId: KEYS_SESSION_ID, direction: "before", limit: 5, signal: context.signal });
         assert.deepEqual(page?.entries.map(({ item }) => item.kind === "agent" && item.text), ["‹redacted› and ‹redacted›"], vendor);
       }
+    });
+    await context.test("a Codex conversation arrives even when the app server never answers thread/read", async () => {
+      const projectDir = join(fixtureRoot, "project");
+      const startedAt = new Date(Number.parseInt(FAKE_THREAD_ID.replace("-", "").slice(0, 12), 16));
+      const dayFolder = join(fixtureRoot, "codex", "sessions", String(startedAt.getFullYear()),
+        String(startedAt.getMonth() + 1).padStart(2, "0"), String(startedAt.getDate()).padStart(2, "0"));
+      await mkdir(dayFolder, { recursive: true });
+      await writeFile(join(dayFolder, `rollout-2026-10-01-${FAKE_THREAD_ID}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { cwd: projectDir } })}\n`, "utf8");
+      await mkdir(join(projectDir, ".agents", "skills", "past-skill"), { recursive: true });
+      await writeFile(join(projectDir, ".agents", "skills", "past-skill", "SKILL.md"), "---\nname: past-skill\ndescription: Past\n---\n", "utf8");
+      const page = await readers.codex?.read({ sessionId: FAKE_THREAD_ID, direction: "before", limit: 5, signal: noThreadReadController.signal });
+      assert.equal(threadReadCalls, 0);
+      assert.deepEqual(page?.entries.map(({ item }) => item.kind === "you" ? item.text : null), ["/past-skill"]);
     });
     connector.start();
     assert.ok(await waitUntil(() => frames.some((frame) => frame.type === "connector.feed.status"), CONNECTOR_TEST_HANG_CEILING_MS), "the connector reached its feed");
@@ -307,63 +337,6 @@ void test("a connector built from config serves transcript.read at the configure
       () => {
         assert.deepEqual(unlistedHostState({ connector: join(fixtureRoot, "state") }), [], "add these to packages/contract/src/host-state-list.ts");
       },
-      () => rm(fixtureRoot, { force: true, recursive: true }),
-    ], testFailure);
-  }
-});
-
-void test("a Codex conversation arrives even when the app server never answers thread/read", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
-  const fixtureRoot = await mkdtemp(join(tmpdir(), "cairn-transcript-no-thread-read-"));
-  const credentialPath = join(fixtureRoot, "machine.json");
-  const codexHome = join(fixtureRoot, "codex");
-  const projectDir = join(fixtureRoot, "project");
-  const controller = new AbortController();
-  let threadReadCalls = 0;
-  const world = fakeAppServerWorld(standardReply({
-    "thread/read": () => {
-      threadReadCalls += 1;
-      queueMicrotask(() => controller.abort());
-      return undefined;
-    },
-    "thread/items/list": (id) => JSON.stringify({
-      id,
-      result: {
-        data: [{ turnId: "turn-1", item: { type: "userMessage", id: "msg-1", content: [{ type: "text", text: "$past-skill" }] } }],
-        nextCursor: null,
-      },
-    }),
-  }));
-  let connector: Awaited<ReturnType<typeof buildConnector>> | undefined;
-  let testFailure: unknown;
-  try {
-    await writeFile(credentialPath, JSON.stringify({ nodeId: "no-thread-read-node", secret: MACHINE_SECRET }), "utf8");
-    const startedAt = new Date(Number.parseInt(FAKE_THREAD_ID.replace("-", "").slice(0, 12), 16));
-    const dayFolder = join(codexHome, "sessions", String(startedAt.getFullYear()),
-      String(startedAt.getMonth() + 1).padStart(2, "0"), String(startedAt.getDate()).padStart(2, "0"));
-    await mkdir(dayFolder, { recursive: true });
-    await writeFile(join(dayFolder, `rollout-2026-10-01-${FAKE_THREAD_ID}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { cwd: projectDir } })}\n`, "utf8");
-    await mkdir(join(projectDir, ".agents", "skills", "past-skill"), { recursive: true });
-    await writeFile(join(projectDir, ".agents", "skills", "past-skill", "SKILL.md"), "---\nname: past-skill\ndescription: Past\n---\n", "utf8");
-    const base = configInput(1, credentialPath, join(fixtureRoot, "state"), fixtureRoot);
-    const parsed = configSchema.parse({ ...base, connector: { ...base.connector, transcript: { ...base.connector?.transcript, codexHome } } });
-    connector = await buildConnector(
-      parsed,
-      () => undefined,
-      () => Promise.resolve({ kind: "failed", reason: "no codex catalog in this test" }),
-      undefined,
-      world.server,
-    );
-    const { readers } = (connector as unknown as { options: { transcript: { readers: Record<string, TranscriptReader> } } }).options.transcript;
-    const page = await readers.codex?.read({ sessionId: FAKE_THREAD_ID, direction: "before", limit: 5, signal: controller.signal });
-    assert.equal(threadReadCalls, 0);
-    assert.deepEqual(page?.entries.map(({ item }) => item.kind === "you" ? item.text : null), ["/past-skill"]);
-  } catch (error: unknown) {
-    testFailure = error;
-    throw error;
-  } finally {
-    await tearDown([
-      () => connector?.stop(),
-      () => { world.server.stop(); },
       () => rm(fixtureRoot, { force: true, recursive: true }),
     ], testFailure);
   }
