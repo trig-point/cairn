@@ -11,7 +11,7 @@ import { readStoredAuthToken } from "./app/auth.ts";
 import { startSignIn } from "./app/startSignIn.ts";
 import { browserServedLocation, isTunnelServedOrigin } from "./app/tunnelSession.ts";
 import { applyStoredTheme, applyStoredUiZoom, followTheme, followUiZoomAcrossTabs } from "./features/settings/index.ts";
-import { signedFetch } from "./features/transport/localSignIn.ts";
+import { readLocalSignIn, signedFetch } from "./features/transport/localSignIn.ts";
 import "./styles.css";
 
 applyStoredUiZoom();
@@ -41,10 +41,11 @@ async function start(): Promise<void> {
     developing: import.meta.env.DEV,
     onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
   });
-  if (signIn.signInMode === "local") window.fetch = signedFetch(window.fetch.bind(window), window.location.origin);
+  let signRequests = signIn.signInMode === "local";
+  if (signRequests) window.fetch = signedFetch(window.fetch.bind(window), window.location.origin, () => signRequests ? readLocalSignIn() : undefined);
   root.render(
     <StrictMode>
-      <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} />
+      <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} stopSigningRequests={() => { signRequests = false; }} />
     </StrictMode>,
   );
 }

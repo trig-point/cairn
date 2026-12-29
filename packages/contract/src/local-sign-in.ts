@@ -6,6 +6,7 @@ export const LOCAL_SIGN_IN_PAGE_PATH = "/signin";
 export const LOCAL_SIGN_IN_PATH = "/cairn/sign-in";
 export const LOCAL_SIGN_IN_CODE_PATH = "/cairn/sign-in/code";
 export const LOCAL_SIGN_IN_END_PATH = "/cairn/sign-in/end";
+export const LOCAL_SIGN_IN_ENDED_ERROR = "Signed out";
 /** The page reports here that the person did something; nothing else moves a sign-in's end. */
 export const LOCAL_SIGN_IN_USE_PATH = "/cairn/sign-in/use";
 

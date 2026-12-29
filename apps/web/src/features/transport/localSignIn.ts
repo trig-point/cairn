@@ -1,5 +1,5 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
+  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
 } from "@cairn/contract";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
@@ -81,7 +81,7 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
 }
 
 /** Only "ended" says that this sign-in is over. */
-type HostSignIn = SignInReading | "ended" | "unreadable" | "no-answer";
+export type HostSignIn = SignInReading | "ended" | "unreadable" | "no-answer";
 
 /** Asks the host how it signs people in and whether this sign-in still counts. */
 export async function readHostSignIn(signIn: string | undefined, send: typeof fetch = fetch): Promise<HostSignIn> {
@@ -104,7 +104,13 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
 async function confirmSignOut(signIn: string, send: typeof fetch): Promise<boolean> {
   try {
     const response = await send(LOCAL_SIGN_IN_END_PATH, { method: "POST", redirect: "error", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) });
-    return (response.ok || response.status === 401) && response.headers.get("content-type")?.includes("json") === true;
+    if ((response.status !== 200 && response.status !== 401) || response.headers.get("content-type")?.includes("json") !== true) return false;
+    const reply: unknown = await response.json();
+    if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return false;
+    const keys = Object.keys(reply);
+    return response.status === 200
+      ? keys.length === 0
+      : keys.length === 1 && "error" in reply && reply.error === LOCAL_SIGN_IN_ENDED_ERROR;
   } catch (error) {
     console.error("The host did not answer the sign-out", error);
   }

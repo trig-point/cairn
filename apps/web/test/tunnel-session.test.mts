@@ -170,6 +170,9 @@ void test("a local sign-in is the person as an Access session is; the passphrase
   assert.deepEqual(passphrase.map(personNeeded), ["Run cairn open to sign in", "Open this page at its public address"]);
   assert.equal(inboxSignInRefusal(passphrase[0]!), "Run cairn open to use the inbox");
   assert.equal(inboxSignInRefusal(person[1]!), "The host refused inbox access");
+  const unreadable: AuthContext = { signInMode: "local-unavailable" };
+  assert.equal(personNeeded(unreadable), "The host can't read its sign-ins");
+  assert.equal(inboxSignInRefusal(unreadable), "The host can't read its sign-ins");
 });
 
 void test("the passphrase form tests the passphrase alone, also in a browser that holds a sign-in", async () => {

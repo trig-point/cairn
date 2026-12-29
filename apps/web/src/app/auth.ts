@@ -21,7 +21,7 @@ export interface AuthContext {
   /** The page was served through the tunnel, so Cloudflare Access authenticates the socket. */
   accessSession?: boolean;
   /** How the host signs people in; absent while only the address tells. */
-  signInMode?: SignInReading["mode"];
+  signInMode?: SignInReading["mode"] | "local-unavailable";
   /** This browser's sign-in from `cairn open`. */
   localSignIn?: string | undefined;
   /** Asks the host whether the local sign-in still counts, and drops it if it ended. */
@@ -45,10 +45,12 @@ export function isPersonContext(context: AuthContext | null): boolean {
 
 /** The line on a page that opens only for the person. */
 export function personNeeded(context: AuthContext | null): string {
+  if (context?.signInMode === "local-unavailable") return "The host can't read its sign-ins";
   return context?.signInMode === "local" ? `Run ${LOCAL_SIGN_IN_COMMAND} to sign in` : "Open this page at its public address";
 }
 
 export function inboxSignInRefusal(context: AuthContext | null): string {
+  if (context?.signInMode === "local-unavailable") return personNeeded(context);
   if (context?.signInMode !== "local") return "The inbox is open only to an operator signed in through Cloudflare Access.";
   return context.localSignIn === undefined ? `Run ${LOCAL_SIGN_IN_COMMAND} to use the inbox` : "The host refused inbox access";
 }

@@ -197,7 +197,7 @@ Seeing your tunnel in `cloudflared tunnel list` doesn't prove the public hostnam
 | --- | --- |
 | Code used or expired. Run cairn open. | A code works once and for 60 seconds. Run `cairn open` again. |
 | No answer. Run cairn open. | The host didn't answer. Check that the Cairn host service runs, then run `cairn open` again. |
-| No answer from the host | The page keeps asking. Check that the Cairn host service runs. |
+| No answer from the host. Check that Cairn is running. | Start the Cairn host service if it has stopped. The page keeps trying. |
 | This browser can't keep the sign-in | Allow the page to store data, or leave the private window. |
 | Host unavailable. Sign-out finishes when it’s back. | This browser has signed out. Leave the page open or reopen it after the host recovers so it can finish signing out. |
 | The host can't read its sign-ins | Use your passphrase to continue. The host log names the reason. |

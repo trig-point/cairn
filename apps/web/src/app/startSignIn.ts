@@ -1,5 +1,4 @@
-import { SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, clearLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, retryPendingSignOuts, type SignInStorage } from "../features/transport/localSignIn.ts";
-import type { SignInReading } from "@cairn/contract";
+import { SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, clearLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, retryPendingSignOuts, type HostSignIn, type SignInStorage } from "../features/transport/localSignIn.ts";
 import type { AuthContext } from "./auth.ts";
 
 const askAgainLater = (): Promise<void> => new Promise((done) => { setTimeout(done, SIGN_IN_RETRY_MS); });
@@ -16,12 +15,22 @@ type Start = Readonly<{
   wait?: () => Promise<void>;
 }>;
 
-/** What the host's answer makes of this browser. */
-export function signedInAs(host: SignInReading, localSignIn: string | undefined, signInNotice: string | undefined, { tunnelServed, storage }: Pick<Start, "tunnelServed" | "storage">): AuthContext {
-  if (host.mode === "local") return { signInMode: "local", ...(localSignIn === undefined ? { signInNotice } : { localSignIn }) };
-  // A host that got a domain since then has no use for it.
-  if (localSignIn !== undefined) clearLocalSignIn(localSignIn, storage);
-  return { signInMode: host.mode, ...(host.mode === "access" && (host.person || tunnelServed) ? { accessSession: true } : {}) };
+type SignInDecision = Readonly<{ auth: AuthContext; discard: boolean }>;
+
+/** An absent decision leaves the current page waiting for the host. */
+export function signedInAs(host: HostSignIn, tunnelServed: boolean, localSignIn: string | undefined, signInNotice?: string): SignInDecision | undefined {
+  if (host === "ended") return { auth: { signInMode: "local", signInNotice: signInNotice ?? SIGNED_OUT }, discard: localSignIn !== undefined };
+  if (host === "no-answer" || host === "unreadable") {
+    if (tunnelServed) return { auth: { accessSession: true }, discard: false };
+    return host === "unreadable"
+      ? { auth: { signInMode: "local-unavailable", signInNotice: "The host can't read its sign-ins" }, discard: false }
+      : undefined;
+  }
+  if (host.mode === "local") return { auth: { signInMode: "local", ...(localSignIn === undefined ? { signInNotice } : { localSignIn }) }, discard: false };
+  return {
+    auth: { signInMode: host.mode, ...(host.mode === "access" && (host.person || tunnelServed) ? { accessSession: true } : {}) },
+    discard: localSignIn !== undefined,
+  };
 }
 
 /** Resolves once the page knows how its host signs people in and whether this browser is signed in. */
@@ -41,17 +50,13 @@ export async function startSignIn(start: Start): Promise<AuthContext> {
   for (;;) {
     const localSignIn = readLocalSignIn(storage);
     const host = await readHostSignIn(localSignIn, send);
-    if (host === "ended") {
-      clearLocalSignIn(localSignIn!, storage);
-      signInNotice ??= SIGNED_OUT;
-      continue;
+    const next = signedInAs(host, start.tunnelServed, localSignIn, signInNotice);
+    if (next !== undefined) {
+      if (next.discard && localSignIn !== undefined) clearLocalSignIn(localSignIn, storage);
+      return next.auth;
     }
-    if (typeof host === "object") return signedInAs(host, localSignIn, signInNotice, start);
-    if (host === "unreadable") return { signInMode: "passphrase", signInNotice: "The host can't read its sign-ins" };
-    // The address decides only while the host says nothing.
-    if (start.tunnelServed) return { accessSession: true };
     if (start.developing) return {};
-    onWaiting("No answer from the host");
+    onWaiting("No answer from the host. Check that Cairn is running.");
     await (start.wait ?? askAgainLater)();
   }
 }
