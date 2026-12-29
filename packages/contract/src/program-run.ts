@@ -52,7 +52,7 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
   return readMoveJournal(path);
 }
 
-const moveJournalSchema = z.custom<ProgramRun>(value => isRunJournal(value) && isMoveJournal(value));
+const moveJournalSchema = z.custom<ProgramRun>(value => isRunJournal(value) && isMoveJournal(value), "Not a journal of a move");
 
 async function readMoveJournal(path: string): Promise<ProgramRunReading> {
   try {

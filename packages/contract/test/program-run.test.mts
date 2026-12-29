@@ -173,3 +173,23 @@ void test("a flushed journal survives interruption before replacement and its fi
     await assert.rejects(interrupted, /replacement interrupted/u);
   }
 });
+
+void test("a run journal rejects a timestamp without seconds", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-timestamp-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["copy"] }, environment);
+  const path = resolveProgramRunPath(opened.run, environment);
+  await writeFile(path, JSON.stringify({ ...opened, startedAt: "2027-01-15T18:30Z" }));
+  assert.partialDeepStrictEqual(await readRunJournal(path), { kind: "unreadable", path });
+});
+
+void test("the move refuses a journal with the failed end", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-move-end-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["copy"] }, environment);
+  const path = resolveProgramRunPath(opened.run, environment);
+  await saveRunJournal(path, { ...opened, end: "failed" });
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path, cause: "Not a journal of a move" });
+});

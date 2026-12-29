@@ -42,7 +42,7 @@ export const isJournalName = (value: unknown): value is string => typeof value =
 
 function timestamp(value: unknown): boolean {
   if (typeof value !== "string") return false;
-  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?Z$/u.exec(value);
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?Z$/u.exec(value);
   if (!match) return false;
   const date = new Date(`${match[1]}T00:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().startsWith(`${match[1]}T`);

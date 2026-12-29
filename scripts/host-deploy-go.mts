@@ -170,7 +170,7 @@ export function gateProblems(facts: GateFacts): string[] {
   problems.push(...processProblems(facts.processes));
   if (facts.track === "herdr") problems.push(...agentProblems(allowFrom(facts.agents), facts.agents));
   if (!(Math.abs(facts.skewMs) <= MAX_SKEW_MS)) problems.push(`host clock is ${String(Math.round(facts.skewMs / 1000))} s off`);
-  if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push("installed runner differs from the repo's");
+  if (facts.runnerSha256 !== facts.repoRunnerSha256) problems.push(`installed runner differs: check host-deploy-runner.mts and ${RUN_JOURNAL_FILENAME}. Run this checkout's file on the host: node scripts/host-deploy-runner.mts register`);
   if (facts.runnerAction.execute !== CONHOST || !RUNNER_ACTION.test(facts.runnerAction.arguments)) problems.push("runner task action is not the registered one");
   if (facts.runnerState !== "Ready") problems.push(`runner task is ${facts.runnerState}`);
   if (limitMinutes(facts.runnerLimit) < RUN_TASK_MINUTES) {

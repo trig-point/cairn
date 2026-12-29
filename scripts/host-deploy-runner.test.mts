@@ -2,11 +2,12 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
@@ -2193,4 +2194,23 @@ void test("the runner's record path takes an absolute XDG_STATE_HOME, else the p
   assert.equal(installRecordFile(profile, undefined), fallback);
   assert.equal(installRecordFile(profile, "relative"), fallback);
   assert.equal(releasesFolder("D:\\host\\local"), "D:\\host\\local\\Cairn\\tools\\releases");
+});
+
+void test("the runner loads from an empty folder with its journal and hashes both files", async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-runner-copy-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const runnerPath = join(folder, "host-deploy-runner.mts");
+  const journalPath = join(folder, runner.RUN_JOURNAL_FILENAME);
+  copyFileSync(new URL("./host-deploy-runner.mts", import.meta.url), runnerPath);
+  copyFileSync(runner.runnerJournalSource(), journalPath);
+  const copied = await import(pathToFileURL(runnerPath).href) as typeof runner;
+  const expected = runner.runnerBundleHash();
+  assert.equal(copied.runnerBundleHash(), expected);
+  const originalJournal = readFileSync(journalPath);
+  writeFileSync(journalPath, "// changed journal");
+  assert.notEqual(copied.runnerBundleHash(), expected, "changing the journal changes the bundle hash");
+  writeFileSync(journalPath, originalJournal);
+  writeFileSync(runnerPath, "// changed runner");
+  assert.notEqual(copied.runnerBundleHash(), expected, "changing the runner changes the bundle hash");
+  assert.equal(runner.combineRunnerHashes(runner.sha256(readFileSync(runnerPath)), null), null);
 });

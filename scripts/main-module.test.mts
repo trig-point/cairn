@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as ts from "typescript";
 import { linkDirectory } from "../test-support/symlink.mts";
-import * as runner from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -139,19 +138,4 @@ void test("every script and package source file checks its main module through t
   assert.ok(files.length > 100, `scanned only ${files.length} files`);
   const violations = files.flatMap((path) => mainModuleViolations(relative(repositoryRoot, path).split(sep).join("/"), readFileSync(path, "utf8")));
   assert.deepEqual(violations, [], "use isMainModule from scripts/main-module.mts, or realpath both sides where a package build cannot import it");
-});
-
-void test("the runner loads from an empty folder with its journal and hashes both files", async context => {
-  const folder = mkdtempSync(join(tmpdir(), "cairn-runner-copy-"));
-  context.after(() => rmSync(folder, { recursive: true, force: true }));
-  const runnerPath = join(folder, "host-deploy-runner.mts");
-  const journalPath = join(folder, runner.RUN_JOURNAL_FILENAME);
-  copyFileSync(new URL("./host-deploy-runner.mts", import.meta.url), runnerPath);
-  copyFileSync(runner.runnerJournalSource(), journalPath);
-  const copied = await import(pathToFileURL(runnerPath).href) as typeof runner;
-  const expected = runner.runnerBundleHash();
-  assert.equal(copied.runnerBundleHash(), expected);
-  writeFileSync(journalPath, "// changed journal");
-  assert.notEqual(copied.runnerBundleHash(), expected);
-  assert.equal(runner.combineRunnerHashes(runner.sha256(readFileSync(runnerPath)), null), null);
 });
