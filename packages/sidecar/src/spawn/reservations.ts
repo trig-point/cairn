@@ -267,7 +267,7 @@ export type LaneReservation = Readonly<{
 
 type Claim = { reserve: (nodeId?: string, route?: ManagedRoute, numberTakenName?: boolean) => LaneReservation; finish: LaneReservation["finish"] };
 export type ReadStartAttempt = (nodeId: string, id: string, revoke: boolean) => Promise<RecoveredAttempt | undefined>;
-type BrowserReplay = { owner: string; isCurrent?: () => boolean };
+type BrowserReplay = { owner: string; auditName?: string; isCurrent?: () => boolean };
 type ReleaseCheck = Readonly<{
   paneId: string | undefined; generation: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
 }>;
@@ -736,7 +736,7 @@ export class LaneReservations {
     const decision = decideStartReplay(row, this.#liveFleet === undefined ? { kind: "unavailable" } : this.replayFleet(row), proof,
       { active: this.#active.has(key), allowRelease: true });
     if (decision.kind !== "released" || decision.cause !== "legacy") return false;
-    if (row.operatorRelease === undefined) this.recordRelease(row, browser.owner, true);
+    if (row.operatorRelease === undefined) this.recordRelease(row, browser.auditName ?? browser.owner, true);
     return true;
   }
 

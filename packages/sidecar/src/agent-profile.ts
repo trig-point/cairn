@@ -256,7 +256,7 @@ export class AgentProfileRoutes {
     if (request.method === "GET") {
       const review: { preview: unknown; confirmation?: string } = slug === "proposal"
         ? { preview: await this.#store.readProposal(url.searchParams.get("digest") ?? "") }
-        : await this.#confirmations.inspect(slug, operatorAccess.email);
+        : await this.#confirmations.inspect(slug, operatorAccess);
       if (!isLive()) json(response, 403, { error: "Operator sign-in required." });
       else json(response, 200, review);
     } else if (request.method === "POST" && this.#origin !== undefined && request.headers.origin === this.#origin) {
@@ -264,7 +264,7 @@ export class AgentProfileRoutes {
       if (request.headers["content-type"] !== "application/json") throw new Error("Profile confirmation refused.");
       const document = JSON.parse((await readBytes(request, MAX_REQUEST_BYTES)).toString("utf8")) as { confirmation?: unknown } | null;
       if (typeof document?.confirmation !== "string" || Object.keys(document).length !== 1) throw new Error("Profile confirmation refused.");
-      const head = await this.#confirmations.confirm(slug, { email: operatorAccess.email, isLive }, document.confirmation);
+      const head = await this.#confirmations.confirm(slug, { ...operatorAccess, isLive }, document.confirmation);
       json(response, 200, { head });
     } else {
       json(response, 403, { error: "Profile confirmation refused." });

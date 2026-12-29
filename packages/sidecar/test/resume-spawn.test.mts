@@ -224,8 +224,10 @@ void test("the router says who is the live operator for a permission switch", as
 
 void test("on a host without Access only a signed-in connection starts as the operator", async (context) => {
   const marks: (true | undefined)[] = [];
+  const admissionOwners: (string | undefined)[] = [];
   const spawnHandler = { handleClientMessage: (message: AgentSpawnMessage, requester: SpawnRequester) => {
     marks.push(requester.operator);
+    admissionOwners.push(requester.admissionOwner);
     return Promise.resolve<ServerMessage>({ type: "error", requestId: message.requestId, code: "internal", message: "seen" });
   } } as unknown as SpawnHandler;
   const ttlMs = TEST_HANG_CEILING_MILLISECONDS;
@@ -238,11 +240,17 @@ void test("on a host without Access only a signed-in connection starts as the op
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
     peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
-  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS }]) {
+  for (const sender of [
+    page,
+    { ...page, ownerId: "first-tab", operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "first-sign-in" } },
+    { ...page, ownerId: "second-tab", operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "second-sign-in" } },
+    { ...page, ownerId: "reopened-tab", operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "first-sign-in" } },
+  ]) {
     controller.openConnection(sender);
     await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
   }
-  assert.deepEqual(marks, [true]);
+  assert.deepEqual(marks, [true, true, true]);
+  assert.deepEqual(admissionOwners, ["local:first-sign-in", "local:second-sign-in", "local:first-sign-in"]);
   assert.equal(replies[0]?.type === "error" && replies[0].code, "unauthorized");
 });
 

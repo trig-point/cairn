@@ -133,6 +133,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     const ended = new AbortController();
     const operatorAccess: VerifiedOperatorAccess = {
       email: LOCAL_OPERATOR_NAME,
+      localOwnerId: record.ownerId,
       // Read at each check, so use moves the end for sockets that are already open.
       get expiresAt() { return ended.signal.aborted ? 0 : record.usedAt + LOCAL_SIGN_IN_IDLE_MS; },
     };

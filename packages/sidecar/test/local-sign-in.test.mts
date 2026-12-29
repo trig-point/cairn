@@ -174,7 +174,17 @@ void test("ending a sign-in closes its open page at once and leaves the others",
   const beside = await openPage(world.handle, other);
   assert.ok(page.hello.peerCapabilities.includes(LOCAL_SIGN_IN_CAPABILITY));
   assert.notEqual(page.hello.ownerId, beside.hello.ownerId);
-  assert.equal(world.connections[0]!.operatorAccess?.email, "local operator");
+  for (const connection of world.connections) {
+    assert.equal(connection.operatorAccess?.email, "local operator");
+  }
+  const leases = new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS });
+  const key = { nodeId: "host", sessionId: "held" };
+  const claimed = leases.claim(key, page.hello.ownerId, "claim");
+  assert.equal(claimed.type, "lease.granted");
+  assert.equal(leases.renew(key, beside.hello.ownerId, claimed.epoch, "renew").type, "lease.rejected");
+  assert.equal(leases.release(key, beside.hello.ownerId, claimed.epoch, "release").type, "lease.rejected");
+  assert.equal(leases.renew(key, page.hello.ownerId, claimed.epoch, "renew").type, "lease.granted");
+  leases.disconnect(page.hello.ownerId);
   assert.equal(world.connections[0]!.browserSocket, true, "a signed-in page was not counted as a page");
   const upgrade = (origin: string) => rawUpgrade(world.handle, { authority: new URL(world.local).host,
     headers: [`Origin: ${origin}`, `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${mine}`] });
@@ -503,6 +513,7 @@ void test("a stored time in the future counts as now", async context => {
 void test("the host's own page saves with a live sign-in, and only from its exact address", async context => {
   const world = await host(context);
   const token = await world.signIn();
+  const anotherSignIn = await world.signIn();
   const port = String(world.handle.address.port);
   const routes = [SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH];
   const elsewhere = [UNTRUSTED_ORIGIN, `https://localhost:${port}`, `http://127.0.0.1:${port}`, `http://localhost:${String(world.handle.address.port + 1)}`, "http://localhost", "null"];
@@ -516,7 +527,9 @@ void test("the host's own page saves with a live sign-in, and only from its exac
     assert.equal(await world.save(path, { origin: world.local, ...passphrase, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} with both`);
   }
   for (const path of [WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH]) {
-    assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} needs GitHub's way back`);
+    for (const signIn of [token, anotherSignIn]) {
+      assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: signIn }), 403, `${path} needs GitHub's way back`);
+    }
   }
   assert.equal(await world.save(LANE_TEMPLATES_PATH, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }, { id: "mine", kind: "claude", folder: "/work" }), 200);
   assert.deepEqual(JSON.parse(await readFile(join(world.directory, "lane-templates.json"), "utf8")), { mine: { kind: "claude", folder: "/work" } });

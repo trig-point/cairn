@@ -1501,11 +1501,11 @@ export class FeedLeaseRouterController {
     if (setup) this.setupTargets.set(context, null);
     const profileException = spawnProfileException(start, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
-    const principal = setup ? `setup:${context.ownerId}` : this.spawnPrincipal(context);
+    const admission = setup ? { admissionOwner: `setup:${context.ownerId}` } : this.spawnAdmission(context);
     const requester: SpawnRequester = {
       ownerId: context.ownerId,
       source: startSource(context, setup, ticket),
-      ...(principal === undefined ? {} : { admissionOwner: principal }),
+      ...admission,
       ...(message.oneShot === true ? { oneShot: true } : {}),
       ...orchestratorRequest(chosenRole),
       ...this.spawnTicket(message),
@@ -1520,7 +1520,7 @@ export class FeedLeaseRouterController {
     const progress: Parameters<SpawnHandler["handleClientMessage"]>[2] = (delivered) =>
       this.sendSpawnReply(context, message.requestId, delivered);
     const response = start.type === "agent.spawn.managed"
-      ? await this.spawnHandler!.handleManagedMessage(start, requester, progress, undefined, principal !== undefined, onRefusal)
+      ? await this.spawnHandler!.handleManagedMessage(start, requester, progress, undefined, admission.admissionOwner !== undefined, onRefusal)
       : await this.spawnHandler!.handleClientMessage(legacySpawnReservation(start, context), requester, progress);
     if (setup && response.type === "agent.spawned") this.setupTargets.set(context, response);
     return chosenRole?.answered(response) ?? response;
@@ -1546,12 +1546,15 @@ export class FeedLeaseRouterController {
     return { ticket, ticketRefusal: () => ticketTeamRefusal(ticket, resumeSessionId, lacksTeam) };
   }
 
-  private spawnPrincipal(context: RouterHandlerContext): string | undefined {
+  private spawnAdmission(context: RouterHandlerContext): Pick<SpawnRequester, "admissionOwner" | "releaseAuditName"> {
     if (isLiveAutomation(context)) {
-      if (context.laneNodeId === undefined) return "automation:access-service";
-      return context.laneAskOwner === undefined ? undefined : `automation:machine:${context.laneAskOwner}`;
+      if (context.laneNodeId === undefined) return { admissionOwner: "automation:access-service" };
+      return context.laneAskOwner === undefined ? {} : { admissionOwner: `automation:machine:${context.laneAskOwner}` };
     }
-    return isLiveOperator(context) ? `browser:${context.operatorAccess?.email ?? "operator"}` : undefined;
+    if (!isLiveOperator(context)) return {};
+    const access = context.operatorAccess!;
+    if (access.assertion !== undefined) return { admissionOwner: `browser:${access.email}` };
+    return { admissionOwner: `local:${access.localOwnerId ?? context.ownerId}`, releaseAuditName: LOCAL_OPERATOR_NAME };
   }
 
   // Like attach, a read of recent rows needs no lease.
@@ -2061,7 +2064,9 @@ export class FeedLeaseRouterController {
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
-    const operator = context.operatorAccess?.email ?? LOCAL_OPERATOR_NAME;
+    const access = context.operatorAccess;
+    const operator = access?.email ?? LOCAL_OPERATOR_NAME;
+    const previewOwner = access?.assertion === undefined ? ["connection", access?.localOwnerId ?? context.ownerId] : ["access", access.email];
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);
     if (confirmed && launch?.management === 1 && requiresPaneProof) {
@@ -2090,7 +2095,7 @@ export class FeedLeaseRouterController {
     const latestExpiry = now + START_RELEASE_CONFIRMATION_MS;
     const expiresAt = confirmed ? Number(confirmationToken?.split(".", 1)[0]) : latestExpiry;
     const signature = createHmac("sha256", this.startReleaseKey)
-      .update(JSON.stringify([operator, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
+      .update(JSON.stringify([previewOwner, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
     const token = `${expiresAt}.${signature}`;
     if (!confirmed) {
       context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",

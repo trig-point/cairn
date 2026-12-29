@@ -5,7 +5,7 @@ const ACCESS_ASSERTION_HEADER = "cf-access-jwt-assertion";
 const ACCESS_ASSERTION_COOKIE = "CF_Authorization";
 
 /** `assertion` is Cloudflare's signed token; a local sign-in has none. */
-export type VerifiedOperatorAccess = Readonly<{ email: string; expiresAt: number; assertion?: string }>;
+export type VerifiedOperatorAccess = Readonly<{ email: string; expiresAt: number; assertion?: string; localOwnerId?: string }>;
 
 type OperatorConnection = Readonly<{
   operatorAccess?: VerifiedOperatorAccess;

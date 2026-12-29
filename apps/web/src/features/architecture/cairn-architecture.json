@@ -525,7 +525,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. HTTP serves the page, lane templates, model settings, repository and ticket reads, settings, sent images, profiles, moves, lifted stops and workflow changes. Without Access, HTTP and WebSocket require direct loopback. Browser navigation from the numeric loopback addresses goes to localhost, where a local sign-in grants operator access. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. HTTP serves the page, lane templates, model settings, repository and ticket reads, settings, sent images, profiles, moves, lifted stops and workflow changes. Without Access, HTTP and WebSocket require direct loopback. Browser navigation from the numeric loopback addresses goes to localhost, where a local sign-in grants operator access. Local leases, start reservations, and confirmations use the sign-in identity. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
