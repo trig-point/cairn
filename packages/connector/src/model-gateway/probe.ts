@@ -10,7 +10,7 @@ import { RELAY_REFUSAL_HEADER } from "./gemini-relay.ts";
 
 /** The hop a probe found down, and the relay's reason word or the socket error behind it. */
 export type GatewayReach =
-  | Readonly<{ reachable: true }>
+  | Readonly<{ reachable: true; models?: readonly string[] }>
   | Readonly<{ reachable: false; hop: "relay" | "gateway" | "balancer"; detail: string; refusal?: ModelRelayRefusal }>;
 
 type RelayReach = GatewayReach & Readonly<{ readsRegistryV2: boolean }>;
@@ -185,8 +185,8 @@ function museCatalogReading(body: string): GatewayReach {
     typeof model === "object" && model !== null && "id" in model && typeof model.id === "string")) {
     return geminiProbeFailure("invalid Muse model catalog");
   }
-  const muse = (models as readonly Readonly<{ id: string }>[]).some(model => model.id.startsWith("muse-"));
-  return muse ? { reachable: true } : geminiProbeFailure(MUSE_NO_UPSTREAM);
+  const muse = (models as readonly Readonly<{ id: string }>[]).map(model => model.id).filter(id => id.startsWith("muse-"));
+  return muse.length > 0 ? { reachable: true, models: muse } : geminiProbeFailure(MUSE_NO_UPSTREAM);
 }
 
 export type ModelCatalog = Readonly<{ name: "Gemini" | "Muse"; path: string; read: (body: string) => GatewayReach }>;
