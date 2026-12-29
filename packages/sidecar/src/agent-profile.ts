@@ -234,14 +234,13 @@ export class AgentProfileRoutes {
         json(response, 403, { error: "Profile host credential required." });
         return;
       }
-      json(response, 200, await this.#control(request, url.searchParams, verifier !== undefined && verifier.acceptsPassphrase !== true));
+      json(response, 200, await this.#control(request, url.searchParams, verifier !== undefined));
       return;
     }
 
     const identity = await verifier?.verify(request.headers);
     const operator = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-    // A local sign-in is not enough to review a profile, as at /control.
-    if (verifier?.acceptsPassphrase === true || operator === undefined || !isLiveOperator({ operatorAccess: operator }) || request.headers.authorization !== undefined) {
+    if (operator === undefined || !isLiveOperator({ operatorAccess: operator }) || request.headers.authorization !== undefined) {
       json(response, 403, { error: "Operator sign-in required." });
       return;
     }
@@ -269,7 +268,7 @@ export class AgentProfileRoutes {
     }
   }
 
-  async #control(request: IncomingMessage, parameters: URLSearchParams, accessConfigured: boolean): Promise<unknown> {
+  async #control(request: IncomingMessage, parameters: URLSearchParams, signInAvailable: boolean): Promise<unknown> {
     const action = parameters.get("action");
     const value = parameters.get("value") ?? "";
     const epoch = parameters.get("epoch") ?? "";
@@ -291,7 +290,7 @@ export class AgentProfileRoutes {
       return { cancelled: true };
     }
     if (action === "review") {
-      const origin = this.#operatorOrigin(accessConfigured, "review");
+      const origin = this.#operatorOrigin(signInAvailable, "review");
       await this.#store.readProposal(value);
       return { url: `${origin}${PROFILE_PAGE_PATH}/proposal?digest=${encodeURIComponent(value)}` };
     }
@@ -305,14 +304,15 @@ export class AgentProfileRoutes {
     }
     if (action !== "publish" && action !== "rollback" && action !== "restore") throw new Error("Invalid profile action.");
     const acceptedGap = await this.#confirmations.requireSeparation();
-    const origin = this.#operatorOrigin(accessConfigured, "confirmation");
+    const origin = this.#operatorOrigin(signInAvailable, "confirmation");
     const id = await this.#stage(request, action, value);
     return { id, url: `${origin}${PROFILE_PAGE_PATH}/${id}`, ...(acceptedGap ? { notice: ACCEPTED_GAP_NOTICE } : {}) };
   }
 
-  #operatorOrigin(accessConfigured: boolean, action: "review" | "confirmation"): string {
-    if (!accessConfigured || this.#origin === undefined) throw new Error(`Profile ${action} requires Access.`);
-    if (this.#config.sidecar.access?.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
+  #operatorOrigin(signInAvailable: boolean, action: "review" | "confirmation"): string {
+    if (!signInAvailable || this.#origin === undefined) throw new Error(`Profile ${action} requires operator sign-in.`);
+    const access = this.#config.sidecar.access;
+    if (access !== undefined && access.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
     return this.#origin;
   }
 

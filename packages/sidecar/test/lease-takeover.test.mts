@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -155,8 +156,8 @@ class GatedPort implements DaemonInputPort {
 
 type AnswerCall = Readonly<{ ownerId: string; epoch: number; writesBefore: number }>;
 
-type ConnectionOptions = Pick<RouterHandlerContext, "browserSocket" | "automationExpiresAt" | "laneNodeId"
-  | "laneCredentialCurrent" | "inputOrigin" | "setupHostCurrent" | "operatorAuthenticated">;
+type ConnectionOptions = Pick<RouterHandlerContext, "browserSocket" | "operatorAccess" | "automationExpiresAt" | "laneNodeId"
+  | "laneCredentialCurrent" | "inputOrigin" | "setupHostCurrent">;
 
 type ClickAction = "agent.rename" | "agent.parent.set" | "agent.restart";
 
@@ -443,7 +444,7 @@ void test("accepted browser input keeps its held epoch through a disconnect", as
   assert.deepEqual(fixture.holder(), ["tab-a", 1]);
 });
 
-const browserView: ConnectionOptions = { browserSocket: true, operatorAuthenticated: true };
+const browserView: ConnectionOptions = { browserSocket: true, operatorAccess: TEST_OPERATOR_ACCESS };
 const lane: ConnectionOptions = { laneNodeId: "lane-node", laneCredentialCurrent: () => true, inputOrigin: "automation" };
 const serviceConnection = (): ConnectionOptions => ({ automationExpiresAt: Date.now() + 60_000, inputOrigin: "automation" });
 

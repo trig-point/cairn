@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -97,8 +98,8 @@ function world(context: TestContext) {
           send: (frame: unknown) => { frames.push(serverMessageSchema.parse(frame)); } }, 0);
       return frames.at(-1) ?? assert.fail("no reply");
     };
-    const operatorCaller = { get operatorAuthenticated() { return signedIn.value; }, socketOpen: () => signedIn.value };
-    const lane = { operatorAuthenticated: false, laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+    const operatorCaller = { get operatorAccess() { return signedIn.value ? TEST_OPERATOR_ACCESS : undefined; }, socketOpen: () => signedIn.value };
+    const lane = { laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
     const ask = (operation: object, caller: object = operatorCaller) => call(asks, { type: "operator.ask.request", operation }, caller);
     const post = async (extra: object = { command }) => {
       const id = randomUUID();
@@ -179,9 +180,9 @@ void test("CAI-6526: only a live operator runs a command, and only an open uncha
   const posted = await sidecar.post();
   assert.equal(LANE_MESSAGE_TYPES.has("operator.ask.run"), false);
   const callers: [string, object][] = [
-    ["a lane", { laneNodeId: NODE, operatorAuthenticated: true }],
-    ["automation", { inputOrigin: "automation", operatorAuthenticated: true }],
-    ["the setup host", { setupHostCurrent: () => true, operatorAuthenticated: true }],
+    ["a lane", { laneNodeId: NODE, operatorAccess: TEST_OPERATOR_ACCESS }],
+    ["automation", { inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS }],
+    ["the setup host", { setupHostCurrent: () => true, operatorAccess: TEST_OPERATOR_ACCESS }],
     ["an ended sign-in", { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } }],
   ];
   for (const [name, caller] of callers) assert.equal((await sidecar.run(posted, randomUUID(), caller)).message, "Operator sign-in required", name);
@@ -507,7 +508,7 @@ void test("CAI-6526: a replaced pane and a refused close say to close the termin
 });
 
 void test("CAI-6526: an answer or a withdrawal during a run leaves it to end and close", async (context) => {
-  const lane = { operatorAuthenticated: false, laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+  const lane = { laneNodeId: NODE, laneAskOwner: "owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
   for (const [name, stage] of [["answer", "opening"], ["answer", "sending"], ["withdraw", "opening"], ["withdraw", "sending"]] as const) {
     const open = Promise.withResolvers<Reply>();
     const line = Promise.withResolvers<Reply>();
@@ -574,7 +575,7 @@ async function finishRun(state: Awaited<ReturnType<typeof clicked>>) {
   await state.sidecar.tick();
 }
 
-const otherMember = { operatorAuthenticated: false, laneNodeId: "other", laneAskOwner: "other-owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
+const otherMember = { laneNodeId: "other", laneAskOwner: "other-owner", revoked: { aborted: false }, laneCredentialCurrent: () => true };
 const endedSignIn = { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "old", expiresAt: 0 } };
 
 /** A run whose command has exited with SECRET-OUTPUT. */

@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +42,7 @@ import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.m
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
-const operator = { operatorAuthenticated: true };
+const operator = { operatorAccess: TEST_OPERATOR_ACCESS };
 const automation = { inputOrigin: "automation", automationExpiresAt: Date.now() + 3_600_000 };
 /** A lane socket as compose admits it: a current credential check and a live revocation signal, and no automation expiry. */
 const laneConnection = (current: () => boolean = () => true, revoked: AbortSignal = new AbortController().signal) =>
@@ -1323,7 +1324,7 @@ void test("CAI-5803: a lane that would pass the operator check is refused regist
   const { register, remove, store, refreshed, cancelled } = harness(t);
   const first = register(registration());
   assert.ok(first.type === "tracked-work.registered");
-  const disguised = { ...laneConnection(), operatorAuthenticated: true, inputOrigin: "operator" };
+  const disguised = { ...laneConnection(), operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" };
   const denied = (message: string) => ({ type: "error", requestId: "r1", code: "unauthorized", message });
   assert.deepEqual(register(registration({ words: "Lane words", keelSource: source }), disguised), denied("Tracked work registration denied"));
   assert.deepEqual(register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }), disguised), denied("Tracked work registration denied"));

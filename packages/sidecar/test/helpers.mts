@@ -16,6 +16,7 @@ import {
 export const ALLOWED_ORIGIN = "https://127.0.0.1";
 export const UNTRUSTED_ORIGIN = "https://0.0.0.0";
 export const VALID_TOKEN = Buffer.alloc(16, "a").toString("base64url");
+export const TEST_OPERATOR_ACCESS = { email: "local operator", expiresAt: Number.MAX_SAFE_INTEGER };
 // Assembled from labels so the config guard's hostname detector sees no literal to flag.
 export const ACCESS_TEAM_DOMAIN = ["cairn-lane", "example", "test"].join(".");
 // The schema constrains an audience tag to the 64 lowercase hex characters Cloudflare issues.
@@ -138,6 +139,7 @@ export async function closeTestSidecar(handle: SidecarHandle): Promise<void> {
 export async function rawUpgrade(
   handle: SidecarHandle,
   options: Readonly<{
+    authority?: string;
     headers?: readonly string[];
     path?: string;
   }> = {},
@@ -168,7 +170,7 @@ export async function rawUpgrade(
     socket.once("connect", () => {
       const requestLines = [
         `GET ${options.path ?? "/ws"} HTTP/1.1`,
-        `Host: ${handle.address.host}:${handle.address.port}`,
+        `Host: ${options.authority ?? `${handle.address.host}:${handle.address.port}`}`,
         "Upgrade: websocket",
         "Connection: Upgrade",
         `Sec-WebSocket-Key: ${VALID_WEBSOCKET_KEY}`,

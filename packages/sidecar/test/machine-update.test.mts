@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -105,7 +106,7 @@ function world(context: TestContext) {
     cleanups.push(stop);
     const operator = () => {
       const frames: Frame[] = [];
-      const caller = { nodeIdDefault: "host", version: 99, ownerId: "operator", get operatorAuthenticated() { return machine.signedIn; },
+      const caller = { nodeIdDefault: "host", version: 99, ownerId: "operator", get operatorAccess() { return machine.signedIn ? TEST_OPERATOR_ACCESS : undefined; },
         socketOpen: () => machine.signedIn, send: (frame: unknown) => { frames.push(serverMessageSchema.parse(frame)); } };
       return { frames, caller };
     };

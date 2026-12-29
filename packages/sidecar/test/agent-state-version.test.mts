@@ -219,12 +219,13 @@ void test("the approval epoch is visible only to current operator connections", 
   assert.equal("corpusApprovalEpoch" in serverMessageForPeer(status, false), false);
 });
 
-void test("every live operator gets the update command, by Access or by the host's passphrase, and no lane or automation does", () => {
+void test("only a live Access or local sign-in gets the update command", () => {
   const status = { type: "agent.feed.status", status: "feed-available", nodeId: "member", updateCommand: "sh update", updateBuild: "new", updateBlocked: "updating" } as const;
   const operatorAccess = { email: "operator", expiresAt: Number.MAX_SAFE_INTEGER, assertion: "signed" };
   const passphrase = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
   const connections = {
-    access: { operatorAccess, accessRequired: true }, passphrase,
+    access: { operatorAccess, accessRequired: true },
+    local: { operatorAccess: { email: "local operator", expiresAt: Number.MAX_SAFE_INTEGER }, accessRequired: true }, passphrase,
     expired: { operatorAccess: { ...operatorAccess, expiresAt: 0 }, accessRequired: true },
     automation: { ...passphrase, inputOrigin: "automation" }, lane: { ...passphrase, laneNodeId: "member" }, unsigned: {},
   } as const;
@@ -236,5 +237,5 @@ void test("every live operator gets the update command, by Access or by the host
   });
   router.close();
   const [sent, none] = [["sh update", "new", "updating"], [undefined, undefined, undefined]];
-  assert.deepEqual(Object.fromEntries(received), { access: [sent], passphrase: [sent], expired: [none], automation: [none], lane: [none], unsigned: [none] });
+  assert.deepEqual(Object.fromEntries(received), { access: [sent], local: [sent], passphrase: [none], expired: [none], automation: [none], lane: [none], unsigned: [none] });
 });

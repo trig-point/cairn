@@ -1109,7 +1109,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Checks, starts, reports use and ends local sign-ins",
+      "label": "Local operator sign-in and sign-out on localhost",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -2266,6 +2266,10 @@
       "kind": "http",
       "label": "Asks for a one-time sign-in code",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/lane-count-http.ts",
+          "symbol": "export function directLoopbackRequest("
+        },
         {
           "path": "packages/cli/src/open-command.ts",
           "symbol": "export async function runOpenCommand("

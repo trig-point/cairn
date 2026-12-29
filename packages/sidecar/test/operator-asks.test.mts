@@ -26,7 +26,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/router.ts";
 import { serveBrowserSocket, startSidecar, type SidecarConnection } from "../src/sidecar.ts";
-import { openLocalPage, recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, openLocalPage, recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
 import { agentList, rawAgent as agentSnapshot, ScriptedFeedSource, ScriptedPaneReader, RecordingQuestionObserver, CLAUDE_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
 
 const rawAgent = (name: string, overrides?: Parameters<typeof agentSnapshot>[1]) =>
@@ -137,7 +137,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     nodeId: "host", onConnection: attach, localSignIns: { path: join(directory, "sign-ins.json") },
   });
   const accessBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
-    nodeId: "host", onConnection: connection => attach({ ...connection,
+    nodeId: "host", onConnection: connection => attach({ ...connection, inputOrigin: "operator",
       // No assertion, as a local sign-in has none.
       operatorAccess: { email: "operator@example.invalid", expiresAt: Date.now() + ceiling },
     }),
@@ -309,11 +309,12 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal((await designation()).state, "Not set");
   });
 
-  await context.test("only Access can designate and stale tabs cannot overwrite", async () => {
+  await context.test("only a signed-in person can designate and stale tabs cannot overwrite", async () => {
     const operation = { action: "set-director", ref: directorRef, expected: null,
       occurrenceId: feed.locateSession(directorMachine, "session-other")!.occurrenceId } as const;
     const legacyWatcher = await connect(browser.address.port, "/ws", operatorProtocols);
-    assert.equal((await result(legacyWatcher, getDirector, "director")).canSet, false);
+    assert.equal((await refusal(legacyWatcher, getDirector))[0], "unauthorized");
+    assert.equal((await result(watcher, getDirector, "director")).canSet, true);
     const modernLane = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret));
     for (const socket of [legacyWatcher, modernLane, automation]) {
       assert.equal((await refusal(socket, operation))[0], "unauthorized");
@@ -324,17 +325,15 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal((await refusal(legacyOperator, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     assert.equal((await designation()).designation, null);
     assert.deepEqual((await designation()).directed, listedCrews);
-    const push = once(legacyWatcher, "message");
+    const push = once(watcher, "message");
     assert.equal((await refusal(access, { ...operation, occurrenceId: "older-launch" }))[0], "not-found");
     const set = await setDirector();
     assert.equal(set.state, "Live");
     assert.deepEqual(set.designation?.ref, directorRef);
     const [frame] = await push as [WebSocket.RawData];
-    // The offer goes only to a page that may change the list.
-    const { knownRepositories, ...shown } = set;
-    assert.ok(knownRepositories);
+    assert.ok(set.knownRepositories);
     assert.deepEqual(parseServerMessage(JSON.parse(decodeSocketText(frame))), {
-      type: "operator.ask.result", result: { ...shown, canSet: false, candidates: [] },
+      type: "operator.ask.result", result: set,
     });
     assert.deepEqual(await refusal(access, operation), ["validation-failed", "Director changed, reload"]);
     reopen();
@@ -1254,7 +1253,7 @@ void test("review asks pin a checkpoint and only option approval queues one dura
     const lane = { laneNodeId: nodeId, laneAskOwner: laneOwner ?? "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true };
     const caller: RouterHandlerContext = {
       ownerId: "owner", nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
-      ...(operation.action === "post" || laneOwner !== undefined ? lane : { operatorAuthenticated: true }),
+      ...(operation.action === "post" || laneOwner !== undefined ? lane : { operatorAccess: TEST_OPERATOR_ACCESS }),
       send: reply.resolve, sendWithCompletion: message => Promise.resolve(reply.resolve(message)), terminate: () => assert.fail("Unexpected termination"),
     };
     await asks.handle({ type: "operator.ask.request", requestId: randomUUID(), operation }, caller);

@@ -269,7 +269,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       if (behind) await save().catch(reported);
     },
     verifier: {
-      acceptsPassphrase: true,
+      localSignIn: true,
       ownOrigin: options.origin,
       ownAddress: options.address,
       verify(headers) {

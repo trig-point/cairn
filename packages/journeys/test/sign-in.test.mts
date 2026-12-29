@@ -8,9 +8,11 @@ test.use({ passphrase });
 void test("journey 10: a signed-out browser signs in with a code and reaches the fleet @smoke", async ({ harness, journeyBrowser }) => {
   const { page, url } = journeyBrowser;
   page.on("pageerror", (error) => console.error(`BROWSER ${error.message}`));
+  await page.addInitScript(() => sessionStorage.setItem("cairn.auth.token", "old-passphrase"));
   await page.goto(url);
   await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
   await page.waitForURL((location) => location.pathname === "/login");
+  if (await page.evaluate(() => sessionStorage.getItem("cairn.auth.token")) !== null) throw new Error("The page kept its old passphrase");
   await page.getByLabel("Code", { exact: true }).fill((await harness.localCode()).code);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL((location) => location.pathname === "/");

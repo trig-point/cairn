@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +36,7 @@ function board(context: TestContext) {
     run.now = atMinute(minute);
     const sent: { slice?: string }[] = [];
     assert.ok(route.kind === "handler");
-    void (route.handle as (message: unknown, context: unknown) => void)({ type: "tracked-work.slice.get", requestId: "r1", version: "1", request: JSON.stringify({ list: "board" }) }, { operatorAuthenticated: true, send: (message: object) => sent.push(message) });
+    void (route.handle as (message: unknown, context: unknown) => void)({ type: "tracked-work.slice.get", requestId: "r1", version: "1", request: JSON.stringify({ list: "board" }) }, { operatorAccess: TEST_OPERATOR_ACCESS, send: (message: object) => sent.push(message) });
     const read = decodeBoardListTolerant(sent[0]?.slice ?? assert.fail(JSON.stringify(sent)));
     return read.ok ? read.value : assert.fail(read.detail);
   };

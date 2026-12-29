@@ -24,15 +24,11 @@ Programs running under your computer account can request a sign-in code too.
 The browser keeps the sign-in, and every tab uses it. It ends when you choose **Sign out**, or after
 30 days without a click or a key press in Cairn. Then the page says "Signed out. Run cairn open."
 
-**Sign in with a passphrase instead** also connects you, but Move, Workflow changes and the
-inbox then say to run `cairn open`.
-
 You can read and discard a workflow change there. Sending it to GitHub doesn't work yet.
 
 ## Plain terminals
 
-Plain terminals need Cloudflare Access or the host passphrase. On a host with neither, opening one shows
-"Operator sign-in required".
+Plain terminals require the operator's Cloudflare or local sign-in.
 
 ## Change the config by hand
 
@@ -50,7 +46,7 @@ flowchart TD
     B -- Yes --> C{Signed in with the configured email?}
     C -- Yes --> D[You can take over]
     C -- No --> E[The holder keeps control]
-    B -- No --> F[The host passphrase grants operator access]
+    B -- No --> F[Run cairn open to sign in]
 ```
 
 If your sign-in expires while the tab stays open, sign in again before sending

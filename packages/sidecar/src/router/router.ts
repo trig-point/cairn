@@ -47,7 +47,6 @@ export type RouterHandlerContext = Readonly<{
   automationExpiresAt?: number;
   accessRequired?: boolean;
   browserSocket?: boolean;
-  operatorAuthenticated?: boolean;
   /** Set from the authenticated upgrade, never from a frame; absent means automation. */
   inputOrigin?: "operator" | "automation";
   setupHostCurrent?: () => boolean;
@@ -219,8 +218,7 @@ export class MessageRouter {
       ...(connection.automationExpiresAt === undefined ? {} : { automationExpiresAt: connection.automationExpiresAt }),
       accessRequired: connection.accessRequired === true,
       browserSocket: connection.browserSocket === true,
-      inputOrigin: connection.inputOrigin ?? "automation",
-      operatorAuthenticated: connection.operatorAuthenticated === true,
+      inputOrigin: connection.inputOrigin ?? (connection.operatorAccess === undefined ? "automation" : "operator"),
       ...(connection.setupHostCurrent === undefined ? {} : { setupHostCurrent: connection.setupHostCurrent }),
       ...(connection.laneNodeId === undefined ? {} : { laneNodeId: connection.laneNodeId }),
       ...(connection.laneCredentialCurrent === undefined ? {} : { laneCredentialCurrent: connection.laneCredentialCurrent }),

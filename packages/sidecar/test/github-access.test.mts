@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -15,7 +16,7 @@ import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { takeVaultWriteLock } from "../src/credential-vault.ts";
-import { ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { localPageCredentials, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
 void test("GitHub access only reads repositories and exposes public owner metadata", async () => {
   const insecureOrigin = ALLOWED_ORIGIN.replace("https:", "http:");
@@ -50,13 +51,15 @@ void test("GitHub access only reads repositories and exposes public owner metada
     return Response.json([{ owner: { login: "one" } }, { owner: { login: "two" } }], { headers });
   };
 
-  const handle = await startHandshakeTestSidecar(config, { githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
-  const peer = await startHandshakeTestSidecar(config, { githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
-  const url = `http://127.0.0.1:${handle.address.port}${GITHUB_ACCESS_PATH}`;
-  const peerUrl = `http://127.0.0.1:${peer.address.port}${GITHUB_ACCESS_PATH}`;
-  const authorization = { authorization: `Bearer ${VALID_TOKEN}` };
-  const change = (revision: string, body: object, origin = ALLOWED_ORIGIN, address = url) => fetch(address, {
-    method: "POST", headers: { ...authorization, origin, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
+  const handle = await startHandshakeTestSidecar(config, { localSignIns: { path: join(directory, "sign-ins.json") }, githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
+  const peer = await startHandshakeTestSidecar(config, { localSignIns: { path: join(directory, "peer-sign-ins.json") }, githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const peerPage = await localPageCredentials(peer.address.port, VALID_TOKEN);
+  const url = origin + GITHUB_ACCESS_PATH;
+  const peerUrl = peerPage.origin + GITHUB_ACCESS_PATH;
+  const authorization = { [LOCAL_SIGN_IN_HEADER]: signIn };
+  const change = (revision: string, body: object, requestOrigin = origin, address = url) => fetch(address, {
+    method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: address === peerUrl ? peerPage.signIn : signIn, origin: requestOrigin, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
 
@@ -76,8 +79,8 @@ void test("GitHub access only reads repositories and exposes public owner metada
     const saving = change(initialRevision, add);
     await entered.promise;
     try {
-      assert.equal((await change(initialRevision, { ...add, owner: "two" }, ALLOWED_ORIGIN)).status, 409);
-      assert.equal((await change(initialRevision, { ...add, owner: "two" }, ALLOWED_ORIGIN, peerUrl)).status, 409);
+      assert.equal((await change(initialRevision, { ...add, owner: "two" }, origin)).status, 409);
+      assert.equal((await change(initialRevision, { ...add, owner: "two" }, peerPage.origin, peerUrl)).status, 409);
     } finally {
       allowResponse.resolve();
     }
@@ -150,13 +153,14 @@ void test("CAI-6149: a vault write that is refused or unconfirmed answers 503 wi
       takeWriteLock: () => takeVaultWriteLock(directory, "GitHub"),
       write: () => Promise.reject(new ConfigPublicationError(outcome, `${outcome}: vault move`)),
     };
-    const handle = await startHandshakeTestSidecar(config, { githubAccess: new GitHubAccessRoutes(config, vault) });
+    const handle = await startHandshakeTestSidecar(config, { localSignIns: { path: join(directory, "sign-ins.json") }, githubAccess: new GitHubAccessRoutes(config, vault) });
     context.after(() => closeTestSidecar(handle));
-    const url = `http://127.0.0.1:${handle.address.port}${GITHUB_ACCESS_PATH}`;
-    const authorization = { authorization: `Bearer ${VALID_TOKEN}` };
+    const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+    const url = origin + GITHUB_ACCESS_PATH;
+    const authorization = { [LOCAL_SIGN_IN_HEADER]: signIn };
     const revision = (await fetch(url, { headers: authorization })).headers.get(GITHUB_ACCESS_REVISION_HEADER) ?? "";
     const response = await fetch(url, {
-      method: "POST", headers: { ...authorization, origin: ALLOWED_ORIGIN, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
+      method: "POST", headers: { ...authorization, origin, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
       body: JSON.stringify({ operation: "remove", owner: "one" }),
     });
     assert.deepEqual([response.status, await response.json()],

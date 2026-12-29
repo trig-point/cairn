@@ -41,7 +41,7 @@ type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPl
 
 function browserSettings(options: JourneyStartOptions) {
   const { publicOrigin } = options;
-  const useAccess = options.access === true || options.corpus === true || (options.browserPlacement === true && options.passphrase === undefined);
+  const useAccess = options.access === true || (options.passphrase === undefined && (options.corpus === true || options.browserPlacement === true));
   return {
     allowedOrigins: publicOrigin === undefined ? ["http://127.0.0.1"] : ["http://127.0.0.1", publicOrigin],
     browserHostname: publicOrigin === undefined ? undefined : new URL(publicOrigin).hostname,

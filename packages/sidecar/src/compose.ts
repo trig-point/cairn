@@ -2408,7 +2408,7 @@ async function composeStartedSidecar(
       localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname),
+      hostMove: createHostMoveRoute({ origin: pageOrigin,
         environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       workflowChanges: composeWorkflowChanges({
         origin: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname),

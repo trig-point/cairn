@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,8 +81,8 @@ function world(context: TestContext, blocked = false) {
 
 const connection = (authority: Partial<RouterHandlerContext>) => ({ nodeIdDefault: "host", ...authority }) as RouterHandlerContext;
 const callers = {
-  lane: connection({ laneNodeId: NODE, operatorAuthenticated: true }),
-  automation: connection({ inputOrigin: "automation", operatorAuthenticated: true }),
+  lane: connection({ laneNodeId: NODE, operatorAccess: TEST_OPERATOR_ACCESS }),
+  automation: connection({ inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS }),
   setup: connection({ setupHostCurrent: () => true }),
 };
 const names = {
@@ -105,7 +106,7 @@ void test("only a live operator reaches a terminal's pane, by any name a message
     }
     assert.equal(protection.requestRefusal(request({ paneId: "p2" }), who), undefined, `${caller} on another pane`);
   }
-  assert.equal(protection.requestRefusal(request(names.pane), connection({ operatorAuthenticated: true })), undefined);
+  assert.equal(protection.requestRefusal(request(names.pane), connection({ operatorAccess: TEST_OPERATOR_ACCESS })), undefined);
 });
 
 void test("a non-operator attaches by session only to the pane the roster lists it in", (context) => {
@@ -263,7 +264,7 @@ const elsewhere = (state: ReturnType<typeof world>) => {
 void test("a sent row is taken back when its pane is recorded", async (context) => {
   const state = world(context);
   const lane = watch(state.protection, callers.lane);
-  const operator = watch(state.protection, connection({ operatorAuthenticated: true }));
+  const operator = watch(state.protection, connection({ operatorAccess: TEST_OPERATOR_ACCESS }));
   const feed = consumer(state, lane, operator);
   feed.status(online);
   feed.arrive("o1", "p1");
@@ -315,7 +316,7 @@ void test("a record that turns readable sends the current rows once, then the re
 
 void test("an operator is told of a departure this connection never saw", (context) => {
   const state = world(context);
-  const operator = watch(state.protection, connection({ operatorAuthenticated: true }));
+  const operator = watch(state.protection, connection({ operatorAccess: TEST_OPERATOR_ACCESS }));
   operator.view.deliver(NODE, { type: "agent.gone", agentId: "t1", sessionId: "s1", paneId: "p1", occurrenceId: "o1", reason: "pane-closed" });
   assert.deepEqual(operator.types(), ["agent.gone o1"]);
 });
@@ -382,7 +383,7 @@ void test("saved sessions are listed for the operator only", (context) => {
   const { protection } = world(context);
   const list = { type: "agent.sessions.list", requestId: "r", nodeId: NODE, kind: "claude", workingDirectory: "/repo" } as ClientMessage;
   for (const [caller, who] of Object.entries(callers)) assert.deepEqual(protection.requestRefusal(list, who), signIn, caller);
-  assert.equal(protection.requestRefusal(list, connection({ operatorAuthenticated: true })), undefined);
+  assert.equal(protection.requestRefusal(list, connection({ operatorAccess: TEST_OPERATOR_ACCESS })), undefined);
 });
 
 void test("every identifier a client message can carry has a decision about panes", () => {

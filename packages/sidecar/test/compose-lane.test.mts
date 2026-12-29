@@ -1886,16 +1886,16 @@ void test("an unsupported close is final for the lane", async (context) => {
     && request.payload.text.includes("stays open: this kind cannot be closed.")), "the parent hears why it stays open");
 });
 
-void test("held reports keep the browser epoch and deliver in FIFO order after release", async (context) => {
+void test("held reports keep the holder epoch and deliver in FIFO order after release", async (context) => {
   const world = await startWorld(context);
-  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const holder = await openLane(world);
   const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
-  browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "browser-feed" }));
-  await waitFor(() => browser.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the browser sees the agent");
-  browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "browser-claim", ...target }));
-  await waitFor(() => replyTo(browser.messages, "browser-claim", "lease.granted") !== undefined, "the browser's lease");
-  const browserLease = replyTo(browser.messages, "browser-claim", "lease.granted");
-  if (browserLease?.type !== "lease.granted") throw new Error("the browser holds no lease");
+  holder.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "holder-feed" }));
+  await waitFor(() => holder.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the holder sees the agent");
+  holder.socket.send(JSON.stringify({ type: "lease.claim", requestId: "holder-claim", ...target }));
+  await waitFor(() => replyTo(holder.messages, "holder-claim", "lease.granted") !== undefined, "the holder's lease");
+  const holderLease = replyTo(holder.messages, "holder-claim", "lease.granted");
+  if (holderLease?.type !== "lease.granted") throw new Error("the holder holds no lease");
 
   const lane = await openLane(world, undefined, OTHER_SECRET);
   const beforeFirst = requestReportStatus(lane, "00000001");
@@ -1905,8 +1905,8 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, "00000002")).status, "queued");
   assert.equal(world.actionRequests.some(request => request.action === "agent.prompt"), false);
 
-  browser.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...target, epoch: browserLease.epoch }));
-  await waitFor(() => replyTo(browser.messages, "release", "lease.released") !== undefined, "the original owner and epoch can release");
+  holder.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...target, epoch: holderLease.epoch }));
+  await waitFor(() => replyTo(holder.messages, "release", "lease.released") !== undefined, "the original owner and epoch can release");
   await waitFor(() => world.actionRequests.some(request => request.action === "agent.prompt"), "the first report reached the connector");
   await waitFor(() => replyTo(lane.messages, "second", "prompt.delivered") !== undefined, "the second report is typed");
   assert.deepEqual(world.actionRequests.flatMap(request => request.action === "agent.prompt" ? [request.payload.text] : []),
@@ -1915,10 +1915,10 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
     .filter(message => ["first", "second"].includes(message.requestId));
   assert.equal(grants.length, 2);
   assert.notEqual(grants[0]?.ownerId, grants[1]?.ownerId);
-  assert.deepEqual(grants.map(grant => grant.epoch), [browserLease.epoch + 1, browserLease.epoch + 2]);
-  await waitFor(() => browser.messages.some(message => message.type === "lease.released"
-    && message.epoch === browserLease.epoch + 2), "the observer saw the second report lease settle");
-  assert.deepEqual(browser.messages.filter(message => message.type === "lease.granted"
+  assert.deepEqual(grants.map(grant => grant.epoch), [holderLease.epoch + 1, holderLease.epoch + 2]);
+  await waitFor(() => holder.messages.some(message => message.type === "lease.released"
+    && message.epoch === holderLease.epoch + 2), "the observer saw the second report lease settle");
+  assert.deepEqual(holder.messages.filter(message => message.type === "lease.granted"
     && ["first", "second"].includes(message.requestId)).map(message => "requestId" in message && message.requestId), []);
   const receipt = await reportStatus(lane, "00000001");
   assert.equal(receipt.status, "written");
@@ -2055,9 +2055,9 @@ void test("report queue caps count and UTF-8 bytes and reclaims expired or disco
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
     } } });
-  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
-  browser.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
-  await waitFor(() => replyTo(browser.messages, "hold", "lease.granted") !== undefined, "browser hold");
+  const holder = await openLane(world);
+  holder.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
+  await waitFor(() => replyTo(holder.messages, "hold", "lease.granted") !== undefined, "holder hold");
   const lane = await openLane(world, undefined, OTHER_SECRET);
   const refusals = [
     { limit: "UTF-8 byte limit", id: "00000010", text: "é".repeat(132_000), queued: 0 },

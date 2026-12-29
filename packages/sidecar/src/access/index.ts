@@ -9,8 +9,6 @@ export type VerifiedOperatorAccess = Readonly<{ email: string; expiresAt: number
 
 type OperatorConnection = Readonly<{
   operatorAccess?: VerifiedOperatorAccess;
-  operatorAuthenticated?: boolean;
-  accessRequired?: boolean;
   setupHostCurrent?: () => boolean;
   inputOrigin?: "operator" | "automation";
   laneNodeId?: string;
@@ -20,11 +18,10 @@ type OperatorConnection = Readonly<{
 }>;
 
 export function isLiveOperator(connection: OperatorConnection): boolean {
-  if (connection.setupHostCurrent !== undefined || connection.laneNodeId !== undefined || connection.revoked?.aborted === true) return false;
+  if (connection.setupHostCurrent !== undefined || connection.laneNodeId !== undefined
+    || connection.inputOrigin === "automation" || connection.revoked?.aborted === true) return false;
   const { operatorAccess } = connection;
-  return operatorAccess === undefined
-    ? connection.accessRequired !== true && connection.inputOrigin !== "automation" && connection.operatorAuthenticated === true
-    : Date.now() < operatorAccess.expiresAt;
+  return operatorAccess !== undefined && Date.now() < operatorAccess.expiresAt;
 }
 
 export function isLiveAutomation(connection: OperatorConnection): boolean {
@@ -34,11 +31,7 @@ export function isLiveAutomation(connection: OperatorConnection): boolean {
 }
 
 export function canReportTransportDrop(connection: OperatorConnection): boolean {
-  return connection.laneNodeId === undefined && connection.setupHostCurrent === undefined
-    && connection.automationExpiresAt === undefined && connection.revoked?.aborted !== true
-    && connection.inputOrigin !== "automation"
-    && (connection.operatorAccess !== undefined || connection.accessRequired === true
-      ? isLiveOperator(connection) : true);
+  return connection.automationExpiresAt === undefined && isLiveOperator(connection);
 }
 
 export type AccessVerificationOutcome =
@@ -50,8 +43,7 @@ export type AccessVerificationOutcome =
   | Readonly<{ kind: "identity"; email: string; serviceExpiresAt?: number; operatorAccess?: VerifiedOperatorAccess }>;
 
 export interface AccessAssertionVerifier {
-  /** The local verifier: a settings route still takes the passphrase beside it. */
-  readonly acceptsPassphrase?: true;
+  readonly localSignIn?: true;
   /** The local verifier: this host's own page address, absent while another program may answer there. */
   readonly ownOrigin?: () => string | undefined;
   /** The local verifier: the same address, known even while another program may answer there. */

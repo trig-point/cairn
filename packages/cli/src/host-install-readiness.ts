@@ -185,7 +185,8 @@ async function waitSubscribedFeed(config: CairnConfig, nodeId: string, signal: A
   const helloId = randomUUID();
   const token = Buffer.from(config.sidecar.authToken.reveal(), "utf8").toString("base64url");
   return new Promise((settle) => {
-    const socket = new WebSocket(`ws://${config.sidecar.bindHost}:${config.sidecar.port}${SIDECAR_WEBSOCKET_PATH}`, [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${token}`], { origin });
+    const host = config.sidecar.bindHost === "::1" ? "[::1]" : config.sidecar.bindHost;
+    const socket = new WebSocket(`ws://${host}:${config.sidecar.port}${SIDECAR_WEBSOCKET_PATH}`, [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${token}`], { origin });
     let last: FeedStatus | undefined;
     let settled = false;
     let subscribed = false;

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import test, { afterEach } from "node:test";
 import fc from "fast-check";
@@ -8,7 +10,7 @@ import {
   PROTOCOL_VERSION_MAX,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   PROTOCOL_VERSION_MIN,
-  SIDECAR_AUTH_SUBPROTOCOL,
+  LEASE_RENEW_CAPABILITY,
   type ServerMessage,
   type GlossaryDefinitionMessage,
   GLOSSARY_TERM_MAX_CHARS,
@@ -57,13 +59,14 @@ import {
 } from "../src/router/index.ts";
 import type { SpawnHandler, SpawnRequester } from "../src/spawn/index.ts";
 import type { SidecarConnection, SidecarHandle } from "../src/sidecar.ts";
-import {
+import { TEST_OPERATOR_ACCESS,
   closeTestSidecar,
   closeWebSocket,
-  openWebSocket,
+  openLocalPage,
   sidecarConfig,
   startHandshakeTestSidecar,
   TEST_HANG_CEILING_MILLISECONDS,
+  VALID_TOKEN,
   waitForTestCondition,
   withTestDeadline,
 } from "./helpers.mts";
@@ -1213,7 +1216,9 @@ async function startRouterFixture(
       : {}),
   });
   const activeConnections = new Set<SidecarConnection>();
-  const sidecar = await startHandshakeTestSidecar(sidecarConfig(), {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-router-sign-in-"));
+  const sidecar = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), {
+    localSignIns: { path: join(directory, "sign-ins.json") },
     resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
     onConnection: (connection) => {
       activeConnections.add(connection);
@@ -1234,6 +1239,7 @@ async function startRouterFixture(
         router.close();
         controller.close();
         consumer.close();
+        await rm(directory, { recursive: true, force: true });
         openRouterFixtureClosers.delete(closeFixture);
       }
     })();
@@ -1249,11 +1255,11 @@ async function startRouterFixture(
 }
 
 async function connectClient(sidecar: SidecarHandle, requestId: string, max = PROTOCOL_VERSION_MAX): Promise<WebSocket> {
-  const socket = await openWebSocket(sidecar, [SIDECAR_AUTH_SUBPROTOCOL]);
+  const socket = await openLocalPage(sidecar.address.port, VALID_TOKEN);
   const hello = await runClientHello(socket, {
     requestId,
     protocolVersions: { min: PROTOCOL_VERSION_MIN, max },
-    capabilities: [],
+    capabilities: [LEASE_RENEW_CAPABILITY],
     timeoutMilliseconds: 500,
   });
   assert.equal(hello.version, max);
@@ -2786,7 +2792,7 @@ void test("a glossary lookup answers only a live operator, never holds the socke
   const connect = (operator: boolean) => {
     const socket = new RouterTestSocket();
     router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
-      inputOrigin: operator ? "operator" : "automation", operatorAuthenticated: operator });
+      inputOrigin: operator ? "operator" : "automation", ...(operator ? { operatorAccess: TEST_OPERATOR_ACCESS } : {}) });
     return socket;
   };
   const define = (socket: RouterTestSocket, requestId: string, term: string) => socket.emit("message",
@@ -2890,7 +2896,7 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
   const send = (operator: boolean, version: number) => {
     const socket = new RouterTestSocket();
     router.onConnection({ socket: socket as unknown as WebSocket, version, peerCapabilities: [],
-      inputOrigin: operator ? "operator" : "automation", operatorAuthenticated: operator });
+      inputOrigin: operator ? "operator" : "automation", ...(operator ? { operatorAccess: TEST_OPERATOR_ACCESS } : {}) });
     socket.emit("message", request, false);
     return socket;
   };

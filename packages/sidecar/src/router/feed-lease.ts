@@ -1258,7 +1258,7 @@ export class FeedLeaseRouterController {
     if (holder?.laneNodeId !== undefined) return `Session held by a lane on ${holder.laneNodeId}`;
     if (holder?.automationExpiresAt !== undefined) return "Session held by a service connection";
     if (holder?.browserSocket !== true) return "Session held by another connection";
-    return holder.operatorAccess !== undefined || holder.operatorAuthenticated === true
+    return holder.operatorAccess !== undefined
       ? "Open or restarting in Cairn Web. Retry a minute after that ends."
       : "Session held by a browser";
   }
@@ -1509,7 +1509,6 @@ export class FeedLeaseRouterController {
       ...this.spawnTicket(message),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
-      // A live operator, not only the right to write: a host without Access lets any page write.
       ...(!setup && !isAutomationConnection(context) && isLiveOperator(context) ? { operator: true as const } : {}),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
@@ -2060,7 +2059,7 @@ export class FeedLeaseRouterController {
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
-    const operator = context.operatorAccess?.email ?? `local:${context.ownerId}`;
+    const operator = context.operatorAccess?.assertion === undefined ? `local:${context.ownerId}` : context.operatorAccess.email;
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);
     if (confirmed && launch?.management === 1 && requiresPaneProof) {

@@ -8,7 +8,7 @@ import { operatorStartRole } from "../src/director-role.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { pinnedWorkspace } from "./pinned-workspace.mts";
 import { identityHarness, IDENTITY_NODE_ID, until, type IdentityHarness } from "./cairn-agent-id-harness.mts";
 
@@ -182,7 +182,7 @@ void test("the host marks every start from a lane's connection, and none from th
   context.after(() => { controller.close(); consumer.close(); });
   const route = controller.createDispositionTable()["agent.spawn"];
   assert.equal(route.kind, "handler");
-  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
     nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: () => undefined,
     sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
   const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: IDENTITY_NODE_ID,
@@ -209,7 +209,7 @@ void test("the router says who is the live operator for a permission switch", as
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
     peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
-  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS }]) {
     controller.openConnection(sender);
     await route.handle({ type: "agent.restart" } as never, sender);
   }
@@ -231,7 +231,7 @@ void test("on a host without Access only a connection with the configured token 
   const page: RouterHandlerContext = { ownerId: "page", inputOrigin: "operator", nodeIdDefault: IDENTITY_NODE_ID, version: 45,
     peerCapabilities: [], send: () => undefined, sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")),
     terminate: assert.fail };
-  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAuthenticated: true }]) {
+  for (const sender of [page, { ...page, ownerId: "signed-in", operatorAccess: TEST_OPERATOR_ACCESS }]) {
     controller.openConnection(sender);
     await route.handle(spawnMessage("claude", "from-a-page", ENDED_SESSION), sender);
   }
@@ -257,7 +257,7 @@ void test("only the operator's own page starts an orchestrator, and its role is 
     const route = controller.createDispositionTable()["agent.spawn"];
     assert.equal(route.kind, "handler");
     const replies: ServerMessage[] = [];
-    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
       nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: (reply) => replies.push(reply),
       sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
     const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: IDENTITY_NODE_ID, laneCredentialCurrent: () => true };

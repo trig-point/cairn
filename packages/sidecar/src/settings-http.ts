@@ -6,16 +6,13 @@ import type { CredentialVault } from "./credential-vault.ts";
 
 export async function verifySettingsOperator(
   request: IncomingMessage,
-  config: CairnConfig["sidecar"],
+  _config: CairnConfig["sidecar"],
   verifier: AccessAssertionVerifier | undefined,
 ): Promise<() => boolean> {
   const authorization = request.headers.authorization;
   const identity = await verifier?.verify(request.headers);
   const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-  const passphrase = verifier === undefined || (verifier.acceptsPassphrase === true && operatorAccess === undefined);
-  return () => passphrase
-    ? isLiveOperator({ operatorAuthenticated: bearerMatches(authorization, config.authToken.reveal()) })
-    : authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
+  return () => authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
 }
 
 /** Whether the page that sent this may save: one at a configured address, or this host's own page while its sign-in lives, also when the config lists that address. */
