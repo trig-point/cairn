@@ -44,6 +44,20 @@ const MAX_IN_FLIGHT = 2;
 const VERIFY_RESERVE_MS = 2_000;
 const notRead = (reason: string): NotRead => ({ kind: "not-read", reason });
 const read = <Value>(value: Value, readAt: string): Fact<Value> => ({ kind: "read", value, readAt });
+function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const cancel = schedule(milliseconds, () => {
+      signal.removeEventListener("abort", stop);
+      resolve(true);
+    });
+    const stop = () => {
+      cancel();
+      resolve(false);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+  });
+}
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
@@ -202,7 +216,12 @@ export function createReadPullNow(options: Options): ReadPullNow {
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, now().toISOString());
       });
       const checks = required.kind === "not-read" ? required : await within(async () => {
-        const answer = await readReadinessChecks(github, address, { checks: required.value }, null);
+        const answer = await readReadinessChecks(
+          { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, sourceSignal) },
+          address,
+          { checks: required.value },
+          null,
+        );
         return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
       });
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
