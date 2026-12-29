@@ -156,6 +156,7 @@
     textarea,
     summary,
     label,
+    [title],
     [role="button"],
     [role="link"],
     [role="tab"],
@@ -171,5 +172,16 @@
 
   [data-shell-fullscreen] {
     padding-top: max(env(safe-area-inset-top), var(--cairn-titlebar-bottom));
+  }
+
+  [data-shell-fullscreen]::before {
+    content: "";
+    position: fixed;
+    top: var(--cairn-titlebar-top);
+    right: var(--cairn-titlebar-inset-right);
+    left: var(--cairn-titlebar-inset-left);
+    height: var(--cairn-titlebar-height);
+    -webkit-app-region: drag;
+    app-region: drag;
   }
 }
