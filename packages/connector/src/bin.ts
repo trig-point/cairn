@@ -197,7 +197,7 @@ export function createTrustSeeder(
       ? await seedClaudePolicyTrust(pinnedClaudeEnvironment, seedOptions)
       : request.kind === "claude" ? await seedInheritedClaudeTrust(freshOptions) : await seedCodexTrust(freshOptions);
     // A missing end marker only shows this write's run as unfinished, so it is reported rather than failing the seed.
-    if (outcome === "seeded") {
+    if (outcome === "seeded" && request.checkOnly !== true) {
       await receipt.end()
         .catch((error: unknown) => { writeDiagnostic("could not end the connector's install receipt run", error); });
     }
@@ -696,6 +696,7 @@ export async function buildConnector(
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+    mergedPulls: (repository, branches, signal) => connector.requestMergedPullRequests(repository, branches, signal),
     report: onDiagnostic,
   });
   const connector: FleetConnector = new FleetConnector({

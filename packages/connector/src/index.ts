@@ -246,7 +246,7 @@ export { HERDR_CONFIG_BACKUP, isKeptHerdrBackup } from "./model-gateway/herdr-re
 export { requestSpawnRelay, loadSpawnRelayKey, startSpawnRelayListener, withSpawnRelayConnection } from "./spawn-relay.ts";
 export { LANE_CANARY_NAME, LANE_CANARY_FOLDER, startOnlyFailure, type StartOnlyReply } from "./spawn-relay-client.ts";
 export { requestLaneAttemptPage, requestSpawnReadiness, type SpawnReadiness } from "./spawn-relay-client.ts";
-export { attemptEnded, readLaneAttempts, readLaneAttemptPage, type LaneAttempts } from "./lane-attempts.ts";
+export { reopenAgentName, attemptEnded, readLaneAttempts, readLaneAttemptPage, SEEN_AGENTS_SCHEMA, SEEN_CURSOR_BASE, SEEN_KEPT_MS, type LaneAttempts } from "./lane-attempts.ts";
 
 export { probeBalancerPort, probeGeminiFilter, probeRelayStream, type RelayProbeOptions, type GatewayReach } from "./model-gateway/probe.ts";
 export { writeClientKey } from "./model-gateway/key-file.ts";

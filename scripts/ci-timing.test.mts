@@ -64,3 +64,16 @@ void test("no-op nightly skips are neutral while failures and cancellations brea
   assert.equal(platformStreak([probe, ...history], "windows").count, 2);
   assert.equal(platformStreak([], "windows").evidence, "empty");
 });
+
+void test("quick CI success cannot enter the full pull request timing window", () => {
+  const source = input();
+  const quick = evidence(fixture.prRun, fixture.latestJobs);
+  quick.run.id += 1;
+  const jobs = quick.attempts[0]!.jobs;
+  for (const job of jobs) job.run_id = quick.run.id;
+  jobs.push({ ...jobs[0]!, name: "quick-tests", conclusion: "success" });
+  source.pr.push(quick);
+  assert.deepEqual(buildCiTiming(source).pr.samples.map(sample => sample.run_id), [fixture.prRun.id]);
+  jobs.at(-1)!.conclusion = "skipped";
+  assert.equal(buildCiTiming(source).pr.observed, 2);
+});

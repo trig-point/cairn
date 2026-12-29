@@ -160,6 +160,10 @@ export async function nativeLaunchTarget(path: string, allowNpmCodex = false): P
   if (!isAbsolute(path)) return undefined;
   try {
     const executable = await realpath(path);
+    if (allowNpmCodex && executable.endsWith(sep + NPM_CODEX_ENTRY)) {
+      const binary = npmCodexBinary(executable);
+      return binary === undefined ? undefined : await nativeLaunchTarget(binary);
+    }
     const file = await open(executable, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       if (!(await file.stat()).isFile()) return undefined;

@@ -24,7 +24,7 @@ const PRINT_MARGIN_MS = 10_000;
 const AGENT = "neon-seat";
 
 export type NeonReviewSeatInput = Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "timeoutMs" | "signal"
-  | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "withCommitMessages" | "unverifiedDrain"> & {
+  | "processGate" | "preparationGate" | "drainClock" | "exclusion" | "withCommitMessages" | "unverifiedDrain" | "snapshotCache"> & {
   readonly geminiRoute?: GeminiGatewayRoute; readonly gitCommand?: string;
   /** The roster row's model; absent means Neon's. */
   readonly model?: string };
@@ -192,7 +192,7 @@ export async function launchNeonReviewSeat(input: NeonReviewSeatInput): Promise<
     // The shared prefix lets the next round remove this folder if the process is killed.
     scratch = mkdtempSync(join(separateSeatRoots(repo).tempRoot, `${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`));
     const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef, gitEnv, deadline, signal, git, undefined,
-      preparationGate, input.exclusion, input.withCommitMessages);
+      preparationGate, input.exclusion, input.withCommitMessages, input.snapshotCache);
     if (snapshot.patchOver !== undefined) return done({ status: "truncated", reason: `Committed patch exceeds the review limit\n${await snapshot.howToFit()}`, usage: null });
     const view = await createApproachView({ path: repo, commit: input.head }, scratch, signal,
       preparationGate ?? (start => Promise.resolve(start(() => undefined))), unverified, repo, undefined, { everyFile: true, gitCommand: git });
