@@ -3068,7 +3068,7 @@ void test("each way a run ends badly has its own stop code", () => {
 /** Codex and both Claude reviewers answer at once, origin is a GitHub repository, and the host answers what a case says. */
 async function autoFixture(context: TestContext) {
   const fixture = await storedRunFixture(context);
-  const { repo, base, head } = fixture;
+  const { repo, base } = fixture;
   gitIn(repo, ["config", "remote.origin.url", `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`]);
   gitIn(repo, ["update-ref", "refs/remotes/origin/main", base]);
   const bin = process.env.PATH!.split(delimiter)[0]!;
