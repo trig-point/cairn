@@ -22,7 +22,7 @@ import { shellCommandLine } from "@cairn/host-service";
 import { nativeArgumentProblem } from "@cairn/host-service/windows-powershell";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "../src/durable-write.ts";
 import { parseLaunchArgv } from "../src/launch-readback.ts";
-import { geminiTrustFlags, setupCheckToolFlags } from "../src/actions/launch-flags.ts";
+import { geminiCheckFlags, geminiTrustFlags, setupCheckToolFlags } from "../src/actions/launch-flags.ts";
 
 const accepted = (flags: readonly string[]) => ({ accepted: true, flags });
 
@@ -309,6 +309,24 @@ void test("geminiTrustFlags leaves a copy that already holds its content unwritt
     ...SYSTEM_DURABLE_WRITE_OPERATIONS,
     rename: () => { throw new Error("file in use"); },
   }), first);
+});
+
+void test("a check's Gemini agent may call the one tool the check asks for, with the start's other settings kept, and no other agent may", async context => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "cairn-gemini-check-"));
+  context.after(() => rm(stateRoot, { recursive: true, force: true }));
+  const settings = join(stateRoot, "agy-gateway-settings.json"), flags = ["--no-server", "--settings", settings, "--model", "gemini-4-neon-high"];
+  await writeFile(settings, '{"showFeedbackSurvey":false,"modelProvider":"gemini"}');
+  const checkName = `setup-check-${"0".repeat(20)}`;
+  for (const [kind, name] of [["gemini", "lane-a"], ["gemini", "setup-check-mine"], ["claude", checkName], ["codex", checkName]] as const) {
+    assert.deepEqual(geminiCheckFlags(kind, name, flags), accepted(flags), `${kind} ${name}`);
+  }
+  const allowed = geminiCheckFlags("gemini", checkName, flags);
+  assert.ok(allowed.accepted);
+  const copy = allowed.flags[2]!;
+  assert.deepEqual(allowed.flags, flags.with(2, copy));
+  assert.deepEqual(JSON.parse(await readFile(copy, "utf8")), { showFeedbackSurvey: false, modelProvider: "gemini", permissions: { allow: ["mcp(cairn-corpus/index_status)"] } });
+  assert.equal(await readFile(settings, "utf8"), '{"showFeedbackSurvey":false,"modelProvider":"gemini"}');
+  assert.equal(geminiCheckFlags("gemini", checkName, []).accepted, false);
 });
 
 void test("resolveLaneHiddenSkills hides skills only for Claude and Codex lanes outside kept repositories", () => {

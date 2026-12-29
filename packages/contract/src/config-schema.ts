@@ -971,6 +971,8 @@ export const configSchemaForHome = (home?: string) => zod
       judgeWrites: zod.boolean().optional(),
       /** Companies that must have read every file for a review to count; none by default. */
       requiredCompanies: zod.array(zod.enum(REVIEW_COMPANIES)).optional(),
+      /** Lets the risk level pick the panel of `--panel auto`; read on the data host, off when absent. */
+      riskPicksPanel: zod.boolean().optional(),
       subscriptionJudge: zod.strictObject({
         command: zod.string().refine(isAbsoluteLocalFilePath),
         fingerprint: zod.string().regex(/^[0-9a-f]{64}$/u).optional(),

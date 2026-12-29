@@ -50,7 +50,7 @@ export type FakePlaneOptions = Readonly<{
   releaseError?: boolean | "absent";
   onRequest?: (message: ClientMessage) => void;
   startManagement?: (message: AgentSpawnStuckListMessage | AgentSpawnReleaseMessage) => ServerMessage;
-  usageReplies?: (requestId: string, version: number) => readonly ServerMessage[];
+  usageReplies?: (requestId: string, version: number, limits?: true) => readonly ServerMessage[];
   askReplies?: (message: OperatorAskRequestMessage) => readonly ServerMessage[];
   /** Replies to each operator.ruling request; an empty list leaves it unanswered. */
   rulingReplies?: (message: OperatorRulingRequestMessage) => readonly ServerMessage[];
@@ -182,7 +182,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
   const requestId = message.requestId;
   switch (message.type) {
     case "usage.get":
-      for (const response of options.usageReplies?.(requestId, message.version) ?? []) reply(response);
+      for (const response of options.usageReplies?.(requestId, message.version, message.limits) ?? []) reply(response);
       return;
     case "hello":
       if (options.silentHello === true) return;

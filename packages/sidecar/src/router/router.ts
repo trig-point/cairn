@@ -3,6 +3,7 @@ import {
   clientMessageSchema,
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN,
   GEMINI_KIND_CAPABILITY,
+  UPDATE_NOTICE_CAPABILITY,
   isUsageMessageType,
   MAX_TRACKED_WORK_REPLY_BYTES,
   MAX_USAGE_REPLY_BYTES,
@@ -24,12 +25,13 @@ import { TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTE
 import WebSocket, { type RawData } from "ws";
 import { MAX_IN_FLIGHT_FRAMES_PER_SESSION } from "../input/index.ts";
 import {
-  encodeUsageSnapshot, LANE_MESSAGE_TYPES, PROVIDER_USAGE_VERSION, withLaneSender, type GeminiUsage, type UsageSnapshot,
+  encodeUsageSnapshot, geminiUsageSchema, LANE_MESSAGE_TYPES, MAX_USAGE_SNAPSHOT_BYTES, PROVIDER_USAGE_VERSION, withLaneSender, type GeminiUsage, type UsageSnapshot,
 } from "@cairn/contract/fleet";
 import { isWebSpawnConnection, logWebSpawn, spawnLogRequestId, spawnLogTarget } from "./spawn-log.ts";
 import { serverMessageForPeer } from "./agent-state-version.ts";
 import { isLiveAutomation, isLiveOperator, type VerifiedOperatorAccess } from "../access/index.ts";
 import type { SidecarConnection } from "../sidecar.ts";
+import type { HostUpdateNotice } from "../host-update-notice.ts";
 import type { PendingJoinStore } from "../connector-uplink/pending-joins.ts";
 
 export type RouterDiagnostics = (error: unknown) => void;
@@ -92,10 +94,13 @@ export type MessageRouterOptions = Readonly<{
   /** Asked before every handler; a returned refusal is sent instead of running it. */
   paneRefusal?: (message: ClientMessage, context: RouterHandlerContext) => Pick<ErrorMessage, "code" | "message"> | undefined;
   pendingJoins?: PendingJoinStore;
+  hostUpdate?: Pick<HostUpdateNotice, "subscribe">;
   acceptingUsage?: () => boolean;
   readUsageSnapshot?: () => UsageSnapshot;
   /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
-  readGeminiUsage?: () => GeminiUsage;
+  readGeminiUsage?: (asked?: Readonly<{ limits: boolean }>) => GeminiUsage;
+  /** Override for the usage snapshot byte cap, used to verify oversized replies without dropping Gemini. */
+  maxUsageSnapshotBytes?: number;
   /** Sent beside the snapshot, and left out like Gemini's part when it fails. */
   readBalancerMachines?: () => BalancerMachines;
   readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
@@ -324,6 +329,10 @@ export class MessageRouter {
       }
     });
     this.options.onConnectionOpen?.(context);
+    if (connection.browserSocket === true && connection.peerCapabilities.includes(UPDATE_NOTICE_CAPABILITY)) {
+      const unsubscribe = this.options.hostUpdate?.subscribe((message) => { context.send(message); });
+      if (unsubscribe !== undefined) connection.socket.once("close", unsubscribe);
+    }
     if (eligibleJoinRecipient(connection) && this.options.pendingJoins !== undefined) {
       const unsubscribe = this.options.pendingJoins.subscribe((snapshot) => {
         if (!this.closed && eligibleJoinRecipient(connection)) {
@@ -495,7 +504,7 @@ export class MessageRouter {
     } else if (frame.type !== "usage.get" || !this.clientMessageTypes.has("usage.get")) {
       reply = { type: "error", code: "unknown-message-type", requestId, message: "Usage request unsupported" };
     } else {
-      reply = this.readUsageReply(frame, requestId, canReply);
+      reply = this.readUsageReply(frame, requestId, canReply, laneNodeId !== undefined);
     }
     sendServerMessage(socket, reply, () => canReply()
       && (reply.type !== "usage.snapshot" || laneNodeId !== undefined || isLiveOperator(connection) || isLiveAutomation(connection)));
@@ -510,9 +519,14 @@ export class MessageRouter {
     }
   }
 
-  private geminiUsage(): GeminiUsage | undefined {
+  private geminiUsage(limits: boolean): GeminiUsage | undefined {
     try {
-      return this.options.readGeminiUsage?.();
+      const gemini = this.options.readGeminiUsage?.({ limits });
+      if (gemini === undefined) return undefined;
+      const parsed = geminiUsageSchema.safeParse(gemini);
+      if (parsed.success) return parsed.data;
+      this.diagnostics(`usage: the Gemini read failed (${parsed.error.name})`);
+      return undefined;
     } catch (error) {
       this.diagnostics(`usage: the Gemini read failed (${error instanceof Error ? error.name : "unknown"})`);
       return undefined;
@@ -520,7 +534,7 @@ export class MessageRouter {
   }
 
   private readUsageReply(
-    frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean,
+    frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean, allowLimits: boolean,
   ): ServerMessage {
     const request = usageGetSchema.safeParse(frame);
     if (!request.success || "attachments" in frame) {
@@ -529,15 +543,22 @@ export class MessageRouter {
     if (request.data.version !== PROVIDER_USAGE_VERSION) {
       return { type: "error", code: "unknown-message-type", requestId, message: "Usage version unsupported" };
     }
+    if (request.data.limits === true && !allowLimits) {
+      return { type: "error", code: "unauthorized", requestId, message: "Usage access denied" };
+    }
     if (this.options.readUsageSnapshot === undefined) {
       return { type: "error", code: "not-implemented", requestId, message: "Usage unavailable" };
     }
     try {
+      const maxBytes = this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES;
       const read = canReply() ? this.options.readUsageSnapshot() : undefined;
-      const gemini = read === undefined ? undefined : this.geminiUsage();
-      const snapshot = read === undefined ? undefined
-        : (gemini === undefined ? undefined : encodeUsageSnapshot({ ...read, gemini })) ?? encodeUsageSnapshot(read);
-      if (snapshot !== undefined) {
+      const base = read === undefined ? undefined : encodeUsageSnapshot(read, maxBytes);
+      if (read !== undefined && base !== undefined) {
+        const gemini = this.geminiUsage(request.data.limits === true);
+        const snapshot = gemini === undefined ? base : encodeUsageSnapshot({ ...read, gemini }, maxBytes);
+        if (snapshot === undefined) {
+          return { type: "error", requestId: request.data.requestId, code: "reply-over-cap", message: "Usage reply too large" };
+        }
         const balancers = this.balancerMachines();
         return { type: "usage.snapshot", requestId: request.data.requestId, snapshot,
           ...(balancers === undefined ? {} : { balancers }) };

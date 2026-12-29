@@ -62,7 +62,7 @@ const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestra
 /** Why `--orchestrator` cannot be honoured, before anything starts. */
 function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
   if (request.orchestrator !== true) return undefined;
-  const never = orchestratorStartRefusal({ kind: request.kind, resumed: request.resumeSessionId !== undefined, oneShot: request.oneShot === true });
+  const never = orchestratorStartRefusal({ resumed: request.resumeSessionId !== undefined, oneShot: request.oneShot === true });
   if (never !== undefined) return never;
   if (director === undefined) return "run this from the director's own pane";
   return "refused" in director ? director.refused : undefined;

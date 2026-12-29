@@ -529,7 +529,7 @@ void test("the profile's own pages refuse a local sign-in", async () => {
   const answered = Promise.withResolvers<[number, string]>();
   let status = 0;
   const response = { writeHead: (code: number) => { status = code; return response; }, setHeader: () => undefined, end: (body: string) => { answered.resolve([status, body]); }, destroyed: false, headersSent: false };
-  const request = { url: "/cairn/profile/proposal?digest=x", method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } };
+  const request = { url: "/cairn/profile/review/proposal?digest=x", method: "GET", headers: {}, socket: { remoteAddress: "127.0.0.1" } };
   const operatorAccess = { email: "local operator", expiresAt: Date.now() + 60_000 };
   assert.ok(profile.handleHttp(request as never, response as never, { acceptsPassphrase: true, verify: () => Promise.resolve({ kind: "identity", email: operatorAccess.email, operatorAccess }) }));
   const [refused, body] = await withTestDeadline(answered.promise, "the profile answers");

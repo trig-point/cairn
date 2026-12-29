@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
 import { endedMoveOf } from "../src/fleet/role-number.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
 import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
@@ -137,4 +138,58 @@ void test("the progress names the step a run is at, since when, what comes next 
     { step: "copy", since: LATER, next: "stop", reason: "disk full" });
   assert.deepEqual(programRunProgress(run([step("stop", "undone"), step("copy", "undone")], { direction: "back", reason: "disk full", end: "went-back" })),
     { step: null, since: LATER, next: null, reason: "disk full" });
+});
+
+void test("a flushed journal survives interruption before replacement and its first direction stands", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-run-journal-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const request = { run: "role-move", id: "host-2", steps: ["copy"] };
+  const opened = await openProgramRun(request, environment);
+  const path = resolveProgramRunPath(request.run, environment);
+  const staged = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  const interrupted = saveRunJournal(path, { ...opened, direction: "back" }, (target, bytes) =>
+    writeRunJournalAtomically(target, bytes, async temporary => {
+      staged.resolve(temporary);
+      await resume.promise;
+      throw new Error("replacement interrupted");
+    }));
+  const temporary = await Promise.race([staged.promise, interrupted.then(() => { throw new Error("replacement was skipped"); })]);
+  try {
+    assert.partialDeepStrictEqual(await readRunJournal(temporary), { kind: "run", run: { direction: "back" } });
+    assert.deepEqual(await readRunJournal(path), { kind: "run", run: opened });
+    const decided = await setJournalDirection(path, "open", "past the last check");
+    assert.partialDeepStrictEqual(decided, { direction: "open", reason: "past the last check" });
+    assert.match(decided.directionAt ?? "", /^\d{4}-/u);
+    assert.deepEqual(await setJournalDirection(path, "back", "late request"), decided);
+    assert.deepEqual(await readRunJournal(path), { kind: "run", run: decided });
+    assert.partialDeepStrictEqual(await readProgramRun(request.run, environment), { kind: "unreadable", path });
+    await writeFile(path, "{");
+    assert.partialDeepStrictEqual(await readRunJournal(path), { kind: "unreadable", path });
+    await assert.rejects(setJournalDirection(path, "back", "late request"), /Can't read/u);
+  } finally {
+    resume.resolve();
+    await assert.rejects(interrupted, /replacement interrupted/u);
+  }
+});
+
+void test("a run journal rejects a timestamp without seconds", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-timestamp-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["copy"] }, environment);
+  const path = resolveProgramRunPath(opened.run, environment);
+  await writeFile(path, JSON.stringify({ ...opened, startedAt: "2027-01-15T18:30Z" }));
+  assert.partialDeepStrictEqual(await readRunJournal(path), { kind: "unreadable", path });
+});
+
+void test("the move refuses a journal with the failed end", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-move-end-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["copy"] }, environment);
+  const path = resolveProgramRunPath(opened.run, environment);
+  await saveRunJournal(path, { ...opened, end: "failed" });
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path, cause: "Not a journal of a move" });
 });

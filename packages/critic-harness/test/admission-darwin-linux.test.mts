@@ -887,6 +887,24 @@ void test("an active calibration step refuses a judge, and a judge starts once i
   assert.equal(await admit("after", () => Promise.resolve("granted")), "granted");
 });
 
+void test("calibration starts while a skipped panel still holds its request ID", posix, async context => {
+  const { directory, database } = await paidFixture(context);
+  const admission = await ReviewAdmission.open(directory, { ...panelHost(),
+    observeLaunches: () => ({ complete: true, live: [], baseline: { identities: new Set(), groups: new Set() } }) });
+  context.after(() => admission.close());
+  const stop = new AbortController();
+  assert.deepEqual(admission.admit("pending-skip", null, "skip"), { kind: "queued" });
+  const started = admission.reserveCalibration({ approval: "fixture", maxConcurrentPanels: 1, totalStarts: 1, spacingMs: 0,
+    durationMs: readTestTimeout(), recoveryMs: 1 }, stop.signal);
+  try {
+    assert.equal(database.prepare("SELECT phase FROM steps").get()?.phase, "active");
+    assert.deepEqual(admission.lookup("pending-skip", "skip"), { kind: "wait" });
+  } finally {
+    stop.abort();
+    await Promise.allSettled([started]);
+  }
+});
+
 void test("a judge waits a quarter second between tries", posix, async context => {
   const { database, admit } = await paidFixture(context);
   database.exec("BEGIN IMMEDIATE");

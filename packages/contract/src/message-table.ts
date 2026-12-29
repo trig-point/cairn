@@ -139,6 +139,10 @@ const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", 
   balancers: { claude: longestEntry, codex: longestEntry, gemini: longestEntry } });
 
 export const USAGE_REQUEST_DEADLINE_MS = 5_000;
+export const USAGE_LIMITS_WAIT_MS = 20_000;
+export const USAGE_LIMITS_POLL_MS = 1_000;
+/** Shared outer timeout for commands and tools waiting on Gemini limits: one request margin plus the full limits wait. */
+export const USAGE_TOTAL_DEADLINE_MS = USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS;
 export const MAX_USAGE_REPLY_BYTES = 2 * MAX_USAGE_SNAPSHOT_BYTES + emptyUsageReply.length + maxUsageRequestIdLength;
 
 const emptyTrackedWorkReply = JSON.stringify({ type: "tracked-work.page.snapshot", requestId: "", page: "" });
@@ -1097,6 +1101,7 @@ const transcriptItemField = {
       clip: transcriptClipField,
       abandoned: { kind: "boolean" },
       noFullOutput: { kind: "boolean", optional: true },
+      failed: { kind: "boolean", optional: true },
     },
     divider: {
       ...transcriptItemBaseFields,
@@ -2008,6 +2013,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "usage.get" },
       requestId: usageRequestIdField,
       version: { kind: "integer", min: 1, max: 2_147_483_647 },
+      limits: { kind: "literal", value: true, optional: true },
     },
   },
   "usage.snapshot": {
@@ -2516,6 +2522,14 @@ export const wireMessageTable = {
       },
     },
   },
+  "update.notice": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "update.notice" },
+      state: { kind: "enum", values: ["begins", "ended"] },
+      usualSeconds: { kind: "integer", min: 1, optional: true },
+    },
+  },
   "fleet.join.requests": {
     direction: "server-to-client",
     fields: {
@@ -2659,6 +2673,19 @@ export const wireMessageTable = {
       question: { kind: "boolean" },
       text: nonEmptyStringField,
       senderRef: { ...promptSenderRefField, optional: false },
+    },
+  },
+  // Compact behind a confirmed handoff. The host runs both steps; the agent's row says which one runs.
+  "agent.compact.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.compact.request" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      sessionId: requiredIdentifier,
+      // "anyway" sends /compact without asking the agent for its handoff.
+      step: { kind: "enum", values: ["start", "cancel", "anyway"] },
     },
   },
   "lane.copies.request": {
@@ -3498,7 +3525,7 @@ export const wireMessageTable = {
         fields: {
           claude: { kind: "enum", values: ["registered", "missing"], optional: true },
           codex: { kind: "enum", values: ["registered", "missing"], optional: true },
-          gemini: { kind: "enum", values: ["registered", "missing"], optional: true },
+          gemini: { kind: "enum", values: ["registered", "missing", "disabled"], optional: true },
         },
       },
       // Brings this machine to the host's Cairn build, in the shell of its own system. Absent means there is nothing to run.
@@ -3612,6 +3639,22 @@ export const wireMessageTable = {
       nativeColumns: { kind: "integer", min: 1, optional: true },
       // Whether the pane keeps one size. Stamped by the host on an agent with a Cairn ID.
       paneSize: { kind: "enum", values: ["off", "kept", "setting", "cannot-keep", "unavailable"], optional: true },
+      // The Compact press the host runs, or ran a short while ago, on this conversation.
+      compactPress: {
+        kind: "object",
+        optional: true,
+        fields: {
+          step: { kind: "enum", values: ["handoff", "compacting", "ended"] },
+          reason: {
+            kind: "enum",
+            optional: true,
+            values: ["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled",
+              "compaction-unconfirmed", "compact-sent", "host-restarted"],
+          },
+          // What prevented the host from confirming or sending Compact.
+          detail: { ...nonEmptyStringField, optional: true },
+        },
+      },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3917,6 +3960,15 @@ export const wireMessageTable = {
       reason: { ...nonEmptyStringField, optional: true },
       target: { kind: "object", optional: true, fields: { name: nonEmptyStringField, machine: nodeIdField } },
       unsearched: { kind: "array", optional: true, items: nodeIdField },
+    },
+  },
+  "agent.compact.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.compact.result" },
+      requestId: requestIdField,
+      outcome: { kind: "enum", values: ["accepted", "refused"] },
+      reason: { ...nonEmptyStringField, optional: true },
     },
   },
   "lane.copies.result": {

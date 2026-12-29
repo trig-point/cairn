@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols, usageSummary, type GeminiAccountUsage, type GeminiKeyUsage, type UsageSnapshot } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -105,7 +106,7 @@ void test("the usage summary counts the accounts that can take requests and give
       "  Claude 2  turned off",
       "  spare     needs a sign-in"]],
     ["Gemini with no keys", [weekOnly], weekOnlyLines, geminiRead(["active"]),
-      ["Gemini: 1 of 1 accounts active", "  Gemini 1  active · requests not read"]],
+      ["Gemini: 1 of 1 accounts active", "  Gemini 1  5 hours not read · week not read"]],
     ["Gemini with no accounts or keys", [weekOnly], weekOnlyLines, geminiRead([]), ["Gemini: no accounts or keys"]],
     ["week full, old 5-hour reading", [account(null, used(100, "2027-01-05T00:00:00.000Z", true), used(100, "2027-01-02T08:00:00.000Z")), weekOnly], [
       "Claude: 1 of 2 accounts can take requests. Week used: 23% to 100%. Next one free: Jan 2, 8:00 AM",
@@ -113,9 +114,9 @@ void test("the usage summary counts the accounts that can take requests and give
       "  Claude 2  5 hours not reported · week 23%, resets Jan 3, 7:12 PM"]],
     ["Gemini states not known", [weekOnly], weekOnlyLines, geminiRead(["active", "unknown", "off"], [null, null]), [
       "Gemini: 1 of 3 accounts active (1 not known), state of 2 keys not known",
-      "  Gemini 1      active · requests not read",
-      "  Gemini 2      state not known · requests not read",
-      "  Gemini 3      turned off · requests not read",
+      "  Gemini 1      5 hours not read · week not read",
+      "  Gemini 2      state not known · 5 hours not read · week not read",
+      "  Gemini 3      turned off",
       "  Gemini key 1  state not known · requests not read",
       "  Gemini key 2  state not known · requests not read"]],
     ["one full, one not known", [work, account(null, unread, unread)], [
@@ -123,7 +124,7 @@ void test("the usage summary counts the accounts that can take requests and give
       "  work      5 hours 100%, resets 2:10 PM · week 66%, resets Jan 1, 6:00 PM",
       "  Claude 2  5 hours not reported · week not read"]],
     ["Gemini with an old reading of no keys", [weekOnly], weekOnlyLines, geminiRead(["active"], [], true),
-      ["Gemini: 1 of 1 accounts active, no keys (old reading)", "  Gemini 1  active · requests not read"]],
+      ["Gemini: 1 of 1 accounts active, no keys (old reading)", "  Gemini 1  5 hours not read · week not read"]],
     ["times in the Eastern zone", [weekOnly], [weekOnlyLines[0].replace("7:12 PM", "2:12 PM"), weekOnlyLines[1].replace("7:12 PM", "2:12 PM")],
       undefined, undefined, "America/New_York"],
     ["first week reset of an account whose room is not known", [account(null, used(3, null, true), used(10, "2026-12-29T19:12:00.000Z")), weekOnly], [
@@ -139,14 +140,191 @@ void test("the usage summary counts the accounts that can take requests and give
 
 void test("the usage summary lists each Gemini account and key without its fingerprint", () => {
   const counts = { success: 12, failed: 1, recent: { success: 0, failed: 0 } };
+  const nowIso = "2026-12-28T12:00:00.000Z";
+  const ago = (minutes: number) => new Date(Date.parse(nowIso) - minutes * 60_000).toISOString();
   const snapshot: UsageSnapshot = { ...pool(), gemini: { status: "available",
-    accounts: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: false,
-      rows: [{ state: "active", pausedUntil: null, counts }, { state: "paused", pausedUntil: "2026-12-28T13:00:00.000Z", counts: null }] },
-    keys: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: true, rows: [{ fingerprint: "a".repeat(64), state: "disabled", counts }] } } };
-  assert.deepEqual(usageSummary(snapshot, Date.parse("2026-12-28T12:00:00.000Z"), "UTC").split("\n").slice(2), [
-    "Gemini: 1 of 2 accounts active, 0 of 1 keys active (old reading)",
-    "  Gemini 1      active · 12 worked, 1 failed",
-    "  Gemini 2      paused until 1:00 PM · requests not read",
+    accounts: { status: "read", readAt: nowIso, stale: false, rows: [
+      { state: "active", pausedUntil: null, counts,
+        fiveHour: { status: "available", percentUsed: 25, resetAt: "2026-12-28T17:00:00.000Z", measuredAt: nowIso, stale: false },
+        weekly: { status: "available", percentUsed: 0, resetAt: null, measuredAt: nowIso, stale: false } },
+      { state: "paused", pausedUntil: "2026-12-28T13:00:00.000Z", counts: null,
+        fiveHour: { status: "available", percentUsed: 100, resetAt: "2026-12-28T13:00:00.000Z", measuredAt: ago(50), stale: true },
+        weekly: { status: "available", percentUsed: 40, resetAt: "2027-01-01T18:00:00.000Z", measuredAt: ago(120), stale: true } },
+      { state: "active", pausedUntil: null, counts: null,
+        fiveHour: { status: "unavailable", reason: "refused" }, weekly: { status: "unavailable", reason: "stopped" } },
+      { state: "active", pausedUntil: null, counts: null,
+        fiveHour: { status: "unavailable", reason: "not-understood" }, weekly: { status: "unavailable", reason: "reading" } },
+      { state: "sign-in-required", pausedUntil: null, counts: null,
+        fiveHour: { status: "unavailable", reason: "not-asked" }, weekly: { status: "unavailable", reason: "not-asked" } },
+    ] },
+    keys: { status: "read", readAt: nowIso, stale: true, rows: [{ fingerprint: "a".repeat(64), state: "disabled", counts }] } } };
+  assert.deepEqual(usageSummary(snapshot, Date.parse(nowIso), "UTC").split("\n").slice(2), [
+    "Gemini: 3 of 5 accounts active, 0 of 1 keys active (old reading)",
+    "  Gemini 1      5 hours 25%, resets 5:00 PM · week 0%",
+    "  Gemini 2      paused until 1:00 PM · 5 hours 100%, resets 1:00 PM (50m old) · week 40%, resets Jan 1, 6:00 PM (2h old)",
+    "  Gemini 3      5 hours Google refused the reading · week reading stopped",
+    "  Gemini 4      5 hours not understood · week limits are being read",
+    "  Gemini 5      needs a sign-in",
     "  Gemini key 1  turned off · 12 worked, 1 failed · old reading",
     "Times: GMT+00:00"]);
+  const readingSnapshot: UsageSnapshot = { ...pool(), gemini: { status: "unavailable", reason: "reading", limitsReading: true } };
+  assert.equal(usageSummary(readingSnapshot, Date.parse(nowIso), "UTC").split("\n")[2], "Gemini: limits are being read");
+});
+
+void test("the usage summary marks passed Google resets on both windows including at the exact reset time", () => {
+  const nowIso = "2026-12-28T13:15:00.000Z";
+  const snapshot: UsageSnapshot = { ...pool(), gemini: { status: "available",
+    accounts: { status: "read", readAt: nowIso, stale: false, rows: [
+      { state: "active", pausedUntil: null, counts: null,
+        fiveHour: { status: "available", percentUsed: 100, resetAt: "2026-12-28T13:00:00.000Z", measuredAt: "2026-12-28T13:00:00.000Z", stale: true },
+        weekly: { status: "available", percentUsed: 80, resetAt: nowIso, measuredAt: "2026-12-28T12:15:00.000Z", stale: true } },
+    ] },
+    keys: { status: "read", readAt: nowIso, stale: false, rows: [] } } };
+  assert.equal(
+    usageSummary(snapshot, Date.parse(nowIso), "UTC").split("\n")[3],
+    "  Gemini 1  5 hours was 100%, reset since (15m old) · week was 80%, reset since (1h old)",
+  );
+});
+
+void test("usage polls on one connection for Gemini limits, shows progress past 2s, keeps exit 0 on refused windows, and reports reply-over-cap", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-usage-limits-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const secret = randomBytes(32).toString("base64url");
+  const protocols = machineSubprotocols(secret);
+  const reading: UsageSnapshot = { version: 2, evaluatedAt: "2026-12-28T12:00:00.000Z", nextFreshnessInMs: null,
+    providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
+    gemini: { status: "unavailable", reason: "reading", limitsReading: true } };
+  const refused: UsageSnapshot = { ...reading, gemini: { status: "available",
+    accounts: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: false, rows: [{
+      state: "active", pausedUntil: null, counts: null,
+      fiveHour: { status: "unavailable", reason: "refused" }, weekly: { status: "unavailable", reason: "stopped" },
+    }] },
+    keys: { status: "read", readAt: "2026-12-28T12:00:00.000Z", stale: false, rows: [] } } };
+  let mode: "settle" | "timeout" | "over-cap" = "settle";
+  let polls = 0;
+  const seenLimits: (true | undefined)[] = [];
+  const plane = await startFakePlane({ statuses: [], protocols, path: "/lane", usageReplies: (requestId, _version, limits) => {
+    seenLimits.push(limits);
+    polls += 1;
+    if (mode === "over-cap") return [{ type: "error", requestId, code: "reply-over-cap", message: "Usage reply too large" }];
+    return [{ type: "usage.snapshot", requestId, snapshot: JSON.stringify(mode === "settle" && polls >= 4 ? refused : reading) }];
+  } });
+  context.after(plane.close);
+  const config = buildInstallConfig({ role: "member", nodeId: REMOTE_NODE, environment, uplinkUrl: plane.endpoint.url });
+  for (const [path, value] of [[resolveConfigFilePath(environment), config], [config.connector!.uplink.credentialPath, { nodeId: REMOTE_NODE, secret }]] as const) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+
+  let clockMs = 0;
+  const scheduled: { at: number; run: () => void }[] = [];
+  const tickProgress = (nextMs: number) => {
+    clockMs = nextMs;
+    for (let index = 0; index < scheduled.length; index += 1) {
+      if (scheduled[index]!.at <= clockMs) {
+        const entry = scheduled.splice(index, 1)[0]!;
+        index -= 1;
+        entry.run();
+      }
+    }
+  };
+  const clock = { now: () => clockMs, wait: (milliseconds: number) => { tickProgress(clockMs + milliseconds); return Promise.resolve(); } };
+  const progressClock = {
+    now: () => clockMs,
+    schedule: (callback: () => void, milliseconds: number) => {
+      const entry = { at: clockMs + milliseconds, run: callback };
+      scheduled.push(entry);
+      return () => { const position = scheduled.indexOf(entry); if (position >= 0) scheduled.splice(position, 1); };
+    },
+  };
+  const stdout: string[] = [], stderr: string[] = [], progressLines: string[] = [];
+  const exit = await runUsageCommand([], {
+    environment, print: line => stdout.push(line), warn: line => stderr.push(line),
+    clock, progressClock, progress: { isTerminal: false, write: text => progressLines.push(text) },
+  });
+  assert.equal(exit, 0, "refused and stopped windows never fail cairn usage");
+  assert.equal(polls, 4);
+  assert.deepEqual(seenLimits, [true, true, true, true]);
+  assert.match(stdout[0]!, /5 hours Google refused the reading · week reading stopped/u);
+  assert.deepEqual(progressLines, ["cairn: Reading account usage (2s)\n"]);
+
+  mode = "timeout";
+  polls = 0;
+  clockMs = 0;
+  stdout.length = 0;
+  assert.equal(await runUsageCommand(["--json"], { environment, print: line => stdout.push(line), warn: line => stderr.push(line), clock }), 0);
+  assert.equal(polls, 20);
+  assert.deepEqual(JSON.parse(stdout[0]!), reading);
+
+  mode = "over-cap";
+  stderr.length = 0;
+  stdout.length = 0;
+  assert.equal(await runUsageCommand([], { environment, print: line => stdout.push(line), warn: line => stderr.push(line), clock }), 1);
+  assert.deepEqual(stdout, []);
+  assert.deepEqual(stderr, ["cairn: Usage reply too large"]);
+});
+
+void test("usage gives connecting its own 5s timeout and starts the 20s limits wait after connecting while still keeping the last good answer", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-usage-connect-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const secret = randomBytes(32).toString("base64url");
+  const protocols = machineSubprotocols(secret);
+  const reading: UsageSnapshot = { version: 2, evaluatedAt: "2026-12-28T12:00:00.000Z", nextFreshnessInMs: null,
+    providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
+    gemini: { status: "unavailable", reason: "reading", limitsReading: true } };
+  const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+  const silentPlane = await startFakePlane({ statuses: [], protocols, path: "/lane", silentHello: true });
+  context.after(silentPlane.close);
+  const silentConfig = buildInstallConfig({ role: "member", nodeId: REMOTE_NODE, environment, uplinkUrl: silentPlane.endpoint.url });
+  for (const [path, value] of [[resolveConfigFilePath(environment), silentConfig], [silentConfig.connector!.uplink.credentialPath, { nodeId: REMOTE_NODE, secret }]] as const) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+  const connectBudgets: number[] = [];
+  const connectAbort = new AbortController();
+  const silentStdout: string[] = [], silentStderr: string[] = [];
+  const silentExit = await runUsageCommand([], {
+    environment, print: line => silentStdout.push(line), warn: line => silentStderr.push(line),
+    timeoutSignal: milliseconds => {
+      connectBudgets.push(milliseconds);
+      queueMicrotask(() => connectAbort.abort(timeoutReason()));
+      return connectAbort.signal;
+    },
+  });
+  assert.equal(silentExit, 1);
+  assert.deepEqual(connectBudgets, [USAGE_REQUEST_DEADLINE_MS]);
+  assert.deepEqual(silentStdout, []);
+  assert.deepEqual(silentStderr, ["cairn: Could not read account usage"]);
+
+  let polls = 0;
+  const waitAbort = new AbortController();
+  const waitBudgets: number[] = [];
+  const livePlane = await startFakePlane({ statuses: [], protocols, path: "/lane", usageReplies: (requestId) => {
+    polls += 1;
+    if (polls === 2) {
+      waitAbort.abort(timeoutReason());
+      return [];
+    }
+    return [{ type: "usage.snapshot", requestId, snapshot: JSON.stringify(reading) }];
+  } });
+  context.after(livePlane.close);
+  const liveConfig = buildInstallConfig({ role: "member", nodeId: REMOTE_NODE, environment, uplinkUrl: livePlane.endpoint.url });
+  await writeFile(resolveConfigFilePath(environment), JSON.stringify(liveConfig), { mode: 0o600 });
+  const liveStdout: string[] = [], liveStderr: string[] = [];
+  let clockMs = 0;
+  const liveExit = await runUsageCommand(["--json"], {
+    environment, print: line => liveStdout.push(line), warn: line => liveStderr.push(line),
+    clock: { now: () => clockMs, wait: milliseconds => { clockMs += milliseconds; return Promise.resolve(); } },
+    timeoutSignal: milliseconds => {
+      waitBudgets.push(milliseconds);
+      return waitBudgets.length === 1 ? new AbortController().signal : waitAbort.signal;
+    },
+  });
+  assert.equal(liveExit, 0);
+  assert.deepEqual(waitBudgets, [USAGE_REQUEST_DEADLINE_MS, USAGE_LIMITS_WAIT_MS]);
+  assert.deepEqual(JSON.parse(liveStdout[0]!), reading);
+  assert.deepEqual(liveStderr, []);
 });

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import {execFileSync} from "node:child_process";
 import {basename, dirname, isAbsolute, join, resolve} from "node:path";
+import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 
 const REVIEW_RUN_MANIFEST_FILE = "run.json";
 const REVIEW_RUN_TERMINAL_STATUSES = ["completed", "failed"] as const;
@@ -43,7 +44,7 @@ interface ReviewRunDetails {
 
 type ReviewRunManifestWithStatus<Status extends string> = ReviewRunDetails & (
   | { readonly mode?: undefined; readonly repo: string; readonly targetBranch: string; readonly baseRemote: string;
-      readonly baseCommit?: string }
+      readonly baseCommit?: string; readonly panelChoice?: PanelRunWrite["panelChoice"] }
   | { readonly mode: "approach"; readonly tickets: readonly string[]; readonly round: "R1" | "R2" | "R3"; readonly commit?: string }
 ) & { readonly status?: Status };
 

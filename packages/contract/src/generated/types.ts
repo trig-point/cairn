@@ -1512,6 +1512,7 @@ export type UsageGetMessage = {
   type: "usage.get";
   requestId: string;
   version: number;
+  limits?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
@@ -2013,6 +2014,12 @@ export type FleetJoinResultMessage = {
   refusal?: "Unsafe protected path" | "Protected ancestor unreadable" | "Unsafe protected ancestor" | "Protected directory unreadable" | "Unsafe protected directory" | "Protected file unreadable" | "Unsafe protected file" | "Protected file changed" | "Protected read failed" | "Invalid protected JSON" | "Invalid host config" | "Host config missing" | "Install record changed" | "Host service unavailable" | "Host registry unavailable" | "Host registry rejected admission" | "Host install or admission busy" | "Host repair required" | "Member credential conflict" | "Member credential missing" | "Node already in use" | undefined;
 };
 
+export type UpdateNoticeMessage = {
+  type: "update.notice";
+  state: "begins" | "ended";
+  usualSeconds?: number | undefined;
+};
+
 export type FleetJoinRequestsMessage = {
   type: "fleet.join.requests";
   requests: Array<{
@@ -2171,6 +2178,14 @@ export type AgentMessageRequestMessage = {
     kind: "cairn" | "session" | "pane";
     value: string;
   };
+};
+
+export type AgentCompactRequestMessage = {
+  type: "agent.compact.request";
+  requestId: string;
+  nodeId: string;
+  sessionId: string;
+  step: "start" | "cancel" | "anyway";
 };
 
 export type LaneCopiesRequestMessage = {
@@ -3134,7 +3149,7 @@ export type AgentFeedStatusMessage = {
   corpusTools?: {
     claude?: "registered" | "missing" | undefined;
     codex?: "registered" | "missing" | undefined;
-    gemini?: "registered" | "missing" | undefined;
+    gemini?: "registered" | "missing" | "disabled" | undefined;
   } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
@@ -3219,6 +3234,11 @@ export type AgentStateMessage = {
   nativeRows?: number | undefined;
   nativeColumns?: number | undefined;
   paneSize?: "off" | "kept" | "setting" | "cannot-keep" | "unavailable" | undefined;
+  compactPress?: {
+    step: "handoff" | "compacting" | "ended";
+    reason?: "compacted" | "already-compacted" | "not-confirmed" | "out-of-date" | "send-refused" | "agent-changed" | "cancelled" | "compaction-unconfirmed" | "compact-sent" | "host-restarted" | undefined;
+    detail?: string | undefined;
+  } | undefined;
   inputReady?: boolean | undefined;
   hasWorked?: boolean | undefined;
   cairnAgentId?: string | null | undefined;
@@ -3453,6 +3473,13 @@ export type AgentMessageResultMessage = {
   unsearched?: Array<string> | undefined;
 };
 
+export type AgentCompactResultMessage = {
+  type: "agent.compact.result";
+  requestId: string;
+  outcome: "accepted" | "refused";
+  reason?: string | undefined;
+};
+
 export type LaneCopiesResultMessage = {
   type: "lane.copies.result";
   requestId: string;
@@ -3590,6 +3617,7 @@ export type TranscriptPageMessage = {
     };
     abandoned: boolean;
     noFullOutput?: boolean | undefined;
+    failed?: boolean | undefined;
   } | {
     kind: "divider";
     itemId: string;
@@ -4272,6 +4300,7 @@ export type ClientMessage =
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
   | AgentMessageRequestMessage
+  | AgentCompactRequestMessage
   | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
@@ -4353,6 +4382,7 @@ export type ServerMessage =
   | TrackedWorkBoardSettingResultMessage
   | GlossaryDefinitionMessage
   | FleetJoinResultMessage
+  | UpdateNoticeMessage
   | FleetJoinRequestsMessage
   | AgentSpawnPlacementMessage
   | ProfileResultMessage
@@ -4372,6 +4402,7 @@ export type ServerMessage =
   | PaneRecentMessage
   | AgentCommandResultMessage
   | AgentMessageResultMessage
+  | AgentCompactResultMessage
   | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
