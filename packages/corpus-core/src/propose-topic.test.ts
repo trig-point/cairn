@@ -362,7 +362,7 @@ describe("new topics with the approval switched off", () => {
 
 	async function admission(): Promise<NonNullable<WriteRequest["directPublish"]>> {
 		const real = await realpath(root);
-		const {dev, ino} = await stat(real);
+		const {dev, ino} = await stat(real, {bigint: true});
 		return {root: real, identity: {dev, ino}};
 	}
 
@@ -521,7 +521,7 @@ describe("new topics with the approval switched off", () => {
 		await write(DOC, []);
 		const warnings: string[] = [];
 		const real = await realpath(root);
-		await publishDocumentTopics(real, DOC, ["macro"], ["macro"], {admission: {root: real, identity: {dev: 0, ino: 0}}, published: () => undefined, failed: () => undefined}, warnings);
+		await publishDocumentTopics(real, DOC, ["macro"], ["macro"], {admission: {root: real, identity: {dev: 0n, ino: 0n}}, published: () => undefined, failed: () => undefined}, warnings);
 		expect(warnings.join()).toContain("[ESCAPES_ROOT]");
 		expect(await read("_topics/macro.md")).toBeNull();
 	});
