@@ -133,7 +133,7 @@ void test("CAI-7813: a failed stops refresh marks folded Numbers while keeping t
   };
   const reading = boardStopsText(list, true)!;
   const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: undefined, stops: { ...reading, detail: reading.detail?.join(" ") } }));
-  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 1 not read</u);
+  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 1 incomplete</u);
   assert.match(markup, /<summary>Stops, 7 days: none seen \(100% recorded, last read failed\)<\/summary>/u);
   assert.equal(boardStopsText(list, false)?.notRead, undefined);
   assert.equal(boardStopsText({ ...list, projects: [] }, true)?.notRead, true);
@@ -194,10 +194,14 @@ void test("CAI-6971: the closed stops line is written out for every mix of stops
   assert.match(markup, /<span>Stops, 7 days: not read<\/span><button>Retry<\/button>/u);
 });
 
-void test("CAI-7813: the numbers start folded and count what was not read", () => {
+void test("CAI-7813: the numbers start folded and count failed and incomplete reads", () => {
   const stops = { line: "Stops, 7 days: not read", detail: null, notRead: true as const };
-  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: { directorWait: { state: "not-read" } }, stops }));
-  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 2 not read<\/button><ul[^>]*hidden=""/u);
+  const markup = renderToStaticMarkup(createElement(NumberLines, { numbers: {
+    directorWait: { state: "not-read" },
+    openToMerge: { state: "measured", measured: 3, total: 4, medianMs: 1000, slowestTenthMs: 2000,
+      noOpeningTime: 0, timesNotKnown: 0, noAccess: 0, notRead: 1, incomplete: true, oldestReadAt: null },
+  }, stops }));
+  assert.match(markup, /aria-expanded="false"[^>]*>Numbers, 3 incomplete<\/button><ul[^>]*hidden=""/u);
 });
 
 type Status = RailEntry["status"];

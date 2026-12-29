@@ -55,7 +55,7 @@ export type DiagramNode = {
   readonly hover?: string;
   /** Drawn under the title, clamped to four lines unless a page restyles it; the card needs the height to show it. */
   readonly description?: string;
-  /** Draws each line of the description as its own block, so a page can wrap and clamp them one by one. */
+  /** Draws each line of the description as its own block, so a page can wrap them one by one. */
   readonly descriptionByLine?: boolean;
   /** This card's own height; the preset's nodeHeight when absent. */
   readonly height?: number;
@@ -93,6 +93,8 @@ export type DiagramProps = {
    * cleared while a fit is pending. Only the newest request marks it. Off by default.
    */
   readonly refit?: boolean;
+  /** Fits a new layout when its cards are all outside the current viewport. */
+  readonly refitIfOffscreen?: boolean;
 };
 
 export type Point = { readonly x: number; readonly y: number };

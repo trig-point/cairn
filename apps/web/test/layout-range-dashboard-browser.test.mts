@@ -248,10 +248,8 @@ void test("CAI-7813: at 1280 four warnings are only a count, and the project's n
         headerHeight: row.offsetHeight,
       };
     });
-    console.log(`HEADER ${JSON.stringify(reading)}`);
     assert.match(reading.warnings, /^\d+ warnings$/u);
     assert.deepEqual([reading.warningsCut, reading.out, reading.nameCut], [false, false, false]);
-    if (process.env.HEADER_SHOT !== undefined) await page.screenshot({ path: process.env.HEADER_SHOT });
     await closeDashboardPage(page);
   });
 });
@@ -273,7 +271,6 @@ void test("CAI-7813: at 1280 a missing map keeps its own words beside the counte
         out: [...row.children].some((part) => part.getBoundingClientRect().right > row.getBoundingClientRect().right + 1),
       };
     });
-    console.log(`NOTE ${JSON.stringify(reading)}`);
     assert.deepEqual(reading, { said: ["Keel not set up", "1 warning"], noteCut: false, nameCut: false, out: false });
     const heard = await page.locator(".tracked-work-project__header").ariaSnapshot();
     assert.equal(heard.split("acme").length - 1, 0, heard);
@@ -327,6 +324,13 @@ void test("CAI-7813: finishing the last task preserves the map viewport with fin
     await page.getByRole("button", { name: "Fold 5 done" }).waitFor();
     await page.locator(".react-flow__node .diagram-chip").getByText("4 of 4 done", { exact: true }).waitFor();
     assert.equal(await transform(), zoomed);
+    assert.equal(await page.locator(".react-flow__viewport").evaluate((view) => {
+      const canvas = view.closest(".diagram")!.getBoundingClientRect();
+      return [...view.querySelectorAll(".diagram-card")].some((card) => {
+        const box = card.getBoundingClientRect();
+        return box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
+      });
+    }), true);
     await closeDashboardPage(page);
   });
 });

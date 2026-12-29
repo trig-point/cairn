@@ -105,7 +105,7 @@ function fitPaddings(nodes: readonly DiagramNode[], positions: ReadonlyMap<strin
   };
 }
 
-function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, positions, routes }: DiagramProps & { readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> | undefined }) {
+function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, refit, refitIfOffscreen, positions, routes }: DiagramProps & { readonly positions: ReadonlyMap<string, Point>; readonly routes: ReadonlyMap<string, readonly Point[]> | undefined }) {
   const canvas = useRef<HTMLDivElement>(null);
   const { flowNodes, flowEdges } = useMemo(() => toFlow(nodes, edges, positions, routes, preset), [nodes, edges, positions, routes, preset]);
   const onKey = useMemo(() => diagramKeyHandler(onOpen, () => canvas.current?.focus()), [onOpen]);
@@ -133,6 +133,22 @@ function DiagramFlow({ nodes, edges, preset, label, onOpen, onAction, focusId, r
     observer.observe(element);
     return () => { observer.disconnect(); };
   }, [refit, positions, fitAgain]);
+  const previousPositions = useRef(positions);
+  useEffect(() => {
+    const changed = previousPositions.current !== positions;
+    previousPositions.current = positions;
+    const element = canvas.current;
+    const instance = flow.current;
+    if (!changed || refitIfOffscreen !== true || element === null || instance === null) return;
+    const { x, y, zoom } = instance.getViewport();
+    const visible = flowNodes.some(({ position, width, height }) => {
+      const left = position.x * zoom + x;
+      const top = position.y * zoom + y;
+      return left < element.clientWidth && top < element.clientHeight
+        && left + (width ?? preset.nodeWidth) * zoom > 0 && top + (height ?? preset.nodeHeight) * zoom > 0;
+    });
+    if (!visible) fitAgain();
+  }, [positions, flowNodes, preset, refitIfOffscreen, fitAgain]);
   return (
     <div ref={canvas} tabIndex={-1} role="group" aria-label={label} className="diagram" onKeyDown={(event) => { onKey({ key: event.key, target: event.target as Element, preventDefault: () => { event.preventDefault(); } }); }}>
       <CardAction.Provider value={onAction}>

@@ -40,11 +40,13 @@ export function NumberLines({ numbers, stops }: { readonly numbers: TrackedWorkP
   const lines: readonly NumberLine[] = [...boardNumberLines(numbers, formatEastern), ...(stops ? [stops] : [])];
   if (lines.length === 0) return null;
   // Folding must not hide a failed read.
-  const unread = lines.filter(({ notRead }) => notRead === true).length;
+  const incomplete = [numbers?.openToMerge, numbers?.reviewTokens, numbers?.buildTokens, numbers?.reviewedAtMerge]
+    .filter((number) => number !== undefined && number.state !== "not-read" && number.incomplete).length;
+  const missing = lines.filter(({ notRead }) => notRead === true).length + incomplete;
   return (
     <div className="tracked-work__numbers">
       <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => { writeStoredInteger(NUMBERS_OPEN_KEY, open ? 0 : 1); setOpen(!open); }}>
-        {unread === 0 ? "Numbers" : `Numbers, ${unread} not read`}
+        {missing === 0 ? "Numbers" : `Numbers, ${missing} incomplete`}
       </button>
       <ul id={listId} hidden={!open} aria-label={`Numbers for the last ${NUMBERS_WINDOW_DAYS} days`}>
         {lines.map(({ line, detail, action }) => (
