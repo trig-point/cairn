@@ -839,7 +839,7 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
-          ...options.slashCommands?.promptOptions(options.agentIdentities?.port.peek),
+          codexSkills: options.slashCommands === undefined ? undefined : (cwd) => options.slashCommands!.codexCommands(cwd).map(({ name }) => name),
           ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,

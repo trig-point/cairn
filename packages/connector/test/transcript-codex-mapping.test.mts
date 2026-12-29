@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { CodexSkillSends } from "../src/slash-commands.ts";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -103,14 +100,13 @@ class FakeThread {
 
 type Listing = (threadId: string, bound: ListingBound) => Promise<boolean>;
 
-function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true), skillSends?: CodexSkillSends) {
+function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true)) {
   const diagnostics: string[] = [];
   const reader = new CodexTranscriptReader({
     openMask: transcriptMask([]),
     server: { call: thread.call, codexVersion: "0.159.0" },
     threadListed,
     onDiagnostic: (message) => diagnostics.push(message),
-    ...(skillSends === undefined ? {} : { displaySkillSend: skillSends.display.bind(skillSends) }),
     now: () => 0,
   });
   return { reader, diagnostics };
@@ -130,6 +126,18 @@ function items(page: TranscriptReaderPage): TranscriptItem[] {
   return page.entries.map((entry) => entry.item);
 }
 
+void test("Codex transcript displays a leading lowercase dollar skill with a slash", async () => {
+  const thread = new FakeThread([
+    messageEntry("userMessage", "bare", "$watch"),
+    messageEntry("userMessage", "args", "$logbook  this lane"),
+    messageEntry("userMessage", "uppercase", "$Watch"),
+    messageEntry("userMessage", "path", "$watch/log"),
+  ]);
+  const { reader } = readerOver(thread);
+  const texts = items(await reader.read(request())).flatMap((item) => item.kind === "you" ? [item.text] : []);
+  assert.deepEqual(texts, ["$watch/log", "$Watch", "/logbook  this lane", "/watch"]);
+});
+
 function commandEntry(id: string, status: "inProgress" | "completed", output: string | null): VendorEntry {
   const template = finalWebPage.find((entry) => entry.item.type === "commandExecution");
   assert.ok(template, "the web-spawned fixture holds a command");
@@ -146,29 +154,6 @@ function messageEntry(type: "userMessage" | "agentMessage", id: string, text: st
     : { type, id, text, phase: "final_answer", memoryCitation: null, delivery: null, questions: null };
   return { turnId: "00000000-0000-4000-8000-0000000000f1", item, startedAtMs, completedAtMs: startedAtMs };
 }
-
-void test("Codex transcript displays the slash from a Cairn skill send", async (context) => {
-  const folder = mkdtempSync(join(tmpdir(), "cairn-codex-skill-send-"));
-  const database = join(folder, "skill-sends.sqlite");
-  const first = new CodexSkillSends(database, assert.fail);
-  const reopened = new CodexSkillSends(database, assert.fail);
-  context.after(() => { first.close(); reopened.close(); rmSync(folder, { recursive: true, force: true }); });
-  const sentAt = 1_790_737_624_129;
-  first.record(THREAD_ID, "$watch  this lane", sentAt);
-  first.record(THREAD_ID, "$watch  this lane", sentAt + 100);
-  first.close();
-  const thread = new FakeThread([
-    messageEntry("userMessage", "earlier", "$watch  this lane", sentAt - 1),
-    messageEntry("userMessage", "first", "$watch  this lane", sentAt + 1),
-    messageEntry("userMessage", "second", "$watch  this lane", sentAt + 101),
-    messageEntry("userMessage", "later", "$watch  this lane", sentAt + 102),
-  ]);
-  const { reader } = readerOver(thread, undefined, reopened);
-  const texts = async () => items(await reader.read(request())).flatMap((item) => item.kind === "you" ? [item.text] : []);
-  assert.deepEqual(await texts(), ["$watch  this lane", "/watch  this lane", "/watch  this lane", "$watch  this lane"]);
-  reopened.close();
-  assert.deepEqual(await texts(), ["$watch  this lane", "/watch  this lane", "/watch  this lane", "$watch  this lane"]);
-});
 
 function executorBudget(inlineClipBytes: number, replyFrameBytes: number) {
   return {

@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
-import { mkdirSync, type Stats } from "node:fs";
+import type { Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
-import type { DatabaseSync } from "node:sqlite";
-import { CODEX_ORCHESTRATOR_SKILL } from "./codex-profile-inputs.ts";
 import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
-import type { AgentIdentityStoreRead } from "./agent-identities.ts";
 import { containsPath, LinkResolver, pathKey, refused, unlinkedPath, type Resolution } from "./slash-command-paths.ts";
 
 type ScopeKind = "user" | "project" | "plugin";
@@ -39,28 +36,12 @@ const CODEX_COMMANDS = new Set([
 ]);
 
 const commandName = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
-export const PINNED_CODEX_SKILL_COMMAND = `/${basename(CODEX_ORCHESTRATOR_SKILL)}`;
-
-function codexLaunch(identity: AgentIdentityStoreRead | undefined, sessionId: unknown) {
-  return identity?.kind === "ok" && typeof sessionId === "string" ? [...identity.records.values()].find((record) =>
-    record.tuple.agent === "codex" && record.tuple.kind === "id" && record.tuple.value === sessionId) : undefined;
-}
-
-export function pinnedCodexSkills(identity: AgentIdentityStoreRead | undefined, sessionId: unknown): boolean {
-  return codexLaunch(identity, sessionId)?.codexProfileDigest !== undefined;
-}
-
-export function codexSkillAvailable(name: string, identity: AgentIdentityStoreRead | undefined, sessionId: unknown): boolean {
-  const launch = codexLaunch(identity, sessionId);
-  if (launch?.codexProfileDigest !== undefined) return name === PINNED_CODEX_SKILL_COMMAND;
-  return !launch?.hiddenSkills?.includes(name.slice(1));
-}
-
-export function codexSkillCandidate(text: string): string | undefined {
-  if (!text.startsWith("/")) return undefined;
+export function expandCodexSkill(text: string, skills: readonly string[]): string {
   const [name] = text.split(/\s/u, 1);
-  return name !== undefined && commandName.test(name) && !CODEX_COMMANDS.has(name) ? name : undefined;
+  return name !== undefined && commandName.test(name) && !CODEX_COMMANDS.has(name) && skills.includes(name)
+    ? `$${text.slice(1)}` : text;
 }
+
 type Scan = Readonly<{
   options: DiscoveryOptions;
   resolver: LinkResolver;
@@ -489,71 +470,7 @@ function projectKey(agentKind: ProjectCommandKind, cwd: string): string {
 }
 
 const MACHINE_OWNER = "";
-const CODEX_SKILL_MATCH_MS = 10_000;
-
-export class CodexSkillSends {
-  #database: DatabaseSync | undefined;
-  readonly #path: string;
-  readonly #onDiagnostic: (message: string, error: unknown) => void;
-
-  public constructor(path: string, onDiagnostic: (message: string, error: unknown) => void) {
-    this.#path = path;
-    this.#onDiagnostic = onDiagnostic;
-  }
-
-  #open(): DatabaseSync {
-    if (this.#database !== undefined) return this.#database;
-    const sqlite = process.getBuiltinModule("node:sqlite");
-    if (sqlite === undefined) throw new Error("SQLite is unavailable");
-    mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
-    const database = new sqlite.DatabaseSync(this.#path);
-    try {
-      database.exec(`CREATE TABLE IF NOT EXISTS skill_sends (
-        id INTEGER PRIMARY KEY, session TEXT NOT NULL, hash TEXT NOT NULL, sent_at INTEGER NOT NULL, item TEXT
-      ); CREATE INDEX IF NOT EXISTS skill_send_match ON skill_sends (session, hash, item, sent_at);`);
-    } catch (error) {
-      database.close();
-      throw error;
-    }
-    this.#database = database;
-    return database;
-  }
-
-  public close(): void {
-    this.#database?.close();
-    this.#database = undefined;
-  }
-
-  public record(sessionId: string, text: string, sentAt: number): void {
-    try {
-      this.#open().prepare("INSERT INTO skill_sends (session, hash, sent_at) VALUES (?, ?, ?)")
-        .run(sessionId.toLowerCase(), createHash("sha256").update(text).digest("hex"), sentAt);
-    } catch (error) { this.#onDiagnostic("Could not record a Codex slash send", error); }
-  }
-
-  public display(sessionId: string, itemId: string, startedAt: unknown, text: string): string {
-    if (!text.startsWith("$")) return text;
-    const hash = createHash("sha256").update(text).digest("hex");
-    try {
-      const database = this.#open();
-      const bound = database.prepare("SELECT 1 FROM skill_sends WHERE session = ? AND hash = ? AND item = ?").get(sessionId, hash, itemId);
-      if (bound !== undefined) return `/${text.slice(1)}`;
-      if (typeof startedAt !== "number" || !Number.isSafeInteger(startedAt)) return text;
-      const changed = database.prepare(`UPDATE skill_sends SET item = ? WHERE id = (
-        SELECT id FROM skill_sends WHERE session = ? AND hash = ? AND item IS NULL
-          AND sent_at BETWEEN ? AND ? ORDER BY sent_at DESC, id DESC LIMIT 1
-      )`).run(itemId, sessionId, hash, startedAt - CODEX_SKILL_MATCH_MS, startedAt);
-      return changed.changes === 0 ? text : `/${text.slice(1)}`;
-    } catch (error) {
-      this.#onDiagnostic("Could not read a Codex slash send", error);
-      return text;
-    }
-  }
-}
-
 export class SlashCommandReader {
-  readonly #codexSends: CodexSkillSends | undefined;
-  #codexIdentities: (() => AgentIdentityStoreRead) | undefined;
   readonly #options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">;
   readonly #problems: ProblemLog;
   readonly #machineRoots = new Map<string, RootRecord>();
@@ -565,9 +482,8 @@ export class SlashCommandReader {
   #timer: ReturnType<typeof setInterval> | undefined;
   #refreshing: Promise<void> | undefined;
 
-  public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">, codexSends?: CodexSkillSends) {
+  public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">) {
     this.#options = options;
-    this.#codexSends = codexSends;
     this.#problems = new ProblemLog((message) => { options.onDiagnostic(message); });
   }
   public subscribe(listener: (event: RawFeedEvent) => void): () => void {
@@ -576,15 +492,7 @@ export class SlashCommandReader {
   }
   public current(): MachineSlashCommands | undefined { return this.#current; }
 
-  public promptOptions(identities: (() => AgentIdentityStoreRead) | undefined) {
-    this.#codexIdentities = identities;
-    return {
-      codexSkills: (cwd: string | undefined) => this.#codexCommands(cwd).map((command) => command.name),
-      recordCodexSkillSend: (sessionId: string, text: string, sentAt: number) => this.#codexSends?.record(sessionId, text, sentAt),
-    };
-  }
-
-  #codexCommands(cwd: string | undefined): readonly SlashCommand[] {
+  public codexCommands(cwd: string | undefined): readonly SlashCommand[] {
     const project = cwd === undefined ? undefined : this.#projects.get(projectKey("codex", cwd));
     const entries = new Map([...this.#current?.codex ?? [], ...project ?? []].map((command) => [command.name, command]));
     return [...entries.values()].slice(0, MAX_SLASH_COMMANDS);
@@ -593,7 +501,7 @@ export class SlashCommandReader {
     this.#timer = setInterval(() => { void this.refresh(); }, REFRESH_MS);
     this.#timer.unref();
   }
-  public stop(): void { clearInterval(this.#timer); this.#codexSends?.close(); }
+  public stop(): void { clearInterval(this.#timer); }
   public refresh(): Promise<void> {
     this.#refreshing ??= this.#read().finally(() => { this.#refreshing = undefined; });
     return this.#refreshing;
@@ -650,14 +558,7 @@ export class SlashCommandReader {
     }
     return { ...event, agents: event.agents.map((agent) => {
       const agentKind = projectCommandKind(agent.agent);
-      if (agentKind === "codex") {
-        const identity = this.#codexIdentities?.();
-        const sessionId = agent.agent_session?.value;
-        const commands = !pinnedCodexSkills(identity, sessionId)
-          ? this.#codexCommands(agent.cwd ?? undefined).filter(({ name }) => codexSkillAvailable(name, identity, sessionId))
-          : [{ name: PINNED_CODEX_SKILL_COMMAND, description: "" }];
-        return { ...agent, slash_commands: commands };
-      }
+      if (agentKind === "codex") return { ...agent, slash_commands: this.codexCommands(agent.cwd ?? undefined) };
       const entries = agentKind !== undefined && agent.cwd ? this.#projects.get(projectKey(agentKind, agent.cwd)) : undefined;
       return entries === undefined || entries.length === 0 ? agent : { ...agent, slash_commands: entries };
     }) };

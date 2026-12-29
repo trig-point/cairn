@@ -51,7 +51,6 @@ const VENDOR_KIND_SHAPE = /^[A-Za-z][A-Za-z0-9]{0,39}$/u;
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "declined"]);
 
 export type CodexTranscriptReaderOptions = Readonly<{
-  displaySkillSend?: (sessionId: string, itemId: string, startedAt: unknown, text: string) => string;
   server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
@@ -95,7 +94,6 @@ type RawEntry = Readonly<{
   completedAtMs: unknown;
   /** The entry mapped and masked, once however often a read asks. */
   mapped: () => MappedEntry;
-  display?: () => MappedEntry;
   /** Where this entry sits: the vendor cursor its page was read from and its index there. */
   position: VendorPosition;
 }>;
@@ -349,7 +347,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       older: positionAfter(entry),
       anchor: follow.anchor,
       pending: follow.pending,
-    }), true);
+    }));
     return {
       entries,
       cursor: encodeCursor({ thread: threadId, older: walked.older, anchor: follow.anchor, pending: follow.pending }),
@@ -449,13 +447,11 @@ export class CodexTranscriptReader implements TranscriptReader {
     threadId: string,
     raw: readonly RawEntry[],
     resumeCursor: (entry: RawEntry, index: number) => string,
-    newestFirst = false,
   ): TranscriptReaderPage["entries"] {
     const entries: Array<TranscriptReaderPage["entries"][number]> = [];
     const dropped = new Map<string, number>();
-    const ordered = [...raw.entries()];
-    for (const [index, entry] of newestFirst ? ordered.reverse() : ordered) {
-      const mapped = entry.display?.() ?? entry.mapped();
+    for (const [index, entry] of raw.entries()) {
+      const mapped = entry.mapped();
       this.#countSentIds(threadId, entry);
       if (mapped.item !== undefined) {
         entries.push({ item: mapped.item, resumeCursor: resumeCursor(entry, index) });
@@ -465,7 +461,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     }
     this.#reportDrops(threadId, dropped);
     this.#sentIdProblems.get(threadId)?.counts.report(this.#options.onDiagnostic, `codex transcript ${threadId}`);
-    return newestFirst ? entries.reverse() : entries;
+    return entries;
   }
 
   #countSentIds(threadId: string, entry: RawEntry): void {
@@ -518,9 +514,7 @@ export class CodexTranscriptReader implements TranscriptReader {
       remainingMs: () => context.deadline - this.#now(),
       signal: context.signal,
     });
-    const display = this.#options.displaySkillSend;
-    return parseVendorPage(result, from, context.mask, display === undefined ? undefined
-      : (entry, text) => display(context.threadId, entry.itemId, entry.startedAtMs, text));
+    return parseVendorPage(result, from, context.mask);
   }
 
   async #notSupportedYet(context: ReadContext): Promise<TranscriptReaderPage> {
@@ -589,10 +583,9 @@ export function agentListNamesThread(result: Readonly<Record<string, unknown>>, 
 }
 
 type MappedEntry = Readonly<{ item?: MaskedItem; unknownKind?: string }>;
-type UserTextDisplay = (entry: Omit<RawEntry, "mapped">, text: string) => string;
 
 /** One vendor entry as a transcript item, or nothing; an unknown kind is named so it can be counted. */
-function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask, display?: UserTextDisplay): MappedEntry {
+function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedEntry {
   const { item } = entry;
   const base = {
     itemId: entry.itemId,
@@ -600,8 +593,7 @@ function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask, display?
   };
   switch (entry.kind) {
     case "userMessage": {
-      const rawText = userText(item.content);
-      const text = mask(display === undefined ? rawText : display(entry, rawText));
+      const text = mask(displaySkillPrompt(userText(item.content)));
       if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
         return {};
       }
@@ -716,6 +708,10 @@ function recordedOutput(kind: string, item: Record<string, unknown>, whole: bool
   }
 }
 
+function displaySkillPrompt(text: string): string {
+  return text.replace(/^\$([a-z][a-z0-9-]*)(?= |$)/u, "/$1");
+}
+
 function userText(content: unknown): string {
   if (!Array.isArray(content)) {
     return "";
@@ -781,7 +777,7 @@ function codexItemId(vendorId: string): string {
   return `cx-${createHash("sha256").update(vendorId, "utf8").digest("base64url").slice(0, 32)}`;
 }
 
-function parseVendorPage(result: unknown, from: string | null, mask: TextMask, display?: UserTextDisplay): VendorPage {
+function parseVendorPage(result: unknown, from: string | null, mask: TextMask): VendorPage {
   if (!isRecord(result) || !Array.isArray(result.data)) {
     throw new Error("codex thread/items/list reply had no data list");
   }
@@ -806,7 +802,6 @@ function parseVendorPage(result: unknown, from: string | null, mask: TextMask, d
       completedAtMs: value.completedAtMs,
       position: { from, skip: index },
       mapped: () => mapped ??= mapCodexEntry(entry, mask),
-      ...(display === undefined || item.type !== "userMessage" ? {} : { display: () => mapCodexEntry(entry, mask, display) }),
     };
     return entry;
   });

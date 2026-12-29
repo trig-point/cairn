@@ -217,7 +217,7 @@ import {
 } from "../launch-identity.ts";
 import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
-import { codexSkillAvailable, codexSkillCandidate, pinnedCodexSkills, PINNED_CODEX_SKILL_COMMAND } from "../slash-commands.ts";
+import { expandCodexSkill } from "../slash-commands.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
 import {
@@ -374,7 +374,6 @@ type ConfiguredDirectoryResolverPort = DirectoryResolverPort & Readonly<{
 
 export type ActionExecutorOptions = Readonly<{
   codexSkills?: ((cwd: string | undefined) => readonly string[]) | undefined;
-  recordCodexSkillSend?: ((sessionId: string, text: string, sentAt: number) => void) | undefined;
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
@@ -1335,7 +1334,6 @@ export class ActionExecutor {
   private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly codexSkills: ActionExecutorOptions["codexSkills"];
-  private readonly recordCodexSkillSend: ActionExecutorOptions["recordCodexSkillSend"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly laneHiddenSkills: LaneHiddenSkillsConfig | undefined;
@@ -1472,7 +1470,6 @@ export class ActionExecutor {
     this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.codexSkills = options.codexSkills;
-    this.recordCodexSkillSend = options.recordCodexSkillSend;
     this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
@@ -3664,19 +3661,11 @@ export class ActionExecutor {
 
   private async writeChatPrompt(entry: PendingAction, paneId: string, text: string, agent: Record<string, unknown> | undefined,
     deliveryTarget: PromptDeliveryTarget | undefined) {
-    const skill = this.codexSkills === undefined ? undefined : codexSkillCandidate(text);
-    const target = skill === undefined ? undefined : agent ?? await this.codexPromptOccupant(entry, paneId);
+    const target = text.startsWith("/") && this.codexSkills !== undefined
+      ? agent ?? await this.codexPromptOccupant(entry, paneId) : undefined;
     const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
-    const beforeSession = asOptionalRecord(target?.agent_session)?.value;
-    const expanded = skill !== undefined && deliveryKindOfAgent(target) === "codex"
-      && await this.codexSkillAvailable(skill, cwd, beforeSession);
-    const delivered = expanded ? `$${text.slice(1)}` : text;
-    const sentAt = this.wallClock().getTime();
-    const prompted = await this.writePromptDelivery(entry, paneId, delivered, deliveryTarget);
-    const after = asOptionalRecord(prompted.agent);
-    const sessionId = beforeSession ?? (deliveryKindOfAgent(after) === "codex" ? asOptionalRecord(after?.agent_session)?.value : undefined);
-    if (expanded && typeof sessionId === "string") this.recordCodexSkillSend?.(sessionId, delivered, sentAt);
-    return prompted;
+    const delivered = deliveryKindOfAgent(target) === "codex" ? expandCodexSkill(text, this.codexSkills?.(cwd) ?? []) : text;
+    return this.writePromptDelivery(entry, paneId, delivered, deliveryTarget);
   }
 
   private async codexPromptOccupant(entry: PendingAction, paneId: string): Promise<Record<string, unknown> | undefined> {
@@ -3685,12 +3674,6 @@ export class ActionExecutor {
       this.onDiagnostic("Could not check the agent for a Codex skill send", error);
       return undefined;
     }
-  }
-
-  private async codexSkillAvailable(skill: string, cwd: string | undefined, sessionId: unknown): Promise<boolean> {
-    const identity = typeof sessionId === "string" ? await this.identities?.read() : undefined;
-    return codexSkillAvailable(skill, identity, sessionId)
-      && (this.codexSkills?.(cwd).includes(skill) === true || skill === PINNED_CODEX_SKILL_COMMAND && pinnedCodexSkills(identity, sessionId));
   }
 
   private async finalizeExecutePrompt(

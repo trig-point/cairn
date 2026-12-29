@@ -175,7 +175,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The host and each agent machine run one, dialing the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It keeps hashes and transcript IDs for Codex slash skill sends in its state folder so chat can show the original input after a restart. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces still showing their first shell text after a Herdr restart. For a saved switch it ends Claude or Gemini and starts it again. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports the last agent-config sync.",
+      "details": "The host and each agent machine run one, dialing the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces still showing their first shell text after a Herdr restart. For a saved switch it ends Claude or Gemini and starts it again. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports the last agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
