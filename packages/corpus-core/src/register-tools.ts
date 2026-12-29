@@ -239,9 +239,13 @@ export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Prom
 			.slice(0, 2)
 			.map(([t]) => t);
 		let note = "probe skipped (corpus too small)";
+		let probeMode: "hybrid" | "keyword-only" | null = null;
+		let probeKeywordOnly: DenseUnavailableReason | null = null;
 		if (terms.length === 2) {
 			const probe = terms.join(" ");
 			const hits = await searchDocs({query: probe, corpus: {aidbRoot: corpus.root}});
+			probeMode = hits.searchMode === "hybrid" ? "hybrid" : "keyword-only";
+			probeKeywordOnly = hits.keywordOnlyReason;
 			if (hits.length === 0) {
 				console.error(
 					`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: "${probe}" returned 0 hits; search path is broken (serving substring?).`,
@@ -254,18 +258,18 @@ export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Prom
 			// A warm vector cache builds the index without the model, so without a probe nothing would load it.
 			await embedQuery("healthcheck");
 		}
-		// Engine determined AFTER the probe: a fully warm cache lets getVecIndex
-		// succeed without the embedder, so the embedder's health is only known
-		// once the probe's query embed has run (and possibly degraded).
-		const engine = vec && denseEnabled() ? "hybrid" : "bm25";
-		const keywordOnly = denseUnavailableReason();
+		// Engine comes from the probe's own search mode when a probe ran, so a probe that fell back
+		// to keyword-only (for instance while loading) cannot log "hybrid ready".
+		const engine = probeMode !== null ? (probeMode === "hybrid" ? "hybrid" : "bm25") : vec && denseEnabled() ? "hybrid" : "bm25";
+		const unavailableReason = denseUnavailableReason();
+		const keywordOnly = probeKeywordOnly ?? unavailableReason;
 		const modeNote = keywordOnly === null ? "" : ` ${keywordOnlyLine(keywordOnly)}`;
 		console.error(
 			`[cairn-mcp] search: ${engine} ready (${corpus.docs.length} docs, ${chunks} chunks, read root: ${selection.source}): ${note}.${modeNote}`,
 		);
-		if (keywordOnly?.code === "embedder-not-loaded") {
+		if (unavailableReason?.code === "embedder-not-loaded") {
 			console.error(
-				`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: ${keywordOnlyLine(keywordOnly)} Keyword search still serves; similarity tools refuse.`,
+				`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: ${keywordOnlyLine(unavailableReason)} Keyword search still serves; similarity tools refuse.`,
 			);
 		}
 	} catch (e) {
@@ -319,6 +323,15 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
 			const answer = await deps.forwardRead(readTool, args);
 			if (answer.outcome === "forward") {
+				if (readTool === "index_status") {
+					return {
+						...answer.result,
+						content: answer.result.content.map((part) => ({
+							...part,
+							text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text.replace(/^build: /mu, "reader build: ")}`,
+						})),
+					};
+				}
 				return readTool === "aidb_get" && typeof args.relative_path === "string"
 					? withDocumentUrl(answer.result, args.relative_path) : answer.result;
 			}
@@ -708,20 +721,21 @@ registerTool(
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
 			const hits = await searchDocs({query, pathPrefix: path_prefix, kind, regex, limit, corpus});
 			const freshness = await responseFreshness(deps.readPublication, hits.corpusFreshness, corpus.aidbRoot);
+			// Put the keyword-only notice in front of hits so reply truncation cannot hide it.
+			const keywordOnlyPrefix = hits.keywordOnlyReason === null ? "" : `${keywordOnlyLine(hits.keywordOnlyReason)}\n\n`;
 			const responseMetadata =
 				`\n\nsnapshot commit: ${formatSnapshotCommit(hits.snapshotCommit)}` +
 				`\nsearch mode: ${hits.searchMode}` +
-				(hits.keywordOnlyReason === null ? "" : `\n${keywordOnlyLine(hits.keywordOnlyReason)}`) +
 				`\ncorpus freshness: ${freshness}`;
 			if (hits.length === 0) {
-				return {content: [{type: "text" as const, text: `No matches for "${query}".${responseMetadata}`}]};
+				return {content: [{type: "text" as const, text: `${keywordOnlyPrefix}No matches for "${query}".${responseMetadata}`}]};
 			}
 			const lines = hits.map((h) => {
 				const where = h.matchedIn.join("+");
 				const head = `${h.path}${h.h1 ? `: ${h.h1}` : ""} [${h.suffix}, matched ${where}]\n${formatProvenanceLine(h.provenance)}`;
 				return h.snippet ? `${head}\n    ${h.snippet.replace(/\n/g, "\n    ")}` : head;
 			});
-			return {content: [{type: "text" as const, text: `${hits.length} hit(s):\n\n${lines.join("\n\n")}${responseMetadata}`}]};
+			return {content: [{type: "text" as const, text: `${keywordOnlyPrefix}${hits.length} hit(s):\n\n${lines.join("\n\n")}${responseMetadata}`}]};
 		});
 	},
 );

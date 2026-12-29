@@ -1,7 +1,7 @@
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
-import { notCorpusHostMessage } from "@cairn/contract";
-import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
+import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
+import type { CorpusReadToolName, CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import { LANE_COPY_SWEEP_INTERVAL_MS, type LaneCopies } from "./lane-copies/lane-copies.ts";
@@ -71,7 +71,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
 import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CodexModelEfforts, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import { refusingSignIn } from "./uplink/google-accounts.ts";
-import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
+import { CORPUS_RELAY_LOCAL_VERSION, type AgentParentLink, type ConnectorCorpusServeFrame, type ConnectorCorpusWriteReplyFrame, type CorpusReadLocalRequest, type CorpusReadLocalReply, type CorpusReadResult, type CorpusRelayLocalReply, type CorpusRelayLocalRequest, type DaemonFeedSource, type FeedUnsubscribe, type RawFeedEvent } from "@cairn/contract/fleet";
 import {
   DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS,
   DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS,
@@ -1687,6 +1687,16 @@ export class FleetConnector {
   }
 
   public async relayCorpusRead(request: CorpusReadLocalRequest, signal?: AbortSignal): Promise<CorpusReadLocalReply> {
+    // On the canonical host, local reads go straight to this connector's reader so a stopped sidecar never blocks them.
+    if (request.canonicalNodeId === this.options.credential.nodeId) {
+      const result = await this.readFromLocalReader(request.requestId, request.tool, request.arguments, true, signal);
+      return {
+        relay: CORPUS_RELAY_LOCAL_VERSION,
+        type: "connector.corpus.read.reply",
+        requestId: request.requestId,
+        result,
+      };
+    }
     if (this.corpusRelay === undefined) throw new Error("This connector was built without a corpus relay");
     return await this.corpusRelay.relayRead(request, signal);
   }
@@ -3091,26 +3101,40 @@ export class FleetConnector {
     if (request?.link === link && this.controlLink === link) request.resolve(frame.result);
   }
 
+  private async readFromLocalReader(
+    requestId: string,
+    tool: CorpusReadToolName,
+    arguments_: Readonly<Record<string, unknown>>,
+    forSelf: boolean,
+    signal?: AbortSignal,
+  ): Promise<CorpusReadResult> {
+    const reader = this.options.corpusReader;
+    if (reader === undefined) {
+      const message = forSelf
+        ? corpusHostConnectorNeedsRestartMessage(this.options.credential.nodeId)
+        : notCorpusHostMessage(this.options.credential.nodeId);
+      return { outcome: "refused", refusal: "not-canonical-host", message };
+    }
+    try {
+      return await reader.call(tool, arguments_, signal);
+    } catch (error: unknown) {
+      if (signal?.aborted) throw error;
+      this.onDiagnostic(`corpus read ${requestId} failed in the reader`, error);
+      return corpusReaderRestarting(this.options.credential.nodeId);
+    }
+  }
+
   /** The reply goes back on the link that asked; the sidecar settles only a reply from that leg. */
   private serveCorpusRead(frame: ConnectorCorpusServeFrame, link: OwnedSocket): void {
     if (this.controlLink !== link) {
       this.onDiagnostic(`ignoring corpus read ${frame.requestId} from a retired control link`);
       return;
     }
-    const reply = (result: CorpusReadResult): void => {
+    void this.readFromLocalReader(frame.requestId, frame.tool, frame.arguments, false).then((result) => {
       if (!link.sendChecked(serializeFrame({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result }))) {
         this.onDiagnostic(`corpus read ${frame.requestId}: its link closed before the reply`);
       }
-    };
-    const reader = this.options.corpusReader;
-    if (reader === undefined) {
-      reply({ outcome: "refused", refusal: "not-canonical-host", message: notCorpusHostMessage(this.options.credential.nodeId) });
-      return;
-    }
-    void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
-      this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
-      return corpusReaderRestarting(this.options.credential.nodeId);
-    }).then(reply);
+    });
   }
 
   private receiveAgentProfileReply(frame: AgentProfileReplyFrame, link: OwnedSocket): void {
