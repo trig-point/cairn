@@ -11,10 +11,10 @@ import { isOpen } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** Counted from the start's acceptance; what is not read by then is "not read". */
-export const START_JUDGE_LIMITS = Object.freeze({ running: 2, waiting: 100, ms: 10_000 });
+export const START_JUDGE_LIMITS = Object.freeze({ running: 4, waiting: 100, ms: 10_000 });
 
 export type StartUnreadKind = "connection" | "ticket" | "ticket-not-found" | "blockers" | "description" | "plan" | "plan-link"
-  | "plan-not-ready" | "earlier-task" | "earlier-tickets" | "no-time";
+  | "plan-not-ready" | "earlier-task" | "earlier-tickets" | "lifts" | "no-time";
 type StartUnread = Readonly<{ kind: StartUnreadKind; [detail: string]: string }>;
 /** What a judged start could not read; the judge adds causes of its own. */
 type JudgedUnread = Readonly<{ kind: string; [detail: string]: string }>;
@@ -92,7 +92,7 @@ export function createStartReasons(options: StartReasonsOptions): ReadStartReaso
     if (ticket?.kind !== "read") return withoutTicket(ticket, own, { ...issue, keys, factsAt }, found);
     const { category } = ticket.ticket.status;
     if (!isOpen(category)) return finished(issue, keys, factsAt, category);
-    ownStart(ticket, chosen.scope.holder, found);
+    ownStart(ticket, chosen.scope.holder, own === undefined, found);
     await planning;
     found.reasons.push(...planned.reasons);
     found.unread.push(...planned.unread);
@@ -132,10 +132,10 @@ function descriptionWait(words: string | null | undefined, found: Found): void {
   else if (words !== null) found.reasons.push({ kind: "wait", words, where: "description", holds: true });
 }
 
-/** What came with the ticket itself: the wait its description starts with, and blockers the full read missed. */
-function ownStart({ start }: Extract<TicketRead, { kind: "read" }>, connectionId: string, found: Found): void {
+/** What came with the ticket itself: the wait its description starts with, and its blockers when the full read failed. */
+function ownStart({ start }: Extract<TicketRead, { kind: "read" }>, connectionId: string, blockersFailed: boolean, found: Found): void {
   descriptionWait(start?.descriptionWait, found);
-  if (found.reasons.some(({ kind }) => kind === "blocker")) return;
+  if (!blockersFailed) return;
   for (const ticket of start?.blockers ?? []) found.reasons.push({ kind: "blocker", connectionId, ticket, holds: true });
 }
 
@@ -216,30 +216,80 @@ async function readTask(tasks: readonly PlanTask[], held: PlanTask, member: Keel
 
 export type Verdict = Readonly<{ answer: "clear" | "waits" | "not-read"; wouldRefuse: boolean | null }>;
 
-/** The one table of answers. `worked` matters only for a ticket in progress. */
+/** The one table of answers. `worked` counts when the ticket is in progress or a resumed conversation worked on it. */
 export function startVerdict(facts: Pick<StartReasons, "status" | "reasons"> & Readonly<{ unread: readonly JudgedUnread[] }>, worked: Worked): Verdict {
   if (facts.reasons.some(({ kind }) => kind === "finished")) return { answer: "clear", wouldRefuse: false };
   const held = facts.reasons.some(({ holds }) => holds);
-  const inWork = facts.status === "started";
-  if (held) {
-    // Without a status nothing says whether the ticket is in work.
+  if (held && !facts.unread.some(({ kind }) => kind === "lifts")) {
+    // Without a status nothing says whether the ticket is finished or in work.
     if (facts.status === undefined) return { answer: "not-read", wouldRefuse: null };
-    if (!inWork || worked === "no") return { answer: "waits", wouldRefuse: true };
-    return worked === "yes" ? { answer: "waits", wouldRefuse: false } : { answer: "not-read", wouldRefuse: null };
+    if (worked === "yes") return { answer: "waits", wouldRefuse: false };
+    return worked === "no" ? { answer: "waits", wouldRefuse: true } : { answer: "not-read", wouldRefuse: null };
   }
-  if (facts.unread.length === 0) return { answer: "clear", wouldRefuse: false };
-  return { answer: "not-read", wouldRefuse: inWork && worked === "yes" ? false : null };
+  if (!held && facts.unread.length === 0) return { answer: "clear", wouldRefuse: false };
+  return { answer: "not-read", wouldRefuse: worked === "yes" ? false : null };
 }
+
+type SessionReading = Readonly<{ kind: "ticket"; key: string }> | Readonly<{ kind: "none" | "unknown" }>;
+type SessionHistory = Readonly<{ kind: "read"; rows: readonly Readonly<{ reading: SessionReading; firstSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }>;
 
 /** Sources of work on a ticket before a start, never that start's own. */
 export type EarlierWork = Readonly<{
   /** Required: a host without the record says "unread", never that nobody worked. */
-  attempts: Readonly<{ workedOn(start: EarlierStart): Worked }>;
-  sessions: Readonly<{ forTickets(keys: readonly string[]): Readonly<{ kind: "read"; rows: readonly Readonly<{ firstSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }> }>;
+  attempts: Readonly<{
+    workedOn(start: EarlierStart): Worked;
+    newestTicketOfSession(sessionId: string, beforeMs: number): string | null | undefined;
+  }>;
+  sessions: Readonly<{
+    forTickets(keys: readonly string[]): Readonly<{ kind: "read"; rows: readonly Readonly<{ firstSeenMs: number }>[] }> | Readonly<{ kind: "unavailable" }>;
+    forSession(sessionId: string): SessionHistory;
+  }>;
   starts: Readonly<{ workedOn(start: EarlierStart): Worked }>;
   /** Pull requests linked to the issue and opened before; asked last, because it spends Linear's budget. */
   pulls(issue: NonNullable<StartReasons["issue"]>, beforeMs: number, signal: AbortSignal): Promise<Worked>;
 }>;
+
+/** Whether a resumed conversation worked on any of these keys before the start. */
+function sessionWorked(sources: EarlierWork, sessionId: string, keys: readonly string[], beforeMs: number,
+  diagnostics: (message: unknown) => void): Worked {
+  let history: SessionHistory;
+  try {
+    history = sources.sessions.forSession(sessionId);
+  } catch (error: unknown) {
+    diagnostics(error);
+    return "unread";
+  }
+  if (history.kind !== "read") return "unread";
+  const seen = history.rows.filter(({ firstSeenMs }) => firstSeenMs < beforeMs);
+  if (seen.some(({ reading }) => reading.kind === "ticket" && keys.includes(reading.key))) return "yes";
+  try {
+    const key = sources.attempts.newestTicketOfSession(sessionId, beforeMs);
+    if (key === "silent") return "unread";
+    if (typeof key === "string") return keys.includes(key) ? "yes" : "no";
+    if (key === null || seen.some(({ reading }) => reading.kind !== "unknown")) return "no";
+    return "unread";
+  } catch (error: unknown) {
+    diagnostics(error);
+    return "unread";
+  }
+}
+
+async function earlierWorkFor(sources: EarlierWork, start: StartToJudge, facts: StartReasons, signal: AbortSignal,
+  diagnostics: (message: unknown) => void): Promise<Worked> {
+  if (facts.status === undefined || !isOpen(facts.status)) return "no";
+  let worked: Worked = "no";
+  if (start.resumeSessionId !== undefined) {
+    worked = sessionWorked(sources, start.resumeSessionId, facts.keys, start.acceptedMs, diagnostics);
+    if (worked === "yes") return "yes";
+    // A "no" asked under today's key alone proves nothing.
+    if (worked === "no" && facts.earlierKeysUnknown) worked = "unread";
+  }
+  if (facts.status !== "started") return worked;
+  const anyWorked = await workedBefore(sources, { startId: start.startId, attemptId: start.attemptId, keys: facts.keys, beforeMs: start.acceptedMs }, facts.issue, signal, diagnostics);
+  if (anyWorked === "yes") return "yes";
+  if (worked === "unread" || anyWorked === "unread" || facts.earlierKeysUnknown) return "unread";
+  return "no";
+}
 
 /** One yes is enough; a source that can't tell makes the whole answer "unread", never "no". */
 async function workedBefore(sources: EarlierWork, start: EarlierStart, issue: StartReasons["issue"], signal: AbortSignal,
@@ -288,7 +338,7 @@ export function linkedPullsBefore(store: () => TrackedWorkStore | undefined, rea
   };
 }
 
-export type StartToJudge = Readonly<{ startId: string; attemptId: string | undefined; ticket: string; acceptedMs: number }>;
+export type StartToJudge = Readonly<{ startId: string; attemptId: string | undefined; ticket: string; acceptedMs: number; resumeSessionId?: string | undefined }>;
 export type Judgment = Readonly<{
   answer: Verdict["answer"]; wouldRefuse: boolean | null; factsAt: number;
   /** What holds, and that the ticket is finished. */
@@ -299,55 +349,61 @@ export type Judgment = Readonly<{
 const recorded = (reason: StartReason) =>
   Object.fromEntries(Object.entries(reason).filter(([name, value]) => name !== "holds" && value !== undefined)) as Readonly<Record<string, string>>;
 
-/** Judges recorded starts, two at a time. A start whose time runs out while it waits is "not read", never dropped. */
-export function createStartJudge(options: Readonly<{
+type StartJudgeOptions = Readonly<{
   reasons: () => ReadStartReasons | undefined;
   earlier: EarlierWork;
-  /** The lifts of one ticket. A throw counts as none, so the start stays held. */
+  /** The lifts of one ticket. A throw or missing issue ID marks lifts unread. */
   lifts?: ((issue: NonNullable<StartReasons["issue"]>) => readonly Lift[]) | undefined;
   save: (start: StartToJudge, judgment: Judgment) => void;
   schedule: LeaseScheduler;
   now?: () => number;
   diagnostics: (message: unknown) => void;
-}>): (start: StartToJudge) => void {
+}>;
+
+function readLifts(lifts: StartJudgeOptions["lifts"], issue: StartReasons["issue"],
+  diagnostics: (message: unknown) => void): readonly Lift[] | "unread" {
+  if (issue === undefined) return "unread";
+  try {
+    return lifts?.(issue) ?? [];
+  } catch (error: unknown) {
+    diagnostics(error);
+    return "unread";
+  }
+}
+
+async function judgeStart(options: StartJudgeOptions, now: () => number, start: StartToJudge, signal: AbortSignal): Promise<void> {
+  const saveUnread = (kind: string) =>
+    options.save(start, { answer: "not-read", wouldRefuse: null, factsAt: now(), reasons: [], unread: [{ kind }] });
+  if (now() >= start.acceptedMs + START_JUDGE_LIMITS.ms) return saveUnread("no-time");
+  const read = options.reasons();
+  if (read === undefined) return saveUnread("not-available");
+  const facts = await read(start.ticket, signal);
+  const missing: JudgedUnread[] = [...facts.unread];
+  const lifts = facts.reasons.some(({ holds }) => holds) ? readLifts(options.lifts, facts.issue, options.diagnostics) : [];
+  if (lifts === "unread") missing.push({ kind: "lifts" });
+  const { left, lifted } = reasonsLeft(facts.reasons, lifts === "unread" ? [] : lifts);
+  const worked = left.some(({ holds }) => holds) || missing.length > 0
+    ? await earlierWorkFor(options.earlier, start, facts, signal, options.diagnostics) : "no";
+  if (worked === "unread") missing.push({ kind: "earlier-work" });
+  const reasons = [
+    ...left.filter(({ holds, kind }) => holds || kind === "finished").map(recorded),
+    ...lifted.map(({ reason, lift }) => ({ ...recorded(reason), liftId: lift.id, liftedBy: lift.by })),
+  ];
+  options.save(start, { ...startVerdict({ ...facts, reasons: left, unread: missing }, worked), factsAt: facts.factsAt, reasons, unread: missing });
+}
+
+/** Judges recorded starts, four at a time. A start whose time runs out while it waits is "not read", never dropped. */
+export function createStartJudge(options: StartJudgeOptions): (start: StartToJudge) => void {
   const now = options.now ?? Date.now;
   const waiting: { start: StartToJudge; limit: AbortController; cancel: () => void }[] = [];
   let running = 0;
   const unread = (start: StartToJudge, kind: string) =>
     options.save(start, { answer: "not-read", wouldRefuse: null, factsAt: now(), reasons: [], unread: [{ kind }] });
-  const liftsOf = (issue: StartReasons["issue"]): readonly Lift[] => {
-    try {
-      return issue === undefined ? [] : options.lifts?.(issue) ?? [];
-    } catch (error: unknown) {
-      options.diagnostics(error);
-      return [];
-    }
-  };
-  const judge = async (start: StartToJudge, signal: AbortSignal) => {
-    if (now() >= start.acceptedMs + START_JUDGE_LIMITS.ms) return unread(start, "no-time");
-    const read = options.reasons();
-    if (read === undefined) return unread(start, "not-available");
-    const facts = await read(start.ticket, signal);
-    const missing: JudgedUnread[] = [...facts.unread];
-    const { left, lifted } = reasonsLeft(facts.reasons, liftsOf(facts.issue));
-    let worked: Worked = "no";
-    if (facts.status === "started" && (left.some(({ holds }) => holds) || missing.length > 0)) {
-      worked = await workedBefore(options.earlier, { startId: start.startId, attemptId: start.attemptId, keys: facts.keys, beforeMs: start.acceptedMs }, facts.issue, signal, options.diagnostics);
-      // A "no" asked under today's key alone proves nothing.
-      if (worked === "no" && facts.earlierKeysUnknown) worked = "unread";
-      if (worked === "unread") missing.push({ kind: "earlier-work" });
-    }
-    const reasons = [
-      ...left.filter(({ holds, kind }) => holds || kind === "finished").map(recorded),
-      ...lifted.map(({ reason, lift }) => ({ ...recorded(reason), liftId: lift.id, liftedBy: lift.by })),
-    ];
-    options.save(start, { ...startVerdict({ ...facts, reasons: left, unread: missing }, worked), factsAt: facts.factsAt, reasons, unread: missing });
-  };
   const next = () => {
     while (running < START_JUDGE_LIMITS.running && waiting.length > 0) {
       const { start, limit, cancel } = waiting.shift()!;
       running += 1;
-      void judge(start, limit.signal).catch((error: unknown) => {
+      void judgeStart(options, now, start, limit.signal).catch((error: unknown) => {
         options.diagnostics(`The start on ${start.ticket} could not be judged: ${error instanceof Error ? error.message : String(error)}`);
         unread(start, "failed");
       }).finally(() => { running -= 1; cancel(); next(); });

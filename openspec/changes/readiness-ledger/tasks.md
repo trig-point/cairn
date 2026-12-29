@@ -21,6 +21,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 - [ ] 3.1 CAI-7435: the host records every start: the ticket, who started it and where (lanes-orch)
 - [ ] 3.5 CAI-7669: the host asks "may this ticket start?" for each recorded start and stores what it would have refused (lanes-orch)
+- [ ] 3.6 CAI-7887: the host judges a start rightly for a resumed agent, two starts at once, unreadable lifts, a clean full blocker read, and four judgments at a time (lanes-orch)
 - [ ] 3.2 CAI-7438: the web's start form can name a ticket and shows the host's answer (lanes-orch)
 - [ ] 3.3 CAI-7526: the operator's switch for starts in Settings: with it on, the host refuses a start that has to wait and names what is missing (lanes-orch). It is used under the same condition as 5.4
 
@@ -107,8 +108,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "2.4", "ticket": "CAI-7652", "noPr": null, "dependsOn": ["2.3"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7435", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-7438", "noPr": null, "dependsOn": ["3.5", "5.4"], "complexity": "standard", "gate": "none", "waitsFor": "the web's start form has a field for the ticket (CAI-7561)" },
-    { "task": "3.3", "ticket": "CAI-7526", "noPr": null, "dependsOn": ["3.5", "6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.3", "ticket": "CAI-7526", "noPr": null, "dependsOn": ["3.5", "3.6", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "3.5", "ticket": "CAI-7669", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.6", "ticket": "CAI-7887", "noPr": null, "dependsOn": ["3.5", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.5", "2.3", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["2.4", "4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
     { "task": "4.3", "ticket": "CAI-7522", "noPr": null, "dependsOn": ["4.1", "8.6"], "complexity": "standard", "gate": "none" },

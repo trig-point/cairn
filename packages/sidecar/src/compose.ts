@@ -3248,7 +3248,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
     reasons: () => tracked()?.startReasons,
     lifts: (issue) => lifts.list({ kind: "start", ...issue }),
     earlier: {
-      attempts: attempts ?? { workedOn: () => "unread" },
+      attempts: attempts ?? { workedOn: () => "unread", newestTicketOfSession: () => "silent" },
       sessions,
       starts,
       pulls: async (issue, beforeMs, signal) => await tracked()?.startPulls?.(issue, beforeMs, signal) ?? "unread",

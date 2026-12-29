@@ -172,7 +172,7 @@ export class ReadinessStartStore {
     this.#schedule();
   }
 
-  /** Whether an earlier recorded start on these tickets got an agent working. One never confirmed can't tell. */
+  /** Whether an earlier recorded start on these tickets got an agent working. One still open isn't up yet; one unconfirmed can't tell. */
   public workedOn({ startId, keys, beforeMs }: EarlierStart): Worked {
     const database = this.#closed ? undefined : this.#openDatabase();
     if (database === undefined) return "unread";
@@ -180,7 +180,7 @@ export class ReadinessStartStore {
       WHERE ticket IN (SELECT value FROM json_each(?)) AND started_ms < ? AND start_id <> ?`).all(JSON.stringify(keys), beforeMs, startId);
     // Up only after this start was accepted is not earlier work, and nothing says when it came up.
     if (rows.some(({ outcome, ended_ms: ended }) => outcome === "started" && ended !== null && Number(ended) < beforeMs)) return "yes";
-    return rows.some(({ outcome }) => outcome === null || outcome === "unconfirmed" || outcome === "started") ? "unread" : "no";
+    return rows.some(({ outcome }) => outcome === "unconfirmed" || outcome === "started") ? "unread" : "no";
   }
 
   public accepted(facts: StartFacts): RecordedStart {
@@ -305,7 +305,10 @@ export class ReadinessStartStore {
         for (const job of this.#jobs) {
           this.#write(database, job, ids);
           if (job.kind !== "begin" || job.judged!.ticket === null) continue;
-          written.push({ startId: ids.get(job.ref) ?? job.ref.id, attemptId: job.facts.attemptId, ticket: job.judged!.ticket, acceptedMs: job.atMs });
+          written.push({
+            startId: ids.get(job.ref) ?? job.ref.id, attemptId: job.facts.attemptId, ticket: job.judged!.ticket,
+            acceptedMs: job.atMs, resumeSessionId: job.facts.resumeSessionId,
+          });
         }
         if (this.#lost > 0) database.prepare("UPDATE host_runs SET lost = lost + ? WHERE started_ms = ?").run(this.#lost, this.#hostStartedMs);
       });

@@ -1048,7 +1048,7 @@ void test("a start the ledger would have refused still starts, and the record sa
   open.push(starts);
   const judged = Promise.withResolvers<void>();
   starts.judgeWith(createStartJudge({ schedule: () => () => undefined, diagnostics: () => undefined, earlier: {} as EarlierWork,
-    reasons: () => () => Promise.resolve({ keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
+    reasons: () => () => Promise.resolve({ issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
       reasons: [{ kind: "wait", words: "a key", where: "description", holds: true }] }),
     save: (start, judgment) => { starts.judged(start, judgment); judged.resolve(); } }));
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), starts,

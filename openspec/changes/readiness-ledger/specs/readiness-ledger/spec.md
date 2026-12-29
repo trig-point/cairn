@@ -130,7 +130,7 @@ When asked, the host SHALL read one pull request now, without waiting behind its
 
 ### Requirement: The host asks whether a ticket may start
 
-The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait in the plan or at the start of the ticket's description, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at also when the ticket is already In Progress, unless an agent has worked on it before. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
+The host SHALL ask "may this ticket start?" for every agent start it accepts, whatever sent it, and SHALL record the ticket, who started it, the answer and whether it would have refused. A start is a new agent, or a resume into a new pane: the start-only canary and a relaunch in the same pane are not starts and get no record. Exactly three things SHALL refuse: an earlier task that isn't done, a named wait in the plan or at the start of the ticket's description, and an open blocker in Linear. Work against a design decision is a fourth, with rules of its own below. The three SHALL be looked at for any open ticket; earlier work SHALL count only when the ticket is In Progress and an agent has worked on it before, or when a resumed conversation has worked on it before under its current or an earlier key. When lifts cannot be looked up for a held ticket, the answer SHALL be recorded as not read with lifts among the causes and SHALL refuse nothing. An answer about another project's plan SHALL NOT hold a ticket. Until the operator switches the stops for starts on in Settings, the three SHALL refuse nothing and the start SHALL NOT wait for their answer. A start without a ticket SHALL stay allowed and be recorded as "No ticket". An answer that could not be read SHALL be recorded as not read, never as allowed, and SHALL refuse nothing. The web's start form SHALL be able to name a ticket and SHALL show the answer.
 
 #### Scenario: A held ticket is started while the ledger only watches
 
@@ -146,6 +146,16 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 
 - **WHEN** a ticket is In Progress with an open blocker, an agent has worked on it before, and another start names it
 - **THEN** the ledger would not have refused
+
+#### Scenario: A resumed agent continues a held ticket in Todo
+
+- **WHEN** a resumed conversation starts on a held ticket in Todo and that conversation worked on the ticket before
+- **THEN** the record says that the ticket waits and the ledger would not have refused
+
+#### Scenario: Lifts cannot be looked up for a held ticket
+
+- **WHEN** a start names a held ticket and the lifted stops cannot be read or the ticket's issue ID is missing
+- **THEN** the answer is recorded as not read with lifts among the causes, and the ledger refuses nothing
 
 #### Scenario: A held ticket is started with the stops on
 

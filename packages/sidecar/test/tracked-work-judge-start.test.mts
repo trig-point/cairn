@@ -9,20 +9,25 @@ const HOLD: StartReason = { kind: "blocker", connectionId: "work", issueId: "uui
 const UNREAD = { kind: "description" };
 
 void test("every line of the answer table", () => {
-  const cases: readonly [string, WorkflowCategory | undefined, readonly StartReason[], boolean, Worked, string, boolean | null][] = [
-    ["finished", "completed", [{ kind: "finished", holds: false }], false, "no", "clear", false],
-    ["hold, in progress, worked on", "started", [HOLD], false, "yes", "waits", false],
-    ["hold, in progress, earlier work unread", "started", [HOLD], false, "unread", "not-read", null],
-    ["hold, in progress, never worked on", "started", [HOLD], false, "no", "waits", true],
-    ["hold, not started, something unread", "unstarted", [HOLD], true, "no", "waits", true],
-    ["hold, status not read", undefined, [HOLD], true, "no", "not-read", null],
-    ["unread, in progress, worked on", "started", [], true, "yes", "not-read", false],
-    ["unread, otherwise", "unstarted", [], true, "no", "not-read", null],
-    ["unread, in progress, never worked on", "started", [], true, "no", "not-read", null],
-    ["nothing holds", "unstarted", [], false, "no", "clear", false],
+  const cases: readonly [string, WorkflowCategory | undefined, readonly StartReason[], readonly { kind: string }[], Worked, string, boolean | null][] = [
+    ["finished", "completed", [{ kind: "finished", holds: false }], [], "no", "clear", false],
+    ["hold, in progress, worked on", "started", [HOLD], [], "yes", "waits", false],
+    ["hold, in progress, earlier work unread", "started", [HOLD], [], "unread", "not-read", null],
+    ["hold, in progress, never worked on", "started", [HOLD], [], "no", "waits", true],
+    ["hold, not started, something unread", "unstarted", [HOLD], [UNREAD], "no", "waits", true],
+    ["hold, not started, resumed worked on", "unstarted", [HOLD], [], "yes", "waits", false],
+    ["hold, not started, resumed history unread", "unstarted", [HOLD], [], "unread", "not-read", null],
+    ["hold, lifts unread", "unstarted", [HOLD], [{ kind: "lifts" }], "no", "not-read", null],
+    ["hold, lifts unread, worked on", "started", [HOLD], [{ kind: "lifts" }], "yes", "not-read", false],
+    ["hold, status not read", undefined, [HOLD], [UNREAD], "no", "not-read", null],
+    ["unread, in progress, worked on", "started", [], [UNREAD], "yes", "not-read", false],
+    ["unread, not started, resumed worked on", "unstarted", [], [UNREAD], "yes", "not-read", false],
+    ["unread, otherwise", "unstarted", [], [UNREAD], "no", "not-read", null],
+    ["unread, in progress, never worked on", "started", [], [UNREAD], "no", "not-read", null],
+    ["nothing holds", "unstarted", [], [], "no", "clear", false],
   ];
   for (const [name, status, reasons, unread, worked, answer, wouldRefuse] of cases) {
-    assert.deepEqual(startVerdict({ ...status === undefined ? {} : { status }, reasons, unread: unread ? [UNREAD] : [] }, worked), { answer, wouldRefuse }, name);
+    assert.deepEqual(startVerdict({ ...status === undefined ? {} : { status }, reasons, unread }, worked), { answer, wouldRefuse }, name);
   }
 });
 
@@ -32,9 +37,12 @@ type World = {
   earlierKeys?: string[];
   wait?: string;
   blockers?: readonly (readonly [string, WorkflowCategory])[];
+  firstBlockers?: readonly string[];
+  noIssue?: true;
   plan?: readonly Readonly<{ task: string; ticket: string | null; waitsFor?: string }>[] | "broken";
   /** Blocker pages fail, or Linear does not find the ticket. */
   fails?: "blockers" | "not-found" | "ticket" | "earlier" | "plan-slow";
+  resumeSessionId?: string;
 };
 
 function reasonsOf(world: World): ReadStartReasons {
@@ -42,10 +50,10 @@ function reasonsOf(world: World): ReadStartReasons {
     readTicket: () => Promise.resolve(world.fails === "ticket" ? { kind: "failed" as const } : world.fails === "not-found" ? { kind: "not-found" as const } : {
       kind: "read" as const, ticket: { key: world.key ?? "CAI-1", title: "t", status: { name: "s", category: world.status ?? "unstarted" } },
       earlierKeys: world.earlierKeys ?? [], project: { id: "p", slugId: "p", name: "p", link: { keelSource: { repository: "acme/app", changeId: "change" } } },
-      start: { descriptionWait: world.wait ?? null, blockers: [] } }),
+      start: { descriptionWait: world.wait ?? null, blockers: world.firstBlockers ?? [] } }),
     readTickets: (keys: readonly string[]) => world.fails === "earlier" && keys.includes("OLD-1") ? Promise.reject(new Error("Linear")) : Promise.resolve({ cost: {}, reads: new Map(keys.map((key) => [key,
       world.fails === "blockers" && key === "CAI-1" ? { kind: "failed" as const, reason: "read-error" } : { kind: "answered" as const,
-        ticket: { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: world.status ?? "unstarted" as const, descriptionWait: world.wait ?? null,
+        ticket: world.noIssue && key === "CAI-1" ? null : { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: world.status ?? "unstarted" as const, descriptionWait: world.wait ?? null,
           blockedBy: (world.blockers ?? []).map(([identifier, category]) => ({ issueId: `uuid-${identifier}`, identifier, category })) } }])) }),
   };
   const tasks = (world.plan === "broken" || world.plan === undefined ? [] : world.plan)
@@ -60,20 +68,30 @@ function reasonsOf(world: World): ReadStartReasons {
   });
 }
 
-async function judgeOne(world: World, earlier: Partial<EarlierWork> = {}): Promise<Judgment> {
+type JudgeEarlier = Partial<Omit<EarlierWork, "attempts" | "sessions">> & {
+  attempts?: Partial<EarlierWork["attempts"]>;
+  sessions?: Partial<EarlierWork["sessions"]>;
+};
+
+async function judgeOne(world: World, earlier: JudgeEarlier = {}): Promise<Judgment> {
   const saved = Promise.withResolvers<Judgment>();
   const none = { workedOn: () => "no" as const };
   createStartJudge({ reasons: () => reasonsOf(world), schedule: () => () => undefined, now: () => 1_000, diagnostics: () => undefined,
     save: (_start, judgment) => { saved.resolve(judgment); },
-    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }) }, starts: none, pulls: () => Promise.resolve("no"), ...earlier },
-  })({ startId: "s", attemptId: "a", ticket: "CAI-1", acceptedMs: 1_000 });
+    earlier: {
+      attempts: { ...none, newestTicketOfSession: () => undefined, ...earlier.attempts },
+      sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }), ...earlier.sessions },
+      starts: earlier.starts ?? none,
+      pulls: earlier.pulls ?? (() => Promise.resolve("no")),
+    },
+  })({ startId: "s", attemptId: "a", ticket: "CAI-1", acceptedMs: 1_000, resumeSessionId: world.resumeSessionId });
   return saved.promise;
 }
 
 void test("the facts of a ticket decide its start, and one failed read hides no hold", async () => {
   const blockers = [["CAI-9", "unstarted"], ["CAI-8", "completed"]] as const;
   const open = { kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9" };
-  const cases: readonly [string, World, Partial<EarlierWork>, string, boolean | null, readonly object[], readonly string[]][] = [
+  const cases: readonly [string, World, JudgeEarlier, string, boolean | null, readonly object[], readonly string[]][] = [
     ["a blocker only in Linear", { blockers }, {}, "waits", true, [open], []],
     ["in progress before its first agent", { status: "started", blockers }, {}, "waits", true, [open], []],
     ["a repair on a ticket in work", { status: "started", blockers }, { starts: { workedOn: () => "yes" } }, "waits", false, [open], []],
@@ -93,9 +111,32 @@ void test("the facts of a ticket decide its start, and one failed read hides no 
       "waits", true, [{ kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" },
         { kind: "plan-task", repository: "acme/app", change: "change", task: "1.0" }], ["earlier-tickets", "earlier-task"]],
     ["the blockers are unread, the plan's and the description's holds stay", { fails: "blockers", wait: "a key", plan: [{ task: "1.2", ticket: "CAI-1", waitsFor: "a yes" }] }, {},
-      "waits", true, [{ kind: "wait", words: "a key", where: "description" }, { kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" }], ["blockers"]],
+      "not-read", null, [{ kind: "wait", words: "a key", where: "description" }, { kind: "wait", words: "a yes", where: "plan", repository: "acme/app", change: "change", task: "1.2" }], ["blockers", "lifts"]],
     ["in work and the ticket's read failed: nobody under today's key proves nothing", { fails: "ticket", status: "started", blockers }, {}, "not-read", null, [open], ["ticket", "earlier-work"]],
     ["a ticket Linear does not find", { fails: "not-found" }, {}, "not-read", null, [], ["ticket-not-found"]],
+    ["resumed on a held ticket in Todo that the conversation worked on", { blockers, resumeSessionId: "conv-1" },
+      { sessions: { forSession: () => ({ kind: "read", rows: [{ reading: { kind: "ticket", key: "CAI-1" }, firstSeenMs: 500 }] }) } }, "waits", false, [open], []],
+    ["resumed on a held ticket in Todo that the conversation worked on via an attempt", { blockers, resumeSessionId: "conv-1" },
+      { attempts: { newestTicketOfSession: () => "CAI-1" } }, "waits", false, [open], []],
+    ["resumed on a held ticket in Todo that the conversation never worked on", { blockers, resumeSessionId: "conv-1" },
+      { sessions: { forSession: () => ({ kind: "read", rows: [{ reading: { kind: "ticket", key: "CAI-2" }, firstSeenMs: 500 }] }) } }, "waits", true, [open], []],
+    ["resumed on a held ticket in Todo whose history cannot be read", { blockers, resumeSessionId: "conv-1" },
+      { sessions: { forSession: () => ({ kind: "unavailable" }) } }, "not-read", null, [open], ["earlier-work"]],
+    ["resumed on a held ticket in Todo with a silent attempt", { blockers, resumeSessionId: "conv-1" },
+      { attempts: { newestTicketOfSession: () => "silent" } }, "not-read", null, [open], ["earlier-work"]],
+    ["resumed on a held ticket in Todo that nobody ever saw", { blockers, resumeSessionId: "conv-1" },
+      {}, "not-read", null, [open], ["earlier-work"]],
+    ["resumed on a held ticket in Todo that the conversation worked on under a former key", { key: "NEW-1", earlierKeys: ["OLD-1"], blockers, resumeSessionId: "conv-1" },
+      { sessions: { forSession: () => ({ kind: "read", rows: [{ reading: { kind: "ticket", key: "OLD-1" }, firstSeenMs: 500 }] }) } }, "waits", false, [open], []],
+    ["resumed on a held ticket in Todo with a former key that the conversation never worked on", { key: "NEW-1", earlierKeys: ["OLD-1"], blockers, resumeSessionId: "conv-1" },
+      { sessions: { forSession: () => ({ kind: "read", rows: [{ reading: { kind: "ticket", key: "CAI-2" }, firstSeenMs: 500 }] }) } }, "waits", true, [open], []],
+    ["resumed on a held ticket in Todo with a former key whose history cannot be read", { key: "NEW-1", earlierKeys: ["OLD-1"], blockers, resumeSessionId: "conv-1" },
+      { sessions: { forSession: () => ({ kind: "unavailable" }) } }, "not-read", null, [open], ["earlier-work"]],
+    ["a held ticket without an issue ID cannot look up lifts", { noIssue: true, wait: "a key" }, {}, "not-read", null,
+      [{ kind: "wait", words: "a key", where: "description" }], ["lifts"]],
+    ["the full read finds no blocker and the first read names one", { firstBlockers: ["CAI-9"] }, {}, "clear", false, [], []],
+    ["the full read fails and the first read names a blocker", { fails: "blockers", firstBlockers: ["CAI-9"] }, {}, "not-read", null,
+      [{ kind: "blocker", connectionId: "work", ticket: "CAI-9" }], ["blockers", "lifts"]],
   ];
   for (const [name, world, earlier, answer, wouldRefuse, reasons, unread] of cases) {
     const judged = await judgeOne(world, earlier);
@@ -104,7 +145,7 @@ void test("the facts of a ticket decide its start, and one failed read hides no 
   }
 });
 
-void test("two starts are judged at once, and one whose time ends while it waits is not read for want of time", async () => {
+void test("four starts are judged at once, and the fifth waits for one of them or times out", async () => {
   const facts: StartReasons = { keys: ["CAI-1"], status: "unstarted", factsAt: 0, reasons: [], unread: [] };
   const held: PromiseWithResolvers<StartReasons>[] = [];
   const timers: (() => void)[] = [];
@@ -114,16 +155,23 @@ void test("two starts are judged at once, and one whose time ends while it waits
     reasons: () => () => { const next = Promise.withResolvers<StartReasons>(); held.push(next); return next.promise; },
     earlier: {} as EarlierWork, now: () => 0, diagnostics: () => undefined,
     schedule: (delayMs, callback) => { assert.equal(delayMs, START_JUDGE_LIMITS.ms); timers.push(callback); return () => undefined; },
-    save: (start, judgment) => { saved.push([start.startId, judgment.answer, judgment.unread.map(({ kind }) => kind)]); if (saved.length === 3) done.resolve(); },
+    save: (start, judgment) => { saved.push([start.startId, judgment.answer, judgment.unread.map(({ kind }) => kind)]); if (saved.length === 6) done.resolve(); },
   });
   const start = (startId: string): StartToJudge => ({ startId, attemptId: undefined, ticket: "CAI-1", acceptedMs: 0 });
-  for (const startId of ["first", "second", "third"]) judge(start(startId));
+  for (const startId of ["first", "second", "third", "fourth", "fifth", "sixth"]) judge(start(startId));
   await Promise.resolve();
-  assert.equal(held.length, 2);
-  timers[2]!();
-  for (const read of held) read.resolve(facts);
+  assert.equal(held.length, 4);
+  timers[5]!();
+  assert.equal(held.length, 4);
+  held[0]!.resolve(facts);
+  await new Promise(setImmediate);
+  assert.equal(held.length, 5);
+  for (const read of held.slice(1)) read.resolve(facts);
   await done.promise;
-  assert.deepEqual(saved, [["third", "not-read", ["no-time"]], ["first", "clear", []], ["second", "clear", []]]);
+  assert.deepEqual(saved, [
+    ["sixth", "not-read", ["no-time"]], ["first", "clear", []], ["second", "clear", []],
+    ["third", "clear", []], ["fourth", "clear", []], ["fifth", "clear", []],
+  ]);
 });
 
 void test("a start whose time is over reads nothing, and the host's own records are asked without the time limit", async () => {
@@ -136,9 +184,9 @@ void test("a start whose time is over reads nothing, and the host's own records 
   // The ticket's read used up the time; an earlier start the host recorded still counts.
   let expire = () => {};
   const judged = Promise.withResolvers<Judgment>();
-  const none = { workedOn: () => "no" as const };
-  createStartJudge({ reasons: () => () => { expire(); return Promise.resolve({ keys: ["CAI-1"], status: "started", factsAt: 0, unread: [], reasons: [HOLD] }); },
-    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }) }, starts: { workedOn: () => "yes" }, pulls: () => Promise.resolve("no") },
+  const none = { workedOn: () => "no" as const, newestTicketOfSession: () => undefined };
+  createStartJudge({ reasons: () => () => { expire(); return Promise.resolve({ issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "started", factsAt: 0, unread: [], reasons: [HOLD] }); },
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts: { workedOn: () => "yes" }, pulls: () => Promise.resolve("no") },
     schedule: (_delay, callback) => { expire = callback; return () => undefined; }, now: () => 0, diagnostics: () => undefined,
     save: (_start, judgment) => { judged.resolve(judgment); },
   })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 0 });
@@ -207,7 +255,7 @@ void test("a lifted reason no longer holds a judged start, and the start names t
   assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9", liftId: "lift-1", liftedBy: "operator@cairn.invalid" }]);
 });
 
-void test("a judged start still waits when reading its lifts throws", async () => {
+void test("a judged start is not read when reading its lifts throws", async () => {
   const saved = Promise.withResolvers<Judgment>();
   const error = new Error("lift store unreadable");
   const diagnostics: unknown[] = [];
@@ -220,8 +268,8 @@ void test("a judged start still waits when reading its lifts throws", async () =
     now: () => 5_000,
     diagnostics: (detail) => diagnostics.push(detail),
   })({ startId: "s", attemptId: undefined, ticket: "CAI-1", acceptedMs: 5_000 });
-  const { answer, wouldRefuse, reasons } = await saved.promise;
-  assert.deepEqual([answer, wouldRefuse], ["waits", true]);
+  const { answer, wouldRefuse, reasons, unread } = await saved.promise;
+  assert.deepEqual([answer, wouldRefuse, unread], ["not-read", null, [{ kind: "lifts" }]]);
   assert.deepEqual(reasons, [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9" }]);
   assert.deepEqual(diagnostics, [error]);
 });
