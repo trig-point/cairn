@@ -926,18 +926,18 @@ void test("a Claude seat at its account limit says so, with the reset time", () 
     { status: "unavailable", reason: "Account limit is used up, resets Jan 2, 2027, 3pm (America/New_York)" });
 });
 
-void test("a Codex seat at its account limit gives the same reason as a Claude seat", () => {
+void test("Codex error events report account limits without quoting reset times", () => {
   const codexFailed = (message: string) => {
     const capture = captureSeatOutput("codex", "gpt-6.2-sol", "");
     capture.record(JSON.stringify({ type: "error", message }));
     return capture.finish({ code: 1, diagnostic: "", droppedRow: false });
   };
   assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again at 3:05 PM."),
-    { status: "unavailable", reason: "Account limit is used up, resets 3:05 PM" });
+    { status: "unavailable", reason: "Codex review failed (limit reached)" });
   assert.deepEqual(codexFailed("You’ve hit your usage limit. To get more access now, send a request to your admin or try again at Dec 29th, 2026 9:00 AM."),
-    { status: "unavailable", reason: "Account limit is used up, resets Dec 29th, 2026 9:00 AM" });
+    { status: "unavailable", reason: "Codex review failed (limit reached)" });
   assert.deepEqual(codexFailed("You’ve hit your usage limit. Try again later."),
-    { status: "unavailable", reason: "Account limit is used up" });
+    { status: "unavailable", reason: "Codex review failed (limit reached)" });
 });
 
 void test("a Claude seat refused with 401 reports its login as unavailable", () => {
@@ -1276,6 +1276,41 @@ void test("signed-in Codex output retains its subscription pool", context => {
   assert.equal(outcome.usage?.pool, "codex-cap");
 });
 
+void test("Codex counts a captured review after a reconnect error and turn completion", context => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-codex-reconnect-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const output = join(scratch, "review.json");
+  const review = "This substantive review contains enough detail to satisfy the output contract.";
+  const capture = captureSeatOutput("codex", "fixture", output, []);
+  capture.record(JSON.stringify({ type: "error", message: "Reconnecting... 1/5 (stream disconnected before completion)" }));
+  writeFileSync(output, JSON.stringify({ review }));
+  capture.record(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1 } }));
+  const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  assert.equal(outcome.status, "reviewed");
+  assert.equal(outcome.text, review);
+  assert.equal(outcome.usage?.inputTokens, 1);
+  assert.equal(capture.finish({ code: 1, diagnostic: "", droppedRow: false }).status, "harness_error");
+});
+
+void test("Codex reports an error without later completion using a fixed reason", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"turn.completed"}');
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (private request context)"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "harness_error", reason: "Codex review failed (connection lost)",
+  });
+});
+
+void test("Codex keeps a failed turn fatal after an error and a later completion", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (private request context)"}');
+  capture.record('{"type":"turn.failed","error":{"message":"403 Forbidden: private request context"}}');
+  capture.record('{"type":"turn.completed"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "unavailable", reason: "Codex review failed (refused)",
+  });
+});
+
 async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "snapshot") {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-preparation-drain-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -1334,7 +1369,7 @@ void test("classifies Codex load balancer errors without persisting diagnostics"
   const capture = captureSeatOutput("codex", "gpt-6.2-sol", "");
   capture.record('{"type":"error","message":"503 from codex-lb with private request context"}');
   assert.deepEqual(capture.finish({ code: 1, diagnostic: "", droppedRow: false }), {
-    status: "harness_error", reason: "Codex load balancer reported a failure",
+    status: "harness_error", reason: "Codex review failed (other)",
   });
 });
 

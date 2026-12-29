@@ -284,6 +284,18 @@ function isCodexStreamReset(message: string): boolean {
   return /\b(?:connection reset by peer|ECONNRESET|stream disconnected before completion)\b/iu.test(message);
 }
 
+function codexEventFailure(message: string): SeatOutcome {
+  const subscription = unavailable(message, false);
+  if (isCodexStreamReset(message) || /^Reconnecting\.\.\./iu.test(message)) {
+    return { status: "harness_error", reason: "Codex review failed (connection lost)" };
+  }
+  if (subscription?.reason === loginRefusal || /\b(?:403(?: Forbidden)?|refused)\b/iu.test(message)) {
+    return { status: "unavailable", reason: "Codex review failed (refused)" };
+  }
+  if (subscription) return { status: "unavailable", reason: "Codex review failed (limit reached)" };
+  return { status: "harness_error", reason: "Codex review failed (other)" };
+}
+
 /** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
 export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   toolFree: boolean | readonly string[] = false, contributorMode = false,
@@ -297,6 +309,8 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   let malformed = false;
   let failed = false;
   let failure = "";
+  let codexPendingError: string | undefined;
+  let codexTurnFailure: string | undefined;
   let apiFailure: ClaudeFailure | undefined;
   let configured: unknown;
   let observed: unknown;
@@ -363,7 +377,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   }
   function markCodexStreamReset(exit: Parameters<CliSeatCapture["finish"]>[0]): void {
     if (cli !== "codex" || terminal || malformed || exit.droppedRow) return;
-    if (isCodexStreamReset(failure + "\n" + exit.diagnostic)) onCodexStreamReset?.({ usage: null });
+    if (isCodexStreamReset([codexTurnFailure, codexPendingError, exit.diagnostic].join("\n"))) onCodexStreamReset?.({ usage: null });
   }
   return {
     record(line): void {
@@ -375,14 +389,20 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       tally.record(event);
       trackRead?.(event);
       switch (cli) {
-        case "codex":
-          if (event.type === "turn.completed") terminal = event;
+        case "codex": {
+          // Codex can emit an error while it retries. Only a later successful turn clears it.
+          if (event.type === "turn.completed") {
+            terminal = event;
+            codexPendingError = undefined;
+          }
           if (event.type === "error" || event.type === "turn.failed") {
-            failed = true;
             const message = event.message ?? record(event.error)?.message;
-            if (typeof message === "string") failure = message;
+            const detail = typeof message === "string" ? message : undefined;
+            if (event.type === "turn.failed") codexTurnFailure = detail ?? codexPendingError ?? "";
+            else codexPendingError = detail ?? "";
           }
           break;
+        }
         case "claude":
           if (event.type !== "result") break;
           terminal = event;
@@ -401,6 +421,11 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       // Without its own model intent, a stream cannot show that intents are reported at all.
       if (cli === "muse" && exit.code === 0 && !museModelRequested) {
         return { status: "unavailable", reason: "Muse stream shows no model request, so tool use cannot be ruled out" };
+      }
+      const codexError = codexTurnFailure ?? codexPendingError;
+      if (codexError !== undefined) {
+        markCodexStreamReset(exit);
+        return codexEventFailure(codexError);
       }
       if (failed || exit.code !== 0) {
         const blocked = subscriptionFailure(exit.code, exit.diagnostic);
