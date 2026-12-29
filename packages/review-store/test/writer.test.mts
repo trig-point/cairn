@@ -22,7 +22,8 @@ import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } fr
 import type { ReviewRoundInput } from "../src/round/index.ts";
 import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
-import { unrecordedPullRequestRuns } from "../src/panel-runs.ts";
+import { countHead, pullRequestRunKeys, unrecordedPullRequestRuns } from "../src/panel-runs.ts";
+import { readPullRequestRounds } from "../src/report-rounds.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { easternDay } from "@cairn/contract/review-report";
 import { loadSql } from "./support.mts";
@@ -3132,4 +3133,103 @@ void test("repair checks resolve pull requests from stored runs without pr in fi
   });
   assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitDual }).repair!.result, "not-needed", "unbranched read uses release and ignores main pass receipt");
   assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitDual, targetBranch: "main" }).repair!.result, "pass");
+});
+
+void test("linked repo renames resolve pullRequest.repository even when no run uses the new repository", (context) => {
+  const { options, open, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  writer.changeRepositoryLink({ action: "link", githubId: 55, from: "old/repo", to: "new/repo" });
+  let step = 0;
+  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `rename-pr-${step += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as { status?: string; round?: { pr?: number } };
+    } finally { reader.close(); }
+  };
+  const passing = (startedAt: string) => [panelSeat(sol, "VERDICT: SHIP", { startedAt }), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt })];
+  const [commitNew, commitLegacy] = ["7".repeat(40), "8".repeat(40)];
+
+  // Only old/repo is stored in review_panel_run.repository; new/repo appears only in pullRequest.repository.
+  call("review_run_record", panelRun({
+    runId: "old-checkout-run", repository: "old/repo", commit: commitNew,
+    pullRequest: { repository: "new/repo", number: 55 }, seats: passing("2026-12-28T01:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }],
+  }));
+  assert.deepEqual(unrecordedPullRequestRuns(sql, { repository: "new/repo", number: 55 }).map(({ runId }) => runId), ["old-checkout-run"]);
+  assert.ok(pullRequestRunKeys(sql, "new/repo", 55).has(JSON.stringify(["one", "old-checkout-run"])));
+  assert.ok(pullRequestRunKeys(sql, "old/repo", 55).has(JSON.stringify(["one", "old-checkout-run"])));
+
+  const recorded = call("review_findings_record", { runId: "old-checkout-run", findings: [] });
+  assert.equal(recorded.status, "recorded", JSON.stringify(recorded));
+  assert.equal(recorded.round!.pr, 55, "pr inherited through linked pullRequest.repository");
+  assert.deepEqual(unrecordedPullRequestRuns(sql, { repository: "new/repo", number: 55 }), []);
+
+  // An already-stored round without pr on old/repo whose run carries pullRequest new/repo#55 is also found under new/repo.
+  call("review_run_record", panelRun({
+    runId: "old-checkout-legacy", repository: "old/repo", commit: commitLegacy,
+    pullRequest: { repository: "new/repo", number: 55 }, seats: passing("2026-12-28T02:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }],
+  }));
+  call("review_record", {
+    correlationId: "legacy-rename-no-pr", repo: "old/repo", targetRef: commitLegacy, changedFiles: ["a.ts"],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    runs: [{ machine: "one", runId: "old-checkout-legacy" }], findings: [],
+  });
+  assert.deepEqual(readPullRequestRounds(sql, "new/repo", 55).map(({ commit }) => commit), [commitNew, commitLegacy]);
+});
+
+void test("countHead filters rounds and runs by targetBranch while keeping earlier merge bases on the same branch", (context) => {
+  const { options, open, sql } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let step = 0;
+  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `branch-count-${step += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as { status?: string };
+    } finally { reader.close(); }
+  };
+  const passing = (startedAt: string) => [panelSeat(sol, "VERDICT: SHIP", { startedAt }), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt })];
+  const holding = (startedAt: string) => [panelSeat(sol, "VERDICT: HOLD", { startedAt }), panelSeat("sonnet", "VERDICT: HOLD", { askedModel: "sonnet", startedAt })];
+  const commit = "9".repeat(40);
+
+  call("review_run_record", panelRun({
+    runId: "rel-hold", commit, targetBranch: "release", mergeBase: "c".repeat(40),
+    seats: holding("2026-12-28T01:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }],
+  }));
+  assert.equal(call("review_findings_record", {
+    runId: "rel-hold",
+    findings: [{ assessment: "accepted", summary: "Release-only critical bug", severity: "high", locations: ["a.ts:1"], foundBy: "sonnet", critical: true, touches: ["security"] }],
+  }).status, "recorded");
+
+  call("review_run_record", panelRun({
+    runId: "main-pass", commit, targetBranch: "main", mergeBase: "e".repeat(40),
+    seats: passing("2026-12-28T02:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }],
+  }));
+  assert.equal(call("review_findings_record", { runId: "main-pass", findings: [] }).status, "recorded");
+
+  const onMain = countHead(sql, { repository: "owner/repo", head: commit, targetBranch: "main" }, []).count;
+  assert.equal(onMain.result, "passed", `release holding/critical round must not hold main: ${onMain.missing.join("; ")}`);
+  assert.equal(countHead(sql, { repository: "owner/repo", head: commit, targetBranch: "release" }, []).count.result, "held");
+
+  // A critical finding on main from an earlier merge base still holds main even when the newest main run passed.
+  call("review_run_record", panelRun({
+    runId: "main-earlier-base", commit, targetBranch: "main", mergeBase: "d".repeat(40),
+    seats: passing("2026-12-28T01:30:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }],
+  }));
+  assert.equal(call("review_findings_record", {
+    runId: "main-earlier-base",
+    findings: [{ assessment: "accepted", summary: "Earlier main merge-base critical bug", severity: "high", locations: ["a.ts:2"], foundBy: "sonnet", critical: true, touches: ["keys"] }],
+  }).status, "recorded");
+
+  const onMainAfter = countHead(sql, { repository: "owner/repo", head: commit, targetBranch: "main" }, []).count;
+  assert.deepEqual([onMainAfter.result, onMainAfter.mergeBase], ["held", "e".repeat(40)]);
+  assert.ok(onMainAfter.missing.includes("a critical finding is open"), onMainAfter.missing.join("; "));
 });

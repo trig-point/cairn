@@ -1121,7 +1121,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Records your decisions about one stored review run, the same as cairn review-panel record; the host fills in the rest of the round. " +
 			"runId is the panel's request ID, machine the computer that ran it, this one by default. findings is the whole list, and an empty one also has to be recorded: " +
 			"accepted needs critical and touches (which may be empty), false_positive and hallucination need a reason; foundBy is a reviewer, or me for your own finding. declinedHolds answers a reviewer's HOLD. " +
-			"Send it again to correct; what you leave out is gone, except pr. Where your session has review_run_read, it returns what is recorded, with machine and runId. " +
+			"Send it again to correct; what you leave out is gone, except pr, and open serious findings must stay or be declared wrong with a reason. Where your session has review_run_read, it returns what is recorded, with machine and runId. " +
 			"The answer is the commit's count and, under next, what is still open.",
 		inputSchema: findingsRecordInput,
 	}, input => recordFindings(options, input));

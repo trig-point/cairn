@@ -43,7 +43,10 @@ const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...
 /** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
 export function runRepositories(database: DatabaseSync, repo: string): string[] {
   const stored = tableExists(database)
-    ? database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[] : [];
+    ? database.prepare(`SELECT DISTINCT repository FROM main.${table}
+        UNION SELECT DISTINCT json_extract(body_json, '$.pullRequest.repository') FROM main.${table}
+          WHERE json_valid(body_json) AND typeof(json_extract(body_json, '$.pullRequest.repository')) = 'text'`)
+      .all() as { repository: string }[] : [];
   const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
   const resolution = resolveRepoSpellings(repo, known, readRepoLinks(database));
   return resolution.ok ? [...resolution.spellings] : [];
@@ -271,10 +274,15 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counte
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const setUpAt = ordered.at(-1)!.at;
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
-  const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
-  const named = new Set(rounds.flatMap((round) => round.runs.map((run) => JSON.stringify([run.machine, run.runId]))));
-  return { at, rounds, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
-    count: countReview({ runs: runs.filter(group), others: runs.filter((run) => !group(run)), rounds,
+  const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
+  const branchByRun = new Map(runs.map((run) => [runKey(run), run.targetBranch]));
+  const branchRuns = runs.filter((run) => run.targetBranch === newest.targetBranch);
+  const branchRounds = rounds.filter((round) =>
+    round.runs.length === 0 || round.runs.some((run) => branchByRun.get(runKey(run)) === newest.targetBranch));
+  const group = (run: CountRun) => run.mergeBase === newest.mergeBase;
+  const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));
+  return { at, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
+    count: countReview({ runs: branchRuns.filter(group), others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
       setUp: setUpReports(database, setUpAt), required, at: setUpAt }) };
 }
 
