@@ -144,7 +144,7 @@ async function putGatewayOnLane(config: CairnConfig, root: string): Promise<void
 async function saveStores(root: string, statePath: string, lanes: readonly (object | undefined)[] = [], messages?: readonly NewAgentMessage[]): Promise<void> {
   const savedLanes = lanes.filter(row => row !== undefined);
   if (savedLanes.length > 0) {
-    await mkdir(join(root, "state"));
+    await mkdir(join(root, "state"), { recursive: true });
     const database = new DatabaseSync(`${statePath}.lane-attempts.sqlite`);
     try {
       database.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
@@ -159,7 +159,7 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -206,6 +206,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
   if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
+  // A finished move the config has not caught up with: the host record already names the lane machine.
+  if (profile?.movedFromGateway !== undefined) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: profile.movedFromGateway };
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
   if (report?.minimumActionBudgetMs !== undefined) config.sidecar.uplink.minimumActionBudgetMs = report.minimumActionBudgetMs;
   if (report?.terminalPane) {
@@ -242,7 +244,9 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
-    stateEnvironment: { XDG_STATE_HOME: stateHome }, ...(keys === undefined ? {} : {
+    stateEnvironment: { XDG_STATE_HOME: stateHome },
+    ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
+    ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },
     ...(profile?.separation === undefined ? {} : { profileSeparation: profile.separation }),
@@ -317,6 +321,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
       ...(report?.terminals === true ? { terminals: true } : {}),
+      ...(profile?.movedFromGateway === undefined ? {} : { machineName: "gateway-box" }),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
       ...(report?.readsClaudeStatus ? { claudeSessionStatus: "read" } : {}),
       ...(report?.launchRoutes === undefined ? {} : { launchRoutes: report.launchRoutes, geminiKind: true }),
@@ -453,6 +458,18 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
     await waitFor(() => answer() !== undefined, "switch refusal");
     assert.partialDeepStrictEqual(answer(), { type: "error", message: "No Claude account on the gateway. Add one in Settings." });
     assert.equal(writes().length, before);
+  });
+
+  await grouped.test("after a finished move the balancer links name the new machine", async (context) => {
+    const world = await startWorld(context, { usage: true, gatewayOnLane: true, movedFromGateway: "old-gateway" });
+    const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+    const reply = () => browser.messages.find((message) => message.type === "usage.snapshot");
+    // The hello's name is saved after the hello is answered, and pages hear of it once it is.
+    browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+    await waitFor(() => browser.messages.some((message) => "machineName" in message && message.machineName === "gateway-box"), "the lane machine's saved name");
+    browser.socket.send(JSON.stringify({ type: "usage.get", requestId: "read-moved", version: PROVIDER_USAGE_VERSION }));
+    await waitFor(() => reply() !== undefined, "usage reply");
+    assert.partialDeepStrictEqual(reply(), { balancers: { claude: { machine: "gateway-box" } } });
   });
 
   await grouped.test("operator and admitted machine WebSockets read the same usage states", async (context) => {
@@ -1308,6 +1325,41 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   // The parent's notices are typed in order, so one about a missing report would stand before this one.
   await waitFor(() => typed().some((text) => text.includes("lane reopen")), "the parent hears that the lane closed");
   assert.equal(typed().length, 2, typed().join("\n---\n"));
+});
+
+void test("a lane's message to its parent goes through the composed host and is typed with the lane's name", async (context) => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "lane-message", parent: true, question: false,
+    text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+  await waitFor(() => replyTo(rig.lane.messages, "lane-message", "agent.message.result") !== undefined, "the host answers");
+  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "lane-message", "agent.message.result"),
+    { outcome: "delivered", target: { name: "lane-target", machine: LANE_NODE_ID } });
+  const typed = rig.world.actionRequests.flatMap((request) => (request.action === "agent.prompt" ? [request.payload.text] : []));
+  assert.match(typed.join(""), /^\[cairn-sender: [^\n]*name=completing-lane[^\n]*\]\nhello$/u);
+});
+
+/** Sends to the parent once the host knows the sender, and gives back the answer. */
+async function answerToParent(rig: Awaited<ReturnType<typeof autoCloseHost>>) {
+  rig.world.control.send(agentList("idle", [completingLane]));
+  const answers = () => rig.lane.messages.filter((message) => message.type === "agent.message.result");
+  let asked = 0;
+  // The list arrives on its own; until it has, the host knows no agent in the sender's pane.
+  await waitFor(() => {
+    const last = answers().at(-1);
+    if (last !== undefined && last.reason !== "your pane does not hold exactly one agent") return true;
+    if (answers().length === asked) {
+      rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: `to-terminal-${String(asked += 1)}`, parent: true,
+        question: false, text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    }
+    return false;
+  }, "the host knows the sender");
+  return answers().at(-1);
+}
+
+void test("a message to a parent in a recorded terminal's pane is refused by the composed host", async (context) => {
+  const rig = await autoCloseHost(context, { terminalPane: true });
+  assert.partialDeepStrictEqual(await answerToParent(rig), { outcome: "refused", reason: "your parent can't be reached" });
+  assert.deepEqual(rig.world.actionRequests.filter((request) => request.action === "agent.prompt"), []);
 });
 
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {

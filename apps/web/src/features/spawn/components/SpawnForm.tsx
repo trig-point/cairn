@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { DIRECT_START_KINDS, ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
@@ -14,6 +14,8 @@ import {
   draftFromRecentLane,
   resumesAtSessionSettings,
   draftFromTemplate,
+  orchestratorRefusal,
+  startsOrchestrator,
   withSavedPaidKey,
   isPaidKeyKind,
   type PaidKeyKind,
@@ -135,6 +137,7 @@ function normalizedSpawnDraft(draft: SpawnDraft): SpawnDraft {
     effort: draft.effort,
     ...(draft.bypass === true ? { bypass: true } : {}),
     ...(draft.oneShot === true ? { oneShot: true } : {}),
+    ...(draft.orchestrator === true ? { orchestrator: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}),
     ...(draft.resumeSessionId === undefined ? {} : { resumeSessionId: draft.resumeSessionId }),
     ...(draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
@@ -150,6 +153,69 @@ function bypassSubmitRefusal(draft: SpawnDraft, bypass: BypassAvailability): str
 function oneShotSubmitRefusal(draft: SpawnDraft): string | null {
   if (draft.oneShot !== true) return null;
   return oneShotRefusal({ kind: draft.kind, name: draft.name.trim(), hasParent: draft.parentAgentId !== null }) ?? null;
+}
+
+function ParentField({ value, parentOptions, isPending, record, onChange }: Readonly<{
+  value: string; parentOptions: ReturnType<typeof listSpawnParentOptions>; isPending: boolean;
+  record: SpawnRecord | undefined; onChange: (value: string | null) => void;
+}>): React.JSX.Element {
+  return (
+    <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
+      parent (optional)
+      <select
+        data-walk="spawn-parent"
+        id="spawn-parent"
+        className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+        value={value}
+        onChange={(changeEvent) => onChange(changeEvent.currentTarget.value || null)}
+        disabled={isPending || parentOptions.length === 0}
+      >
+        <option value="">none</option>
+        {parentOptions.map((parentOption) => (
+          <option
+            key={parentOption.value}
+            value={parentOption.value}
+            disabled={!parentOption.isLinkable}
+            // The mark is for the eye; the accessible name stays the agent and its machine.
+            aria-label={parentOption.label}
+          >
+            {parentOptionText(parentOption)}
+          </option>
+        ))}
+      </select>
+      {parentOptions.length === 0 ? (
+        <span className="text-step--1 text-ink-3">No agents are available as a parent yet.</span>
+      ) : (
+        <span className="text-step--1 text-ink-3">{orchestratorMark} orchestrator</span>
+      )}
+      {parentError(record) === null ? null : (
+        <span className="text-step--1 text-caution" role="alert">{parentError(record)}</span>
+      )}
+      {parentOptions.some((parentOption) => !parentOption.isLinkable) ? (
+        <span data-walk="spawn-parent-unlinkable" className="text-step--1 text-ink-3">
+          A parent must be an orchestrator or sit under one. The rest are listed with the
+          reason they cannot be chosen.
+        </span>
+      ) : null}
+    </label>
+  );
+}
+
+function RoleField({ chosen, refusal, isPending, onChange }: Readonly<{
+  chosen: boolean; refusal: string | undefined; isPending: boolean; onChange: (orchestrator: boolean) => void;
+}>): React.JSX.Element {
+  return (
+    <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-role">
+      role
+      <select data-walk="spawn-role" id="spawn-role" className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
+        value={chosen ? "orchestrator" : "lane"} disabled={isPending || refusal !== undefined}
+        onChange={(changeEvent) => onChange(changeEvent.currentTarget.value === "orchestrator")}>
+        <option value="lane">Lane</option>
+        <option value="orchestrator">Orchestrator</option>
+      </select>
+      {refusal === undefined ? null : <span className="text-step--1 text-ink-3">{refusal}</span>}
+    </label>
+  );
 }
 
 const spawnSectionClass = (hasSideColumn: boolean): string => hasSideColumn
@@ -343,8 +409,9 @@ function AgentKindPresenceNotice({
   machineOptions: readonly SpawnMachineOption[];
 }): React.JSX.Element | null {
   if (automatic) {
-    return machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes("gemini"))
-      ? <span className="text-step--1 text-ink-3" role="status">Choose a machine for gemini.</span>
+    const named = DIRECT_START_KINDS.filter((kind) => machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes(kind)));
+    return named.length > 0
+      ? <span className="text-step--1 text-ink-3" role="status">{`Choose a machine for ${named.join(" or ")}.`}</span>
       : null;
   }
   if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;
@@ -478,7 +545,7 @@ function FormAction({ record, snapshot, onSubmit, onDiscard, bypassToConfirm, on
   record: SpawnRecord | undefined; snapshot: FleetSnapshot; onSubmit: SpawnFormProps["onSubmit"]; onDiscard: SpawnFormProps["onDiscard"];
   bypassToConfirm: SpawnDraft | null; onConfirm: () => void; onCancel: () => void; label: string; disabled: boolean;
 }>): React.JSX.Element | null {
-  if (ownCopyLineOf(record) !== undefined) return null;
+  if (record?.status === "acknowledged" && startNoticeLines(record).length > 0) return null;
   if (hasPlacementAction(record)) return <PlacementActions record={record} snapshot={snapshot} onSubmit={onSubmit} onDiscard={onDiscard} />;
   if (bypassToConfirm !== null) return <BypassConfirmation draft={bypassToConfirm} onConfirm={onConfirm} onCancel={onCancel} />;
   return (
@@ -503,7 +570,8 @@ function spawnSubmitDetails(record: SpawnRecord | undefined): { label: string; r
 }
 
 function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModels"> | undefined): SpawnDraft {
-  return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
+  return draft.kind === "gemini" && draft.effort !== "" && !effortOptionsForKind(draft.kind, draft.model.trim(), feed).some(effort => effort === draft.effort)
+    ? { ...draft, effort: "" } : draft;
 }
 
 /** A key may be typed in small letters; the host takes capitals only. */
@@ -548,6 +616,8 @@ function prepareSpawnDraft(
   const refusal = bypassSubmitRefusal(normalized, bypass) ?? oneShotSubmitRefusal(normalized)
     ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
+  // An orchestrator's start sends no parent, so the one kept for a lane is not looked up.
+  if (startsOrchestrator(normalized)) return withModelEffort(normalized, machine?.feed);
   const resolvedParent = resolveSpawnParentNode(normalized, snapshot);
   if (resolvedParent.kind === "ambiguous") {
     return `Parent agent ${resolvedParent.parentAgentId} is live on multiple machines (${resolvedParent.machines.join(", ")}). Choose one from the list.`;
@@ -574,7 +644,7 @@ function prepareTemplateStart(
     ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
-  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
+  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed, templateDraft.kind));
   if (typeof prepared === "string" || templateDraft.machine === "") return prepared;
   return missingSpawnCapability(machineOption?.feed) ?? missingDirectoryCapability(machineOption?.feed) ?? prepared;
 }
@@ -669,17 +739,21 @@ function SpawnStatusNotices({
 const ownCopyLineOf = (record: SpawnRecord | undefined): string | undefined =>
   record?.status === "acknowledged" ? record.spawnedAgent?.ownCopyLine : undefined;
 
+/** What a started agent's page has to say before it is left. */
+const startNoticeLines = (record: SpawnRecord | undefined): string[] =>
+  [...(record?.status === "acknowledged" && record.roleNotSet === true ? [ORCHESTRATOR_NOT_SET] : []), ...(ownCopyLineOf(record) === undefined ? [] : [ownCopyLineOf(record)!])];
+
 /** A start under way, one waiting for an answer, and one whose page stays with "Open agent" take no edits. */
 function isFormLocked(record: SpawnRecord | undefined): boolean {
-  return record?.status === "pending" || hasPlacementAction(record) || ownCopyLineOf(record) !== undefined;
+  return record?.status === "pending" || hasPlacementAction(record) || (record?.status === "acknowledged" && startNoticeLines(record).length > 0);
 }
 
 function OwnCopyNotice({ record, onOpenAgent }: Readonly<{ record: SpawnRecord | undefined; onOpenAgent: (() => void) | undefined }>): React.JSX.Element | null {
-  const line = ownCopyLineOf(record);
-  if (line === undefined) return null;
+  const lines = startNoticeLines(record);
+  if (lines.length === 0) return null;
   return (
     <div className="grid justify-items-start gap-2 border border-border bg-bg-sunk px-3 py-2">
-      <p className="m-0 text-step--1 text-caution" role="status">{line}</p>
+      {lines.map((line) => <p key={line} className="m-0 text-step--1 text-caution" role="status">{line}</p>)}
       {onOpenAgent === undefined ? null : <button className="button-quiet" type="button" onClick={onOpenAgent}>Open agent</button>}
     </div>
   );
@@ -792,12 +866,11 @@ export function SpawnForm({
   const formLocked = isFormLocked(pendingRecord);
   const recentFolders = recentFolderChoices(draft.machine, recentLanes?.folders, snapshot.agents);
   const automatic = draft.machine === "";
-  const isParentSelectionUnavailable = parentOptions.length === 0;
   const directoryUnavailableReason = automatic ? null : missingDirectoryCapability(selectedMachineOption?.feed);
   const spawnUnavailableReason = automatic ? null : missingSpawnCapability(selectedMachineOption?.feed) ?? directoryUnavailableReason;
   const canBrowseDirectories = selectedMachineOption?.feed?.feed === "live"
     && machineSupportsDirectoryListing(selectedMachineOption.feed);
-  const bypass = bypassAvailability(selectedMachineOption?.feed);
+  const bypass = bypassAvailability(selectedMachineOption?.feed, draft.kind);
   const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
   const agentKinds = automatic
     ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false)))]
@@ -848,7 +921,7 @@ export function SpawnForm({
   };
 
   const handleSelectRecentLane = (lane: RecentClosedLane): void => {
-    if (formLocked || lane.kind === "muse") return;
+    if (formLocked) return;
     skipStoredDraftWriteRef.current = false;
     setDraft((currentDraft) => withTicket(draftFromRecentLane(lane), currentDraft.ticket));
     setLocalError(null);
@@ -1012,44 +1085,17 @@ export function SpawnForm({
         <AccountField kind={held?.kind ?? selectedAgentKind} held={held !== undefined} value={sends.paidKey} paidKeys={paidKeys} unread={paidKeysUnread} switchedOn={paidKeysSwitchedOn} listKind={paidKeysKind}
           saved={draft.resumeSessionId === undefined ? undefined : savedSession} disabled={isPending || readingSavedChoice} onChange={(name) => updateDraft("paidKey", name)} />
 
-        <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-parent">
-          parent (optional)
-          <select
-            data-walk="spawn-parent"
-            id="spawn-parent"
-            className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-            value={selectedParentValue}
-            onChange={(changeEvent) => updateDraft("parent", changeEvent.currentTarget.value || null)}
-            disabled={isPending || isParentSelectionUnavailable}
-          >
-            <option value="">none</option>
-            {parentOptions.map((parentOption) => (
-              <option
-                key={parentOption.value}
-                value={parentOption.value}
-                disabled={!parentOption.isLinkable}
-                // The mark is for the eye; the accessible name stays the agent and its machine.
-                aria-label={parentOption.label}
-              >
-                {parentOptionText(parentOption)}
-              </option>
-            ))}
-          </select>
-          {parentOptions.length === 0 ? (
-            <span className="text-step--1 text-ink-3">No agents are available as a parent yet.</span>
-          ) : (
-            <span className="text-step--1 text-ink-3">{orchestratorMark} orchestrator</span>
-          )}
-          {parentError(pendingRecord) === null ? null : (
-            <span className="text-step--1 text-caution" role="alert">{parentError(pendingRecord)}</span>
-          )}
-          {parentOptions.some((parentOption) => !parentOption.isLinkable) ? (
-            <span data-walk="spawn-parent-unlinkable" className="text-step--1 text-ink-3">
-              A parent must be an orchestrator or sit under one. The rest are listed with the
-              reason they cannot be chosen.
-            </span>
-          ) : null}
-        </label>
+        <RoleField
+          chosen={startsOrchestrator({ ...draft, kind: selectedAgentKind })}
+          refusal={orchestratorRefusal({ ...draft, kind: selectedAgentKind })}
+          isPending={isPending}
+          onChange={(orchestrator) => editDraft((currentDraft) => ({ ...currentDraft, orchestrator }))}
+        />
+
+        {startsOrchestrator({ ...draft, kind: selectedAgentKind }) ? null : (
+          <ParentField value={selectedParentValue} parentOptions={parentOptions} isPending={isPending} record={pendingRecord}
+            onChange={(value) => updateDraft("parent", value)} />
+        )}
 
         <BypassField
           checked={draft.bypass === true}
@@ -1063,7 +1109,8 @@ export function SpawnForm({
 
         <OneShotField
           checked={draft.oneShot === true}
-          refusal={oneShotRefusal({ kind: selectedAgentKind, name: draft.name.trim(), hasParent: draft.parentAgentId !== null })}
+          refusal={startsOrchestrator({ ...draft, kind: selectedAgentKind }) ? "Orchestrators cannot be one-shot"
+            : oneShotRefusal({ kind: selectedAgentKind, name: draft.name.trim(), hasParent: draft.parentAgentId !== null })}
           isPending={isPending}
           error={pendingRecord?.status === "failed" && pendingRecord.errorFieldPath === "oneShot" ? pendingRecord.errorMessage ?? null : null}
           onChange={(checked) => {

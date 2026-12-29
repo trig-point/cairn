@@ -4,9 +4,10 @@ import { once } from "node:events";
 import { createServer, request, type IncomingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
 import test from "node:test";
+import type { ServerMessage } from "@cairn/contract";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { HANG_CEILING_MS } from "../support/processes.mts";
-import { FIXTURE_EMAIL, PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, startFixtureProxy } from "../support/install-fixture-identity.mts";
+import { FIXTURE_EMAIL, PRELOAD_SOURCE, fixtureIdentity, preloadEnvironment, requireOperatorRefusal, startFixtureProxy } from "../support/install-fixture-identity.mts";
 
 const TEAM = "cai4493-test.cloudflareaccess.com", AUDIENCE = "a".repeat(64), ALLOWED_ORIGIN = "http://127.0.0.1:8420";
 
@@ -66,4 +67,16 @@ void test("the proxy refuses foreign requests, forwards no client credential, an
       ...Array.from({ length: 5 }, () => [undefined, undefined, ALLOWED_ORIGIN]), [ "fixture-assertion", undefined, ALLOWED_ORIGIN],
       ...Array.from({ length: 3 }, () => [undefined, undefined, ALLOWED_ORIGIN])]);
   } finally { await proxy.close(); await second.close(); for (const socket of sockets) socket.destroy(); target.close(); }
+});
+
+void test("a start without the operator passes only on the host's sign-in refusal; an offer, another error or any other answer fails with its own words", () => {
+  const reply = (fields: Record<string, unknown>) => ({ requestId: "red-control", ...fields }) as unknown as ServerMessage;
+  requireOperatorRefusal(reply({ type: "error", code: "unauthorized", message: "Operator sign-in required" }));
+  for (const [answer, words] of [
+    [{ type: "agent.spawn.placement", status: "offer" }, 'got agent.spawn.placement "no message"'],
+    [{ type: "agent.spawn.placement", status: "reusable", message: "Start identity unavailable" }, 'got agent.spawn.placement "Start identity unavailable"'],
+    [{ type: "agent.spawned" }, 'got agent.spawned "no message"'],
+    [{ type: "error", code: "internal", message: "Operator sign-in required" }, 'got error "Operator sign-in required"'],
+    [{ type: "error", code: "unauthorized", message: "Host has no operator email set" }, 'got error "Host has no operator email set"'],
+  ] as const) assert.throws(() => requireOperatorRefusal(reply(answer)), { message: `A start without the operator was not refused: ${words}` });
 });

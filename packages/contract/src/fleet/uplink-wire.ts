@@ -7,6 +7,7 @@ import {
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
+import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
@@ -48,7 +49,7 @@ import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProf
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
-  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult } from "../agent-switch.ts";
+  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
 import { parseInstallLockHolder, type InstallLockHolder } from "./install-lock-holder.ts";
@@ -63,7 +64,7 @@ export type { FleetDefaults, FleetSettings } from "./model-settings.ts";
  * The connector leg is not the browser wire. Observation frames carry the five frame facts plus
  * the reason an epoch opened, while the control leg carries typed actions and authority fences.
  */
-import { isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
+import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
 import {
   SUPPORTED_AGENT_KINDS,
   herdrAgentKindFor,
@@ -3226,12 +3227,21 @@ function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartAc
   };
 }
 
+function parseAgentStartSettings(payload: Record<string, unknown>, kind: string): ReturnType<typeof parseStartSettings> {
+  const settings = parseStartSettings(payload);
+  if (settings.effort === "minimal" && !agentKindAcceptsEffort(kind, settings.effort)) {
+    throw new UplinkWireError("Invalid start effort for agent kind");
+  }
+  return settings;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
   const handoff = payload.profileHandoff === undefined ? undefined : asRecord(payload.profileHandoff, "Profile handoff");
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
+  const kind = requiredString(payload, "kind");
   return {
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
@@ -3241,7 +3251,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
     name: requiredString(payload, "name"),
-    kind: requiredString(payload, "kind"),
+    kind,
     args: requiredStringArray(payload, "args"),
     ...(payload.workingDirectory === undefined
       ? {}
@@ -3252,7 +3262,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...parseStartSettings(payload),
+    ...parseAgentStartSettings(payload, kind),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...parseResume(payload),
@@ -3612,10 +3622,32 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
     paneId: requiredString(payload, "paneId"),
     terminalId: requiredString(payload, "terminalId"),
     sessionId: requiredString(payload, "sessionId"),
-    permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
+    ...parseSwitchAim(payload, context),
     ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.forRole === true ? { forRole: true as const } : {}),
   };
+}
+
+function parseSwitchAim(payload: Record<string, unknown>, context: string) {
+  if ((payload.permissionMode === undefined) === (payload.launch === undefined)) {
+    throw new UplinkWireError(`${context} takes a permission mode or a model`);
+  }
+  if (payload.launch === undefined) return { permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context) };
+  return { launch: { to: parseModelPair(asRecord(payload.launch, context).to) } };
+}
+
+function parseModelPair(value: unknown): ModelPair {
+  const context = "Uplink model pair";
+  const pair = asRecord(value, context);
+  return { model: requiredString(pair, "model"),
+    effort: pair.effort === null ? null : oneOf(pair, "effort", AGENT_EFFORT_LEVELS, context) };
+}
+
+function parseSwitchLaunch(value: unknown): SwitchLaunch {
+  const launch = asRecord(value, "Uplink switch launch");
+  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }) };
 }
 
 export function parseAgentSwitch(value: unknown): AgentSwitch {
@@ -3627,6 +3659,8 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+    ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
+    ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }
 

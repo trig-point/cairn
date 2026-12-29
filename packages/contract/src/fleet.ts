@@ -14,6 +14,7 @@ export {
 } from "./fleet/review-capacity.ts";
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/usage-summary.ts";
 export * from "./fleet/roster.ts";
 export * from "./fleet/provider-usage-wire.ts";
 export { REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "./fleet/review-credentials.ts";
@@ -410,7 +411,7 @@ export {
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
-export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,

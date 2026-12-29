@@ -1,10 +1,45 @@
 /** GitHub's web origin, for links the browser opens. */
 export const GITHUB_WEB_ORIGIN = "https://github.com";
 export const GITHUB_API_ORIGIN = "https://api.github.com";
+/**
+ * Every name people have seen the product under, oldest first. Append a new name and keep the others:
+ * setup finds its Cloudflare application by them, and writes the first.
+ */
+export const PRODUCT_NAMES = ["Cairn", "Tidewaiter", "Harborwall"] as const;
+/** The name people see. No "a", plural or new capitals around it: a later name may not take them. */
+export const PRODUCT_NAME: string = PRODUCT_NAMES.at(-1)!;
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
+/** The private repository Install runs are dispatched in and read from. */
+export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
+/** The names Cairn's commands are typed with. */
+export const CAIRN_PROGRAMS: readonly string[] = ["cairn"];
+const PROFILE_MODE_FLAGS = ["--host", "--lane", "--member", "--codex"];
+
+/**
+ * The program of a Cairn command line and the words behind it that can name a command.
+ * Nothing else of the line, which may hold a credential, may leave the page.
+ */
+export function cairnCommandWords(line: string): readonly string[] | undefined {
+  const [program, ...rest] = line.trim().split(/\s+/u);
+  if (program === undefined || !CAIRN_PROGRAMS.includes(program)) return undefined;
+  const end = rest.findIndex((word, at) => !/^[a-z][a-z-]*$/u.test(word)
+    && !(at === 1 && rest[0] === "profile" && PROFILE_MODE_FLAGS.includes(word)));
+  return [program, ...(end === -1 ? rest : rest.slice(0, end))];
+}
 /** The agent rules and tools every machine installs. Its default branch is master. */
 export const AGENT_CONFIG_REPOSITORY = "trig-point/agent-config";
+// Our repositories are moving: a comparison takes the present address and the next one, in lower case.
+export const CAIRN_SOURCE_REPOSITORIES: readonly string[] = [CAIRN_SOURCE_REPOSITORY, "tidewaiter/harborwall"];
+export const AGENT_CONFIG_REPOSITORIES: readonly string[] = [AGENT_CONFIG_REPOSITORY, "tidewaiter/agent-config"];
+export const INSTALL_REPOSITORIES: readonly string[] = [INSTALL_REPOSITORY, "tidewaiter/cairn-install-ops"];
+/** GitHub answers with a repository's new name even when asked by its old one. */
+export function isSameRepository(asked: string, answered: string): boolean {
+  const names = [asked.toLowerCase(), answered.toLowerCase()] as const;
+  return names[0] === names[1]
+    || [CAIRN_SOURCE_REPOSITORIES, AGENT_CONFIG_REPOSITORIES, INSTALL_REPOSITORIES].some(ours => names.every(name => ours.includes(name)));
+}
+export const isCairnSourceRepository = (name: string): boolean => CAIRN_SOURCE_REPOSITORIES.includes(name.toLowerCase());
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 /** Beside SOURCE_SHA.txt in a release: the address its installer bundle is downloaded from. */
 export const BOOTSTRAP_URL_FILE_NAME = "BOOTSTRAP_URL.txt";

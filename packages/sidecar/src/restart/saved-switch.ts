@@ -1,5 +1,5 @@
-import type { AgentPermissionMode } from "@cairn/contract";
-import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
+import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
 import {
@@ -39,8 +39,12 @@ export type SavedSwitchRequest = Readonly<{
   nodeId: string;
   agentId: string;
   occurrenceId: string;
-  permissionMode: AgentPermissionMode;
+  /** A permission switch names the mode, a model switch the pair. */
+  aim: Readonly<{ permissionMode: AgentPermissionMode }> | Readonly<{ model: ModelPair }>;
   expectedRoute?: ManagedRoute;
+  /** The role set at the click; null is none, absent is not known. */
+  agentRole?: AgentRole | null;
+  forRole?: true;
   caller: RestartCaller;
 }>;
 
@@ -56,6 +60,8 @@ export type SavedSwitchDependencies = Readonly<{
   onDiagnostic: (message: string, error?: unknown) => void;
   /** False once a move holds the machine, or its Herdr or connection is another one. */
   canWrite?: () => boolean;
+  /** Told right before a model switch asks for the end. */
+  forgetModelAfterEnd?: () => void;
 }>;
 
 type SavedSwitchStop =
@@ -66,8 +72,8 @@ export type SavedSwitchOutcome =
   | Readonly<{ kind: "end-requested"; switch: AgentSwitch }>
   | Readonly<{ kind: "stopped"; reason: SavedSwitchStop; detail?: string }>;
 
-function wrapUpPrompt(switchId: string): string {
-  return `Cairn is about to restart you with different permissions (switch ${switchId}). `
+function wrapUpPrompt(switchId: string, forRole: boolean): string {
+  return `Cairn is about to restart you with ${forRole ? "your new role" : "different permissions"} (switch ${switchId}). `
     + "Wait for a command that is running now, then wrap up your current step and stop. Background commands will be stopped.";
 }
 
@@ -119,11 +125,14 @@ type Progress = {
 /** Saved twice before anything is typed: the second answer proves the machine kept the first. */
 async function save(deps: SavedSwitchDependencies, request: SavedSwitchRequest, target: Target, link: object,
   progress: Progress): Promise<Stopped | undefined> {
-  const { switchId, nodeId, permissionMode, expectedRoute, caller } = request;
+  const { switchId, nodeId, aim, expectedRoute, agentRole, forRole, caller } = request;
   const payload: AgentSwitchActionPayload = {
-    step: "save", switchId, paneId: target.paneId, terminalId: target.terminalId, sessionId: target.sessionId, permissionMode,
+    step: "save", switchId, paneId: target.paneId, terminalId: target.terminalId, sessionId: target.sessionId,
+    ..."model" in aim ? { launch: { to: aim.model } } : aim,
     ...(expectedRoute === undefined ? {} : { expectedRoute }),
     ...(target.paidKey === undefined ? {} : { paidKey: target.paidKey }),
+    ...(agentRole === undefined ? {} : { agentRole }),
+    ...(forRole === undefined ? {} : { forRole }),
   };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // Possibly saved from the moment it is sent, so a throw cancels too.
@@ -223,14 +232,17 @@ async function paidKeyStop(deps: SavedSwitchDependencies, nodeId: string, snapsh
 }
 
 /** Why the run may not go on, asked again after every wait. */
-function interrupted({ deps, request, link }: Run): Stopped | undefined {
+function interrupted({ deps, request, link }: Pick<Run, "deps" | "request" | "link">): Stopped | undefined {
   if (deps.port.connection(request.nodeId) !== link) return stopped("connection-lost");
   if (request.caller.operatorCurrent?.() === false) return stopped("operator-required");
   return deps.canWrite?.() === false ? stopped("held") : undefined;
 }
 
+/** A model switch writes its end without listening for lists. */
+type Writer = Pick<Run, "deps" | "request" | "target" | "link"> & Partial<Pick<Run, "events">>;
+
 /** Every write into the pane: the record is read again right before it, and nothing earlier counts after it. */
-async function write<Step extends RestartStep | SwitchPromptStep>(run: Run, fits: (status: string) => boolean,
+async function write<Step extends RestartStep | SwitchPromptStep | Readonly<{ kind: "done"; ended: SavedSwitchOutcome }>>(run: Writer, fits: (status: string) => boolean,
   send: (status: string) => Promise<Step>): Promise<Extract<Step, { kind: "done" }> | Stopped | "changed"> {
   const { deps, request, target, events } = run;
   return await deps.inAgentOrder(request.nodeId, target.sessionId, request.occurrenceId, async () => {
@@ -240,7 +252,7 @@ async function write<Step extends RestartStep | SwitchPromptStep>(run: Run, fits
     if (latest === undefined) return stopped("gone");
     if (!fits(latest.agent_status)) return "changed";
     const step = await send(latest.agent_status);
-    events.forget();
+    events?.forget();
     if (step.kind === "done") return step as Extract<Step, { kind: "done" }>;
     if (step.kind === "refused" && CHANGED_REFUSALS.has(step.code)) return "changed";
     return stopped("write-failed", step.kind === "refused" ? step.code : undefined);
@@ -263,7 +275,7 @@ async function sendWrapUp(run: Run): Promise<Stopped | undefined> {
   let working = false;
   const sent = await write(run, (status) => status === "working" || restingStatus(status), async (status) => {
     working = status === "working";
-    return await deps.port.promptWrapUp(request.nodeId, request.caller, target, wrapUpPrompt(request.switchId), run.link);
+    return await deps.port.promptWrapUp(request.nodeId, request.caller, target, wrapUpPrompt(request.switchId, request.forRole === true), run.link);
   });
   if (sent === "changed") return undefined;
   if (sent.kind === "stopped") return sent;
@@ -286,9 +298,9 @@ async function declineQuestion(run: Run): Promise<Stopped | undefined> {
 }
 
 /** Asked again while the old agent still runs: a key removed meanwhile would leave nothing to start it again with. */
-async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
-  const { deps, request, target, events } = run;
-  const { nodeId, caller, switchId } = request;
+async function endRefusal(run: Pick<Run, "deps" | "request" | "target" | "link">): Promise<Stopped | undefined> {
+  const { deps, request, target } = run;
+  const { nodeId } = request;
   const before = sameAgent(deps, request, target.sessionId);
   if (before === undefined) return stopped("gone");
   const unpaid = await paidKeyStop(deps, nodeId, before, target.paidKey);
@@ -296,20 +308,44 @@ async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
   const halted = interrupted(run);
   if (halted !== undefined) return halted;
   const refused = deps.startRefusal?.(nodeId, before.paid_key !== undefined);
-  if (refused !== undefined) return stopped("start-refused", refused);
-  const latest = sameAgent(deps, request, target.sessionId);
-  if (latest === undefined) return stopped("gone");
-  // Asked last, with nothing to wait for before the end goes out.
-  if (!restingStatus(latest.agent_status) || !events.settled()) return undefined;
-  // Without a message, a command begun since the last list still has to be asked about.
-  if (!run.progress.sent && request.kind === "claude" && latest.claude_session_status !== "idle") return undefined;
-  const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId }, run.link);
+  return refused === undefined ? undefined : stopped("start-refused", refused);
+}
+
+async function sendEnd({ deps, request, link }: Pick<Run, "deps" | "request" | "link">): Promise<SavedSwitchOutcome> {
+  const { nodeId, caller, switchId } = request;
+  const ended = await deps.port.switchStep(nodeId, caller, { step: "end", switchId }, link);
   if (ended.kind === "unknown") return stopped("end-unconfirmed");
   // The machine refuses only an end that touched nothing; anything else it answers as unknown.
   if (ended.kind === "refused") return stopped("end-refused", ended.words);
   if (ended.switch.state === "waiting") return { kind: "end-requested", switch: ended.switch };
   // "starting" and "stopped" say that the agent left first; the machine carries the switch on.
   return stopped(ended.switch.state === "closed" ? "switch-closed" : "left");
+}
+
+async function requestEnd(run: Run): Promise<SavedSwitchOutcome | undefined> {
+  const { deps, request, target, events } = run;
+  const refused = await endRefusal(run);
+  if (refused !== undefined) return refused;
+  const latest = sameAgent(deps, request, target.sessionId);
+  if (latest === undefined) return stopped("gone");
+  // Asked last, with nothing to wait for before the end goes out.
+  if (!restingStatus(latest.agent_status) || !events.settled()) return undefined;
+  // Without a message, a command begun since the last list still has to be asked about.
+  if (!run.progress.sent && request.kind === "claude" && latest.claude_session_status !== "idle") return undefined;
+  return await sendEnd(run);
+}
+
+/** A model switch types nothing: its machine asks whether the agent is quiet right before it ends it. */
+async function endAtOnce(run: Pick<Run, "deps" | "request" | "target" | "link">): Promise<SavedSwitchOutcome> {
+  const { deps } = run;
+  // Written as input is: what was sent first lands first, for the machine to see, and later input waits.
+  const sent = await write(run, () => true, async () => ({ kind: "done" as const, ended: await endRefusal(run) ?? await sendEnd(run) }));
+  if (sent === "changed") return stopped("gone");
+  if (sent.kind === "stopped") return sent;
+  const { ended } = sent;
+  // A refused or cancelled end leaves the agent running on the model its row names.
+  if (ended.kind === "end-requested") deps.forgetModelAfterEnd?.();
+  return ended;
 }
 
 /** A resting list after the message counts only over an empty box. */
@@ -411,7 +447,8 @@ export async function runSavedSwitch(request: SavedSwitchRequest, deps: SavedSwi
   const progress: Progress = { saved: false, named: false, sent: false, taken: false, restingLists: 0, asked: false };
   let outcome: SavedSwitchOutcome;
   try {
-    outcome = await save(deps, request, target, link, progress) ?? await listenAndCarryOut(deps, request, target, link, progress);
+    outcome = await save(deps, request, target, link, progress) ?? ("model" in request.aim
+      ? await endAtOnce({ deps, request, target, link }) : await listenAndCarryOut(deps, request, target, link, progress));
   } catch (error: unknown) {
     deps.onDiagnostic(`Switch ${request.switchId} failed`, error);
     outcome = stopped("failed");

@@ -4,6 +4,11 @@ export const LOCAL_SIGN_IN_COMMAND = "cairn open";
 export const LOCAL_SIGN_IN_PATH = "/cairn/sign-in";
 export const LOCAL_SIGN_IN_CODE_PATH = "/cairn/sign-in/code";
 export const LOCAL_SIGN_IN_END_PATH = "/cairn/sign-in/end";
+/** The page reports here that the person did something; nothing else moves a sign-in's end. */
+export const LOCAL_SIGN_IN_USE_PATH = "/cairn/sign-in/use";
+
+/** What every host answers at LOCAL_SIGN_IN_PATH: how it signs people in, and whether a sign-in shows that this request comes from the person. The passphrase never does: other programs hold it too. */
+export type SignInReading = Readonly<{ mode: "access" | "local" | "passphrase"; person: boolean }>;
 
 /** Its own header, never Authorization, so a sign-in and the passphrase cannot be mistaken for each other. */
 export const LOCAL_SIGN_IN_HEADER = "x-cairn-sign-in";

@@ -17,7 +17,7 @@ Every CI run on a PR or on main SHALL produce one `ci-result` check. It SHALL ne
 
 #### Scenario: A docs-only PR
 - **WHEN** a PR changes only Markdown files and files under `docs/` or `openspec/`
-- **THEN** CI still runs, the package and web test jobs skip as `docs-only`, `checks` runs the config guard, both config red proofs and the install-guide command test once, and `ci-result` passes and states the reason
+- **THEN** CI still runs, the package and web test jobs skip as `docs-only`, `route` runs the config guard, `checks` runs both config red proofs and the install-guide command test once, and `ci-result` passes and states the reason
 
 #### Scenario: A skip with an unlisted reason
 - **WHEN** a needed job skips for a reason not allowed for that job
@@ -184,7 +184,7 @@ No install, uninstall or feature test of the product SHALL run on `mac-cairn` or
 - **THEN** it runs package suites and no install
 
 ### Requirement: Timing is published after each nightly run
-Each nightly that runs SHALL publish push-to-green p50 and p90 for the last 30 PR runs and 20 main runs, queue included, on the pinned "CI timing" issue. The headline numbers SHALL come from successful runs, with failed and cancelled runs reported beside them as counts and medians. The comment SHALL give each platform's streak of green nightlies; whether a skipped night posts a comment or changes a streak is open (see the design's open questions). A run that produces no rows SHALL fail the nightly. This existing report SHALL supply the timing trend for the built-in test timeouts. No weekly timing-data PR, committed file-duration inputs or bot exemption SHALL be required.
+Each nightly that runs SHALL publish push-to-green p50 and p90 for the last 30 PR runs and 20 main runs, queue included, in the run's summary. The headline numbers SHALL come from successful runs, with failed and cancelled runs reported beside them as counts and medians. The summary SHALL give each platform's streak of green nightlies; whether a skipped night publishes timing or changes a streak is open (see the design's open questions). A run that produces no rows SHALL fail the nightly. This existing report SHALL supply the timing trend for the built-in test timeouts. No weekly timing-data PR, committed file-duration inputs or bot exemption SHALL be required.
 
 #### Scenario: The timing source is empty
 - **WHEN** the Actions API returns no runs
@@ -206,7 +206,7 @@ Each nightly that runs SHALL publish push-to-green p50 and p90 for the last 30 P
 - **THEN** build and typecheck miss the cache for that package and its dependents, and hit for the rest
 
 ### Requirement: Config and install guide checks share the main workflow
-The separate Config guard and Install guide workflows SHALL be removed. On every eligible non-draft PR and main push, `checks` SHALL run `pnpm config:guard` exactly once, with the config fixture red proof and `node scripts/check-retired-key-guard.mts --prove-red` beside it. The install-guide command test SHALL run through the root script tests on ordinary runs and directly on docs-only PRs. A failure in any of these checks SHALL fail `ci-result`. The PowerShell choke point workflow SHALL remain separate.
+The separate Config guard and Install guide workflows SHALL be removed. On every eligible non-draft PR and main push, `route` SHALL run `pnpm config:guard` exactly once, before any other job starts, and `checks` SHALL run the config fixture red proof and `node scripts/check-retired-key-guard.mts --prove-red`. The install-guide command test SHALL run through the root script tests on ordinary runs and directly on docs-only PRs. A failure in any of these checks SHALL fail `ci-result`. The PowerShell choke point workflow SHALL remain separate.
 
 #### Scenario: A docs-only PR contains a broken install command
 - **WHEN** a docs-only PR adds an invalid install-guide command

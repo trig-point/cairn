@@ -53,6 +53,9 @@ export async function dropOwnCopy(ask: AskForCopy, attemptId: string, folder: st
   const answer = budgetMs < REMOVAL_MIN_MS ? undefined
     : await ask({ op: "remove", attemptId, ...(startId === undefined ? {} : { startId }) }, budgetMs);
   if (typeof answer === "object" && answer.kind === "removed") return undefined;
-  if (typeof answer === "object" && answer.kind === "kept") return { line: `Own copy kept: ${answer.line} ${answer.folder}`, folder: answer.folder };
+  if (typeof answer === "object" && answer.kind === "kept") {
+    // A reason ending in a colon is a whole line that only needs the folder.
+    return { line: `${answer.line.endsWith(":") ? "" : "Own copy kept: "}${answer.line} ${answer.folder}`, folder: answer.folder };
+  }
   return folder === undefined ? { line: "A copy may remain." } : { line: `Own copy may remain: ${folder}`, folder };
 }

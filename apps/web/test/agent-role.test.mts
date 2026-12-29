@@ -276,3 +276,38 @@ void test("the restart note says to resume only for kinds a resume gives the set
   for (const agentKind of ["claude", "codex", "gemini"] as const) assert.equal(roleRestartHint({ agentKind }), "End the agent and resume its conversation");
   assert.equal(roleRestartHint({ agentKind: "muse" }), undefined);
 });
+
+void test("Restart to apply is a button with a confirm row, a menu entry where the start role is unknown, and a note for Codex", { timeout: WEB_TEST_HANG_CEILING_MS }, async () => {
+  const codex = "scratch-grok";
+  const withRoles = (startedRole: "lane" | undefined) => storyFleet((rows) => rows.map((row) => row.name === NAME || row.name === codex
+    ? { ...row, occurrenceId: `occurrence-${row.name}`, cairnAgentId: `id-${row.name}`, cairnAgentIdStatus: "bound" as const, role: "orchestrator" as const,
+      ...(row.name === codex ? { agentKind: "codex" as const } : {}),
+      ...(startedRole === undefined ? {} : { startedRole }) } : row));
+  const view = { route: "/agents/new", roles: true } as const;
+  const known = await openDashboardPage(browser, { width: 1280, height: 900 }, { ...view, snapshot: withRoles("lane") });
+  try {
+    // Two notes, one button: the Codex one only says what to do.
+    assert.equal(await known.getByText("Restart to apply").count(), 2);
+    const note = known.getByRole("button", { name: "Restart to apply" });
+    assert.equal(await note.count(), 1);
+    await note.click();
+    const confirm = known.getByRole("group", { name: "Restart to apply" });
+    await confirm.getByText("Restart with the new role?").waitFor();
+    assert.equal(await confirm.getByRole("button", { name: "Restart", exact: true }).count(), 1);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await note.waitFor();
+  } finally {
+    await closeDashboardPage(known);
+  }
+  const unknown = await openDashboardPage(browser, { width: 1280, height: 900 }, { ...view, snapshot: withRoles(undefined) });
+  try {
+    const agent = withRoles(undefined).agents.find((row) => row.name === NAME)!;
+    await fakeSidecar(unknown, [{ ref: { kind: "cairn", node: agent.machine, value: `id-${NAME}` }, role: "orchestrator", updatedAt: UPDATED_AT }])();
+    assert.equal(await unknown.getByText("Restart to apply").count(), 0, "no note");
+    await openRoles(unknown);
+    await unknown.getByRole("menuitem", { name: "Restart to apply", exact: true }).click();
+    await unknown.getByText("Restart with the new role?").waitFor();
+  } finally {
+    await closeDashboardPage(unknown);
+  }
+});
