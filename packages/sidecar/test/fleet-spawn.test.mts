@@ -2302,23 +2302,8 @@ void test("a Gemini model mismatch refuses the start with both models, closes on
     assert.match(response.message, /gemini-3\.1-flash-lite-preview/u);
     assert.equal(harness.dispatcher.actions.includes("pane.close"), agentEnded);
     if (!agentEnded) {
-      assert.equal(response.message, "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; end it there.");
+      assert.equal(response.message, "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.");
     }
-  }
-
-  // Own sign-in mismatch says "close that pane" instead of "end it there".
-  {
-    const ownHarness = makeHarness();
-    ownHarness.dispatcher.queue("agent.start", {
-      outcome: "refused",
-      reason: { code: "gemini-model-mismatch", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
-    });
-    const ownResponse = await makeHandler(ownHarness).handleClientMessage(
-      { ...spawnMessage(), kind: "gemini", parentAgentId: null, model: "gemini-3.1-flash-lite-preview" },
-      { ...SPAWN_REQUESTER, profile: null, profileException: "gemini" as const },
-    );
-    assert.equal(ownResponse.type, "error", JSON.stringify(ownResponse));
-    assert.equal(ownResponse.message, "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.");
   }
 
   // Host reservation: model-mismatch with agentEnded false holds the slot even with no live list; agentEnded true releases and replays the mismatch reason.
@@ -2432,7 +2417,7 @@ void test("a Gemini model mismatch refuses the start with both models, closes on
     assert.partialDeepStrictEqual(repeatWhileHeld, {
       type: "agent.spawn.placement",
       status: "replay",
-      reason: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; end it there.",
+      reason: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.",
     });
     const heldReply = await goneHandler.handleManagedMessage({
       ...baseGone, requestId: "req-gone-3", name: "worker-next-cai-7857",

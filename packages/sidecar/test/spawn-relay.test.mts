@@ -755,7 +755,7 @@ void test("managed relay sends no brief on a Gemini model mismatch, marks unprov
     assert.match("message" in reply ? reply.message ?? "" : "", /Gemini 4 Neon \(High\)/u, scenario.name);
     assert.match("message" in reply ? reply.message ?? "" : "", /gemini-3\.1-flash-lite-preview/u, scenario.name);
     if (scenario.name === "unproved") {
-      assert.equal("message" in reply ? reply.message : "", "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; end it there. (request=spawn-request-3)");
+      assert.equal("message" in reply ? reply.message : "", "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane. (request=spawn-request-3)");
     }
     assert.equal(world.dispatcher.actions.includes("agent.prompt"), false, scenario.name);
     assert.equal(world.dispatcher.actions.includes("pane.send_input"), false, scenario.name);

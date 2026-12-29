@@ -1252,4 +1252,63 @@ void test("ActionExecutor checks Gemini start model once while open, never after
   });
   assert.equal(lateSent.includes("pane.read"), false);
   assert.ok(lateDiagnostics.some((line) => /not checked/u.test(line)));
+
+  // 9. No warning and no footer: bounded wait caps at 5s (leaving budget for the rest of the start) and returns modelUnchecked.
+  let steppedNow = 1_000;
+  const storeWait = new StartAttempts(join(root, "bounded-wait"), NODE_ID);
+  stores.push(storeWait);
+  const waitReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const waitLink = { send(text: string) { waitReply.resolve(parseConnectorFrame(text)); } };
+  const waitResponses: Record<string, unknown> = {
+    "pane.get": { pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } },
+    "pane.read": { read: { text: "Welcome to the Antigravity CLI. You are currently not signed in.", truncated: false } },
+    "agent.start": { agent: { pane_id: pane.paneId, terminal_id: pane.terminalId, session_id: null } },
+  };
+  const waitExecutor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 20_000, maxOutstandingActions: 4, platform: "darwin", startAttempts: storeWait,
+    clock: () => steppedNow, wallClock: () => new Date(steppedNow),
+    timer: (callback, ms) => {
+      if (ms > 100) return () => {};
+      steppedNow += Math.max(1, ms);
+      queueMicrotask(callback);
+      return () => {};
+    },
+    isAdmittedLink: () => true, isCurrentLink: () => true,
+    agentCliPresence: () => ({ gemini: "present" }),
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    client: { request: (_node, method) => Promise.resolve(waitResponses[method] ?? { type: "ok" }) },
+  });
+  waitExecutor.receive({
+    type: "connector.action.request", requestId: "req-wait-1", action: "agent.start",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 20_000,
+    payload: { paneId: pane.paneId, name: "worker", kind: "gemini", workingDirectory: root, args: [], model: "gemini-3.1-flash-lite-preview" },
+  }, waitLink);
+  const waitFrame = await waitReply.promise;
+  assert.ok(waitFrame.type === "connector.action.reply" && waitFrame.action === "agent.start" && waitFrame.outcome === "ok", JSON.stringify(waitFrame));
+  assert.equal(waitFrame.result.modelUnchecked, true);
+  assert.equal(steppedNow - 1_000, 5_000);
+
+  // 10. Working agy ("esc to cancel ...") on the recovery path: read once immediately without waiting, no refusal.
+  const workingScreen = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                               Gemini 4 Neon · high",
+  ].join("\n");
+  const storeWorking = new StartAttempts(join(root, "working-footer"), NODE_ID);
+  stores.push(storeWorking);
+  storeWorking.consumeCreate("work-1", 7);
+  storeWorking.bind("work-1", 7, pane);
+  assert.equal(storeWorking.journalLaunch("j-work-1", 7, pane.paneId, "worker", () => storeWorking.consumeStart(
+    "work-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "work-1"), "ok");
+  storeWorking.sampleStart("work-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const workingAfterRestart = new StartAttempts(join(root, "working-footer"), NODE_ID);
+  stores.push(workingAfterRestart);
+  const workingRun = runExecutor({ attempts: workingAfterRestart, pid: process.pid, screen: workingScreen });
+  const workingFrame = await workingRun.sendAttempt("work-1");
+  assert.ok(workingFrame.type === "connector.action.reply" && workingFrame.action === "agent.start.attempt" && workingFrame.outcome === "ok");
+  assert.equal(workingFrame.result.kind === "bound" ? workingFrame.result.settlement : undefined, undefined);
+  assert.equal(workingRun.sent.filter((item) => item.method === "pane.read").length, 1);
 });

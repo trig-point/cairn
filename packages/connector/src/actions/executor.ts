@@ -8748,7 +8748,8 @@ export class ActionExecutor {
     paneId: string,
     target: Readonly<{ marker: LaunchMarker; launched: ProcessIdentity }> | "own-sign-in",
   ): Promise<Readonly<{ kind: "screen"; screen: string }> | Readonly<{ kind: "unread" | "exited" }>> {
-    while (!entry.deadline.expired()) {
+    const waitDeadline = Deadline.after(Math.max(0, Math.min(5_000, Math.floor(entry.deadline.remainingMs() / 2))), this.clock);
+    while (!waitDeadline.expired()) {
       const screen = await this.readGeminiStartupScreen(entry, paneId);
       if (screen === undefined) return { kind: "unread" };
       if (readGeminiSubstitutedModel(screen) !== undefined || hasGeminiStartupFooter(screen)) {
@@ -8758,7 +8759,7 @@ export class ActionExecutor {
         const state = await this.provenProcessState({ ...target.launched, sequence: 0, argvDigest: target.marker.argvDigest });
         if (state === "exited") return { kind: "exited" };
       }
-      await this.waitForLaunchPoll(entry.deadline);
+      await this.waitForLaunchPoll(waitDeadline);
     }
     return { kind: "unread" };
   }

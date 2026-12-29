@@ -176,7 +176,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   });
   const unprovedReply: SpawnRelayReply = {
     relay: 1, outcome: "placement", status: "consumed", nodeId: placementOffer("offer").nodeId,
-    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; end it there.",
+    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.",
   };
   refusal = unprovedReply;
   const unprovedCommand = command.map((part) => part === "capacity-worker" ? "gemini-unproved" : part);
@@ -188,7 +188,7 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   await placementContext.test("the CLI keeps the journal entry when an unproved Gemini mismatch leaves the agent running", () => {
     assert.deepEqual([
       unprovedMismatch.exit,
-      unprovedMismatch.stderr.includes("It still runs in pane pane-1; end it there."),
+      unprovedMismatch.stderr.includes("It still runs in pane pane-1; close that pane."),
       confirmedLaneReusable(undefined as never, undefined as never, unprovedReply),
       replayedStartId === unprovedStartId,
     ], [1, true, false, true], unprovedMismatch.stderr);

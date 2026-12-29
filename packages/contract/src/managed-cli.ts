@@ -66,11 +66,9 @@ export function geminiModelMismatchLine(
   actualModel: string,
   agentEnded: boolean,
   paneId?: string,
-  closePane = false,
 ): string {
   if (agentEnded) return `agy ran ${actualModel} instead of ${requestedModel}.`;
-  const action = closePane ? "close that pane" : "end it there";
   return paneId === undefined
     ? `agy ran ${actualModel} instead of ${requestedModel}. It still runs.`
-    : `agy ran ${actualModel} instead of ${requestedModel}. It still runs in pane ${paneId}; ${action}.`;
+    : `agy ran ${actualModel} instead of ${requestedModel}. It still runs in pane ${paneId}; close that pane.`;
 }

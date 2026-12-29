@@ -152,6 +152,7 @@ void test("gemini model mismatch flags the captured wrapped warning, ignores har
   assert.equal(geminiModelMismatch(cleanHeliumLow, { model: "gemini-helium", effort: "low" }), undefined);
   assert.equal(geminiModelMismatch(capturedMismatch, {}), undefined);
   assert.equal(hasGeminiStartupFooter(cleanNeonMedium), true);
+  assert.equal(hasGeminiStartupFooter("      ▄▀▀▄        Antigravity CLI 1.6.4\nesc to cancel   Gemini 4 Neon · high"), true);
   assert.equal(hasGeminiStartupFooter(harmlessWithoutSubstitute), false);
 
   // Only agy's warning decides: a footer showing another model without a warning is a good start.
