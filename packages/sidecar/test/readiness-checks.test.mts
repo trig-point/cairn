@@ -141,12 +141,12 @@ void test("CAI-7437: a cursor that was followed before is malformed", async () =
   assert.equal(reasonOf(await judge({ contexts: [[OLD_PASS]], cursor: "1" })), "malformed-response");
 });
 
-test("Refuses a repeated check across pages even when the number of rows matches", async () => {
+void test("Refuses a repeated check across pages even when the number of rows matches", async () => {
   assert.deepEqual(await named({ contexts: [[OLD_PASS], [OLD_PASS]], runs: [[workflowRun(1)]] }),
     ["not-read", "ci-result: not-read"]);
 });
 
-test("Refuses a rollup that ends before returning its stated total", async () => {
+void test("Refuses a rollup that ends before returning its stated total", async () => {
   assert.deepEqual(await named({ contexts: [[OLD_PASS]], counts: [2], runs: [[workflowRun(1)]] }),
     ["not-read", "ci-result: not-read"]);
 });

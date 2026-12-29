@@ -83,7 +83,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     rulesEntered.resolve();
     if (options.hangRules) return new Promise<Response>((_resolve, reject) => {
       assert.ok(signal);
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
     });
     if (options.rulesDown) return Response.json({}, { status: 503 });
     const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
@@ -94,11 +94,12 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     return Response.json({ data: { repository } });
   };
   const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
-    access: async () => ({ kind: "ready", generation: "fixture", token: "fixture" }),
+    access: () => Promise.resolve({ kind: "ready", generation: "fixture", token: "fixture" }),
     fetchRequest: async (url, init) => {
-      if (String(url).includes("/branches/")) return Response.json({ protection: { enabled: false } });
-      if (String(url).includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
-      const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
+      const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
+      if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
+      const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
       if (query === "board" && options.holdBoard) {
         enteredBoard.resolve();
         return releaseBoard.promise;
@@ -135,7 +136,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues };
 }
 
-test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
+void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
   const world = fixture(context, { holdBoard: true });
   const board = world.github.sendCall("trig-point", { query: "board", variables: {} }, new AbortController().signal);
   try {
@@ -165,7 +166,7 @@ test("Reads and dates the head, checks, review and live ticket beside a held boa
   }
 });
 
-test("Names the failed review source and keeps the other facts", async (context) => {
+void test("Names the failed review source and keeps the other facts", async (context) => {
   const answer = await fixture(context, { reviewDown: true }).read();
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.review, { kind: "not-read", reason: "data-host-unavailable" });
@@ -173,12 +174,12 @@ test("Names the failed review source and keeps the other facts", async (context)
   assert.equal(answer.ticket.kind, "read");
 });
 
-test("Returns both commits and no facts when the head changes", async (context) => {
+void test("Returns both commits and no facts when the head changes", async (context) => {
   assert.deepEqual(await fixture(context, { changed: true }).read(),
     { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
 });
 
-test("Keeps a late ticket when the review hangs and verifies within ten seconds", async (context) => {
+void test("Keeps a late ticket when the review hangs and verifies within ten seconds", async (context) => {
   const world = fixture(context, { hangReview: true, lateTicket: true });
   const pending = world.read();
   await world.ticketEntered.promise;
@@ -197,7 +198,7 @@ test("Keeps a late ticket when the review hangs and verifies within ten seconds"
   assert.equal(world.deadlines.size, 0);
 });
 
-test("Verifies the head even when the required check list hangs", async (context) => {
+void test("Verifies the head even when the required check list hangs", async (context) => {
   const world = fixture(context, { hangRules: true });
   const pending = world.read();
   await world.rulesEntered.promise;
@@ -210,7 +211,7 @@ test("Verifies the head even when the required check list hangs", async (context
   assert.equal(answer.review.kind, "read");
 });
 
-test("Returns changed when final verification sees a push in the last second", async (context) => {
+void test("Returns changed when final verification sees a push in the last second", async (context) => {
   const world = fixture(context, { hangReview: true, holdVerification: true, changed: true });
   const pending = world.read();
   await world.rulesEntered.promise;
@@ -221,14 +222,14 @@ test("Returns changed when final verification sees a push in the last second", a
   assert.deepEqual(await pending, { kind: "changed", firstCommit: HEAD, lastCommit: OTHER, firstBranch: "main", lastBranch: "main" });
 });
 
-test("Names an older reviewed commit without using its result for the head", async (context) => {
+void test("Names an older reviewed commit without using its result for the head", async (context) => {
   const answer = await fixture(context, { reviewCommit: OTHER }).read();
   assert.equal(answer.kind, "reading");
   assert.equal(answer.review.kind, "read");
   assert.deepEqual(answer.review.value, { kind: "none-for-this-commit", olderCommit: OTHER });
 });
 
-test("Reports a newly required check as missing", async (context) => {
+void test("Reports a newly required check as missing", async (context) => {
   const world = fixture(context, { missingCheck: true });
   const answer = await world.read();
   assert.equal(answer.kind, "reading");
@@ -241,7 +242,7 @@ test("Reports a newly required check as missing", async (context) => {
   assert.deepEqual(stored.current.checks, [REQUIRED]);
 });
 
-test("Refuses a third reading while two are in flight", async (context) => {
+void test("Refuses a third reading while two are in flight", async (context) => {
   const world = fixture(context, { hangReview: true });
   const first = world.read();
   const second = world.read();
@@ -252,25 +253,25 @@ test("Refuses a third reading while two are in flight", async (context) => {
   assert.equal(world.deadlines.size, 0);
 });
 
-test("Returns a change when the target moves with the head unchanged", async (context) => {
+void test("Returns a change when the target moves with the head unchanged", async (context) => {
   assert.deepEqual(await fixture(context, { retargeted: true }).read(),
     { kind: "changed", firstCommit: HEAD, lastCommit: HEAD, firstBranch: "main", lastBranch: "next" });
 });
 
-test("Names an unreadable required list without falling back to the stored list", async (context) => {
+void test("Names an unreadable required list without falling back to the stored list", async (context) => {
   const answer = await fixture(context, { rulesDown: true }).read();
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.required, { kind: "not-read", reason: "http-503" });
   assert.deepEqual(answer.checks, { kind: "not-read", reason: "http-503" });
 });
 
-test("Names a busy review store without claiming the commit has no review", async (context) => {
+void test("Names a busy review store without claiming the commit has no review", async (context) => {
   const answer = await fixture(context, { reviewBusy: true }).read();
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.review, { kind: "not-read", reason: "busy" });
 });
 
-test("Distinguishes no tracked ticket from two tracked tickets", async (context) => {
+void test("Distinguishes no tracked ticket from two tracked tickets", async (context) => {
   const unlinked = await fixture(context, { linkCount: 0 }).read();
   assert.equal(unlinked.kind, "reading");
   assert.equal(unlinked.ticket.kind, "read");
@@ -280,7 +281,7 @@ test("Distinguishes no tracked ticket from two tracked tickets", async (context)
   assert.deepEqual(shared.ticket, { kind: "not-read", reason: "Two tracked tickets link the pull request" });
 });
 
-test("Reports unread membership alongside a stored ticket match", async (context) => {
+void test("Reports unread membership alongside a stored ticket match", async (context) => {
   const world = fixture(context);
   world.store.register({ projectRef: { ...PROJECT, externalId: "unread" }, words: "unread", tier: "now", doneCheck: { kind: "merged-prs" } });
   const answer = await world.read();
@@ -290,7 +291,7 @@ test("Reports unread membership alongside a stored ticket match", async (context
   assert.equal(answer.ticket.value.otherLinksNotRead, "Membership of unread was not read");
 });
 
-test("Reports unread membership instead of saying there is no stored link", async (context) => {
+void test("Reports unread membership instead of saying there is no stored link", async (context) => {
   const world = fixture(context, { linkCount: 0 });
   world.store.register({ projectRef: { ...PROJECT, externalId: "unread" }, words: "unread", tier: "now", doneCheck: { kind: "merged-prs" } });
   const answer = await world.read();
@@ -298,7 +299,7 @@ test("Reports unread membership instead of saying there is no stored link", asyn
   assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Membership of unread was not read" });
 });
 
-test("Reports a started ticket whose latest link read failed", async (context) => {
+void test("Reports a started ticket whose latest link read failed", async (context) => {
   const world = fixture(context);
   const started = world.store.beginRefresh(world.issues[0]!, { role: "open-links" }, new Date(LIVE_TIME).toISOString());
   assert.equal(started.kind, "begun");
@@ -310,7 +311,7 @@ test("Reports a started ticket whose latest link read failed", async (context) =
   assert.equal(answer.ticket.value.otherLinksNotRead, "Pull request links of CAI-1 were not read");
 });
 
-test("Uses the newest link row and dates no stored link from the oldest evidence", async (context) => {
+void test("Uses the newest link row and dates no stored link from the oldest evidence", async (context) => {
   const world = fixture(context);
   world.put(world.issues[0]!, { role: "links" }, { links: [] }, new Date(LIVE_TIME).toISOString());
   const answer = await world.read();
@@ -319,7 +320,7 @@ test("Uses the newest link row and dates no stored link from the oldest evidence
 });
 
 
-test("Refuses to infer no stored link from a started ticket that has never been read", async (context) => {
+void test("Refuses to infer no stored link from a started ticket that has never been read", async (context) => {
   const world = fixture(context, { linkCount: 0 });
   world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
     title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",

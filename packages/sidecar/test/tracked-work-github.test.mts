@@ -1029,7 +1029,7 @@ void test("a plan of a renamed repository is read by the present name and refuse
   assert.deepEqual([await asked(7), await asked(8)], [["new-owner", "engine", "read"], ["new-owner", "engine", "repository-mismatch"]]);
 });
 
-test("Keeps a longer GitHub pause when a shorter pause arrives", () => {
+void test("Keeps a longer GitHub pause when a shorter pause arrives", () => {
   let now = START;
   const gate = new SendGate(() => new Date(now));
   gate.coolDown({ refusal: null }, now + 300_000);
@@ -1040,7 +1040,7 @@ test("Keeps a longer GitHub pause when a shorter pause arrives", () => {
   assert.equal(gate.admit({ refusal: null }, () => null), null);
 });
 
-test("Pauses the GraphQL owner when a forbidden response body is interrupted", async () => {
+void test("Pauses the GraphQL owner when a forbidden response body is interrupted", async () => {
   const { promise: bodyStarted, resolve: startBody } = Promise.withResolvers<void>();
   const world = setup({ respond: (call) => new Response(new ReadableStream({
     start(controller) {
@@ -1061,7 +1061,7 @@ test("Pauses the GraphQL owner when a forbidden response body is interrupted", a
   assert.equal(world.calls.length, 1);
 });
 
-test("Caps a GraphQL cooldown at an hour and falls back for an invalid reset", () => {
+void test("Caps a GraphQL cooldown at an hour and falls back for an invalid reset", () => {
   let now = START;
   const gate = new SendGate(() => new Date(now));
   gate.coolDown({ refusal: null }, now + 2 * GITHUB_HOUR_MS);
