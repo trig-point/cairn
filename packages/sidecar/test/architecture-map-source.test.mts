@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { AGENT_CONFIG_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { MAP_CALL_CAPS, githubMapSource } from "../src/architecture-map-source.ts";
 import { MAP_READ_CAPS, MAP_STALE_MS, REPOSITORY_MAP_FILE, RepositoryMaps } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
@@ -54,7 +54,7 @@ async function setup(context: TestContext, repository = REPOSITORY) {
   const github = new GitHubMergeReader({
     access: owner => {
       asked.push(owner);
-      return Promise.resolve(owner === "owner" ? { kind: "ready", token: "token-owner", generation: "1" } : { kind: "no-access", reason: "missing" });
+      return Promise.resolve(owner === "owner" || owner === "trig-point" ? { kind: "ready", token: "token-owner", generation: "1" } : { kind: "no-access", reason: "missing" });
     },
     readyOwners: () => Promise.resolve(["owner"]),
     refreshIntervalMs: 3_600_000,
@@ -290,5 +290,14 @@ void test("a linked repository's answer has to carry its recorded number, and an
     assert.equal(looked!.kind === "could-not-check" ? looked!.reason : looked!.kind, pulls, nameWithOwner);
     assert.match(remote.calls.at(-1)!.query, /databaseId/u);
     remote.reply = undefined;
+  }
+});
+
+void test("an answer under the next name of our own repository is accepted, and a stranger's name is refused", async context => {
+  const { source, remote } = await setup(context);
+  for (const [nameWithOwner, expected] of [["tidewaiter/agent-config", "commit"], ["stranger/agent-config", "repository-mismatch"]] as const) {
+    remote.head = { nameWithOwner };
+    const read = await source.head(AGENT_CONFIG_REPOSITORY, new AbortController().signal);
+    assert.equal(read.kind === "could-not-check" ? read.reason : read.kind, expected, nameWithOwner);
   }
 });

@@ -96,6 +96,7 @@ void test("scheduler relay admits only upload-pack for the two approved reposito
   }
   for (const [proof, repo, operation, owner] of [
     [fetchProof, "trig-point/agent-config.git", "git-upload-pack", "trig-point"],
+    [fetchProof, "tidewaiter/agent-config.git", "git-upload-pack", "tidewaiter"],
     [fetchProof, "fixture-review/aidb-standalone", "git-upload-pack", "fixture-review"],
     [lane, "trig-point/cairn.git", "git-receive-pack", "trig-point"],
   ] as const) {
@@ -284,8 +285,11 @@ void test("scheduled fetch validates origin and Git rewrites before updating the
   await git("config", conflict, origin);
   await failWith("conflicting-rewrite");
   await git("config", "--unset", conflict);
+  await git("remote", "set-url", "origin", `https://${GITHUB_HOST}/stranger/agent-config.git`);
+  await failWith("unexpected-origin");
   for (const [target, repository, branch] of [
     ["agent-config", "trig-point/agent-config", "master"],
+    ["agent-config", "tidewaiter/agent-config", "master"],
     ["review-runtime", reviewRuntimeRepository, "main"],
   ] as const) {
     const url = `https://${GITHUB_HOST}/${repository}.git`;
