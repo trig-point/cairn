@@ -496,7 +496,11 @@ void test("a member lists and resumes a saved lane through its connector", conte
   const browserOrigin = "https://127.0.0.1:8443";
   await writeFile(configPath, JSON.stringify({ ...config, connector: { ...config.connector!, uplink: { ...config.connector!.uplink, browserOrigin } } }));
   open = true;
-  assert.equal(await runLaneStartCommand(["reopen", "fix-lane", "--brief", briefPath], options), 1);
+  assert.equal(await resolveLaneReopen(["reopen", "fix-lane", "--brief", briefPath], {
+    ...options, loadRelayIdentity: () => Promise.resolve({ key: Buffer.from(key) }),
+  }), 1);
+  assert.deepEqual(reads, [0, 1, 0, 1, 0]);
+  assert.equal(requests.length, 1);
   assert.equal(warnings.at(-1), `cairn: fix-lane is still open on other-node; if it is stuck, release it in Settings: ${browserOrigin}/settings#stuck-starts`);
   open = false;
   await unlink(recordPath);
