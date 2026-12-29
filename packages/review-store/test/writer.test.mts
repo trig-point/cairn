@@ -2070,7 +2070,7 @@ void test("a stored panel run takes its verdict from the text, is never replaced
   assert.equal((run("one", "review_run_read", { repository: "Owner/Repo", commit: "A".repeat(40) }).runs as unknown as unknown[]).length, 2, "capitals in the question");
   const one = run("one", "review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { brief: { text: string }; seats: { text: string; askedEffort: string }[] };
   assert.deepEqual([one.brief.text, one.seats[0]!.text, one.seats[0]!.askedEffort], ["Review it", "Looks wrong.\nVERDICT: HOLD", "not recorded"]);
-  const two = run("one", "review_run_read", { machine: "two", runId: "panel-run-1" }).run as typeof one;
+  const two = run("one", "review_run_read", { machine: "two", runId: "panel-run-1" }).run as unknown as typeof one;
   assert.deepEqual(two.seats.map(seat => seat.askedEffort), ["xhigh", "default"]);
   assert.deepEqual(listed[1]!.seats.map(seat => seat.askedEffort), ["xhigh", "default"]);
   // A later release may keep one more field for each reviewer in the same table.
