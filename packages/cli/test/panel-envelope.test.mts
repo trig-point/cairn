@@ -3,9 +3,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { PanelEnvelope } from "@cairn/contract/review-panel";
+import { panelRunInput } from "@cairn/contract/review-history-tools";
 import { defaultReviewPanelSeats, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
 import { buildPanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
+import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
+import { posix, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
 void test("the full roster adds the new gateway models and keeps Ember opt-in", () => {
   const models = ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"];
@@ -175,4 +179,43 @@ void test("a round passes only when more than half of the voting seats gave a ve
     assert.equal(adaptReviewEnvelope(envelope, transcripts).ok, true, row.name);
     assert.equal(adaptReviewEnvelope({ ...envelope, verdictSeatCount: -1 }, transcripts).ok, false, row.name);
   }
+});
+
+void test("a panel with no verdict exits 2 and replays its failed result without starting again", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const starts = join(fixture.repo, "..", "seat-starts");
+  fixture.seatAlso(`fs.appendFileSync(${JSON.stringify(starts)}, "started\\n"); console.error("HTTP 429"); process.exit(1);`);
+  const requestId = "no-verdict";
+  const first = await fixture.run(requestId);
+  const replay = await fixture.run(requestId);
+  const envelope = JSON.parse(first.output[0]!) as PanelEnvelope;
+  assert.equal(first.exitCode, 2);
+  assert.equal(envelope.verdictSeatCount, 0);
+  assert.equal(envelope.panelStatus, "failed");
+  assert.deepEqual(envelope.seats.map(seat => seat.outcome.status), ["unavailable"]);
+  assert.match(fixture.errors.join(""), /^No reviewer gave a verdict\.$/mu);
+  assert.equal(fixture.sent.length, 1);
+  const stored = panelRunInput.parse(fixture.sent[0]!.arguments);
+  assert.deepEqual([stored.complete, stored.stopCode], [false, "failed"]);
+  assert.ok(envelope.sidecarRunDir);
+  const manifest = readReviewRunManifest(envelope.sidecarRunDir);
+  assert.equal(manifest.kind, "ok");
+  assert.equal(manifest.manifest.status, "failed");
+  assert.deepEqual(replay, first);
+  assert.equal(readFileSync(starts, "utf8"), "started\n");
+});
+
+void test("one verdict from three seats still exits 0 with a failed panel", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const gateway = process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  context.after(() => {
+    if (gateway === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+    else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = gateway;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:1/v1";
+  const result = await fixture.run("one-verdict", "--include", "qwen3.8,glm-5.3");
+  assert.equal(result.output.length, 1, fixture.errors.join(""));
+  const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
+  assert.deepEqual([result.exitCode, envelope.verdictSeatCount, envelope.panelStatus, envelope.seats.length], [0, 1, "failed", 3]);
+  assert.ok(envelope.seats.every(seat => !seat.notSetUp));
 });

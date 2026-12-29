@@ -1129,8 +1129,10 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
-    const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize, stored };
+    const noVerdict = envelope.verdictSeatCount === 0;
+    const exitCode = context && !signal.aborted && sidecarErrors.length === 0 && !noVerdict ? 0 : 2;
+    const stderr = [stoppedLine(stopReason), noVerdict ? "No reviewer gave a verdict." : ""].filter(Boolean).join("\n");
+    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr }, finalize, stored };
   } catch (error) {
     const failed = failure(error);
     const stopped = stoppedLine(roundStopReason(signal));

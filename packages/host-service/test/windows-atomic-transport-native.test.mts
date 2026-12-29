@@ -9,6 +9,7 @@ import { openAtomicSession, type AtomicClientTransport, type AtomicSession } fro
 import { AtomicSessionError } from "../src/windows-atomic-result.ts";
 import { directoryAbsent } from "../src/windows-atomic-staged.ts";
 import { verifiedAtomicReceipt } from "../src/windows-atomic-supervisor.ts";
+import { quote, runScript } from "../src/windows-powershell.ts";
 import { spawnAtomicTransport } from "../src/windows-atomic-transport.ts";
 import { within } from "./support/atomic-session-harness.mts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as ceiling } from "./support/hang-ceiling.mts";
@@ -39,7 +40,15 @@ const closeError = async (session: AtomicSession, operationError?: unknown): Pro
 void test("the installer directory accepts a real session", native, async context => {
   const appData = process.env.LOCALAPPDATA;
   assert.ok(appData);
-  mkdirSync(join(appData, "Cairn"), { recursive: true });
+  const directory = join(appData, "Cairn");
+  mkdirSync(directory, { recursive: true });
+  const acl = await runScript(undefined, "installer-directory-acl", `
+$acl = Get-Acl -LiteralPath ${quote(directory)} -ErrorAction Stop
+$inherited = @($acl.Access | Where-Object IsInherited).Count -gt 0
+$explicit = @($acl.Access | Where-Object { !$_.IsInherited }).Count -gt 0
+Emit @{ inherits = !$acl.AreAccessRulesProtected -and $inherited -and !$explicit }`);
+  if ("failure" in acl) assert.fail(`Could not read installer directory permissions: ${acl.failure.message}`);
+  assert.equal(acl.answer.inherits, true, "The installer directory must inherit its permissions from LOCALAPPDATA");
   const { session } = await open(context, ECHO);
   await within(context.signal, session.request(Buffer.from("installed"), 30_000));
   session.complete();
