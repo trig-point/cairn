@@ -363,14 +363,17 @@ async function startScan(options: DiscoveryOptions): Promise<Scan> {
   return { options, resolver: new LinkResolver(), home: { logical: logicalHome, real: realHome }, project, previousRoots: options.previousRoots ?? new Map<string, RootRecord>(), limits: new Set(), touched: new Set() };
 }
 
-async function codexProjectFolders(cwd: string): Promise<string[]> {
+async function codexProjectFolders(cwd: string, scan: Scan): Promise<string[]> {
   const folders = [cwd];
   for (let folder = cwd; ; folder = dirname(folder)) {
     try {
       await lstat(join(folder, ".git"));
       return folders;
     } catch (error) {
-      if (!missing(error)) return [cwd];
+      if (!missing(error)) {
+        scan.options.onDiagnostic("Slash commands: cannot check Codex project root");
+        return [cwd];
+      }
     }
     const parent = dirname(folder);
     if (parent === folder) return [cwd];
@@ -385,7 +388,7 @@ async function codexCommands(entries: Map<string, SlashCommand>, scan: Scan): Pr
       ["codex/skills", join(options.codexHome, "skills")], ["codex/skills/.system", join(options.codexHome, "skills", ".system")]] as const;
     for (const [source, path] of roots) await scanRoot(entries, scan, "user", source, path, (root, found) => skills(root, "", found));
   } else if (scan.project?.real !== undefined) {
-    for (const [index, project] of (await codexProjectFolders(scan.project.real)).reverse().entries()) {
+    for (const [index, project] of (await codexProjectFolders(scan.project.real, scan)).reverse().entries()) {
       const projectScan = { ...scan, project: { real: project, failed: false } };
       for (const [folder, userRoot] of [[".agents", join(scan.home.logical, ".agents")], [".codex", options.codexHome]] as const) {
         if (!(await aliased(projectScan, folder, folder, userRoot))) {
@@ -492,7 +495,11 @@ export class SlashCommandReader {
   }
   public current(): MachineSlashCommands | undefined { return this.#current; }
 
-  public codexCommands(cwd: string | undefined): readonly SlashCommand[] {
+  public codexSkillNames(cwd: string | undefined): readonly string[] {
+    return this.#codexCommands(cwd).map(({ name }) => name);
+  }
+
+  #codexCommands(cwd: string | undefined): readonly SlashCommand[] {
     const project = cwd === undefined ? undefined : this.#projects.get(projectKey("codex", cwd));
     const entries = new Map([...this.#current?.codex ?? [], ...project ?? []].map((command) => [command.name, command]));
     return [...entries.values()].slice(0, MAX_SLASH_COMMANDS);
@@ -558,7 +565,7 @@ export class SlashCommandReader {
     }
     return { ...event, agents: event.agents.map((agent) => {
       const agentKind = projectCommandKind(agent.agent);
-      if (agentKind === "codex") return { ...agent, slash_commands: this.codexCommands(agent.cwd ?? undefined) };
+      if (agentKind === "codex") return { ...agent, slash_commands: this.#codexCommands(agent.cwd ?? undefined) };
       const entries = agentKind !== undefined && agent.cwd ? this.#projects.get(projectKey(agentKind, agent.cwd)) : undefined;
       return entries === undefined || entries.length === 0 ? agent : { ...agent, slash_commands: entries };
     }) };
