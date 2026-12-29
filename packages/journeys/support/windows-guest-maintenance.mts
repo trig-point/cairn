@@ -86,6 +86,10 @@ foreach ($name in $services) {
 }
 foreach ($setting in $settings) {
   try {
+    if (!$prior.PSObject.Properties[$setting.key]) {
+      $rows.Add("FAIL: $($setting.label): the saved settings have no $($setting.key)")
+      continue
+    }
     $value = if ($pause) { $setting.paused } else { $prior.($setting.key) }
     if ($value -is [PSCustomObject] -and @($value.PSObject.Properties).Count -eq 0) { $value = $null }
     if ($null -eq $value) {
@@ -98,26 +102,41 @@ foreach ($setting in $settings) {
   } catch { $rows.Add("FAIL: $($setting.label): $($_.Exception.Message)") }
 }
 try {
-  $taskErrors = [Collections.Generic.List[string]]::new()
-  $savedTasks = if ($prior.PSObject.Properties['defenderTasks'] -and $null -ne $prior.defenderTasks) { @($prior.defenderTasks) } else { @() }
-  foreach ($task in (DefenderTasks)) {
-    $want = !$pause -and ($savedTasks -contains $task.TaskName)
-    if ($task.Settings.Enabled -ne $want) {
-      try {
-        if ($want) { Enable-ScheduledTask -TaskPath $defenderTasksPath -TaskName $task.TaskName | Out-Null }
-        else { Disable-ScheduledTask -TaskPath $defenderTasksPath -TaskName $task.TaskName | Out-Null }
-      } catch { $taskErrors.Add("$($task.TaskName): $($_.Exception.Message)") }
+  if (!$prior.PSObject.Properties['defenderTasks'] -or $null -eq $prior.defenderTasks) {
+    $rows.Add('FAIL: Defender scheduled tasks: the saved settings have no defenderTasks')
+  } else {
+    $taskErrors = [Collections.Generic.List[string]]::new()
+    $savedTasks = @($prior.defenderTasks | Sort-Object)
+    foreach ($task in (DefenderTasks)) {
+      if ($pause) {
+        if ($task.Settings.Enabled) {
+          try { Disable-ScheduledTask -InputObject $task | Out-Null }
+          catch { $taskErrors.Add("$($task.TaskName): $($_.Exception.Message)") }
+        }
+      } elseif (($savedTasks -contains $task.TaskName) -and !$task.Settings.Enabled) {
+        try { Enable-ScheduledTask -InputObject $task | Out-Null }
+        catch { $taskErrors.Add("$($task.TaskName): $($_.Exception.Message)") }
+      }
     }
+    $after = @(DefenderTasks)
+    $present = @($after | ForEach-Object { $_.TaskName })
+    $notes = [Collections.Generic.List[string]]::new()
+    if ($pause) {
+      $expected = @()
+      $actual = @($after | Where-Object { $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
+    } else {
+      $missing = @($savedTasks | Where-Object { $present -notcontains $_ })
+      if ($missing.Count -gt 0) { $notes.Add("missing: $($missing -join ', ')") }
+      $expected = @($savedTasks | Where-Object { $present -contains $_ })
+      $actual = @($after | Where-Object { ($savedTasks -contains $_.TaskName) -and $_.Settings.Enabled } | ForEach-Object { $_.TaskName })
+    }
+    if ($taskErrors.Count -gt 0) { $notes.Add($taskErrors -join '; ') }
+    $expectedText = $expected -join ', '
+    $actualText = $actual -join ', '
+    $suffix = if ($notes.Count -gt 0) { " ($($notes -join '; '))" } else { '' }
+    $status = if ($actualText -cne $expectedText) { 'FAIL' } else { 'OK' }
+    $rows.Add("$($status): Defender scheduled tasks enabled ($($after.Count) found) expected [$expectedText], read [$actualText]$suffix")
   }
-  $after = @(DefenderTasks)
-  $present = @($after | ForEach-Object { $_.TaskName })
-  $expected = if ($pause) { @() } else { @($savedTasks | Where-Object { $present -contains $_ } | Sort-Object) }
-  $actual = @($after | Where-Object { $_.Settings.Enabled } | ForEach-Object { $_.TaskName } | Sort-Object)
-  $expectedText = $expected -join ', '
-  $actualText = $actual -join ', '
-  $suffix = if ($taskErrors.Count -gt 0) { " ($($taskErrors -join '; '))" } else { '' }
-  $status = if ($actualText -cne $expectedText) { 'FAIL' } else { 'OK' }
-  $rows.Add("$($status): Defender scheduled tasks enabled expected [$expectedText], read [$actualText]$suffix")
 } catch { $rows.Add("FAIL: Defender scheduled tasks: $($_.Exception.Message)") }
 try {
   $quick = $pause -or $prior.quick

@@ -55,16 +55,16 @@ function Get-ScheduledTask($TaskPath, $TaskName) {
     }
   }
 }
-function Enable-ScheduledTask($TaskPath, $TaskName) {
-  if ($TaskPath -cne $defenderPath) { throw "Unexpected task path: $TaskPath" }
-  $script:taskCalls.Add("enable:$TaskName")
-  $script:tasks[$TaskName] = $true
+function Enable-ScheduledTask($InputObject) {
+  if ($InputObject.TaskPath -cne $defenderPath) { throw "Unexpected task path: $($InputObject.TaskPath)" }
+  $script:taskCalls.Add("enable:$($InputObject.TaskName)")
+  $script:tasks[$InputObject.TaskName] = $true
 }
-function Disable-ScheduledTask($TaskPath, $TaskName) {
-  if ($TaskPath -cne $defenderPath) { throw "Unexpected task path: $TaskPath" }
-  $script:taskCalls.Add("disable:$TaskName")
-  if ($script:failDisable.ContainsKey($TaskName)) { throw $script:failDisable[$TaskName] }
-  $script:tasks[$TaskName] = $false
+function Disable-ScheduledTask($InputObject) {
+  if ($InputObject.TaskPath -cne $defenderPath) { throw "Unexpected task path: $($InputObject.TaskPath)" }
+  $script:taskCalls.Add("disable:$($InputObject.TaskName)")
+  if ($script:failDisable.ContainsKey($InputObject.TaskName)) { throw $script:failDisable[$InputObject.TaskName] }
+  $script:tasks[$InputObject.TaskName] = $false
 }
 function Get-MpPreference { $script:preferences }
 $script:defender = @()
@@ -92,7 +92,7 @@ $results = foreach ($case in 'missing-key', 'missing-value', 'zero', 'legacy') {
   $script:tasks = @{
     'Windows Defender Cache Maintenance' = $true
     'Windows Defender Cleanup' = $true
-    'Windows Defender Custom Upkeep' = $true
+    'Windows Defender Cleanup [1]' = $true
     'Windows Defender Scheduled Scan' = $true
     'Windows Defender Verification' = $false
   }
@@ -118,22 +118,48 @@ $results = foreach ($case in 'missing-key', 'missing-value', 'zero', 'legacy') {
      restoredValue = $script:keys[$storePath]['AutoDownload']; backupRemoved = !$script:keys[$backupPath].ContainsKey($runId);
      failures = @(@($pauseRows -split "\r?\n") + @($restoreRows -split "\r?\n") | Where-Object { $_ -like 'FAIL:*' }) }
 }
-$taskCases = foreach ($case in 'missing-folder', 'missing-at-restore', 'disable-fails') {
+$taskCases = foreach ($case in 'missing-folder', 'single-task', 'second-pause', 'missing-at-restore', 'disable-fails', 'backup-without-list') {
   $script:keys = @{}
   $script:preferences = @{ DisableCatchupQuickScan = $false; DisableCatchupFullScan = $false }
   $script:missingTasksFolder = $case -eq 'missing-folder'
   $script:failDisable = if ($case -eq 'disable-fails') { @{ 'Windows Defender Cleanup' = 'Access denied' } } else { @{} }
   $script:taskCalls = [Collections.Generic.List[string]]::new()
-  $script:tasks = if ($case -eq 'missing-folder') { @{} } else { @{ 'Windows Defender Cache Maintenance' = $true; 'Windows Defender Cleanup' = $true } }
+  $script:tasks = switch ($case) {
+    'missing-folder' { @{} }
+    'single-task' { @{ 'Windows Defender Scheduled Scan' = $true } }
+    'second-pause' { @{ 'Windows Defender Cache Maintenance' = $true; 'Windows Defender Cleanup' = $true; 'Windows Defender Verification' = $false } }
+    'backup-without-list' { @{ 'Windows Defender Cache Maintenance' = $true } }
+    default { @{ 'Windows Defender Cache Maintenance' = $true; 'Windows Defender Cleanup' = $true } }
+  }
+  if ($case -eq 'backup-without-list') {
+    $script:keys[$maintenancePath] = @{ MaintenanceDisabled = 0 }
+    $script:keys[$backupPath] = @{
+      $runId = (@{
+        UsoSvc = @{ mode = 'Disabled'; status = 'Stopped' }
+        wuauserv = @{ mode = 'Disabled'; status = 'Stopped' }
+        store = $null
+        quick = $false
+        full = $false
+      } | ConvertTo-Json -Compress)
+    }
+  }
   $pauseRows = & $maintenance pause $runId
+  if ($case -eq 'second-pause') { $pauseRows = & $maintenance pause $runId }
   $pausedEnabled = @($script:tasks.Keys | Where-Object { $script:tasks[$_] } | Sort-Object)
-  if ($case -eq 'missing-at-restore') { $script:tasks.Remove('Windows Defender Cleanup') }
+  if ($case -eq 'missing-at-restore') {
+    $script:tasks.Remove('Windows Defender Cleanup')
+    $script:tasks['Windows Defender Extra'] = $true
+  }
   $restoreRows = & $maintenance restore $runId
   $restoredEnabled = @($script:tasks.Keys | Where-Object { $script:tasks[$_] } | Sort-Object)
   @{ case = $case; pausedEnabled = $pausedEnabled; restoredEnabled = $restoredEnabled;
+     taskRowPause = (@($pauseRows -split "\r?\n" | Where-Object { $_ -like '*Defender scheduled tasks*' }) -join '; ');
+     taskRowRestore = (@($restoreRows -split "\r?\n" | Where-Object { $_ -like '*Defender scheduled tasks*' }) -join '; ');
      rows = @(@($pauseRows -split "\r?\n").Count, @($restoreRows -split "\r?\n").Count);
      pauseFailures = @($pauseRows -split "\r?\n" | Where-Object { $_ -like 'FAIL:*' });
      restoreFailures = @($restoreRows -split "\r?\n" | Where-Object { $_ -like 'FAIL:*' });
+     maintenanceValue = if ($script:keys.ContainsKey($maintenancePath)) { $script:keys[$maintenancePath]['MaintenanceDisabled'] } else { $null };
+     taskCallCount = $script:taskCalls.Count;
      backupRemoved = !$script:keys[$backupPath].ContainsKey($runId) }
 }
 $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name = 'gap-before-last-read'; reads = 'on', 'off', 'off' }, @{ name = 'never'; reads = @('off') * 100 }) {
@@ -157,7 +183,7 @@ $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name 
   const expectedEnabledTasks = [
     "Windows Defender Cache Maintenance",
     "Windows Defender Cleanup",
-    "Windows Defender Custom Upkeep",
+    "Windows Defender Cleanup [1]",
     "Windows Defender Scheduled Scan",
   ];
   assert.deepEqual(report.cases, ["missing-key", "missing-value", "zero", "legacy"].map(name => ({
@@ -169,17 +195,54 @@ $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name 
   assert.deepEqual(report.taskCases, [
     {
       case: "missing-folder", pausedEnabled: [], restoredEnabled: [],
-      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [], backupRemoved: true,
+      taskRowPause: "OK: Defender scheduled tasks enabled (0 found) expected [], read []",
+      taskRowRestore: "OK: Defender scheduled tasks enabled (0 found) expected [], read []",
+      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [],
+      maintenanceValue: null, taskCallCount: 0, backupRemoved: true,
     },
     {
-      case: "missing-at-restore", pausedEnabled: [], restoredEnabled: ["Windows Defender Cache Maintenance"],
-      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [], backupRemoved: true,
+      case: "single-task", pausedEnabled: [], restoredEnabled: ["Windows Defender Scheduled Scan"],
+      taskRowPause: "OK: Defender scheduled tasks enabled (1 found) expected [], read []",
+      taskRowRestore: "OK: Defender scheduled tasks enabled (1 found) expected [Windows Defender Scheduled Scan], read [Windows Defender Scheduled Scan]",
+      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [],
+      maintenanceValue: null, taskCallCount: 2, backupRemoved: true,
+    },
+    {
+      case: "second-pause", pausedEnabled: [], restoredEnabled: ["Windows Defender Cache Maintenance", "Windows Defender Cleanup"],
+      taskRowPause: "OK: Defender scheduled tasks enabled (3 found) expected [], read []",
+      taskRowRestore: "OK: Defender scheduled tasks enabled (3 found) expected [Windows Defender Cache Maintenance, Windows Defender Cleanup], read [Windows Defender Cache Maintenance, Windows Defender Cleanup]",
+      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [],
+      maintenanceValue: null, taskCallCount: 4, backupRemoved: true,
+    },
+    {
+      case: "missing-at-restore", pausedEnabled: [], restoredEnabled: ["Windows Defender Cache Maintenance", "Windows Defender Extra"],
+      taskRowPause: "OK: Defender scheduled tasks enabled (2 found) expected [], read []",
+      taskRowRestore: "OK: Defender scheduled tasks enabled (2 found) expected [Windows Defender Cache Maintenance], read [Windows Defender Cache Maintenance] (missing: Windows Defender Cleanup)",
+      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS], pauseFailures: [], restoreFailures: [],
+      maintenanceValue: null, taskCallCount: 3, backupRemoved: true,
     },
     {
       case: "disable-fails", pausedEnabled: ["Windows Defender Cleanup"], restoredEnabled: ["Windows Defender Cache Maintenance", "Windows Defender Cleanup"],
+      taskRowPause: "FAIL: Defender scheduled tasks enabled (2 found) expected [], read [Windows Defender Cleanup] (Windows Defender Cleanup: Access denied)",
+      taskRowRestore: "OK: Defender scheduled tasks enabled (2 found) expected [Windows Defender Cache Maintenance, Windows Defender Cleanup], read [Windows Defender Cache Maintenance, Windows Defender Cleanup]",
       rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS],
-      pauseFailures: ["FAIL: Defender scheduled tasks enabled expected [], read [Windows Defender Cleanup] (Windows Defender Cleanup: Access denied)"],
-      restoreFailures: [], backupRemoved: true,
+      pauseFailures: ["FAIL: Defender scheduled tasks enabled (2 found) expected [], read [Windows Defender Cleanup] (Windows Defender Cleanup: Access denied)"],
+      restoreFailures: [], maintenanceValue: null, taskCallCount: 3, backupRemoved: true,
+    },
+    {
+      case: "backup-without-list", pausedEnabled: ["Windows Defender Cache Maintenance"], restoredEnabled: ["Windows Defender Cache Maintenance"],
+      taskRowPause: "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
+      taskRowRestore: "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
+      rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS],
+      pauseFailures: [
+        "FAIL: Automatic maintenance disabled: the saved settings have no maintenance",
+        "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
+      ],
+      restoreFailures: [
+        "FAIL: Automatic maintenance disabled: the saved settings have no maintenance",
+        "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
+      ],
+      maintenanceValue: 0, taskCallCount: 0, backupRemoved: false,
     },
   ]);
   assert.deepEqual(report.waits, [
@@ -190,11 +253,6 @@ $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name 
 });
 
 void test("Windows maintenance pauses every enabled Defender folder task inside the guest and checks every readback row", async context => {
-  assert.match(windowsMaintenance, /\$defenderTasksPath\s*=\s*'\\Microsoft\\Windows\\Windows Defender\\'/u);
-  assert.doesNotMatch(windowsMaintenance, /Windows Defender Scheduled Scan/u);
-  assert.match(windowsMaintenance, /Get-ScheduledTask\s+-TaskPath\s+\$defenderTasksPath/u);
-  assert.match(windowsMaintenance, /\$taskErrors\.Add\(/u);
-
   const directory = await mkdtemp(join(tmpdir(), "windows-maintenance-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const summary = join(directory, "summary.md"), config = join(directory, "host.json");
@@ -224,7 +282,7 @@ void test("Windows maintenance pauses every enabled Defender folder task inside 
 
   await writeFile(summary, "");
   assert.equal(await maintenance(tool, "host", "pause"), 0);
-  guestValue = [...okRows.slice(0, -1), "FAIL: Defender scheduled tasks enabled expected [], read [Windows Defender Cleanup] (Windows Defender Cleanup: Access denied)"].join("\n");
+  guestValue = [...okRows.slice(0, -1), "FAIL: Defender scheduled tasks enabled (2 found) expected [], read [Windows Defender Cleanup] (Windows Defender Cleanup: Access denied)"].join("\n");
   await writeFile(summary, "");
   assert.equal(await maintenance(tool, "host", "pause"), 1);
   assert.match(await readFile(summary, "utf8"), /Windows Defender Cleanup: Access denied/u);
@@ -234,6 +292,9 @@ void test("Windows maintenance pauses every enabled Defender folder task inside 
   assert.equal(await maintenance(tool, "host", "restore"), 0);
   facts = { ...facts, disk: facts.baseDisk };
   await assert.rejects(maintenance(tool, "host", "pause"), /checkpoint child disk/u);
+  facts = { ...facts, disk: "C:\\vm\\guest.avhdx", state: "Off" };
+  await assert.rejects(maintenance(tool, "host", "pause"), /checkpoint child disk/u);
+  assert.equal(await maintenance(tool, "host", "restore"), 0);
 });
 
 void test("Windows preflight leaves Claude sign-in to the save stage after stand-in setup", async context => {
