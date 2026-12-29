@@ -3018,6 +3018,7 @@ function createSpawnDirectoryResolver(options: Readonly<{
         path,
       });
       if (response.type === "directory.resolved" && "absolutePath" in response) return { absolutePath: response.absolutePath };
+      if (response.type === "error" && response.fieldPath === "workingDirectory") return { reason: "invalid", detail: response.message };
       if (response.type === "directory.resolved" && "reason" in response) {
         return { reason: response.reason };
       }

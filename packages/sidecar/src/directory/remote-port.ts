@@ -8,7 +8,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import type { UplinkActionName } from "@cairn/contract/fleet";
+import { LANE_COPY_REFUSALS, type UplinkActionName } from "@cairn/contract/fleet";
 import {
   Deadline,
   directoryListingErrorResponse,
@@ -50,6 +50,7 @@ type DirectoryResolveReason = "outside_root" | "not_found" | "not_directory" | "
 /** No machine answered about the folder itself, so nothing is known about it. */
 export const FOLDER_UNASKED = "unasked";
 type FolderLookup = Readonly<{ relativePath: string; absolutePath: string }>
+  | Readonly<{ reason: "invalid"; detail: string }>
   | Readonly<{ reason: DirectoryResolveReason | typeof FOLDER_UNASKED }>;
 
 function refusalCode(reason: unknown): string | undefined {
@@ -280,6 +281,9 @@ export class RemoteDirectoryResolver implements DirectoryResolverPort {
   public async resolve(message: DirectoryResolveMessage): Promise<ServerMessage> {
     const found = await this.lookUp(message);
     if (!("reason" in found)) return resolveResponse(message, found);
+    if ("detail" in found) {
+      return { type: "error", requestId: message.requestId, code: "not-found", message: found.detail, fieldPath: "workingDirectory" };
+    }
     return resolveResponse(message, { reason: found.reason === FOLDER_UNASKED ? "invalid" : found.reason });
   }
 
@@ -306,7 +310,12 @@ export class RemoteDirectoryResolver implements DirectoryResolverPort {
       return settled.settlement.result;
     }
     if (settled.settlement.outcome === "refused") {
-      return { reason: resolveRefusalReason(settled.settlement.reason) };
+      const { reason } = settled.settlement;
+      if (refusalCode(reason) === "source-held" && typeof reason === "object" && reason !== null && "cause" in reason) {
+        const detail = Object.values(LANE_COPY_REFUSALS).find(line => line === reason.cause);
+        if (detail !== undefined) return { reason: "invalid", detail };
+      }
+      return { reason: resolveRefusalReason(reason) };
     }
     return { reason: FOLDER_UNASKED };
   }
