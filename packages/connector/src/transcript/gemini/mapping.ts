@@ -254,11 +254,22 @@ function toolCallsOf(value: unknown, drops: string[], mask: TextMask): ToolCall[
     if (!isRecord(call)) { drops.push("tool-call:malformed"); return []; }
     const server = serverCallOf(call);
     return [{ callNumber, toolName: boundedLine(mask(server?.name ?? stringField(call, "name") ?? "unknown")),
-      inputSummary: inputSummaryOf(server === undefined ? call.args : server.input, INPUT_SUMMARY_FIELDS, mask) }];
+      inputSummary: server === undefined ? inputSummaryOf(call.args, INPUT_SUMMARY_FIELDS, mask) : serverInputSummary(server.input, mask) }];
   });
 }
 
 /** Named `server.tool`, as Codex names it. In `transcript.jsonl` each argument is JSON text, so a name stands in quotes. */
+function serverInputSummary(input: unknown, mask: TextMask): MaskedText {
+  if (typeof input !== "string") return inputSummaryOf(input, INPUT_SUMMARY_FIELDS, mask);
+  try {
+    const parsed: unknown = JSON.parse(input);
+    return isRecord(parsed) ? inputSummaryOf(parsed, INPUT_SUMMARY_FIELDS, mask) : boundedLine(mask(input));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return boundedLine(mask(input));
+  }
+}
+
 function serverCallOf(call: Record<string, unknown>): Readonly<{ name: string; input: unknown }> | undefined {
   if (call.name !== "call_mcp_tool" || !isRecord(call.args)) return undefined;
   const { args } = call;

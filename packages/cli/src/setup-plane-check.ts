@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { addAbortListener } from "node:events";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -220,11 +221,29 @@ function toolNotices(results: SetupPlaneReport["results"]): string[] {
   ] as const).flatMap(([proof, line, why]) => kinds(proof) === "" ? [] : [`${line}: ${kinds(proof)}${why}.`]);
 }
 
-/** One more reading instead of a wait. Everything else keeps its first report, which the end of the check compares. */
-async function readGeminiAgain(statuses: Map<string, AgentFeedStatusMessage>, machine: string, read: () => Promise<Map<string, AgentFeedStatusMessage>>): Promise<void> {
+async function readGeminiAgain(statuses: Map<string, AgentFeedStatusMessage>, machine: string,
+  read: (until: AbortSignal) => Promise<Map<string, AgentFeedStatusMessage>>, signal: AbortSignal, clock = SYSTEM_TOOL_CLOCK): Promise<void> {
   const first = statuses.get(machine);
-  if (first?.corpusTools?.gemini !== "missing" || (await read()).get(machine)?.corpusTools?.gemini !== "registered") return;
-  statuses.set(machine, { ...first, corpusTools: { ...first.corpusTools, gemini: "registered" } });
+  if (first?.corpusTools?.gemini !== "missing") return;
+  const limit = new AbortController();
+  const until = AbortSignal.any([signal, limit.signal]);
+  let listener: ReturnType<typeof addAbortListener> | undefined;
+  const stopped = new Promise<undefined>(resolve => {
+    listener = addAbortListener(until, () => resolve(undefined));
+  });
+  const timer = clock.set(() => limit.abort(), TOOL_REPORT_POLL_MILLISECONDS);
+  try {
+    const next = await Promise.race([stopped, Promise.resolve().then(() => read(until))]);
+    signal.throwIfAborted();
+    if (!limit.signal.aborted && next?.get(machine)?.corpusTools?.gemini === "registered") {
+      statuses.set(machine, { ...first, corpusTools: { ...first.corpusTools, gemini: "registered" } });
+    }
+  } catch (error) {
+    if (signal.aborted) throw error;
+  } finally {
+    listener?.[Symbol.dispose]();
+    clock.clear(timer);
+  }
 }
 
 // Expectations are held against the one named machine.
@@ -251,13 +270,13 @@ function passed(report: SetupPlaneReport): void {
 
 // A machine can drop off, or change its build or its tools, while its agents are checked.
 function requireUnchanged(machines: SetupPlaneReport["machines"], before: Map<string, AgentFeedStatusMessage>, after: Map<string, AgentFeedStatusMessage>, visit: (node: string) => void): void {
-  for (const { nodeId } of machines) {
+  for (const { nodeId, kinds } of machines) {
     if (after.get(nodeId)?.status !== "feed-available") {
       visit(nodeId);
       throw new SetupCheckFailure("uncertain", "machine-offline", "The machine went offline during the check.");
     }
     // Gemini's report can still follow its registration here, so it counts only where its tools were tried.
-    const tried = before.get(nodeId)?.corpusTools?.gemini === "registered" ? SETUP_FINAL_AGENTS : WAITED_FOR_AGENTS;
+    const tried = kinds.includes("gemini") && before.get(nodeId)?.corpusTools?.gemini === "registered" ? SETUP_FINAL_AGENTS : WAITED_FOR_AGENTS;
     const said = (status: AgentFeedStatusMessage | undefined) => JSON.stringify([status?.build, ...tried.map(kind => status?.corpusTools?.[kind])]);
     if (said(before.get(nodeId)) === said(after.get(nodeId))) continue;
     visit(nodeId);
@@ -333,10 +352,13 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
       for (const agentKind of [...target.kinds]) {
         machine = target.nodeId; kind = agentKind;
         signal.throwIfAborted();
+        if (kind === "gemini") {
+          await readGeminiAgain(statuses, machine, until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime.clock);
+          signal.throwIfAborted();
+        }
         const nonce = randomUUID();
         name = planeAgentCheckName(nonce);
         runtime.progress?.({ machine, kind, name });
-        if (kind === "gemini") await readGeminiAgain(statuses, machine, () => readFleetSnapshot(endpoint, open, expected[0]!, signal));
         const plan = toolPlan(statuses.get(machine), kind);
         const result = await (runtime.checkAgent ?? checkPlaneAgent)(agentInput(machine, kind, plan), environment, {
           loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,

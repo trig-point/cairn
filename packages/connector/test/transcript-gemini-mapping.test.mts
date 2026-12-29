@@ -138,8 +138,10 @@ void test("names an agy call to a tool server by server and tool, and marks the 
       result(7, "3 hits"),
       result(8, "Canceled by the user", { status: "CANCELED" }),
       result(9, "Started in the background", { status: "RUNNING" }),
-      response(10, [{ name: "call_mcp_tool", args: { Arguments: "{}", ServerName: '"cairn-corpus"', ToolName: '"index_status"' } }]),
+      response(10, [{ name: "call_mcp_tool", args: { Arguments: '{"query":"rows"}', ServerName: '"cairn-corpus"', ToolName: '"index_status"' } }]),
       result(11, "engine: from transcript.jsonl"),
+      response(12, [call("docs", { Arguments: "unparsed arguments" })]),
+      result(13, "done"),
     ]);
     const items = await itemsOf(readerFor(geminiHome));
     assert.deepEqual(items.flatMap((item) => item.kind === "tool" ? [[item.toolName, item.inputSummary, item.text?.split("\n")[0], item.failed]] : []), [
@@ -150,7 +152,8 @@ void test("names an agy call to a tool server by server and tool, and marks the 
       ["docs.index_status", "rows", "3 hits", undefined],
       ["run_command", "sleep 60", "Canceled by the user", true],
       ["run_command", "pnpm dev", "Started in the background", undefined],
-      ["cairn-corpus.index_status", "", "engine: from transcript.jsonl", undefined],
+      ["cairn-corpus.index_status", "rows", "engine: from transcript.jsonl", undefined],
+      ["docs.index_status", "unparsed arguments", "done", undefined],
     ]);
   });
 });
