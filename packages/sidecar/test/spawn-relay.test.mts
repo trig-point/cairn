@@ -697,6 +697,72 @@ void test("managed relay returns an unreadable MCP list, another Codex version o
   }
 });
 
+void test("managed relay sends no brief on a Gemini model mismatch, marks unproved runs non-reusable with their pane, and keeps the refusal after a connector restart", {
+  timeout: TEST_HANG_CEILING_MILLISECONDS,
+}, async (context) => {
+  const nodeId = "target";
+  const route = { label: "Gemini gateway", revision: "a".repeat(64) };
+  const identity = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
+  const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+  const geminiRequest = {
+    ...frame, kind: "gemini" as const, model: "gemini-3.1-flash-lite-preview", workingDirectory: ".",
+    profile: { identity },
+    placement: { version: "1" as const, mode: "explicit" as const, nodeId, startId, confirmation: { nodeId, startId, kind: "gemini" as const, route } },
+  };
+  for (const scenario of [
+    { name: "ended", start: { outcome: "refused" as const, reason: { code: "gemini-model-mismatch" as const, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true } }, withAttempt: true, expectedOutcome: "refused" as const },
+    { name: "unproved", start: { outcome: "refused" as const, reason: { code: "gemini-model-mismatch" as const, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false } }, withAttempt: false, expectedOutcome: "placement" as const },
+    { name: "restarted", start: { outcome: "unknown" as const, cause: "connector restarted" }, withAttempt: true, expectedOutcome: "refused" as const },
+  ]) {
+    const world = spawnHarness(nodeId, {
+      managedRouteFor: () => route,
+      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }),
+      protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+    });
+    for (const capabilities of [world.capabilities, world.offered]) capabilities.add("agent.start.attempt");
+    world.dispatcher.queue("workspace.create", { outcome: "ok", result: {
+      paneId: "pane-1", terminalId: "terminal-1", workspaceId: "workspace-1", profileReceipt: identity.epoch,
+    } });
+    world.dispatcher.queue("agent.start", scenario.start);
+    world.dispatcher.onDispatch = (action) => {
+      if (action === "agent.start.attempt" && scenario.withAttempt) {
+        const attemptId = (world.dispatcher.payloads.at(-1) as Readonly<{ attemptId: string }>).attemptId;
+        world.dispatcher.queue("agent.start.attempt", {
+          outcome: "ok",
+          result: {
+            kind: "bound", start: "consumed",
+            pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+            receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+            settlement: {
+              kind: "model-mismatch", attemptId,
+              requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+            },
+          },
+        });
+      }
+    };
+    const reservations = LaneReservations.open(":memory:", undefined, () => assert.fail("No capacity reading is needed"));
+    context.after(() => reservations.close());
+    const spawn = new SpawnHandler({
+      accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port, reservations,
+      readStartAttempt: (node, id, revoke) => world.port.recoverAttempt(node, id, revoke),
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/work" }) },
+      placement: { nodes: () => [nodeId], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    });
+    const relay = new SpawnRelay({ ...harness().options, spawn, readSpawnProfile: () => Promise.resolve(identity) });
+    const reply = await relay.relay("source", geminiRequest, new AbortController().signal);
+    assert.equal(reply.outcome, scenario.expectedOutcome, `${scenario.name}: ${JSON.stringify(reply)}`);
+    assert.match("message" in reply ? reply.message ?? "" : "", /Gemini 4 Neon \(High\)/u, scenario.name);
+    assert.match("message" in reply ? reply.message ?? "" : "", /gemini-3\.1-flash-lite-preview/u, scenario.name);
+    if (scenario.name === "unproved") {
+      assert.equal("message" in reply ? reply.message : "", "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane. (request=spawn-request-3)");
+    }
+    assert.equal(world.dispatcher.actions.includes("agent.prompt"), false, scenario.name);
+    assert.equal(world.dispatcher.actions.includes("pane.send_input"), false, scenario.name);
+  }
+});
+
 void test("a relay cannot take over another owner's lease", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const { relay, leases, calls } = harness();
   leases.claim({ nodeId: "target", sessionId: "session" }, "other-owner", "other-request");

@@ -73,6 +73,7 @@ function spawnFacts(spawned: AgentSpawnedMessage) {
     ...(spawned.route === undefined ? {} : { route: spawned.route }),
     ...(spawned.ownCopy === undefined ? {} : { ownCopy: spawned.ownCopy }),
     ...(spawned.ownCopyLine === undefined ? {} : { ownCopyLine: spawned.ownCopyLine }),
+    ...(spawned.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
     ...(spawned.groupingStatus === undefined ? {} : { groupingStatus: spawned.groupingStatus }),
     ...(spawned.groupingReason === undefined ? {} : { groupingReason: spawned.groupingReason }),
     ...(spawned.model === undefined ? {} : { model: spawned.model }), ...(spawned.effort === undefined ? {} : { effort: spawned.effort }) };
@@ -219,8 +220,8 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 /** How a relayed start's brief ended when it may not have arrived. */
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
-// Reported as a refusal even when the pane stays: no launch was written, or the agent has since exited.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "codex-sign-in-expired"]);
+// Reported as a refusal even when the pane stays: no launch was written, the agent has exited, or an unended gemini-model-mismatch still runs in the pane.
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.

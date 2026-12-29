@@ -169,7 +169,7 @@ export function readClaudeStopScreen(screen: string): "approval" | "question" | 
   return turnWorking(lines, composer) ? "working" : "unclear";
 }
 
-const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
+export const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
 const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
 const GEMINI_QUEUED_ROW = /^▸\s/u;
 /** One row of agy's task strip. */
