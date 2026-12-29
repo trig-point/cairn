@@ -103,13 +103,13 @@ export { readReportedMachines, SERVER_LOCK_COMMAND, type ReportedMachines } from
 export { removeMachineConfigRow } from "./revoke-config.ts";
 export { createWindowsConfigWriteOperations, securePrivateDirectory, secureWindowsDirectories, takePrivateRunLock, secureWindowsPrivateDirectories, sweepWindowsPublicationTemps, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type PrivateDirectoryOptions, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "./windows-private-publication.ts";
 export { windowsAtomicAsset, type WindowsAtomicAsset } from "./windows-atomic-asset.ts";
-export { AtomicOpenError, type AtomicOpenFailure, type AtomicSession } from "./windows-atomic-client.ts";
+export type { AtomicOpenFailure, AtomicSession } from "./windows-atomic-client.ts";
 export { type AtomicReceiptFacts, type AtomicSessionReceipt } from "./windows-atomic-result.ts";
 export type { SessionBudget } from "./windows-atomic-budget.ts";
 export { openAtomicSession, type AtomicOpenOptions } from "./windows-atomic-transport.ts";
 export type { AtomicLaunchIdentity } from "./windows-atomic-client.ts";
 export { windowsToolCommandLine, type AtomicTarget } from "./windows-atomic-request.ts";
-export { AtomicSessionError, startWindowsJobTool, type WindowsJobTool, type WindowsJobToolExit, type WindowsJobToolOptions } from "./windows-job-tool.ts";
+export { AtomicOpenError, AtomicSessionError, startWindowsJobTool, type WindowsJobTool, type WindowsJobToolExit, type WindowsJobToolOptions } from "./windows-job-tool.ts";
 export { connectWorkerChannel, type WorkerChannel } from "./windows-worker-channel.ts";
 export { windowsTaskHostAsset, type WindowsTaskHostAsset } from "./windows-task-host-asset.ts";
 export { taskHostFiles, type TaskHostFiles, type TaskHostWrite } from "./windows-task-host-file.ts";

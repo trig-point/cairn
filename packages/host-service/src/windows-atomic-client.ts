@@ -76,14 +76,19 @@ const OPEN_MESSAGES: Readonly<Record<AtomicOpenFailure, string>> = {
   closed: "The Windows session closed while opening",
 };
 
-/** Carries only a reason code and fixed text: no frame, source or secret byte reaches it. */
+type AtomicOpenStage = Extract<FrameKind, "server-hello" | "server-proof" | "budget-bound" | "staged" | "ready">;
+
+/** Carries only fixed words: no frame, source or secret byte reaches it. */
 export class AtomicOpenError extends Error {
   public readonly reason: AtomicOpenFailure;
 
-  public constructor(reason: AtomicOpenFailure) {
+  public readonly waitingFor: AtomicOpenStage | undefined;
+
+  public constructor(reason: AtomicOpenFailure, waitingFor?: AtomicOpenStage) {
     super(OPEN_MESSAGES[reason]);
     this.name = "AtomicOpenError";
     this.reason = reason;
+    this.waitingFor = waitingFor;
   }
 }
 
@@ -133,7 +138,7 @@ const u64 = (value: number): Buffer => {
 };
 
 type SendFrame = (kind: FrameKind, payload: Buffer) => void;
-type ExpectFrame = (kind: FrameKind, failure: AtomicOpenFailure) => Promise<Frame>;
+type ExpectFrame = (kind: AtomicOpenStage, failure: AtomicOpenFailure) => Promise<Frame>;
 
 async function startWorker(
   options: AtomicSessionOptions, transport: AtomicClientTransport, send: SendFrame, expect: ExpectFrame,
@@ -173,9 +178,9 @@ export async function openAtomicSession(options: AtomicSessionOptions, transport
   const origin = options.origin ?? transport.now();
   let sequence = 1n;
   const send = (kind: FrameKind, payload: Buffer): void => transport.send({ kind, runId: options.runId, sequence: sequence++, payload });
-  const expect = async (kind: FrameKind, failure: AtomicOpenFailure): Promise<Frame> => {
-    const frame = await transport.receive().catch(() => { throw new AtomicOpenError("closed"); });
-    if (frame.kind !== kind) throw new AtomicOpenError(failure);
+  const expect = async (kind: AtomicOpenStage, failure: AtomicOpenFailure): Promise<Frame> => {
+    const frame = await transport.receive().catch(() => { throw new AtomicOpenError("closed", kind); });
+    if (frame.kind !== kind) throw new AtomicOpenError(failure, kind);
     return frame;
   };
   let killed = false;

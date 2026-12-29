@@ -2616,6 +2616,21 @@ void test("a seat outside the gateway starts while the model list is unanswered"
   assert.equal(startedWhileHeld, true);
 });
 
+void test("a review names whether the checkout or base could not be read", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const base = await fixture.run("unreadable-base", "--base-remote", "missing");
+  assert.equal(base.exitCode, 2);
+  const baseOutcome = (JSON.parse(base.output[0]!) as PanelEnvelope).seats[0]?.outcome;
+  assert.equal(baseOutcome?.status, "config_error");
+
+  writeFileSync(join(fixture.repo, ".git", "index"), "not an index");
+  const checkout = await fixture.run("unreadable-checkout");
+  assert.equal(checkout.exitCode, 2);
+  const checkoutOutcome = (JSON.parse(checkout.output[0]!) as PanelEnvelope).seats[0]?.outcome;
+  assert.equal(checkoutOutcome?.status, "config_error");
+  assert.deepEqual([baseOutcome.reason, checkoutOutcome.reason], ["Review base could not be read", "Review checkout could not be read"]);
+});
+
 void test("a checkout made with CRLF line endings is clean until its content changes", async context => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-crlf-")));
   const names = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
