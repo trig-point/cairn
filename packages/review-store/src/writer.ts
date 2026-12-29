@@ -7,7 +7,7 @@ import { inspectReviewHistory, requireWritableHistory, ReviewHistoryError, sameF
 import type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 import { isReviewReceiptId, provisionReceiptTable, recordReviewReceipt } from "./receipts.ts";
 import type { ReceiptedReviewOperation, ReceiptedReviewResult, ReviewOperationIdentity } from "./receipts.ts";
-import { recordPanelRunWithin, roundRunProblems } from "./panel-runs.ts";
+import { recordPanelRunWithin, recordPanelSetUpWithin, roundRunProblems } from "./panel-runs.ts";
 import { commitOf } from "./report-rounds.ts";
 import { AmbiguousRepoError, repoLinkOf, repoSpellingForWrite, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import type { RepoLinks } from "./repo-key.ts";
@@ -274,6 +274,9 @@ function writeReceipted(
     case "panel-run":
       verifyWriterSchema(database);
       return recordPanelRunWithin(database, identity.callerNodeId, request.input, timestamp);
+    case "set-up":
+      verifyWriterSchema(database);
+      return recordPanelSetUpWithin(database, identity.callerNodeId, request.input, timestamp);
     case "repair-check":
       verifyWriterSchema(database);
       return recordRepairWithin(database, identity.callerNodeId, request.input, timestamp, required);

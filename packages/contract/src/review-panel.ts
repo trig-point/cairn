@@ -10,6 +10,20 @@ export const yoRefusalReason = /^\d{3}(?:\/(?=.{1,48}$)[a-z]+(?:[_-][a-z]+)*)?$/
 /** The companies whose models review. */
 export const REVIEW_COMPANIES = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot", "minimax", "ember", "alibaba", "meta", "xai", "xiaomi"] as const;
 export type ReviewCompany = (typeof REVIEW_COMPANIES)[number];
+/** The company name and the setup step to add its reviewer, when available. */
+export const REVIEW_COMPANY_NAMES: Readonly<Record<ReviewCompany, Readonly<{ name: string; add?: string }>>> = {
+  openai: { name: "Codex", add: "sign in to Codex where reviews run" },
+  anthropic: { name: "Claude", add: "sign in to Claude where reviews run" },
+  google: { name: "Gemini", add: "add Gemini on the host with cairn setup" },
+  zhipu: { name: "GLM" }, deepseek: { name: "DeepSeek" }, moonshot: { name: "Kimi" }, minimax: { name: "MiniMax" },
+  ember: { name: "Ember" }, alibaba: { name: "Qwen" }, meta: { name: "Muse" }, xai: { name: "Grok" }, xiaomi: { name: "MiMo" },
+};
+
+/** `offered` are the companies that could give a second opinion; the one that reviews is left out. */
+export function oneCompanyLine(company: ReviewCompany, offered: readonly ReviewCompany[]): string {
+  const steps = offered.filter(other => other !== company).flatMap(other => REVIEW_COMPANY_NAMES[other].add ?? []);
+  return `Reduced: only ${REVIEW_COMPANY_NAMES[company].name} reviews.${steps.length ? ` For a second opinion, ${steps.join(" or ")}` : ""}`;
+}
 /** The models that can read a repair, in the order they are tried. */
 export const repairModels: readonly Readonly<{ model: string; company: "openai" | "anthropic" | "google" }>[] = [
   { model: "gpt-6.2-sol", company: "openai" }, { model: "claude-opus-5-6", company: "anthropic" }, { model: "gemini-4-neon", company: "google" },
