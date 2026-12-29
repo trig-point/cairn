@@ -43,13 +43,17 @@ async function linuxProcessFolders(signal: AbortSignal): Promise<string[]> {
   return folders;
 }
 
-export async function outsideTerminal(root: string, signal: AbortSignal, platform = process.platform, lsof = run): Promise<boolean> {
+function readDarwinFolders(signal: AbortSignal) {
+  return run("/usr/sbin/lsof", ["-n", "-P", "-d", "cwd", "-F0n"], {
+    windowsHide: true, signal, timeout: 5_000, maxBuffer: 8 * 1024 * 1024,
+  });
+}
+
+export async function outsideTerminal(root: string, signal: AbortSignal, platform = process.platform, lsof = readDarwinFolders): Promise<boolean> {
   if (platform === "win32") return false;
   if (platform === "linux") return (await linuxProcessFolders(signal)).some(folder => isInsideRoot(root, folder));
   if (platform !== "darwin") throw new Error("Process folder checks are unavailable.");
-  const { stdout } = await lsof("/usr/sbin/lsof", ["-n", "-P", "-d", "cwd", "-F0n"], {
-    windowsHide: true, signal, timeout: 5_000, maxBuffer: 8 * 1024 * 1024,
-  });
+  const { stdout } = await lsof(signal);
   const folders = stdout.split("\0").flatMap(field => field.startsWith("n/") ? [field.slice(1)] : []);
   if (folders.length === 0) throw new Error("Process folders could not be read.");
   return folders.some(folder => isInsideRoot(root, folder));
