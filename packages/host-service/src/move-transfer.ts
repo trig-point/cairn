@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { retryConnect, type RetryClock } from "@cairn/contract/connect-retry";
 import { MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
 import { MovePipeCut, type DialMovePipe, type MovePipeEnd } from "./move-pipe-client.ts";
-import { damagedMove, makeMoveReceiver, moveFingerprint, moveSealInfo, openMoveSender, type ClearChunk, type MoveSealRecord } from "./move-seal.ts";
+import { damagedMove, makeMoveReceiver, moveFingerprint, moveSealInfo, moveTransferError, openMoveSender, type ClearChunk, type MoveSealRecord } from "./move-seal.ts";
 import { securePrivateDirectory } from "./windows-private-publication.ts";
 
 export type MoveTransferOptions = Readonly<{
@@ -98,7 +98,7 @@ async function* readItems(items: readonly MoveSendItem[]): AsyncGenerator<ClearC
       yield { name, bytes: Buffer.alloc(0), end: true };
     }
   } catch (error) {
-    throw new Error("Could not read a move item.", { cause: error instanceof Error ? error.name : undefined });
+    throw moveTransferError("Could not read a move item.", error);
   }
 }
 
@@ -128,7 +128,7 @@ export async function sendMoveItems(options: MoveTransferOptions, items: readonl
           const chunk = await chunks.next();
           if (chunk.done) break;
           pending = await sender.seal(chunk.value, chunk.value.name, next).catch((error: unknown) => {
-            throw new Error("Could not seal a move chunk.", { cause: error instanceof Error ? error.name : undefined });
+            throw moveTransferError("Could not seal a move chunk.", error);
           });
         }
         await pipe.send(pending);
@@ -211,6 +211,7 @@ export async function createMoveReceiver() {
           // The sender may already have its last acknowledgement if the final receipt is lost.
           if (!(error instanceof MovePipeCut) || received.length !== names.length || options.signal.aborted) throw error;
         });
+        options.signal.throwIfAborted();
         return await use(received);
       } finally {
         try { await output?.close(); } finally { await rm(scratch, { recursive: true, force: true }); }

@@ -6,8 +6,9 @@ import { keyFingerprintSchema, type HostRecordEntry } from "@cairn/contract/host
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core";
 
 const suite = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
-export const damagedMove = (cause?: unknown) => new Error("The move data is damaged or out of order.",
+export const moveTransferError = (message: string, cause: unknown) => new Error(message,
   { cause: cause instanceof Error ? cause.name : undefined });
+export const damagedMove = (cause?: unknown) => moveTransferError("The move data is damaged or out of order.", cause);
 export const moveFingerprint = (publicKey: Buffer): string => createHash("sha256").update(publicKey).digest("hex");
 
 export type MoveSealRecord = Pick<HostRecordEntry, "role" | "number" | "outcome" | "receiverKey">;
@@ -59,7 +60,7 @@ export async function openMoveSender(publicKey: Buffer, info: Buffer) {
       },
     };
   } catch (error) {
-    throw new Error("Could not start a seal for the move.", { cause: error instanceof Error ? error.name : undefined });
+    throw moveTransferError("Could not start a seal for the move.", error);
   }
 }
 
@@ -86,7 +87,7 @@ export async function makeMoveReceiver() {
           },
         };
       } catch (error) {
-        throw new Error("Could not open the move seal.", { cause: error instanceof Error ? error.name : undefined });
+        throw moveTransferError("Could not open the move seal.", error);
       }
     },
   };
