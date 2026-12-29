@@ -427,8 +427,8 @@ void test("composition relays each connector hello's launch models to the browse
     assert.equal(latestPresence(), undefined);
     await closeWebSocket(legacy);
     const negotiated = await connect({ claude: ["opus"] }, { gemini: "present" }, true);
-    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models", sentAtMilliseconds: 0, launchModels: { gemini: ["gemini-4-neon"] } }));
-    await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ claude: ["opus"], gemini: ["gemini-4-neon"] }), "negotiated models in the browser feed");
+    negotiated.send(serializeFrame({ type: "connector.heartbeat", nonce: "models", sentAtMilliseconds: 0, launchModels: { gemini: ["gemini-4-neon"], muse: ["muse-spark-1.3"] } }));
+    await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ claude: ["opus"], muse: ["muse-spark-1.3"], gemini: ["gemini-4-neon"] }), "negotiated models in the browser feed");
     assert.ok(diagnostics.some((message) => String(message).includes(
       `connector ${REMOTE_NODE_ID} hello: launch models ignored (zed: unknown agent kind; claude: empty list)`,
     )));

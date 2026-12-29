@@ -75,6 +75,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
   { name: "webhooks", root: "fleet", path: ".webhooks", kind: "sqlite", after: "stays" },
   { name: "images", root: "fleet", path: ".sent-images", kind: "folder", after: "stays", linked: true },
+  // A saved count would let tries already made be made again.
+  { name: "api-error-retries", root: "fleet", path: ".api-error-retries.json", kind: "file", after: "kept" },
   { name: "review-line", root: "fleet", path: ".review-line.json", kind: "file", after: "stays" },
   { name: "architecture", root: "fleet", path: ".architecture.json", kind: "file", after: "stays" },
   { name: "machine-reports", root: "fleet", path: ".machine-reports.json", kind: "file", after: "stays" },

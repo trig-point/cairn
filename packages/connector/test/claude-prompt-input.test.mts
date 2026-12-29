@@ -5,6 +5,7 @@ import {
   promptStandsInLine,
   readAgentInputLine,
   readDeliveryScreen,
+  modelSwitchRefusal,
   readGeminiSwitchScreen,
   readIdleEmptyComposer,
   readInputLine,
@@ -423,6 +424,27 @@ void test("agy's turn shows by its spinner, queued row or footer, over a task st
     ["ready", "busy", "busy", "busy", "busy"]);
   }
   assert.equal(readGeminiSwitchScreen("  loading"), "unclear");
+});
+
+void test("a Gemini model switch names why agy is not quiet, from its status and screen", () => {
+  const rule = "─".repeat(60);
+  const screen = (above: string, box = ">", strip: readonly string[] = []) =>
+    [above, rule, box, rule, ...strip.flatMap((row) => [row, rule]), "? for shortcuts          Gemini 4 · high"].join("\n");
+  for (const [status, text, refusal] of [
+    ["idle", screen("  done"), undefined],
+    ["done", screen("  done"), undefined],
+    ["working", screen("  done"), "working"],
+    [undefined, screen("  done"), "working"],
+    ["idle", screen("⣾ Running command... 7s"), "working"],
+    ["blocked", screen("  done"), "question"],
+    ["idle", screen("  done", "> half a draft"), "draft"],
+    ["idle", screen("▸ queued note..."), "queued"],
+    ["idle", screen("  done", ">", ["  ● [06:30:07] sleep 7171 running"]), "background-task"],
+    ["idle", screen("● [06:30:07] sleep 7171 running"), "background-task"],
+    ["idle", "  loading", "screen-unread"],
+  ] as const) {
+    assert.equal(modelSwitchRefusal(status, text), refusal, `${String(status)}: ${text}`);
+  }
 });
 
 void test("agy's box is read with its slash menu under it", () => {

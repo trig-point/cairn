@@ -1,6 +1,6 @@
 import { GLOSSARY_CONTEXT_MAX_CHARS, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
 
-import { codeSpanAddress, isGlossaryTerm } from "./codeSpans.ts";
+import { cairnCommandTerm, codeSpanAddress, isGlossaryTerm, mentionsCairn } from "./codeSpans.ts";
 
 export interface TreeNode {
   type: string;
@@ -81,16 +81,19 @@ export const WEB_ADDRESS: TextRule = {
 };
 
 // The mark is node data, which neither Markdown nor HTML can write and the sanitizer copies.
-export const DEFINITION: TextRule = {
+export const DEFINITION = {
   kind: "span",
   wrap: (code, block) => {
     const text = textOf(code).trim();
-    if (!isGlossaryTerm(text)) return undefined;
-    const term = clipTerm(text);
-    const context = block === undefined ? term : glossaryContext(textOf(block), term, textBefore(block, code) ?? "");
+    const command = cairnCommandTerm(text);
+    if (command === undefined && !isGlossaryTerm(text)) return undefined;
+    const term = command ?? clipTerm(text);
+    // Near a mention of Cairn the term travels alone, so no value of a command line beside it leaves the page.
+    const around = command !== undefined || block === undefined ? "" : textOf(block);
+    const context = around === "" || mentionsCairn(around) ? term : glossaryContext(around, term, textBefore(block!, code) ?? "");
     return { ...code, data: { ...code.data, glossary: { term, context } } };
   },
-};
+} satisfies TextRule;
 
 /** `run` split by the first rule that matches it, with later rules applied to what is left; null when none does. */
 function splitRun(run: string, inCode: boolean, rules: readonly TextRule[], around: Surroundings): TreeNode[] | null {
@@ -116,7 +119,22 @@ function splitRun(run: string, inCode: boolean, rules: readonly TextRule[], arou
   return null;
 }
 
+/** A Cairn command keeps its hover beside the links behind it: the text ahead of the first link carries it. */
+function commandWithLinks(code: TreeNode, rules: readonly TextRule[], around: Surroundings): TreeNode | undefined {
+  const marked = rules.includes(DEFINITION) ? DEFINITION.wrap(code, undefined) : undefined;
+  if (marked === undefined || cairnCommandTerm(textOf(code).trim()) === undefined) return undefined;
+  const [first, ...linked] = splitRun(textOf(code), true, rules, around) ?? [];
+  if (first?.type !== "text" || linked.length === 0) return marked;
+  const lead = (first.value ?? "").trimEnd();
+  return { ...code, children: [
+    { type: "element", tagName: "span", properties: {}, data: marked.data ?? {}, children: [{ type: "text", value: lead }] },
+    { type: "text", value: (first.value ?? "").slice(lead.length) }, ...linked,
+  ] };
+}
+
 function applyToCodeSpan(code: TreeNode, block: TreeNode | undefined, asWritten: boolean, rules: readonly TextRule[], around: Surroundings): TreeNode {
+  const command = asWritten ? undefined : commandWithLinks(code, rules, around);
+  if (command !== undefined) return command;
   for (const rule of rules) {
     if (rule.kind === "span") {
       const wrapped = rule.wrap(code, block);

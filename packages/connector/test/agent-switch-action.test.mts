@@ -4,20 +4,21 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 
 import {
   CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSidecarFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
 import {
-  cancelAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, rewriteIdentityHints, saveAgentSwitch, updateAgentSwitch, type SavedSwitch,
+  cancelAgentSwitch, completeAgentSwitch, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath, rewriteIdentityHints, saveAgentSwitch, updateAgentSwitch, type SavedSwitch,
 } from "../src/agent-identities.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
-import { runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
+import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
 import { LivePermissionModeReader } from "../src/live-permission-mode.ts";
 import type { FleetConnectorOptions } from "../src/connector.ts";
 import { connectorLists } from "./support/connector-lists.mts";
@@ -866,5 +867,102 @@ void test("a restart for the role saves nothing where the mode is unread or is a
     const { path, deps } = await scratch(t, over);
     await assert.rejects(runAgentSwitch({ ...save, forRole: true, permissionMode: "default" }, deps), words);
     assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+  }
+});
+
+const geminiAgent = { ...agent, agent_status: "idle",
+  agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: switchSession } } as unknown as RawAgentSnapshot;
+const modelSave = { step: "save", switchId: "switch-1", paneId: "w1:p1", terminalId: "term-1", sessionId: switchSession,
+  launch: { to: { model: "gemini-4-neon", effort: "high" } } } as const satisfies AgentSwitchActionPayload;
+
+function geminiProcess(...argv: readonly string[]): Partial<AgentSwitchDependencies> {
+  return { listAgents: () => Promise.resolve([geminiAgent]), processInfo: () => Promise.resolve({ shell_pid: 10,
+    foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv: ["agy", ...argv] }] }) };
+}
+
+const quiet: NonNullable<AgentSwitchDependencies["model"]> = {
+  refusal: () => Promise.resolve(undefined), newestAnswer: () => Promise.resolve(undefined),
+};
+
+void test("a model switch is saved with the mode its process runs in and the pair it leaves", async (context) => {
+  const low = { pair: { model: "gemini-4-neon", effort: "low" }, atMs: 200 } as const;
+  for (const [name, argv, answer, mode, from] of [
+    ["from the arguments", ["--model", "gemini-4-neon-medium"], undefined, "default", { model: "gemini-4-neon", effort: "medium" }],
+    ["a newer answer wins", ["--model", "gemini-4-neon-medium", "--dangerously-skip-permissions"], low, "bypass", low.pair],
+    ["an answer older than the process", ["--model", "gemini-4-neon-medium"], { ...low, atMs: 50 }, "default",
+      { model: "gemini-4-neon", effort: "medium" }],
+    ["nothing names one", [], undefined, "default", undefined],
+  ] as const) {
+    const { deps } = await scratch(context, { ...geminiProcess(...argv),
+      model: { ...quiet, newestAnswer: () => Promise.resolve(answer) } });
+    const { switch: saved } = await runAgentSwitch(modelSave, deps);
+    assert.deepEqual([saved.permissionMode, saved.launch],
+      [mode, { to: modelSave.launch.to, ...(from === undefined ? {} : { from }) }], name);
+  }
+});
+
+void test("a model switch saves nothing for an agent that is not quiet, unread or already on the pair", async (context) => {
+  for (const [over, words] of [
+    ...(["working", "question", "draft", "background-task", "queued", "screen-unread"] as const).map((refusal) =>
+      [{ ...geminiProcess(), model: { ...quiet, refusal: () => Promise.resolve(refusal) } },
+        new RegExp(modelRefusalWords(refusal), "u")] as const),
+    [{ ...geminiProcess("--model", "gemini-4-neon-high"), model: quiet }, /Already runs that model/u],
+    [{ ...geminiProcess(), processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
+      foreground_processes: [{ pid: 11 }] }), model: quiet }, /permission mode/u],
+    [{ ...geminiProcess("--dangerously-skip-permissions"), allowBypass: false, model: quiet }, /Bypass not allowed here/u],
+    [geminiProcess(), /saves no switch/u],
+  ] as const) {
+    const { path, deps } = await scratch(context, over);
+    await assert.rejects(runAgentSwitch(modelSave, deps), words);
+    assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+  }
+});
+
+void test("a model switch refuses an effort agy does not take, and saves nothing", async (context) => {
+  const { path, deps } = await scratch(context, { ...geminiProcess(), model: quiet });
+  await assert.rejects(runAgentSwitch({ ...modelSave, launch: { to: { model: "gemini-4-neon", effort: "ultra" } } }, deps),
+    new RegExp(AGENT_SWITCH_REFUSALS.modelNotPassed, "u"));
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+});
+
+void test("the record keeps the old pair until a model switch is confirmed, then takes the new one", async (context) => {
+  for (const to of [{ model: "gemini-4-neon", effort: "high" }, { model: "gemini-3.8-flash", effort: null }] as const) {
+    const { path, deps } = await scratch(context, { ...geminiProcess(), model: quiet });
+    await recordAgentIdentity(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default",
+      agentKind: "gemini", tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: switchSession },
+      launchSettings: { model: "gemini-4-neon", effort: "low", permissionMode: "default" } }, []);
+    await runAgentSwitch({ ...modelSave, launch: { to } }, deps);
+    const settings = async () => {
+      // Read from the file, as a connector started again between the start and the confirmation would.
+      const stored = await readAgentIdentities(path);
+      assert.ok(stored.kind === "ok");
+      return [stored.records[0]?.launchSettings, stored.records[0]?.switch?.launch?.to];
+    };
+    assert.deepEqual(await settings(), [{ model: "gemini-4-neon", effort: "low", permissionMode: "default" }, to]);
+    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
+    assert.deepEqual(await settings(), [{ model: to.model, ...(to.effort === null ? {} : { effort: to.effort }),
+      permissionMode: "default" }, undefined]);
+  }
+});
+
+void test("a model switch keeps role and bypass, and a restart for the role keeps the model", async (context) => {
+  const before = { model: "gemini-4-neon", effort: "low", permissionMode: "bypass" } as const;
+  for (const [name, asked, pair] of [
+    ["model switch", { ...modelSave, agentRole: "lane" }, { model: "gemini-4-neon", effort: "high" }],
+    ["restart for the role", { ...save, sessionId: switchSession, forRole: true, permissionMode: "default", agentRole: "lane" },
+      { model: before.model, effort: before.effort }],
+  ] as const) {
+    const { path, deps } = await scratch(context, { ...geminiProcess("--dangerously-skip-permissions"), model: quiet });
+    await recordAgentIdentity(path, { cairnAgentId: "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d", herdrSession: "default",
+      agentKind: "gemini", tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: switchSession },
+      launchSettings: before, permissionMode: "bypass" }, []);
+    const { switch: shown } = await runAgentSwitch(asked, deps);
+    const stored = await readAgentIdentities(path);
+    assert.ok(stored.kind === "ok");
+    assert.deepEqual([shown.permissionMode, stored.records[0]?.switch?.agentRole], ["bypass", "lane"], name);
+    await completeAgentSwitch(path, "switch-1", { paneId: "w1:p1", terminalId: "term-1", process: { pid: 12, startedAtMs: 200 } });
+    const completed = await readAgentIdentities(path);
+    assert.ok(completed.kind === "ok");
+    assert.deepEqual(completed.records[0]?.launchSettings, { ...pair, permissionMode: "bypass" }, name);
   }
 });
