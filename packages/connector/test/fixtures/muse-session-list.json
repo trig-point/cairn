@@ -1,0 +1,30 @@
+{
+  "sessions": [
+    {
+      "sessionId": "01a2bed1-5d88-7b20-9525-b4d1f9ee3628",
+      "path": "/muse/sessions/2026/12/28/01a2bed1-5d88-7b20-9525-b4d1f9ee3628/session.jsonl",
+      "status": "notLoaded",
+      "activeTurnId": null,
+      "createdAt": "2026-12-28T22:42:01.73893Z",
+      "updatedAt": "2026-12-28T22:42:02.946741Z",
+      "workspaceRoot": "/spawn/project",
+      "providerId": "echo",
+      "modelId": null,
+      "lastActivityAt": "2026-12-28T22:42:02.92476Z",
+      "turnCount": 1,
+      "forkedFrom": null,
+      "sideFrom": null,
+      "name": "hazel-carme",
+      "title": "Reply with the word ready",
+      "firstUserPrompt": "Reply with the word ready",
+      "branch": "main",
+      "probeDegradedReason": "probeFailed",
+      "kind": "root",
+      "createdByClient": {
+        "name": "cairn_connector",
+        "version": "unknown"
+      }
+    }
+  ],
+  "nextCursor": null
+}

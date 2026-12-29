@@ -114,7 +114,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
   const writer = new IdentityHintWriter<IdentityDecision>(
     async (updates) => await rewriteIdentityHints(path, updates), () => undefined);
   const state = {
-    now: 0, ready: true, takes: 0, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
+    now: 0, ready: true, takes: 0, renamed: [] as string[], listed: undefined as Readonly<{ name?: string; sessionId?: string }> | undefined, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     sessionFiles: {} as Record<string, string>,
@@ -170,6 +170,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
         return store.kind === "ok" ? store.records.find((entry) => entry.switch?.id === switchId)?.switch : undefined;
       },
       readPane: (paneId) => Promise.resolve(state.fresh(paneId)),
+      rename: (paneId, name) => { state.renamed.push(`${paneId} ${name}`); return Promise.resolve(); },
+      listedAgent: () => Promise.resolve(state.listed),
       shellPrompt: () => state.prompt(),
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
@@ -1874,6 +1876,27 @@ void test("a process on the conversation ends the switch: done in the wanted mod
   }
 });
 
+void test("a model switch is done only for a process on the chosen model and effort", async (context) => {
+  const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+  const launch = { to: { model: "gemini-4-neon", effort: "high" } } as const;
+  for (const [argv, expected] of [
+    [["--model", "gemini-4-neon-high"], undefined],
+    [["--model", "gemini-4-neon-low"], ["closed", "other-model"]],
+    [["--model", "gemini-3.8-flash", "--effort", "high"], ["closed", "other-model"]],
+    [[], ["closed", "other-model"]],
+  ] as const) {
+    const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
+    const made = await switchRig(context, goneSwitch({ state: "starting", permissionMode: "default", launch }),
+      { geminiBack: () => Promise.resolve(true), geminiHeld: () => Promise.resolve(true) }, [gemini]);
+    made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, name: "agy", argv: ["agy", "--conversation", sessionOf(1), ...argv] }] });
+    await made.list([shellPane()], [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }]);
+    const { switch: now, launchSettings } = await made.stored();
+    assert.deepEqual(now === undefined ? undefined : [now.state, now.reason], expected, argv.join(" "));
+    if (expected === undefined) assert.deepEqual([launchSettings?.model, launchSettings?.effort], ["gemini-4-neon", "high"]);
+  }
+});
+
 void test("another conversation or agent in the home terminal stops the switch, and nothing is typed", async (context) => {
   for (const [panes, agents, reason] of [
     [[shellPane({ session: tupleOf(9) })], [], "conversation-changed"],
@@ -2012,7 +2035,7 @@ void test("a switch whose record does not take the mark is not started", async (
   const made = await switchRig(context, goneSwitch(), { switches: {
     update: () => Promise.resolve(), complete: () => Promise.resolve(), readBirth: () => Promise.resolve(undefined),
     read: () => Promise.resolve(goneSwitch()), readPane: () => Promise.resolve(shellPane()),
-    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"),
+    shellPrompt: () => Promise.resolve("prompt"), readMode: () => Promise.resolve(undefined), settingsBypass: () => Promise.resolve("none"), rename: () => Promise.resolve(), listedAgent: () => Promise.resolve(undefined),
   } });
   await made.list([shellPane()]);
   assert.deepEqual(made.state.started, []);
@@ -2047,6 +2070,24 @@ void test("a start after a Herdr restart is completed once the agent is proved b
     await made.list([shellPane()], [agent(1, "new-1")]);
     const { switch: now, launchSettings } = await made.stored();
     assert.deepEqual([now, launchSettings?.permissionMode], [undefined, "bypass"], String(connectorRestarted));
+  }
+});
+
+void test("a switch completed after a cut-short start gives the unnamed pane its record's name", async (context) => {
+  const own = { sessionId: sessionOf(1) };
+  for (const [name, fresh, expected] of [
+    [null, own, ["w1:p1 lane-1"]],
+    ["lane-1", own, []],
+    // The list is older than what the pane shows now: a name set since is left, and another agent gets none.
+    [null, { ...own, name: "renamed-by-hand" }, []],
+    [null, { sessionId: sessionOf(2) }, []],
+  ] as const) {
+    const made = await switchRig(context, goneSwitch({ state: "starting", home: { paneId: "w1:p1", terminalId: "new-1", cwd: FOLDER } }),
+      { liveClaudeSessions: () => Promise.resolve(new Set([sessionOf(1)])) });
+    made.state.processes.set("w1:p1", inPane("bypass"));
+    made.state.listed = fresh;
+    await made.list([shellPane()], [{ ...agent(1, "new-1"), name }]);
+    assert.deepEqual([(await made.stored()).switch, made.state.renamed], [undefined, expected], JSON.stringify([name, fresh]));
   }
 });
 

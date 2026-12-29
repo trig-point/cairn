@@ -910,7 +910,7 @@ export function SpawnForm({
   };
 
   const handleSelectRecentLane = (lane: RecentClosedLane): void => {
-    if (formLocked || lane.kind === "muse") return;
+    if (formLocked) return;
     skipStoredDraftWriteRef.current = false;
     setDraft((currentDraft) => withTicket(draftFromRecentLane(lane), currentDraft.ticket));
     setLocalError(null);
