@@ -55,6 +55,7 @@ enough reviewers answered, not that they approved. Each reviewer's verdict is in
 A seat that isn't set up on this machine is marked notSetUp and isn't counted.
 When --panel auto skips a review, panelStatus is not-needed.
 An answer without exactly one line VERDICT: SHIP or VERDICT: HOLD does not count.
+Exit codes: 0 when the command succeeds (even if panelStatus is failed), 2 on failure or when no reviewer gave a verdict.
 
 After the run, record what you decided about its findings:
   cairn review-panel record <run-id> --file decisions.json

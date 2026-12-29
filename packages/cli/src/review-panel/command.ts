@@ -19,7 +19,7 @@ import { emitCommandRun } from "../command-telemetry.ts";
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
 import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
-import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { countCompleteReviews, noReviewerVerdict, recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
@@ -280,6 +280,15 @@ type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTe
 
 function failure(error: unknown): ReviewRequestResult {
   return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
+}
+
+function panelResult(envelope: ReturnType<typeof buildPanelEnvelope>, otherwiseSucceeded: boolean): ReviewRequestResult {
+  const noVerdict = countCompleteReviews(envelope.seats) === 0;
+  return {
+    exitCode: otherwiseSucceeded && !noVerdict ? 0 : 2,
+    stdout: JSON.stringify(envelope),
+    stderr: [stoppedLine(envelope.stopReason), noVerdict ? noReviewerVerdict : ""].filter(Boolean).join("\n"),
+  };
 }
 
 function stoppedLine(reason: string | undefined): string {
@@ -1129,8 +1138,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
-    const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize, stored };
+    return { result: panelResult(envelope, context !== null && !signal.aborted && sidecarErrors.length === 0), finalize, stored };
   } catch (error) {
     const failed = failure(error);
     const stopped = stoppedLine(roundStopReason(signal));

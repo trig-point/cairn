@@ -7,7 +7,7 @@ import { loadConfig } from "@cairn/contract/config";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { joinAloneSeats, runReviewPanelCommand } from "./command.ts";
 import { parseReviewPanelOptions, requiredPromptFile, reviewHeadOption } from "./options.ts";
-import type { PanelEnvelope } from "./panel-envelope.ts";
+import { noReviewerVerdict, type PanelEnvelope } from "./panel-envelope.ts";
 import { adaptReviewEnvelope } from "./review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "./run-state.ts";
 import { readReviewConfig } from "./seat-login.ts";
@@ -39,7 +39,7 @@ function readSeat(path: string) {
   return jsonObject(text);
 }
 
-function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, expectedHead: string, artifactRoot?: string) {
+function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, expectedHead: string, expectedStatus: "completed" | "failed", artifactRoot?: string) {
   const root = artifactRoot ?? resolveReviewRunsRoot();
   if (envelope.headSha !== expectedHead || envelope.treeClean !== true) {
     throw new Error("Review evidence does not cover the requested clean head");
@@ -54,7 +54,7 @@ function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, 
   if (!Array.isArray(seats) || !seats.every((seat): seat is string => typeof seat === "string" && /^[a-z0-9][a-z0-9.-]*$/iu.test(seat))) {
     throw new Error("Invalid reviewer IDs in the panel result");
   }
-  if (manifest.mode !== undefined || manifest.status !== "completed" || manifest.runId !== options.requestId ||
+  if (manifest.mode !== undefined || manifest.status !== expectedStatus || manifest.runId !== options.requestId ||
     manifest.repo !== realpathSync.native(options.repo) || manifest.targetBranch !== options.targetBranch ||
     manifest.baseRemote !== options.baseRemote || (manifest.sidecarDir ?? runDir) !== sidecarDir ||
     manifest.expectedSeats !== seats.length || !isDeepStrictEqual(manifest.selectedSeatIds, seats)) {
@@ -86,14 +86,18 @@ async function runReview(args: string[], execution: PanelExecution, answer: (set
 }
 
 function readResult(exit: number, outputs: string[], options: PanelOptions, expectedHead: string, artifactRoot: string | undefined) {
-  if (exit !== 0 || outputs.length !== 1) throw new Error("Review panel did not complete with one result");
+  const incomplete = "Review panel did not complete with one result";
+  if ((exit !== 0 && exit !== 2) || outputs.length !== 1) throw new Error(incomplete);
   const raw = outputs[0]!;
   const envelope = jsonObject(raw);
+  const failed = exit === 2;
+  if (failed && (envelope.panelStatus !== "failed" || envelope.stopReason !== undefined ||
+    !Array.isArray(envelope.sidecarErrors) || envelope.sidecarErrors.length !== 0)) throw new Error(incomplete);
   if (options.panel && envelope.panelStatus === "not-needed") {
     if (envelope.headSha !== expectedHead || envelope.runId !== options.requestId) throw new Error("The no-panel result does not cover the requested run and head");
     return { ok: true, kind: "no-panel", envelope };
   }
-  const { manifest, runDir, sidecarDir, seats } = readEvidence(envelope, options, expectedHead, artifactRoot);
+  const { manifest, runDir, sidecarDir, seats } = readEvidence(envelope, options, expectedHead, failed ? "failed" : "completed", artifactRoot);
   if (envelope.sidecarRunDir !== sidecarDir || envelope.targetBranch !== options.targetBranch ||
     envelope.baseRef !== `refs/remotes/${options.baseRemote}/${options.targetBranch}` ||
     envelope.expectedSeats !== seats.length || !isDeepStrictEqual(envelope.selectedSeatIds, seats)) {
@@ -106,8 +110,9 @@ function readResult(exit: number, outputs: string[], options: PanelOptions, expe
     return [seats[index]!, object(outcome) && typeof outcome.text === "string" ? outcome.text : ""];
   }));
   const adapted = adaptReviewEnvelope(envelope, transcripts);
+  if (failed && (!adapted.ok || adapted.value.inventory.reviewed.length > 0)) throw new Error(incomplete);
   return adapted.ok
-    ? { ok: true, kind: "review", runDir, envelope: envelope as unknown as PanelEnvelope,
+    ? { ok: !failed, kind: "review", ...(failed && { reason: noReviewerVerdict }), runDir, envelope: envelope as unknown as PanelEnvelope,
       envelopeHash: createHash("sha256").update(raw).digest("hex"), manifest, transcripts, adapted: adapted.value }
     : { ok: false, kind: "review-refused", rejection: adapted.rejection };
 }
