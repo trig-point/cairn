@@ -58,9 +58,12 @@ function resetTime(value: unknown, remaining: number): string | null | undefined
   return Number.isNaN(instant) ? undefined : new Date(instant).toISOString();
 }
 
-function share(buckets: readonly Record<string, unknown>[], wanted: GoogleQuotaWindows["weekly"]): GoogleShare | null {
-  if (wanted.bucketId === "" || wanted.window === "") return null;
-  const found = buckets.filter((bucket) => bucket.bucketId === wanted.bucketId && bucket.window === wanted.window);
+function matchingBuckets(buckets: readonly Record<string, unknown>[], wanted: GoogleQuotaWindows["weekly"]): Record<string, unknown>[] {
+  if (wanted.bucketId === "" || wanted.window === "") return [];
+  return buckets.filter((bucket) => bucket.bucketId === wanted.bucketId && bucket.window === wanted.window);
+}
+
+function share(found: readonly Record<string, unknown>[]): GoogleShare | null {
   const remaining = found.length === 1 ? found[0]!.remainingFraction : undefined;
   if (typeof remaining !== "number" || !(remaining >= 0 && remaining <= 1)) return null;
   const resetAt = resetTime(found[0]!.resetTime, remaining);
@@ -72,12 +75,17 @@ function listOfRecords(value: unknown): Record<string, unknown>[] {
 }
 
 /** The balancer's answer to the request above. Only Google's own 401, 403 or 429 is a refusal. */
-export function parseGoogleQuota(answer: string, windows: GoogleQuotaWindows = WINDOWS): GoogleQuota {
+export function parseGoogleQuota(answer: string, windows: GoogleQuotaWindows = WINDOWS, onDiagnostic?: (message: string) => void): GoogleQuota {
   const outer = parsed(answer);
   const status = outer?.status_code;
   if (status === 401 || status === 403 || status === 429) return { kind: "refused" };
   const inner = status === 200 && typeof outer?.body === "string" ? parsed(outer.body) : undefined;
   if (inner === undefined) return FAILED;
   const buckets = listOfRecords(inner.groups).flatMap((group) => listOfRecords(group.buckets));
-  return { kind: "read", fiveHour: share(buckets, windows.fiveHour), weekly: share(buckets, windows.weekly) };
+  const fiveHour = matchingBuckets(buckets, windows.fiveHour);
+  const weekly = matchingBuckets(buckets, windows.weekly);
+  if (buckets.length > 0 && fiveHour.length === 0 && weekly.length === 0) {
+    onDiagnostic?.("provider accounts: Google quota answer had buckets but none matched");
+  }
+  return { kind: "read", fiveHour: share(fiveHour), weekly: share(weekly) };
 }

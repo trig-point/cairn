@@ -36,13 +36,15 @@ const usageWindow = zod.discriminatedUnion("status", [
 const accountReading = account.extend({ limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
 const accountUsageRow = account.extend({ fiveHour: usageWindow.optional(), weekly: usageWindow.optional() });
 const storedShare = zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }).nullable();
+const containerMark = zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() });
 /** The gateway machine's own file. Accounts are keyed by a hash of the balancer's file name, which can hold an address. */
 export const googleLimitsFileSchema = zod.strictObject({
   version: zod.literal(1),
   accounts: zod.record(zod.string(), zod.strictObject({
     askedAt: timestamp, reading: zod.strictObject({ measuredAt: timestamp, fiveHour: storedShare, weekly: storedShare }).nullable(),
   })),
-  refusal: zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() }).nullable(),
+  pending: containerMark.nullable(),
+  refusal: containerMark.nullable(),
 });
 export type GoogleLimitsFile = zod.infer<typeof googleLimitsFileSchema>;
 const key = zod.strictObject({

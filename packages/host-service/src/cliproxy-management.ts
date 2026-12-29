@@ -13,6 +13,8 @@ const CONTAINER_ID = /^[0-9a-f]{64}$/u;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 const CONFIG_ETAG = /^"[0-9a-f]{64}"$/u;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+/** Time ceiling of one management helper call, passed to curl's --max-time. */
+export const CLIPROXY_MANAGEMENT_TIMEOUT_MS = 15_000;
 export const CLIPROXY_GEMINI_POOL_PATH = "/config/api-keys/gemini";
 export const CLIPROXY_CLIENT_KEYS_PATH = "/config/access/api-keys";
 export const CLIPROXY_PROVIDERS_PATH = "/config/api-keys";
@@ -93,7 +95,7 @@ export function createCliproxyManagement(
     const input = curlConfig(request, managementSecret);
     const args = ["run", "--rm", "-i", "--network", `container:${containerId}`,
       "--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", CLIPROXY_CURL_IMAGE,
-      "--disable", "--silent", "--show-error", "--include", "--http1.1", "--globoff", "--noproxy", "*", "--max-time", "15", "--config", "-"];
+      "--disable", "--silent", "--show-error", "--include", "--http1.1", "--globoff", "--noproxy", "*", "--max-time", String(CLIPROXY_MANAGEMENT_TIMEOUT_MS / 1_000), "--config", "-"];
     let stdout = "";
     let bytes = 0;
     try {

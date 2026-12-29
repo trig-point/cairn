@@ -173,6 +173,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Measurements made on demand.", { connector: ["lane-calibration"] }),
   ...leftAlone("Only a member's move to another host writes it.", { state: ["member-handoff.json", "retained-member-ownership.json"] }),
   ...leftAlone("The operator puts it there; Cairn only reads it.", { config: ["grafana-cloud.env"] }),
+  ...leftAlone("Google account limit readings and refusals; deleting it lifts a refusal.", { connector: ["google-limits.json"] }),
 ];
 
 /** Cairn's own folders. The others are Herdr's or a person's, so an unknown name there says nothing. */

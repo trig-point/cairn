@@ -8,6 +8,7 @@ import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { CliproxyReadError, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { parseGoogleQuota } from "@cairn/host-service/cliproxy-google-quota";
 import { createGoogleAccounts, refusingSignIn } from "../src/uplink/google-accounts.ts";
+import { writeFileDurably } from "../src/durable-write.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 // Put together from parts, so that the secret scan has nothing to match.
@@ -35,9 +36,9 @@ const read = (percentUsed: number, after: "refused" | null = null, measuredAt = 
 const none = (reason: string) => ({ status: "unavailable", reason });
 const both = (window: unknown) => ({ fiveHour: window, weekly: window });
 
-async function limitsRig(t: TestContext, files: Entry[] = [askable("a"), askable("b")]) {
+async function limitsRig(context: TestContext, files: Entry[] = [askable("a"), askable("b")]) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-google-limits-"));
-  t.after(() => rm(folder, { recursive: true, force: true }));
+  context.after(() => rm(folder, { recursive: true, force: true }));
   const path = join(folder, "google-limits.json");
   const rig = balancer(files, path);
   const limits = async (ask = true, port = rig.port) => {
@@ -52,7 +53,7 @@ async function limitsRig(t: TestContext, files: Entry[] = [askable("a"), askable
 function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
   const world = {
     files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
-    cancel: 200, wall: Date.parse(ASKED), startedAt: "2026-12-28T10:00:00.000000001Z", asks: [] as Parameters<CliproxyManagement>[0][],
+    cancel: 200, wall: Date.parse(ASKED), startedAt: "2026-12-28T10:00:00.000000001Z", failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
     google: (): { status: number; body: string } | Promise<{ status: number; body: string }> => quota(), stopped: false, openError: undefined as Error | undefined, keyUsage: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   let links = 0;
@@ -88,11 +89,13 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     return ok({}, world.callback);
   };
   const manage: CliproxyManagement = (request) => new Promise((resolve) => { resolve(answer(request)); });
-  const port = createGoogleAccounts({ open: () => world.openError !== undefined ? Promise.reject(world.openError) : world.stopped ? Promise.reject(new Error("stopped"))
+  const makePort = () => createGoogleAccounts({ open: () => world.openError !== undefined ? Promise.reject(world.openError) : world.stopped ? Promise.reject(new Error("stopped"))
     : Promise.resolve(Object.assign(manage, { instance: { containerId: "c".repeat(64), startedAt: world.startedAt } })),
     onDiagnostic: (message) => world.logged.push(message), now: () => world.wall,
-    ...(limitsPath === undefined ? {} : { limits: { path: limitsPath, windows: WINDOWS } }),
+    ...(limitsPath === undefined ? {} : { limits: { path: limitsPath, windows: WINDOWS,
+      write: (file, contents, mode) => world.failWrite ? { written: false, error: "made-up" } : writeFileDurably(file, contents, mode) } }),
     clock: () => world.now, pause: () => { world.now += 5_000; return Promise.resolve(); } });
+  const port = makePort();
   const rows = async () => {
     const result = await port.list(signal());
     assert.ok(result.status === "available");
@@ -106,7 +109,7 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
   const pasted = (fields: Record<string, string> = { code: CODE }, state = world.state) =>
     `http://localhost:51121/oauth-callback?${new URLSearchParams({ state, ...fields }).toString()}`;
   const paste = (attemptId: string, code = pasted()) => port.signIn({ balancer: "gemini", op: "sign-in-code", attemptId, code }, signal());
-  return { world, port, rows, start, pasted, paste };
+  return { world, port, reopen: makePort, rows, start, pasted, paste };
 }
 
 void test("a Google account is signed in by a pasted address, listed alone under a fixed label, and removed", async () => {
@@ -304,8 +307,8 @@ void test("the Google accounts keep one order, whatever order the balancer lists
   }
 });
 
-void test("an account's two windows are asked with its own index and project, and no more than every 30 minutes", async (t) => {
-  const { world, limits } = await limitsRig(t, [askable("a")]);
+void test("an account's two windows are asked with its own index and project, and no more than every 30 minutes", async (context) => {
+  const { world, limits } = await limitsRig(context, [askable("a")]);
   assert.deepEqual(await limits(false), [undefined], "without the permission nothing is asked");
   assert.equal(world.asks.length, 0);
   assert.deepEqual(await limits(), [both(read(25))]);
@@ -320,8 +323,8 @@ void test("an account's two windows are asked with its own index and project, an
   assert.deepEqual(await limits(false), [both(read(25, null, "2026-12-28T12:30:00.000Z"))], "stored windows come with every answer");
 });
 
-void test("two reads that overlap ask an account once", async (t) => {
-  const { world, limits } = await limitsRig(t, [askable("a")]);
+void test("two reads that overlap ask an account once", async (context) => {
+  const { world, limits } = await limitsRig(context, [askable("a")]);
   let answer: (reply: ReturnType<typeof quota>) => void = () => undefined;
   const held = new Promise<ReturnType<typeof quota>>((settle) => { answer = settle; });
   const sent = new Promise<void>((resolve) => { world.google = () => { resolve(); return world.asks.length > 1 ? quota() : held; }; });
@@ -333,7 +336,7 @@ void test("two reads that overlap ask an account once", async (t) => {
   assert.equal(world.asks.length, 1);
 });
 
-void test("a window Google's answer does not say clearly is not understood, on its own", async (t) => {
+void test("a window Google's answer does not say clearly is not understood, on its own", async (context) => {
   const full = { status: "read", percentUsed: 0, resetAt: null, measuredAt: ASKED, after: null };
   const cases: [string, Entry[], unknown][] = [
     ["nothing left", [bucket("fiveHour", { remainingFraction: 0 })], read(100)],
@@ -348,9 +351,26 @@ void test("a window Google's answer does not say clearly is not understood, on i
     ["another window name", [bucket("fiveHour", { window: WINDOWS.weekly.window })], none("not-understood")],
   ];
   for (const [name, buckets, expected] of cases) {
-    const { world, limits } = await limitsRig(t, [askable("a")]);
+    const { world, limits } = await limitsRig(context, [askable("a")]);
     world.google = () => quota([...buckets, bucket("weekly")]);
     assert.deepEqual(await limits(), [{ fiveHour: expected, weekly: read(25) }], name);
+  }
+});
+
+void test("buckets that match no expected Gemini window log one fixed line, unlike an unclear or empty answer", async (context) => {
+  const unmatched = await limitsRig(context, [askable(FILE)]);
+  unmatched.world.google = () => quota([{ bucketId: "made-up-other", window: "made-up-window", remainingFraction: 0.5, resetTime: RESET }]);
+  assert.deepEqual(await unmatched.limits(), [both(none("not-understood"))]);
+  assert.deepEqual(unmatched.world.logged, ["provider accounts: Google quota answer had buckets but none matched"]);
+
+  for (const [label, buckets] of [
+    ["unclear matching bucket", [bucket("fiveHour", { remainingFraction: undefined })]],
+    ["empty buckets", []],
+  ] as const) {
+    const rig = await limitsRig(context, [askable("a")]);
+    rig.world.google = () => quota([...buckets]);
+    assert.deepEqual(await rig.limits(), [both(none("not-understood"))], label);
+    assert.deepEqual(rig.world.logged, [], label);
   }
 });
 
@@ -378,9 +398,9 @@ void test("Google quota selects the Gemini buckets from both model groups", () =
   });
 });
 
-void test("Google's refusal stops every account until the container is another run or the file is gone", async (t) => {
+void test("Google's refusal stops every account until the container is another run or the file is gone", async (context) => {
   for (const status of [401, 403, 429]) {
-    const { world, limits, path } = await limitsRig(t);
+    const { world, limits, path } = await limitsRig(context);
     assert.deepEqual(await limits(), [both(read(25)), both(read(25))]);
     world.wall += 30 * 60_000;
     world.google = () => quota([], status);
@@ -395,13 +415,13 @@ void test("Google's refusal stops every account until the container is another r
   }
 });
 
-void test("any other failure keeps the last reading and waits its 30 minutes", async (t) => {
+void test("any other failure keeps the last reading and waits its 30 minutes", async (context) => {
   const failures: ReturnType<typeof balancer>["world"]["google"][] = [
     () => quota([], 500), () => quota([], 400), () => ({ status: 401, body: "" }), () => ({ status: 200, body: "not an answer" }),
     () => Promise.reject(new Error("made-up timeout")),
   ];
   for (const failure of failures) {
-    const { world, limits } = await limitsRig(t, [askable("a")]);
+    const { world, limits } = await limitsRig(context, [askable("a")]);
     world.google = failure;
     assert.deepEqual(await limits(), [both(none("failed"))]);
     world.google = () => quota();
@@ -415,9 +435,9 @@ void test("any other failure keeps the last reading and waits its 30 minutes", a
   }
 });
 
-void test("a limits file that cannot be read or written means Google is not asked", async (t) => {
+void test("a limits file that cannot be read or written means Google is not asked", async (context) => {
   for (const spoil of [(path: string) => writeFile(path, "{"), (path: string) => writeFile(path, '{"version":2}'), (path: string) => mkdir(path)]) {
-    const { world, limits, path } = await limitsRig(t, [askable("a")]);
+    const { world, limits, path } = await limitsRig(context, [askable("a")]);
     await spoil(path);
     assert.deepEqual(await limits(), [both(none("failed"))]);
     assert.equal(world.asks.length, 0);
@@ -425,33 +445,56 @@ void test("a limits file that cannot be read or written means Google is not aske
   }
 });
 
-void test("a refusal the file cannot take still holds", async (t) => {
-  const { world, limits, path } = await limitsRig(t);
-  world.google = () => rm(path).then(() => mkdir(path)).then(() => quota([], 403));
+void test("an unsaved refusal holds for its container run until the file is deleted, and a later container's saved refusal stops the rest", async (context) => {
+  const { world, limits, reopen, path } = await limitsRig(context);
+  world.google = () => { world.failWrite = true; return quota([], 403); };
   assert.deepEqual(await limits(), [both(none("refused")), both(none("refused"))]);
-  await rm(path, { recursive: true });
+  world.failWrite = false;
   await limits();
   assert.equal(world.asks.length, 1);
+
+  world.startedAt = "2026-12-28T13:00:00Z";
+  world.wall += 30 * 60_000;
+  world.google = () => quota([], 403);
+  const afterRestart = await limits();
+  assert.equal(world.asks.length, 2, "two accounts are asked twice in total, not three times");
+  assert.deepEqual(afterRestart, [both(none("refused")), both(none("refused"))]);
+
+  await rm(path);
+  world.google = () => quota();
+  assert.deepEqual((await limits()).map((row) => row!.fiveHour.status), ["read", "read"]);
+  assert.equal(world.asks.length, 4, "deleting the file lifts a saved refusal");
+
+  world.wall += 30 * 60_000;
+  world.google = () => { world.failWrite = true; return quota([], 403); };
+  await limits();
+  world.failWrite = false;
+  await limits(true, reopen());
+  assert.equal(world.asks.length, 5, "the pre-written pending mark keeps the stop across a connector restart");
+  await rm(path);
+  world.google = () => quota();
+  assert.deepEqual((await limits()).map((row) => row!.fiveHour.status), ["read", "read"]);
+  assert.equal(world.asks.length, 7, "deleting the file lifts an unsaved refusal too");
 });
 
-void test("only an account that shares and has its own name, index and project is asked, while there is time", async (t) => {
+void test("only an account that shares and has its own name, index and project is asked, while there is time", async (context) => {
   const paused = askable("c", { quota_blocked: true });
   const files = [askable("a", { disabled: true }), askable("b", { requires_sign_in: true }), paused,
     askable("d", { auth_index: undefined }), askable("e", { project_id: "made-up$TOKEN$" }), askable("f"), askable("f")];
-  const { world, limits } = await limitsRig(t, files);
+  const { world, limits } = await limitsRig(context, files);
   const rows = await limits();
   assert.deepEqual(rows, [both(none("not-asked")), both(none("not-asked")), both(read(25)),
     both(none("failed")), both(none("failed")), both(none("failed")), both(none("failed"))]);
   assert.equal(world.asks.length, 1);
 
-  const slow = await limitsRig(t);
+  const slow = await limitsRig(context);
   slow.world.google = () => { slow.world.now += 25_001; return quota(); };
   assert.deepEqual(await slow.limits(), [both(read(25)), undefined]);
   assert.equal(slow.world.asks.length, 1);
 });
 
-void test("neither the answer, the file nor the log holds what names an account", async (t) => {
-  const { world, port, path } = await limitsRig(t, [askable(FILE)]);
+void test("neither the answer, the file nor the log holds what names an account", async (context) => {
+  const { world, port, path } = await limitsRig(context, [askable(FILE)]);
   world.google = () => ({ status: 200, body: JSON.stringify({ status_code: 200, header: { "made-up-header": ["made-up-value"] },
     body: JSON.stringify({ groups: [{ displayName: "made-up-group", buckets: [bucket("fiveHour"), bucket("weekly")] }] }) }) });
   const result = await port.usage(signal(), true);
