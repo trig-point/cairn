@@ -1517,6 +1517,7 @@ export class FeedLeaseRouterController {
       isCurrent: () => setup
         ? this.isLiveConnection(context) && context.setupHostCurrent?.() === true
         : this.isLiveConnection(context) && this.hasMutationCredential(context),
+      signal: this.spawnSignal(context),
     };
     const progress: Parameters<SpawnHandler["handleClientMessage"]>[2] = (delivered) =>
       this.sendSpawnReply(context, message.requestId, delivered);
@@ -1525,6 +1526,11 @@ export class FeedLeaseRouterController {
       : await this.spawnHandler!.handleClientMessage(legacySpawnReservation(start, context), requester, progress);
     if (setup && response.type === "agent.spawned") this.setupTargets.set(context, response);
     return chosenRole?.answered(response) ?? response;
+  }
+
+  private spawnSignal(context: RouterHandlerContext): AbortSignal {
+    const connection = this.connectionSignal(context);
+    return context.revoked === undefined ? connection : AbortSignal.any([connection, context.revoked]);
   }
 
   /** The role to save for a start that asks to be an orchestrator, or why it may not. */

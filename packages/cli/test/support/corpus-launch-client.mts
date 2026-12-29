@@ -57,8 +57,8 @@ export class McpStdioClient {
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     return result;
   }
-  public async initialize(serverName = "env-fixture"): Promise<void> {
-    const response = await this.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "env-test", version: "1" } });
+  public async initialize(serverName = "env-fixture", clientName = "env-test"): Promise<void> {
+    const response = await this.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: clientName, version: "1" } });
     assert.equal(response.result?.serverInfo?.name, serverName);
     this.child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     await this.request("tools/list");

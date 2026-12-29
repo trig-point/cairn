@@ -10,7 +10,7 @@ import {join} from "node:path";
 import {agentInstructions, GUIDES} from "@cairn/contract/guides";
 
 import {cairnConfig} from "../test/support.mts";
-import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
+import {connectBundle, createHostReadRelay, report, scratchPublisher} from "./smoke-support.mts";
 
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
@@ -118,16 +118,24 @@ const NEW_REPORT = `${REPORT_PREFIX}/2026-09-23-fleet-rollout-report.md`;
 const REPORT_CONTENT = "---\nDataClass: internal\ncrew: fleet\n---\n# Fleet rollout\n";
 
 const publisher = await scratchPublisher("tools-list-smoke");
+const relay = await createHostReadRelay();
 const configHome = join(publisher.directory, "config-home");
 await mkdir(join(configHome, "cairn"), {recursive: true});
 await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify({
-	...cairnConfig({nodeId: "mac", canonicalNodeId: "mac", sidecarPort: 8420}),
+	...cairnConfig({
+		nodeId: "mac",
+		canonicalNodeId: "mac",
+		sidecarPort: 8420,
+		connectorStateRoot: relay.stateRoot,
+		corpusPublisher: relay.corpusPublisher,
+	}),
 	paths: {sessionRoot: join(publisher.directory, "sessions"), corpusRoot: join(publisher.directory, "corpus-snapshots")},
 }));
 await mkdir(join(publisher.authoringRoot, REPORT_PREFIX), {recursive: true});
 await writeFile(join(publisher.authoringRoot, INDEXED_REPORT), REPORT_CONTENT);
 await writeFile(join(publisher.authoringRoot, LEGACY_REPORT), "# Fleet rollout\n");
 const environment = {PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment};
+await relay.startReader(environment);
 const client = await connectBundle(environment);
 try {
 	const lane = await connectBundle({...environment, CAIRN_AGENT_KIND: "lane"});
@@ -223,5 +231,6 @@ try {
 	report("RESULT", "PASS");
 } finally {
 	await client.close();
+	await relay.close();
 	await rm(publisher.directory, {recursive: true, force: true});
 }

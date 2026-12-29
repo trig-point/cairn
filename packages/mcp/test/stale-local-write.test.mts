@@ -7,11 +7,12 @@ import {test, type TestContext} from "node:test";
 
 import {CORPUS_READER_MCP_CLIENT_NAME, CORPUS_READER_MEMORY_META_KEY, corpusDocumentHref, typedCorpusDocumentSchema} from "@cairn/contract";
 import type {CairnConfigInput} from "@cairn/contract/config";
+import type {CorpusReadLocalReply, CorpusReadLocalRequest} from "@cairn/contract/fleet";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import {scratchPublisher} from "../scripts/smoke-support.mts";
-import {cairnConfig} from "./support.mts";
+import {cairnConfig, fakeRelay} from "./support.mts";
 
 const SEED_PATH = "_global/personal/fixture/2026-10-14-canonical-notes.md";
 const SEED_BODY = "# Canonical fixture\n\nOwned read marker cai2731-local-guard.\n";
@@ -78,12 +79,53 @@ async function fixture(context: TestContext, publication: "symlink" | "hardlink"
 	const configHome = join(publisher.directory, "config-home");
 	await mkdir(join(configHome, "cairn"), {recursive: true});
 	const configPath = join(configHome, "cairn", "config.json");
-	const config = cairnConfig({nodeId: "canonical", canonicalNodeId: "canonical", sidecarPort: 8420, corpusRoot: join(publisher.directory, "corpus-home"), browserOrigin});
-	await writeFile(configPath, JSON.stringify(config));
 	await mkdir(join(publisher.authoringRoot, "_global", "personal", "fixture"), {recursive: true});
 	await writeFile(join(publisher.authoringRoot, SEED_PATH), SEED_BODY);
 	for (const label of ["current", "first-stale", "later-stale"]) {
 		await writeFile(join(publisher.authoringRoot, `_global/personal/fixture/2026-10-14-${label}-update-notes.md`), SEED_BODY);
+	}
+	let readerClient: Client | undefined;
+	let relay: Awaited<ReturnType<typeof fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>>> | undefined;
+	if (clientName !== CORPUS_READER_MCP_CLIENT_NAME) {
+		// Stand in for the host connector relay so ordinary host clients forward reads to a real reader child.
+		relay = await fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>(async (request) => {
+			const result = await readerClient!.callTool({name: request.tool, arguments: {...request.arguments}});
+			const parts = Array.isArray(result.content) ? result.content as {type?: unknown; text?: unknown}[] : [];
+			const text = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n");
+			return {
+				relay: 1,
+				type: "connector.corpus.read.reply",
+				requestId: request.requestId,
+				result: {
+					outcome: "answered",
+					isError: result.isError === true,
+					text,
+					...(result.structuredContent !== undefined ? {structuredContent: result.structuredContent as never} : {}),
+				},
+			};
+		});
+	}
+	const config = cairnConfig({
+		nodeId: "canonical",
+		canonicalNodeId: "canonical",
+		sidecarPort: 8420,
+		corpusRoot: join(publisher.directory, "corpus-home"),
+		...(relay === undefined ? {} : {
+			connectorStateRoot: relay.stateRoot,
+			corpusPublisher: {nodePath: process.execPath, serverPath: entryPath},
+		}),
+		browserOrigin,
+	});
+	await writeFile(configPath, JSON.stringify(config));
+	if (relay !== undefined) {
+		const readerTransport = new StdioClientTransport({
+			command: process.execPath,
+			args: [entryPath],
+			env: {PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment},
+			stderr: "ignore",
+		});
+		readerClient = new Client({name: CORPUS_READER_MCP_CLIENT_NAME, version: "1"});
+		await readerClient.connect(readerTransport);
 	}
 	const transport = new StdioClientTransport({command: process.execPath, args: [entryPath], env: {PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment}, stderr: "pipe"});
 	const client = new Client({name: clientName, version: "1"});
@@ -121,6 +163,8 @@ async function fixture(context: TestContext, publication: "symlink" | "hardlink"
 		close: async () => {
 			await client.close();
 			await stderrClosed;
+			await readerClient?.close();
+			await relay?.close();
 			observe(context, {event: "closed", stderr});
 			if (process.env.CAI2731_RETAIN_SCRATCH !== "1") await rm(publisher.directory, {recursive: true, force: true});
 		},
@@ -282,7 +326,7 @@ for (const publication of process.platform === "win32" ? ["hardlink"] as const :
 
 }
 
-void test("an ordinary client's server loads the search index only when it first searches", async context => {
+void test("an ordinary client's server on the host forwards search without loading an index", async context => {
 	const host = await fixture(context, "hardlink");
 	try {
 		const result = await host.client.callTool({name: "aidb_search", arguments: {query: "cai2731-local-guard"}});
@@ -291,7 +335,7 @@ void test("an ordinary client's server loads the search index only when it first
 		await host.close();
 	}
 	assert.doesNotMatch(host.log(), /\[cairn-mcp\] search: /u);
-	assert.equal(host.log().match(/\[cairn-mcp search\] /gu)?.length, 1, host.log());
+	assert.doesNotMatch(host.log(), /\[cairn-mcp search\] /u);
 });
 
 void test("the connector reader's server checks search by itself at its start", async context => {
