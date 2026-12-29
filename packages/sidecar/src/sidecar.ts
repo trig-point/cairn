@@ -42,6 +42,7 @@ import {
 import {
   ConfigResolutionError,
   configSchema,
+  configuredPageOrigin,
   ownReleasePath,
   resolveWebBuildDirectory,
   runningRelease,
@@ -330,7 +331,7 @@ export async function startSidecar(
   }
 
   local.host = localSignIns === undefined ? undefined : localhostListeners({
-    bindHost: validatedConfig.bindHost, port: boundAddress.port,
+    config: { ...validatedConfig, port: boundAddress.port },
     handleRequest: serve, upgrade, closing: () => closing,
   });
   await reportSignInOff(local.host, options.localSignIns);
@@ -551,29 +552,29 @@ async function reportSignInOff(localhost: ReturnType<typeof localhostListeners> 
 
 /** A browser may try either loopback address for localhost, so another program on the other one would get the sign-in code. */
 function localhostListeners(host: Readonly<{
-  bindHost: string;
-  port: number;
+  config: SidecarConfig;
   handleRequest: (request: IncomingMessage, response: ServerResponse) => void;
   upgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
   closing: () => boolean;
 }>): Readonly<{
   claim: () => Promise<string | undefined>;
   origin: () => string | undefined;
-  address: string;
+  address: string | undefined;
   pending: () => Promise<unknown> | undefined;
   second: () => Server | undefined;
 }> {
-  const address = `http://localhost:${host.port}`;
+  const { bindHost, port } = host.config;
+  const address = configuredPageOrigin(host.config);
   let origin: string | undefined;
   let second: Server | undefined;
-  const other = host.bindHost === "127.0.0.1" ? "::1" : host.bindHost === "::1" ? "127.0.0.1" : undefined;
+  const other = bindHost === "127.0.0.1" ? "::1" : bindHost === "::1" ? "127.0.0.1" : undefined;
   const takeOther = async (): Promise<string | undefined> => {
     if (origin !== undefined) return undefined;
-    if (other === undefined) return "Sign-in needs the host on 127.0.0.1 or ::1";
+    if (other === undefined || address === undefined) return "Sign-in needs the host on 127.0.0.1 or ::1";
     const server = createServer(host.handleRequest);
     server.on("upgrade", host.upgrade);
     try {
-      await listen(server, host.port, other);
+      await listen(server, port, other);
       if (host.closing()) {
         server.close();
         return "The host is stopping";

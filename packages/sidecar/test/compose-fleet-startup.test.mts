@@ -20,11 +20,11 @@ machineSubprotocols
 } from "@cairn/contract/fleet";
 import WebSocket,{ type RawData } from "ws";
 import { decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
-import { REPOSITORY_LIST_PATH, repositoryListResponseSchema, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX } from "@cairn/contract";
+import { REPOSITORY_LIST_PATH, repositoryListResponseSchema } from "@cairn/contract";
 import { SecretValue } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openWebSocket, VALID_TOKEN } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openLocalPage, VALID_TOKEN } from "./helpers.mts";
 import { HOST_MOVE_FILE_NAME } from "@cairn/contract/host-move";
 import { MOVE_VIEW_API_PATH } from "@cairn/contract/host-move-view";
 import { roleFaultSender } from "@cairn/connector";
@@ -823,7 +823,7 @@ void test("a composed host shows the board's recorded steps beside what its own 
     const config = { ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN), linear: { connections: {
       linear: { tokenPath: join(world.statePath, "..", "linear.key"), reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 } } } } };
     const composed = await composeSidecar(world, config, { onDiagnostic: (message) => world.diagnostics.push(message) });
-    const socket = await openWebSocket(composed, [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${Buffer.from(VALID_TOKEN, "utf8").toString("base64url")}`]);
+    const socket = await openLocalPage(composed.address.port, VALID_TOKEN);
     try {
       await runClientHello(socket, { requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [], timeoutMilliseconds: 5_000 });
       const answered = new Promise<{ slice?: string }>((resolve) => socket.on("message", (data: RawData) => {

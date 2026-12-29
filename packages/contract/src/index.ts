@@ -1,4 +1,5 @@
 export { CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
+export { PROFILE_CONTROL_PATH, PROFILE_PAGE_PATH, PROFILE_REVIEW_API_PATH } from "./profile-view.ts";
 export {
   isLoopbackBind,
   isSecretSafeLink,

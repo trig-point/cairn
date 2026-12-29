@@ -1117,6 +1117,23 @@
       ]
     },
     {
+      "id": "web-profile-review",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Reads and confirms an agent profile review",
+      "pointers": [
+        {
+          "path": "apps/web/src/app/pages/ProfileReviewPage.tsx",
+          "symbol": "async function sendReviewRequest("
+        },
+        {
+          "path": "packages/sidecar/src/agent-profile.ts",
+          "symbol": "async #handleOperator("
+        }
+      ]
+    },
+    {
       "id": "web-local-sign-in",
       "from": "web",
       "to": "sidecar-web-server",

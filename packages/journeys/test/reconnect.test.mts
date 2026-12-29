@@ -9,6 +9,8 @@ import { MemberSocketGate, claim, currentLane, inventory, prompt, sendPrompt, so
 
 // A pane read gets this as its budget, and a connector refuses one over 60 s. The lease also lasts 60 s.
 const GAP_PROMPT_WAIT_MS = 30_000;
+// A signed-in page also reads the pane while the connector verifies prompt submission.
+const RECONNECT_PROMPT_ACTION_MS = 5_000;
 
 async function reconnectJourney(restart: boolean): Promise<void> {
   const started = performance.now();
@@ -16,7 +18,8 @@ async function reconnectJourney(restart: boolean): Promise<void> {
   const gate = new MemberSocketGate();
   let failure: { error: unknown } | undefined;
   try {
-    const plane = await harness.start({ echoPrompts: true, promptWaitMilliseconds: GAP_PROMPT_WAIT_MS, connectorUplink: (nodeId, address) => gate.address(nodeId, address, harness.signal) });
+    const plane = await harness.start({ echoPrompts: true, promptWaitMilliseconds: GAP_PROMPT_WAIT_MS,
+      promptActionDeadlineMilliseconds: RECONNECT_PROMPT_ACTION_MS, connectorUplink: (nodeId, address) => gate.address(nodeId, address, harness.signal) });
     await spawnLane(harness, plane.members[0]!);
     const laneB = await spawnLane(harness, plane.members[1]!);
     const before = await inventory(harness);
