@@ -3303,7 +3303,7 @@ function composeReadinessOpenPulls(
       return [...new Set(board.recentRequiredCheckRepositories(cutoff).map((repository) => names.present(repository).toLowerCase()))];
     },
     ownApp: null,
-    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : String(error)}`),
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "read error"}`),
   });
 }
 
