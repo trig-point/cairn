@@ -97,6 +97,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.lifted-stops.get",
   "tracked-work.lifted-stops.result",
   "director.gateway.request", // The gateway machine is set in config.
+  "lane-model-settings.request",
   "gateway.pause.request", // One answer for the whole fleet.
   "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.

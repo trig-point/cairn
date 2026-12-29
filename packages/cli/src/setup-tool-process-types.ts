@@ -10,6 +10,7 @@ export type ToolProcessOptions = {
   clock?: ToolClock; timeoutMs?: number; maxOutputBytes?: number; killGraceMs?: number;
   outsideLimit?: boolean;
   limitMs?: number;
+  log?: "failure";
   kind?: "local" | "network";
   retry?: (result: ToolProcessResult) => boolean;
   input?: string;

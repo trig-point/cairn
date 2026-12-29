@@ -8,6 +8,8 @@ import {normalizeTicketKey} from "@cairn/contract/tracked-work";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
+import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
+import {laneModelSettingsWriteSchema, type LaneModelSettingsAnswer} from "@cairn/contract";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
@@ -166,6 +168,9 @@ const ORCHESTRATOR_STATE: Readonly<Record<OrchestratorState, string>> = {
 };
 
 const line = (text: string) => ({content: [{type: "text" as const, text}]});
+const modelSettingsResult = (answer: LaneModelSettingsAnswer) => ({
+	...line(JSON.stringify(answer)), ...(answer.status === "unreadable" ? {isError: true as const} : {}),
+});
 const failure = (code: HostCode | LocalCode) => ({...line(`[${code}] ${FAILURE[code]}`), isError: true as const});
 
 function connectFailure(error: unknown): LocalCode {
@@ -1024,6 +1029,21 @@ async function pullRequestAgent(options: SessionToolOptions, input: PullRequestA
 
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
+	registrar.registerTool("lane_model_settings_read", {
+		roles: EVERY_AGENT,
+		title: "Read fleet lane model settings",
+		description: "Reads the host's settings or the saved copy on this machine.",
+		annotations: {readOnlyHint: true},
+	}, async () => modelSettingsResult(await readLaneModelSettings(options.environment, undefined, options.clock)));
+	registrar.registerTool("lane_model_settings_write", {
+		roles: ROLES,
+		title: "Save fleet lane model settings",
+		description: "Save a document at the revision read from the host. Send null to restore defaults.",
+		inputSchema: laneModelSettingsWriteSchema,
+	}, input => askAsSession(paneId => ({
+		type: "lane-model-settings.request", requestId: randomUUID(),
+		operation: {op: "write", paneId, change: JSON.stringify(input)},
+	}), reply => modelSettingsResult(modelSettingsAnswer(reply, true)), "change-unconfirmed", {undoable: false}, options));
 	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: EVERY_AGENT,
