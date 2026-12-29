@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,8 @@ import { AtomicSessionError } from "../src/windows-atomic-result.ts";
 import { directoryAbsent } from "../src/windows-atomic-staged.ts";
 import { verifiedAtomicReceipt } from "../src/windows-atomic-supervisor.ts";
 import { spawnAtomicTransport } from "../src/windows-atomic-transport.ts";
+import { quote, runScript } from "../src/windows-powershell.ts";
+import { profileScratchParent } from "../../../test-support/fixture-privacy.mts";
 import { within } from "./support/atomic-session-harness.mts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS as ceiling } from "./support/hang-ceiling.mts";
 
@@ -36,15 +38,54 @@ async function open(context: TestContext, source: string, adjust: (transport: At
 const closeError = async (session: AtomicSession, operationError?: unknown): Promise<unknown> =>
   session.close(operationError).then(() => assert.fail("the session closed clean"), (error: unknown) => error);
 
-void test("the installer directory accepts a real session", native, async context => {
-  const appData = process.env.LOCALAPPDATA;
-  assert.ok(appData);
-  mkdirSync(join(appData, "Cairn"), { recursive: true });
-  const { session } = await open(context, ECHO);
-  await within(context.signal, session.request(Buffer.from("installed"), 30_000));
-  session.complete();
-  const receipt = await within(context.signal, session.close());
-  assert.equal(verifiedAtomicReceipt(receipt), true);
+void test("Cairn keeps its inherited permissions and the launcher creates private session directories", native, async context => {
+  const scratch = mkdtempSync(join(profileScratchParent(), "cairn-installer-folder-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const base = realpathSync.native(scratch);
+  const outcome = await runScript(undefined, "installer-folder-fixture", `
+$base = ${quote(base)}
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+[IO.Directory]::SetAccessControl($base, $acl)
+$cairn = Join-Path $base 'Cairn'
+[void][IO.Directory]::CreateDirectory($cairn)
+$before = [IO.Directory]::GetAccessControl($cairn)
+if ($before.AreAccessRulesProtected -or @($before.Access | Where-Object IsInherited).Count -eq 0) {
+  throw 'Cairn fixture must be unprotected and have inherited entries'
+}
+
+function VerifyPrivate([string]$path) {
+  $acl = [IO.Directory]::GetAccessControl($path)
+  $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorSddlForm('Access,Owner'))
+  if ($descriptor.Owner -ne $user -or -not $acl.AreAccessRulesProtected -or $descriptor.DiscretionaryAcl.Count -ne 1) {
+    throw "Expected a private directory: $path"
+  }
+  $entry = $descriptor.DiscretionaryAcl[0]
+  if ($entry.SecurityIdentifier -ne $user -or $entry.AccessMask -ne [int][Security.AccessControl.FileSystemRights]::FullControl -or
+      $entry.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
+      ($entry.AceFlags -band [Security.AccessControl.AceFlags]'Inherited,InheritOnly') -ne 0) {
+    throw "Expected one effective FullControl entry for the current user: $path"
+  }
+}
+
+[void][Reflection.Assembly]::LoadFile(${quote(IMAGE)})
+$binding = [Reflection.BindingFlags]'Instance,NonPublic'
+$components = [string[]]@()
+$lease = [Activator]::CreateInstance([CairnAtomicFiles.DirectoryLease], $binding, $null, [object[]]@($base, $components, '${randomUUID()}'), $null)
+try {
+  $lease.Check()
+  VerifyPrivate $lease.ParentPath
+  VerifyPrivate $lease.Path
+  if (([IO.Directory]::GetAccessControl($cairn)).Sddl -cne $before.Sddl) {
+    throw 'The launcher changed the Cairn permissions'
+  }
+} finally { $lease.Dispose() }
+Emit @{ accepted = $true }`);
+  if ("failure" in outcome) assert.fail(outcome.failure.message);
+  assert.equal(outcome.answer.accepted, true);
 });
 
 void test("a request and its next through the real transport return a verified receipt, and the run directory is gone", native, async (context) => {
