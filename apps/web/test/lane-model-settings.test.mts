@@ -69,8 +69,8 @@ void test("first save from not-set writes nothing on load, saves on change, and 
   const writes: LaneModelSettingsWrite[] = [];
   const rev1 = "1".repeat(64);
   const transport: LaneModelSettingsTransport = {
-    read: async () => unsetAnswer(),
-    write: async (change) => { writes.push(change); return { kind: "saved", answer: change.document === null ? unsetAnswer() : freshAnswer(change.document, rev1) }; },
+    read: () => Promise.resolve(unsetAnswer()),
+    write: (change) => { writes.push(change); return Promise.resolve({ kind: "saved", answer: change.document === null ? unsetAnswer() : freshAnswer(change.document, rev1) }); },
   };
   const controller = createLaneModelSettingsController(transport);
   await controller.load();
@@ -88,7 +88,7 @@ void test("queued saves run sequentially with each answer revision and undo rest
   const [rev1, rev2, rev3] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
   let currentRead = freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1);
   const controller = createLaneModelSettingsController({
-    read: async () => currentRead,
+    read: () => Promise.resolve(currentRead),
     write: (change) => new Promise((resolve) => { writes.push(change); gates.push(resolve); }),
   });
   await controller.load();
@@ -123,8 +123,8 @@ void test("a 409 conflict rereads both versions without overwriting until Use mi
   let reads = 0;
   const writes: LaneModelSettingsWrite[] = [];
   const controller = createLaneModelSettingsController({
-    read: async () => { reads += 1; return reads === 1 ? freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1) : freshAnswer(theirs, rev2, "Other"); },
-    write: async (change) => { writes.push(change); return change.revision === rev1 ? { kind: "conflict" } : { kind: "saved", answer: freshAnswer(change.document!, rev3) }; },
+    read: () => { reads += 1; return Promise.resolve(reads === 1 ? freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1) : freshAnswer(theirs, rev2, "Other")); },
+    write: (change) => { writes.push(change); return Promise.resolve(change.revision === rev1 ? { kind: "conflict" } : { kind: "saved", answer: freshAnswer(change.document!, rev3) }); },
   });
   await controller.load();
   await controller.save(mine);
@@ -149,8 +149,8 @@ void test("unconfirmed saves reread without a blind second write, failed saves r
   let readCount = 0;
   let writeCount = 0;
   const controller = createLaneModelSettingsController({
-    read: async () => { readCount += 1; return nextRead; },
-    write: async () => { writeCount += 1; return nextWrite; },
+    read: () => { readCount += 1; return Promise.resolve(nextRead); },
+    write: () => { writeCount += 1; return Promise.resolve(nextWrite); },
   });
   await controller.load();
   await controller.save(mine);
@@ -169,9 +169,9 @@ void test("a lost write connection or unreadable 200 write reply reports unconfi
   const thrown = createHttpLaneModelSettingsTransport(undefined, (error) => errors.push(error), () => Promise.reject(new Error("reset")));
   assert.deepEqual(await thrown.write(change), { kind: "unconfirmed" });
   assert.equal(errors.length, 1);
-  const brokenOk = createHttpLaneModelSettingsTransport(undefined, undefined, async () => new Response("{broken", { status: 200 }));
+  const brokenOk = createHttpLaneModelSettingsTransport(undefined, undefined, () => Promise.resolve(new Response("{broken", { status: 200 })));
   assert.deepEqual(await brokenOk.write(change), { kind: "unconfirmed" });
-  const refused = createHttpLaneModelSettingsTransport(undefined, undefined, async () =>
-    new Response(JSON.stringify({ error: "Could not save model settings" }), { status: 503 }));
+  const refused = createHttpLaneModelSettingsTransport(undefined, undefined, () =>
+    Promise.resolve(new Response(JSON.stringify({ error: "Could not save model settings" }), { status: 503 })));
   assert.deepEqual(await refused.write(change), { kind: "failed", error: "Not saved" });
 });

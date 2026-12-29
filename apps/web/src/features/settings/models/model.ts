@@ -124,8 +124,8 @@ export function moveNewLaneProvider(settings: LaneModelSettings, provider: Suppo
   const active = [...settings.newLanes.providers];
   const index = active.indexOf(provider);
   const target = index + direction;
-  if (index < 0 || active[target] === undefined) return null;
-  [active[index], active[target]] = [active[target]!, active[index]!];
+  if (active[index] === undefined || active[target] === undefined) return null;
+  [active[index], active[target]] = [active[target], active[index]];
   return { ...settings, newLanes: { providers: active } };
 }
 
