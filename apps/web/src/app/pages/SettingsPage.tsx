@@ -41,7 +41,7 @@ import {
 } from "../../features/fleet/index.ts";
 import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
-import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
+import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
 import { Shell } from "../layout/Shell.tsx";
@@ -55,6 +55,7 @@ import { VersionFooter } from "./VersionFooter.tsx";
 import { unavailablePublishApproval, type PublishApprovalControl } from "../../features/transport/index.ts";
 import { Button } from "../../shared/ui/button.tsx";
 import { WaitingDocuments } from "../../features/corpus/waiting-documents.tsx";
+import { formatHostUpdateNotice } from "../../shared/fleet/transport.js";
 
 const readUnavailableApproval = () => unavailablePublishApproval;
 const subscribeUnavailableApproval = () => () => undefined;
