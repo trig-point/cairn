@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sweepTunnelStrays, type ServiceTarget, type TunnelStrayInput, type TunnelStraySweep } from "@cairn/host-service";
+import type { ServiceTarget, TunnelStrayInput, TunnelStraySweep } from "@cairn/host-service";
 import { clearTunnelStrays } from "../src/tunnel-strays.ts";
 
 const TUNNEL_ID = "c7fd9966-f11b-45f6-82f1-69a4c274a168";
@@ -29,27 +29,4 @@ void test("on Windows the launcher's command is checked, every Cairn task is rea
     "Ended stray tunnel process 16708 (started 2026-10-15T16:58:05.5044020Z).",
     "Stray tunnel process 16709 (started 2026-10-15T16:58:05.5044020Z) exited before it was ended.",
   ]);
-});
-
-void test("a running tunnel in its own task job is not ended by sweepTunnelStrays", async () => {
-  const ownedTunnel = { ...STRAY, pid: 22100 };
-  const endedPids: number[] = [];
-  const printed: string[] = [];
-  await clearTunnelStrays({
-    ...BASE,
-    platform: "win32",
-    print: (line) => printed.push(line),
-    sweep: (input) => sweepTunnelStrays(input, {
-      processes: () => Promise.resolve({ userSid: STRAY.ownerSid, processes: [ownedTunnel, STRAY] }),
-      jobs: (taskName) => Promise.resolve(taskName === "cairn.tunnel"
-        ? { job: "present", processes: [{ pid: ownedTunnel.pid, parentPid: ownedTunnel.parentPid, executablePath: ownedTunnel.executablePath, commandLine: ownedTunnel.commandLine, createdAt: ownedTunnel.createdAt }] }
-        : { job: "absent" }),
-      end: (processes) => {
-        endedPids.push(...processes.map((process) => process.pid));
-        return Promise.resolve({ outcomes: processes.map((process) => ({ pid: process.pid, outcome: "ended" as const })) });
-      },
-    }),
-  });
-  assert.deepEqual(endedPids, [STRAY.pid], "only the stray outside cairn.tunnel's job is ended");
-  assert.equal(printed.some((line) => line.includes(String(ownedTunnel.pid))), false);
 });

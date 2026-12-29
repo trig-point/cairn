@@ -267,7 +267,7 @@ void test("a same-release retry after a rollback refuses with the reference that
 });
 
 function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", options: {
-  refused?: true; checkOutput?: { usage: string; result: Pick<ChildResult, "code" | "stdout"> };
+  refused?: true; checkOutput?: { usage?: string; result: Pick<ChildResult, "code" | "stdout"> };
 } = {}) {
   const { paths, steps, neighbour } = harness(context, { ...goAt(mode), track: "cairn" });
   const releases = join(paths.root, "releases"), existing = join(releases, `cairn-${target}`);
@@ -456,6 +456,7 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
     deploy: () => Promise.resolve(),
     canary: () => Promise.resolve(),
     rollBack: () => Promise.resolve(),
+    recheck: () => Promise.resolve({ keepRunning: [] }),
     ...overrides,
   };
   return { paths, steps, releaseDir, neighbour };
@@ -2136,11 +2137,16 @@ void test("a first answer may be slow, and one that is no use is refused with wh
 
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
   const stores = "  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
-  for (const [name, help, refused] of [["the flags in --help", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
-    ["no flag in --help", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
-    ["only consent in --help", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],
-    ["canary help without a deadline", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores.replace(" [--deadline-at <unix-ms>]", "")}`, "target lacks canary deadline"],
-    ["no store backup in --help", `usage:\n  cairn install --role host [--restart-herdr]\n  cairn host-state restore <saved folder>\n`, "target cannot save and restore the host's state"]] as const) {
+  const checkWithState = "[--check] [--write-host-state <absolute path>]";
+  for (const [name, mode, help, refused] of [
+    ["the flags in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] ${checkWithState}\n${stores}`, undefined],
+    ["no --write-host-state in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, "target installer does not take --write-host-state"],
+    ["no --write-host-state in --help (dry)", "dry", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
+    ["no flag in --help", "run", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
+    ["only consent in --help", "run", `usage:\n  cairn install --role host [--restart-herdr]\n${stores}`, "target installer does not take --check"],
+    ["canary help without a deadline", "run", `usage:\n  cairn install --role host [--restart-herdr] ${checkWithState}\n${stores.replace(" [--deadline-at <unix-ms>]", "")}`, "target lacks canary deadline"],
+    ["no store backup in --help", "run", `usage:\n  cairn install --role host [--restart-herdr] ${checkWithState}\n  cairn host-state restore <saved folder>\n`, "target cannot save and restore the host's state"],
+  ] as const) {
     const root = scratch(context), releases = join(root, "releases"), owned = join(root, "private");
     mkdirSync(owned);
     const calls: string[][] = [];
@@ -2160,7 +2166,7 @@ void test("unpack refuses a target without the consent flag or the store backup 
       if (args.includes("--check")) return Promise.resolve({ code: 0, stdout: "Host install check passed\n", timedOut: false });
       return Promise.reject(new Error(`unexpected child ${args.join(" ")}`));
     };
-    const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
+    const go = parseGo(encode({ ...goFields(), mode }), issued);
     const run = { go, paths: { ...harness(context, go).paths, owned }, digest: "e".repeat(64), receipt: {} as Record<string, unknown>, left: (ceiling: number) => ceiling, step: () => {} };
     const unpacking = unpack(run, { archiveBytes: Buffer.from("archive"), managedHerdr: "herdr" }, { runChild }, releases);
     if (refused !== undefined) await assert.rejects(unpacking, (error: unknown) => error instanceof Refused && error.message === refused, name);
@@ -2647,4 +2653,21 @@ void test("a kept task that died during install is started by deploy and the upd
   assert.equal(receiptOf(paths).outcome, "DONE");
   assert.ok(startedNames.includes(tunnelTask), `deploy must include dead kept task ${tunnelTask}, got ${startedNames.join(",")}`);
   assert.equal(tunnelAlive, true, "dead kept task is started after install");
+});
+
+void test("run mode through real unpack parses keepRunning, stops only non-kept tasks, and passes --expect-host-state to install", async (context) => {
+  const planLine = `${HOST_CHECK_PLAN_PREFIX}${JSON.stringify({ keepRunning: keptPair })}\nHost install check passed\n`;
+  const { paths, steps, releases } = stagedRun(context, "run", {
+    checkOutput: { result: { code: 0, stdout: planLine } },
+  });
+  const digest = sha256(readFileSync(paths.go));
+  const snapshotFile = join(paths.owned, `${digest}.host-state.json`);
+  const releaseDir = join(releases, `cairn-${target}`);
+  const fake = fakeIo();
+  wire(steps, releaseDir, fake.io);
+  assert.equal(await runGo(paths, steps), 0);
+  assert.deepEqual(fake.events, ["stop cairn.sidecar,cairn.connector", "host-state save", "install --role", `start ${cairnOnly}`]);
+  const installCall = fake.children.find((args) => args[1] === "install");
+  assert.ok(installCall !== undefined, "install was called");
+  assert.deepEqual(installCall.slice(1), ["install", "--role", "host", "--herdr", "herdr", "--overwrite", "--expect-host-state", snapshotFile]);
 });

@@ -48,7 +48,7 @@ import {
 } from "./host-install-record.ts";
 import { checkHostReadiness, observeMemberRoster } from "./host-install-readiness.ts";
 import { hostServiceTarget, notificationHostService, planeConfigDigest, requiredHostServices } from "./host-install-services.ts";
-import { hostStateFlagProblem, keepRunningServices, saveCheckHostState, verifyExpectedHostStateSnapshot } from "./host-state-snapshot.ts";
+import { keepRunningServices, saveCheckHostState, verifyExpectedHostStateSnapshot } from "./host-state-snapshot.ts";
 import { retireNotificationService } from "./host-install-notifications.ts";
 import { hostOutage, type HostOutage } from "./host-outage.ts";
 import { sidecarReachable } from "./sidecar-reachable.ts";
@@ -155,8 +155,6 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   request = selected.request;
   const savedRefusal = await savedHostValuesRefusal(request, paths, context.writeOperations);
   if (savedRefusal !== undefined) return savedRefusal;
-  const flagProblem = hostStateFlagProblem(stage, request);
-  if (flagProblem !== undefined) return flagProblem;
   const resourceProblem = await checkAddedGatewayResources(request, context, paths);
   if (resourceProblem !== undefined) return { status: "refused", reason: `${resourceProblem} Nothing was written.` };
   if (stage === "check") {
@@ -172,6 +170,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
       manager, record: planned.record,
       tunnelCredentialsFile: request.tunnelCredentialsFile,
       suppliedInspections: planned.inspections,
+      wait: { progress: context.progress, phases: context.phases, clock: context.clock },
     }, context.writeOperations);
     return saveRefusal ?? {
       status: "checked",

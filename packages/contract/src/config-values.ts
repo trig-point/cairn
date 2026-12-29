@@ -125,5 +125,5 @@ export const WEBHOOK_LISTENER_LIMITS = Object.freeze({
 
 /** `cairn install` and `cairn setup` installed everything but left agents to resume by hand; the bootstrap counts it as installed. */
 export const HERDR_MANUAL_RESUME_EXIT_CODE = 5;
-/** `cairn install --role host` saw a host input change after `--check` and stopped before writing anything. */
+/** `cairn install --role host` saw a host input change after `--check` or could not complete the comparison, and stopped before changing Cairn's files or tasks. */
 export const HOST_STATE_CHANGED_EXIT_CODE = 6;

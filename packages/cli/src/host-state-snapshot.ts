@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { enabledTaskDefinitions, serviceName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
@@ -9,7 +9,7 @@ import type { HostPaths } from "./host-install-config.ts";
 import { readInstallRecord, type InstallRecord, type ServicePlan } from "./host-install-record.ts";
 import { hostServiceTarget } from "./host-install-services.ts";
 import { installWait, type InstallPhases, type InstallProgress } from "./install-progress.ts";
-import type { HostInstallContext, HostInstallRequest, InstallOutcome } from "./install-shared-types.ts";
+import type { HostInstallContext, InstallOutcome } from "./install-shared-types.ts";
 import { readReleaseLink } from "./release-link.ts";
 import { bootstrapPaths } from "./uninstall-layout.ts";
 
@@ -221,10 +221,22 @@ export function compareHostStateSnapshots(expected: HostStateSnapshot, actual: H
   return HOST_STATE_INPUTS.filter((input) => expected.inputs[input] !== actual.inputs[input]);
 }
 
-/** Writes the per-input hashes to the update's private owner-only file, never to logs or receipts. */
+/** Writes the per-input hashes to the update's private owner-only file, never overwriting any non-snapshot file or folder. */
 export async function writeHostStateSnapshot(path: string, snapshot: HostStateSnapshot, operations?: ConfigWriteOperations): Promise<void> {
   if (!isAbsolute(path)) throw new Error("Host state snapshot path must be absolute");
-  await writeConfigFileAtomically(path, `${JSON.stringify(snapshot, null, 2)}\n`, { replaceExisting: true }, operations);
+  let exists = false;
+  try {
+    const info = await lstat(path);
+    exists = true;
+    if (!info.isFile()) throw new Error("Host state snapshot path is not a regular file");
+  } catch (error) {
+    if (!isMissingError(error)) {
+      if (error instanceof Error && error.message === "Host state snapshot path is not a regular file") throw error;
+      throw new Error(`Host state snapshot path cannot be inspected (${error instanceof Error ? error.name : "error"})`, { cause: error });
+    }
+  }
+  if (exists) await readSavedHostStateSnapshot(path);
+  await writeConfigFileAtomically(path, `${JSON.stringify(snapshot, null, 2)}\n`, { replaceExisting: exists }, operations);
 }
 
 /** Reads and validates a snapshot written by `--check`, never quoting its contents in errors. */
@@ -251,22 +263,27 @@ export async function readSavedHostStateSnapshot(path: string): Promise<HostStat
 
 type HostInstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
 
-export function hostStateFlagProblem(stage: "check" | "configuration" | "services", request: Pick<HostInstallRequest, "expectHostStateFile" | "writeHostStateFile">): HostInstallRefusal | undefined {
-  if (stage === "check" && request.expectHostStateFile !== undefined) return { status: "refused", reason: "--expect-host-state cannot be used with --check", usage: true };
-  if (stage !== "check" && request.writeHostStateFile !== undefined) return { status: "refused", reason: "--write-host-state requires --check", usage: true };
-  return undefined;
-}
-
-export async function saveCheckHostState(path: string | undefined, options: HostStateSnapshotOptions,
-  operations?: ConfigWriteOperations): Promise<HostInstallRefusal | undefined> {
+export async function saveCheckHostState(
+  path: string | undefined,
+  options: HostStateSnapshotOptions & { wait?: HostStateWaitOptions },
+  operations?: ConfigWriteOperations,
+): Promise<HostInstallRefusal | undefined> {
   if (path === undefined) return undefined;
-  try {
-    const { snapshot } = await readHostStateSnapshot(options);
-    await writeHostStateSnapshot(path, snapshot, operations);
-    return undefined;
-  } catch (error) {
-    return { status: "refused", reason: `Cannot save host state snapshot: ${error instanceof Error ? error.message : String(error)}` };
-  }
+  const run = async (): Promise<HostInstallRefusal | undefined> => {
+    try {
+      const { snapshot } = await readHostStateSnapshot(options);
+      await writeHostStateSnapshot(path, snapshot, operations);
+      return undefined;
+    } catch (error) {
+      return { status: "refused", reason: `Cannot save host state snapshot: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  };
+  if (options.wait === undefined) return run();
+  const waitContext = {
+    ...(options.wait.progress === undefined ? {} : { progress: options.wait.progress }),
+    ...(options.wait.phases === undefined ? {} : { phases: options.wait.phases }),
+  };
+  return installWait(waitContext, "recording host state snapshot", options.wait.clock ?? admissionClock, run, result => result === undefined);
 }
 
 export function hostKeepRunningAllowed(context: Pick<HostInstallContext, "platform" | "servicePrefix">): readonly string[] {

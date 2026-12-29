@@ -371,7 +371,7 @@ export function installExitReason(code: number | null): string {
 
 /** The line install writes for a plan that would restart Herdr; tests keep it equal to HERDR_CONSENT_CODE and codedReason. */
 export const INSTALL_REFUSAL = /^herdr-change-needs-herdr-track \(([a-z-]+)\): .*$/mu;
-/** What `cairn install --role host` exits when a host input changed after `--check`; a test keeps it equal to HOST_STATE_CHANGED_EXIT_CODE. */
+/** What `cairn install --role host` exits when a host input changed after `--check` or the comparison could not be completed; a test keeps it equal to HOST_STATE_CHANGED_EXIT_CODE. */
 export const HOST_STATE_CHANGED_EXIT_CODE = 6;
 /** The line install writes for exit 6 when inputs changed; a test keeps it equal to HOST_STATE_CHANGED_CODE. */
 export const HOST_STATE_CHANGED_REFUSAL = /^host-state-changed \(([a-z0-9,-]+)\): .*$/mu;
@@ -435,6 +435,15 @@ export function consentProblem(help: { code: number | null; stdout: string }): s
 
 const installCheckListed = (help: { stdout: string }): boolean =>
   help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--check(?:\s|\]|$)/u.test(line));
+
+const writeHostStateListed = (help: { stdout: string }): boolean =>
+  help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--write-host-state(?:\s|\]|=|$)/u.test(line));
+
+function installCheckProblem(help: { stdout: string }, mode: Go["mode"]): string | undefined {
+  if (!installCheckListed(help)) return "target installer does not take --check";
+  if (mode === "run" && !writeHostStateListed(help)) return "target installer does not take --write-host-state";
+  return undefined;
+}
 
 /** The runner saves the host's state and puts it back with the target's own commands. */
 export function storeCommandProblem(help: { code: number | null; stdout: string }): string | undefined {
@@ -1169,9 +1178,8 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
     const reported = version.stdout.trim();
     if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const { reply: help, problem: helpless } = await ask("target --help", bin, "--help", releaseDir);
-    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help);
+    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help) ?? installCheckProblem(help, go.mode);
     if (problem !== undefined) throw new Refused(problem);
-    if (!installCheckListed(help)) throw new Refused("target installer does not take --check");
     const { keepRunning, hostStateFile } = await checkTargetInstall(run, managedHerdr, bin, releaseDir, io);
     return { releaseDir, bin, ...(staging === undefined ? {} : { staging }), keepRunning, ...(hostStateFile === undefined ? {} : { hostStateFile }) };
   } catch (error) {
@@ -1899,7 +1907,7 @@ function canaryCleanupProblem(after: HerdrRead, replies: CanaryReply[]): CanaryF
 export type Steps = {
   preflight: typeof preflight; unpack: typeof unpack; saveStores: typeof saveStores; deploy: typeof deploy;
   canary: typeof runDeployCanary; rollBack: typeof rollBack;
-  recheck?: (run: Run, checked: Checked, bin: string, releaseDir: string) => Promise<{ keepRunning: string[]; hostStateFile?: string }>;
+  recheck: (run: Run, checked: Checked, bin: string, releaseDir: string) => Promise<{ keepRunning: string[]; hostStateFile?: string }>;
 };
 const WINDOWS_STEPS: Steps = {
   preflight, unpack, saveStores, deploy, canary: runDeployCanary, rollBack,
@@ -2075,11 +2083,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       if (backup !== undefined) break;
       crossed = false;
       checked = await onceNoJudgeRuns(checked);
-      if (steps.recheck !== undefined) {
-        const refreshed = await steps.recheck(run, checked, bin, releaseDir);
-        run.keepRunning = refreshed.keepRunning;
-        run.hostStateFile = refreshed.hostStateFile;
-      }
+      const refreshed = await steps.recheck(run, checked, bin, releaseDir);
+      run.keepRunning = refreshed.keepRunning;
+      run.hostStateFile = refreshed.hostStateFile;
     }
     const saving = checked, { folder } = backup;
     rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);

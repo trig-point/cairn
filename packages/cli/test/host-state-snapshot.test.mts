@@ -64,6 +64,7 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
   await symlink(releaseA, current, process.platform === "win32" ? "junction" : "dir");
   const paths = resolveHostInstallPaths(environment, "snap-host");
   const tunnelCredPath = join(root, "tunnel-cred.json");
+  const requestedTunnelCredPath = join(root, "requested-tunnel-cred.json");
   const cliBin = process.platform === "win32" ? join(localAppData, "Cairn", "bin") : join(home, ".local", "bin");
   const cliTools = process.platform === "win32" ? join(localAppData, "Cairn", "tools") : join(home, ".local", "share", "cairn", "tools");
   const cliScript = join(cliBin, "cairn.mjs");
@@ -83,12 +84,15 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
   await writeFile(paths.keyPath, SAMPLE_VALUE);
   await writeFile(`${paths.keyPath}.pub`, "ssh-ed25519 AAAA snap");
   await writeFile(tunnelCredPath, JSON.stringify({ TunnelSecret: SAMPLE_VALUE }));
+  await writeFile(requestedTunnelCredPath, JSON.stringify({ TunnelSecret: `${SAMPLE_VALUE}-requested` }));
   await writeFile(paths.recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null }));
   await writeFile(cliScript, "// launcher v1\n");
 
   const sidecarName = "cairn.sidecar";
   const sidecarLauncher = join(paths.cairnState, "launchers", `${sidecarName}.ps1`);
+  const unclaimedLauncher = join(paths.cairnState, "launchers", "unclaimed.ps1");
   await writeFile(sidecarLauncher, "$program = 'node.exe'\n");
+  await writeFile(unclaimedLauncher, "$extra = 'v1'\n");
   const taskDefPath = process.platform === "win32" ? `windows-task:\\${sidecarName}` : `/tmp/${sidecarName}.plist`;
   const tasks = new Map<string, { definitions: ServiceDefinition[]; running: boolean; loaded: boolean }>([
     [sidecarName, {
@@ -102,7 +106,7 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
   const manager = fakeManager(tasks);
   const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
   const snapshotContext = { environment, platform: process.platform, repositoryRoot: releaseA, servicePrefix: "cairn." };
-  const read = () => readHostStateSnapshot({ paths, context: snapshotContext, manager, record });
+  const read = () => readHostStateSnapshot({ paths, context: snapshotContext, manager, record, tunnelCredentialsFile: requestedTunnelCredPath });
 
   const { snapshot: baseline } = await read();
   assert.deepEqual(Object.keys(baseline.inputs).sort(), [...HOST_STATE_INPUTS].sort());
@@ -140,6 +144,9 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
     ["keys",
       () => writeFile(tunnelCredPath, JSON.stringify({ TunnelSecret: "rotated" })),
       () => writeFile(tunnelCredPath, JSON.stringify({ TunnelSecret: SAMPLE_VALUE }))],
+    ["keys",
+      () => writeFile(requestedTunnelCredPath, JSON.stringify({ TunnelSecret: "rotated-requested" })),
+      () => writeFile(requestedTunnelCredPath, JSON.stringify({ TunnelSecret: `${SAMPLE_VALUE}-requested` }))],
     ["install-record",
       () => writeFile(paths.recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: ["cairn.sidecar"], tunnelDigest: null })),
       () => writeFile(paths.recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null }))],
@@ -169,6 +176,9 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
     ["launchers",
       () => writeFile(cliScript, "// launcher v2\n"),
       () => writeFile(cliScript, "// launcher v1\n")],
+    ...(process.platform === "win32" ? [["launchers" as const,
+      () => writeFile(unclaimedLauncher, "$extra = 'v2'\n"),
+      () => writeFile(unclaimedLauncher, "$extra = 'v1'\n")] as const] : []),
   ];
 
   for (const [expectedInput, mutate, restore] of mutations) {
@@ -214,4 +224,31 @@ void test("host-state snapshot covers all eight inputs, ignores stop-only change
     assert.throws(() => parseInstallArguments(args, "member-a"), /requires --role host/u, args.join(" "));
   }
   for (const variable of isolatedHome.variables) assert.ok(isolatedHome.inside(process.env[variable] ?? ""));
+});
+
+void test("writeHostStateSnapshot refuses to overwrite an existing config file or folder, while allowing refresh of a saved snapshot", async (context) => {
+  const root = await privateTempDirectory(join(tmpdir(), "cairn-host-state-protect-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = {
+    version: 1 as const,
+    inputs: Object.fromEntries(HOST_STATE_INPUTS.map((input, index) => [input, String(index).repeat(64)])) as Record<HostStateInput, string>,
+  };
+  const updated = {
+    version: 1 as const,
+    inputs: Object.fromEntries(HOST_STATE_INPUTS.map((input) => [input, "a".repeat(64)])) as Record<HostStateInput, string>,
+  };
+  const configFile = join(root, "config.json");
+  const configBytes = JSON.stringify({ sidecar: { port: 8787 }, keepMe: true }, null, 2);
+  await writeFile(configFile, configBytes);
+  await assert.rejects(() => writeHostStateSnapshot(configFile, snapshot), /Host state snapshot/u);
+  assert.equal(await readFile(configFile, "utf8"), configBytes, "existing config file must remain untouched");
+
+  const folder = join(root, "a-folder");
+  await mkdir(folder);
+  await assert.rejects(() => writeHostStateSnapshot(folder, snapshot), /not a regular file/u);
+
+  const validFile = join(root, "valid-snapshot.json");
+  await writeHostStateSnapshot(validFile, snapshot);
+  await writeHostStateSnapshot(validFile, updated);
+  assert.deepEqual(await readSavedHostStateSnapshot(validFile), updated, "replacing an existing valid snapshot succeeds");
 });

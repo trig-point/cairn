@@ -981,9 +981,13 @@ void test("unchanged connector stopped before install plans replace, while kept 
   assert.deepEqual(plainCheck, { status: "checked" });
   assert.equal(installCommandResult(plainCheck, { stdoutIsTerminal: false }).stdout, "Host install check passed\n");
 
+  const checkTimedLines: string[] = [];
+  const checkPhases = installPhases("install", (line) => { checkTimedLines.push(line); });
   const parsedCheck = parseInstallArguments(["install", "--role", "host", "--check", "--overwrite", "--write-host-state", snapshotPath], request.nodeId);
-  const checkOutcome = await runInstallCommand(parsedCheck, candidate);
+  const checkOutcome = await runInstallCommand(parsedCheck, { ...candidate, phases: checkPhases });
+  checkPhases.end("0");
   assert.equal(checkOutcome.status, "checked");
+  assert.ok(checkTimedLines.some((line) => line.includes("recording host state snapshot")), `expected wait timing for snapshot save, got ${checkTimedLines.join(" | ")}`);
   assert.deepEqual(checkOutcome.keepRunning, [relayName, tunnelName]);
   const piped = installCommandResult(checkOutcome, { stdoutIsTerminal: false });
   assert.equal(piped.exitCode, 0);
