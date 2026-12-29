@@ -71,9 +71,9 @@ async function host(context: TestContext, world: World) {
     const { subject, digest } = await look(ticket);
     return send(LIFT_STOP_API_PATH, { ticket, subject, digest, why }, headers);
   };
-  const readViaMcp = () => {
+  const readViaMcp = async () => {
     const replies: unknown[] = [];
-    if (disposition.kind === "handler") disposition.handle({ type: "tracked-work.lifted-stops.get", requestId: "req-1", paneId: "pane-1" }, { send: (message) => replies.push(message) } as Parameters<typeof disposition.handle>[1]);
+    if (disposition.kind === "handler") await disposition.handle({ type: "tracked-work.lifted-stops.get", requestId: "req-1", paneId: "pane-1" }, { send: (message) => replies.push(message) } as Parameters<typeof disposition.handle>[1]);
     return liftedStopsSchema.parse(JSON.parse((replies[0] as { result: { kind: "list"; json: string } }).result.json));
   };
   const list = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).lifts;
@@ -222,7 +222,7 @@ void test("the start switch retries an unreadable file, updates on operator chan
   const { filePath, store, diagnostics, timers, send, readViaMcp } = await host(context, { reasons: {}, blockFile: true });
   assert.deepEqual([store.startStops().state, diagnostics.length], ["not-read", 1]);
   const unreadHttp = liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body);
-  assert.deepEqual([unreadHttp.startStops.state, unreadHttp.liftsState, readViaMcp().startStops.state], ["not-read", "not-read", "not-read"]);
+  assert.deepEqual([unreadHttp.startStops.state, unreadHttp.liftsState, (await readViaMcp()).startStops.state], ["not-read", "not-read", "not-read"]);
 
   await rm(filePath, { recursive: true });
   timers.pop()!();
@@ -239,7 +239,7 @@ void test("the start switch retries an unreadable file, updates on operator chan
 
   const turnedOn = await send(START_STOPS_SWITCH_API_PATH, { enabled: true });
   const onState = startStopsSwitchSchema.parse((turnedOn.body as { startStops: unknown }).startStops);
-  assert.deepEqual([turnedOn.status, onState.state, onState.by, readViaMcp().startStops.state], [200, "on", OPERATOR, "on"]);
+  assert.deepEqual([turnedOn.status, onState.state, onState.by, (await readViaMcp()).startStops.state], [200, "on", OPERATOR, "on"]);
   const reopened = new LiftedStopStore(filePath);
   assert.equal(reopened.startStops().state, "on");
   reopened.close();
@@ -248,7 +248,7 @@ void test("the start switch retries an unreadable file, updates on operator chan
   tamper.exec("DROP TABLE lifts");
   tamper.close();
   const brokenHttp = liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body);
-  const brokenMcp = readViaMcp();
+  const brokenMcp = await readViaMcp();
   assert.deepEqual([brokenHttp.liftsState, brokenHttp.lifts, brokenHttp.startStops.state], ["not-read", [], "on"]);
   assert.deepEqual([brokenMcp.liftsState, brokenMcp.lifts, brokenMcp.startStops.state], ["not-read", [], "on"]);
 });
