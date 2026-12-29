@@ -1,0 +1,377 @@
+/** The model gateways an uninstall leaves running: what stays, and the folder that records it for a later install. */
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
+import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
+import type { ReceiptEntry } from "@cairn/contract/install-receipt";
+import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
+import { gatewayMoveSourceFiles } from "./gateway-move-items.ts";
+import { CODEX_LB_VOLUME } from "./codex-lb-logins.ts";
+import { needFinished } from "./gateway-role-files.ts";
+import { configuredLocalGateway } from "./gateway-docker-endpoint.ts";
+import { dockerAvailable, volumeLabelState } from "./model-gateway-install.ts";
+import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import type { InstallRecord } from "./install-shared-types.ts";
+import { readOptionalText } from "./optional-text.ts";
+import { entryAt } from "./uninstall-files.ts";
+import { quoted, removalCommand } from "./uninstall-state.ts";
+import { findRecordedContainer } from "./uninstall-docker.ts";
+
+// Stays through the product's rename: a fresh install under other names finds it.
+const KEPT_GATEWAYS_FOLDER = ".kept-model-gateways";
+const MANIFEST = "kept.json";
+const REMOVE_NOTES = "remove.txt";
+const CA_FILE = "teamclaude-ca.pem";
+const VERSION = 1;
+export const KEEP_OPTION = "--keep-gateways";
+const COMMAND = "cairn uninstall";
+
+type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
+type KeptManifest = Readonly<{
+  version: number; nodeId?: string; dockerHost?: string; kinds: readonly ModelBalancerId[];
+  codexOnboarding?: ModelGatewayInstallRecord["codexOnboarding"]; codexGatewayImage?: string;
+  containers: readonly KeptContainer[]; volumes: readonly Readonly<{ name: string; created: boolean }>[];
+  receiptImages: readonly Readonly<{ name: string; id?: string; ownership: string; removable?: boolean }>[];
+  files: readonly Readonly<{ name: string; sha256: string }>[];
+}>;
+
+export type Keeping = Readonly<{
+  folder: string;
+  /** `kind name` of every Docker object that stays. */
+  objects: ReadonlySet<string>;
+  /** True when the folder was already complete before this run. */
+  earlier: boolean;
+  /** Lines for the "Kept:" list. */
+  stays: readonly string[];
+  save: () => Promise<void>;
+  closing: () => readonly string[];
+}>;
+
+type KeepInputs = Readonly<{
+  requested: boolean; home: string; cairnState: string; configPath: string; platform: NodeJS.Platform;
+  record: InstallRecord; receipt: readonly ReceiptEntry[]; docker: ModelGatewayDockerAdapter; address: string | undefined; environment: NodeJS.ProcessEnv;
+}>;
+
+const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
+
+const refusal = (what: string) => ({ refusal: `Nothing removed. ${what}` }) as const;
+const objectKey = (kind: "container" | "volume" | "image", name: string): string => `${kind} ${name}`;
+export const staying = (keeping: Keeping | undefined, kind: "container" | "volume" | "image", name: string): boolean => keeping?.objects.has(objectKey(kind, name)) === true;
+
+/** What a present gateway still has to lose once the kept objects are taken out; nothing left is no gateway. */
+export function withoutKept(gateway: ModelGatewayInstallRecord | undefined, keeping: Keeping | undefined): ModelGatewayInstallRecord | undefined {
+  if (gateway === undefined || keeping === undefined) return gateway;
+  // A sign-in helper that is already gone still has its record entry, with the kept container's image.
+  const resources = gateway.resources.filter((resource) => !staying(keeping, resource.kind, resource.name)
+    && !(resource.kind === "container" && resource.name.endsWith("-login") && staying(keeping, "image", resource.image)));
+  return resources.length === 0 ? undefined : { ...gateway, resources };
+}
+
+/** Undefined when nothing is kept; a refusal stops the uninstall before it changes anything. */
+export async function decideKeeping(inputs: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ keeping: Keeping | undefined }>> {
+  const folder = keptGatewaysFolder(inputs.home);
+  const found = await readKeptFolder(folder, inputs.platform);
+  if (found.kind === "newer") return refusal(`${folder} was written by a newer Cairn. Update Cairn.`);
+  if (found.kind === "exposed") return refusal(`${folder} can't be read: it is not private to you. Make it private to you, or delete that folder, then run: ${COMMAND}`);
+  if (found.kind === "damaged") return refusal(`${folder} can't be read: it is damaged. Restore it, or delete that folder, then run: ${COMMAND}`);
+  if (found.kind === "complete") return { keeping: keepingOf(found.manifest, folder, inputs, true) };
+  if (!inputs.requested) return found.kind === "absent" ? { keeping: undefined }
+    : refusal(`${folder} is incomplete. To keep the gateways, run: ${COMMAND} ${KEEP_OPTION}. To delete them, delete that folder, then run: ${COMMAND}`);
+  const planned = await planKept(inputs);
+  return "refusal" in planned ? planned : { keeping: keepingOf(planned.manifest, folder, inputs, false, planned.sources) };
+}
+
+function unfinished(record: InstallRecord): string | undefined {
+  // No kinds: a codex-lb sign-in that was never confirmed does not stop keeping it.
+  try { needFinished(record, []); return undefined; }
+  catch (error) { return error instanceof Error ? error.message : String(error); }
+}
+
+type Source = Readonly<{ name: string; path: string; required: boolean }>;
+
+/** A config that does not parse leaves the Docker address unknown, which looks like a Docker that does not answer. */
+function configReadable(environment: NodeJS.ProcessEnv): boolean {
+  try { configuredLocalGateway(environment); return true; }
+  catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return false;
+  }
+}
+
+/** The gateway this record and this Docker allow to be kept. */
+async function keepable({ record, docker, environment, configPath }: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ gateway: ModelGatewayInstallRecord }>> {
+  if (record.member !== undefined) return refusal(`${KEEP_OPTION} works only on the host.`);
+  const gateway = record.modelGateway;
+  if (gateway === undefined) return record.movedGateways === undefined ? refusal("There are no model gateways to keep.")
+    : refusal(`The gateways moved to another machine. Run: ${COMMAND}`);
+  const owed = unfinished(record);
+  if (owed !== undefined) return refusal(owed);
+  if (!await dockerAvailable(docker)) return refusal(configReadable(environment)
+    ? `Docker did not answer. Start it, then run: ${COMMAND} ${KEEP_OPTION}. If Docker is gone for good, run: ${COMMAND}`
+    : `${configPath} can't be read. Fix it, then run: ${COMMAND} ${KEEP_OPTION}`);
+  if (docker.commandPrefix?.startsWith("wsl.exe") === true) return refusal(`${KEEP_OPTION} doesn't work with Docker in WSL yet.`);
+  return { gateway };
+}
+
+type Objects = Readonly<{ containers: readonly KeptContainer[]; volumes: KeptManifest["volumes"] }>;
+
+/** Each recorded object as Docker holds it now. */
+async function liveObjects(docker: ModelGatewayDockerAdapter, gateway: ModelGatewayInstallRecord): Promise<Readonly<{ refusal: string }> | Objects> {
+  const containers: KeptContainer[] = [];
+  const volumes: { name: string; created: boolean }[] = [];
+  for (const resource of gateway.resources) {
+    if (resource.kind === "volume") {
+      const volume = await liveVolume(docker, resource);
+      if ("refusal" in volume) return volume;
+      volumes.push(volume);
+      continue;
+    }
+    const live = await inspectKept(docker, resource);
+    // TeamClaude's sign-in helper is removed after each sign-in.
+    if (live === "missing" && resource.name.endsWith("-login")) continue;
+    if (live === "missing") return refusal(`Docker container ${resource.name} is missing. Run cairn install, then run: ${COMMAND} ${KEEP_OPTION}`);
+    if (live === "other") return refusal(`Docker container ${resource.name} is not the one Cairn recorded.`);
+    const found = live === "unread" ? "unchecked" : (await findRecordedContainer(docker, resource)).found;
+    if (live === "unread" || found === "unchecked") return refusal(`Docker container ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
+    containers.push({ ...live, created: live.created && found === "ours" });
+  }
+  return { containers, volumes };
+}
+
+async function liveVolume(docker: ModelGatewayDockerAdapter, resource: Objects["volumes"][number]): Promise<Readonly<{ refusal: string }> | Objects["volumes"][number]> {
+  const listed = await docker.run(["volume", "ls", "--quiet", "--filter", `name=^${resource.name}$`]);
+  if (listed.exitCode !== 0) return refusal(`Docker volume ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
+  if (listed.stdout.trim() !== resource.name) return refusal(`Docker volume ${resource.name} is missing. Run cairn install, then run: ${COMMAND} ${KEEP_OPTION}`);
+  const label = await volumeLabelState(docker, resource.name);
+  if (label === "unread") return refusal(`Docker volume ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
+  return { name: resource.name, created: resource.created && label === "cairn" };
+}
+
+async function planKept(inputs: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ manifest: Omit<KeptManifest, "files">; sources: readonly Source[] }>> {
+  const allowed = await keepable(inputs);
+  if ("refusal" in allowed) return allowed;
+  const { gateway } = allowed;
+  const objects = await liveObjects(inputs.docker, gateway);
+  if ("refusal" in objects) return objects;
+  const { containers, volumes } = objects;
+  const config = JSON.parse(await readOptionalText(inputs.configPath) ?? "{}") as CairnConfigInput;
+  const sources = await keptSources(inputs, gateway, config);
+  if ("refusal" in sources) return sources;
+  const block = config.connector?.modelGateway;
+  const dockerHost = block?.mode === "gateway" ? block.dockerHost : undefined;
+  const nodeId = config.daemon?.nodeId;
+  const image = config.connector?.codexGatewayImage;
+  const receiptImages = await imagesNow(inputs);
+  return { sources: sources.sources, manifest: {
+    version: VERSION, containers, volumes, kinds: gateway.balancers ?? kindsOf(containers),
+    ...(nodeId === undefined ? {} : { nodeId }), ...(dockerHost === undefined ? {} : { dockerHost }),
+    ...(gateway.codexOnboarding === undefined ? {} : { codexOnboarding: gateway.codexOnboarding }),
+    ...(image === undefined ? {} : { codexGatewayImage: image }),
+    receiptImages,
+  } };
+}
+
+/** A plain uninstall removes a receipt's image only by the ID it recorded, so a name that moved on is not listed. */
+async function imagesNow({ docker, receipt }: KeepInputs): Promise<KeptManifest["receiptImages"]> {
+  const images: KeptManifest["receiptImages"][number][] = [];
+  for (const entry of receipt) {
+    if (entry.kind !== "docker" || entry.object !== "image") continue;
+    const inspected = entry.ownership !== "created" || entry.id === undefined ? undefined
+      : await docker.run(["image", "inspect", "--format", "{{.Id}}", entry.name], "capture");
+    images.push({ name: entry.name, ownership: entry.ownership, ...(entry.id === undefined ? {} : { id: entry.id }),
+      removable: inspected?.exitCode === 0 && inspected.stdout.trim() === entry.id });
+  }
+  return images;
+}
+
+const kindsOf = (containers: readonly KeptContainer[]): ModelBalancerId[] => (Object.entries(MODEL_GATEWAY_CONTAINER_NAMES) as [ModelBalancerId, string][])
+  .flatMap(([kind, name]) => containers.some((container) => container.name === name) ? [kind] : []);
+
+async function inspectKept(docker: ModelGatewayDockerAdapter, resource: ModelGatewayContainerRecord): Promise<KeptContainer | "missing" | "other" | "unread"> {
+  const inspected = await docker.run(["container", "inspect", "--format", "{{.Id}} {{.Image}} {{.Config.Image}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", resource.name]);
+  if (inspected.exitCode !== 0) {
+    const listing = await docker.run(["container", "ls", "--all", "--quiet", "--filter", `name=^${resource.name}$`]);
+    return listing.exitCode === 0 && listing.stdout.trim() === "" ? "missing" : "unread";
+  }
+  const [id = "", imageId = "", image = "", running = "", restart = ""] = inspected.stdout.trim().split(" ");
+  // An owner may replace a container Cairn only uses.
+  if (resource.created && resource.containerId !== undefined && resource.containerId !== id) return "other";
+  return { name: resource.name, id, image, imageId, running: running === "true", restart, volume: resource.volume, ports: resource.ports, created: resource.created };
+}
+
+async function keptSources(inputs: KeepInputs, gateway: ModelGatewayInstallRecord, config: CairnConfigInput): Promise<Readonly<{ refusal: string }> | Readonly<{ sources: readonly Source[] }>> {
+  const has = (name: string) => gateway.resources.some((resource) => resource.kind === "container" && resource.name === name);
+  const moving = gatewayMoveSourceFiles({ stateDirectory: inputs.cairnState, connectorStateRoot: join(inputs.cairnState, "connector") }, config.connector)
+    .filter((file) => file.name === "keys" || has(MODEL_GATEWAY_CONTAINER_NAMES.codex));
+  const names = { keys: "keys.json", codexLogins: "codex-lb-logins.json", codexOperator: "codex-lb-operator.json", codexGuest: "codex-lb-guest.json" } as const;
+  const wanted = moving.map((file) => ({ name: names[file.name], path: file.path, required: file.required }));
+  if (has(MODEL_GATEWAY_CONTAINER_NAMES.claude)) wanted.push({ name: CA_FILE as "keys.json", path: gateway.publicCaPath, required: true });
+  for (const { path, required } of wanted) {
+    if (required && await entryAt(path) === undefined) return refusal(`${path} is missing. Run cairn install, then run: ${COMMAND} ${KEEP_OPTION}`);
+  }
+  return { sources: wanted };
+}
+
+function keepingOf(manifest: KeptManifest | Omit<KeptManifest, "files">, folder: string, inputs: KeepInputs, earlier: boolean, sources: readonly Source[] = []): Keeping {
+  const objects = new Set([
+    ...manifest.containers.flatMap((container) => [objectKey("container", container.name), objectKey("image", container.image)]),
+    ...manifest.volumes.map((volume) => objectKey("volume", volume.name)),
+    ...manifest.receiptImages.map((image) => objectKey("image", image.name)),
+  ]);
+  let removal: readonly string[] = [];
+  const names = (list: readonly string[]) => [...new Set(list)].join(", ");
+  // TeamClaude's sign-in helper is normally stopped and is no gateway.
+  const gateways = manifest.containers.filter((container) => !container.name.endsWith("-login"));
+  const listed = (state: string, running: boolean) => {
+    const found = gateways.filter((container) => container.running === running).map((container) => container.name);
+    return found.length === 0 ? [] : [`  Model gateways, ${state}: ${names(found)}`];
+  };
+  // Beside a moved gateway the same names exist on two Dockers.
+  const where = inputs.record.movedGateways === undefined ? "" : ` on ${inputs.address ?? "this machine's Docker"}`;
+  const stays = earlier ? [`  Model gateways kept by an earlier uninstall. To delete them, see ${join(folder, REMOVE_NOTES)}.`] : [
+    ...listed("still running", true),
+    ...listed("stopped", false),
+    `  Gateway volumes: ${names(manifest.volumes.map((volume) => volume.name))}`,
+    `  Gateway images: ${names(manifest.containers.map((container) => container.image))}`,
+    `  Gateway sign-ins, accounts and keys${where}`,
+    `  Gateway files: ${folder}`,
+    "  Other machines can't reach the gateways until Cairn is installed here again.",
+    ...gateways.filter((container) => container.restart !== "always")
+      .map((container) => `  ${container.name} will not start again by itself after a restart.`),
+  ];
+  let saved = false;
+  return { folder, objects, earlier, stays,
+    save: async () => {
+      if (earlier || saved) return;
+      const logins = sources.some((source) => source.name === "codex-lb-logins.json");
+      removal = removalLines(manifest, folder, inputs.platform, inputs.docker, { logins, writtenFor: manifest.dockerHost ?? await dockerContext(inputs.docker) });
+      await writeKeptFolder(folder, manifest, sources, `${removal.join("\n")}\n`, inputs.platform);
+      saved = true;
+    },
+    closing: () => saved ? ["Model gateways kept. To delete them for good:", ...removal.map((line) => `  ${line}`), `These commands are also in ${join(folder, REMOVE_NOTES)}.`] : [],
+  };
+}
+
+/** The name of the Docker the commands were written for; none when Docker does not tell. */
+async function dockerContext(docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
+  const shown = await docker.run(["context", "show"], "capture");
+  const name = shown.stdout.trim();
+  return shown.exitCode === 0 && name !== "" ? `context ${name}` : undefined;
+}
+
+/** Commands for what Cairn made; what it only uses is named and left to its owner. */
+function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter,
+  notes: Readonly<{ logins: boolean; writtenFor: string | undefined }>): string[] {
+  const command = manifest.dockerHost === undefined ? docker.commandPrefix ?? "docker" : `docker --host ${quoted(manifest.dockerHost, platform)}`;
+  const borrowed = manifest.containers.filter((container) => !container.created);
+  const borrowedVolumes = new Set(borrowed.map((container) => container.volume));
+  const borrowedImages = new Set(borrowed.map((container) => container.image));
+  const containers = manifest.containers.filter((container) => container.created).map((container) => container.name);
+  const volumes = manifest.volumes.filter((volume) => volume.created && !borrowedVolumes.has(volume.name)).map((volume) => volume.name);
+  // An update leaves the earlier image, which only the receipt still names.
+  // Only the receipt says whether Cairn pulled a CLIProxyAPI image.
+  const made = [...manifest.containers.flatMap((container) => findGatewayPin("gemini", container.image) === undefined ? [container.image] : []), ...manifest.receiptImages.flatMap((image) => image.removable === true ? [image.name] : [])];
+  const images = [...new Set(made)].filter((image) => !borrowedImages.has(image));
+  const unmade = manifest.containers.map((container) => container.image).filter((image) => !images.includes(image));
+  const foreign = [...new Set([...borrowed.map((container) => container.name), ...manifest.volumes.map((volume) => volume.name).filter((name) => !volumes.includes(name)), ...borrowedImages, ...unmade])];
+  const line = (kind: string, names: readonly string[]) => names.length === 0 ? [] : [`${command} ${kind} ${names.map((name) => quoted(name, platform)).join(" ")}`];
+  const password = notes.logins && !volumes.includes(CODEX_LB_VOLUME)
+    ? [`# This folder holds the only saved password for volume ${CODEX_LB_VOLUME}.`] : [];
+  return [...notes.writtenFor === undefined ? [] : [`# Written for Docker ${notes.writtenFor}.`], ...line("container rm --force", containers), ...line("volume rm", volumes), ...line("image rm", images),
+    ...foreign.length === 0 ? [] : [`# Not made by Cairn, so not listed: ${foreign.join(", ")}`],
+    ...password, "# Only after the commands above worked:", removalCommand([folder], platform)];
+}
+
+async function writeKeptFolder(folder: string, manifest: Omit<KeptManifest, "files">, sources: readonly Source[], notes: string, platform: NodeJS.Platform): Promise<void> {
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  if (!(await lstat(folder)).isDirectory()) throw new Error(`${folder} is not a folder`);
+  if (platform === "win32") await securePrivateDirectory(folder, { platform });
+  else await chmod(folder, 0o700);
+  const operations = platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  const write = (name: string, text: string) => writeConfigFileAtomically(join(folder, name), text, { replaceExisting: true, flushFolder: true }, operations);
+  const files: { name: string; sha256: string }[] = [];
+  for (const { name, path, required } of sources) {
+    // An optional file may have been written, or not, while the question was open.
+    if (!required && await entryAt(path) === undefined) continue;
+    const text = await readFile(path, "utf8");
+    await write(name, text);
+    files.push({ name, sha256: sha256(text) });
+  }
+  await write(REMOVE_NOTES, notes);
+  // Last: only a complete folder holds it, and no gateway object goes before this.
+  await write(MANIFEST, `${JSON.stringify({ ...manifest, files })}\n`);
+  if ((await readKeptFolder(folder, platform)).kind !== "complete") throw new Error(`${folder} could not be read back`);
+}
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+type KeptFolder = Readonly<{ kind: "absent" | "incomplete" | "exposed" | "damaged" | "newer" }> | Readonly<{ kind: "complete"; manifest: KeptManifest }>;
+
+async function isPrivate(path: string, platform: NodeJS.Platform): Promise<boolean> {
+  const entry = await lstat(path, { bigint: true });
+  if (!entry.isFile()) return false;
+  if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, "file"), path, nativeHandleIdentity(entry));
+  // A Windows process has no user ID or mode to compare.
+  const user = process.getuid?.();
+  return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o077n) === 0n;
+}
+
+async function readKeptFolder(folder: string, platform: NodeJS.Platform): Promise<KeptFolder> {
+  const entry = await entryAt(folder);
+  if (entry === undefined) return { kind: "absent" };
+  if (!entry.isDirectory()) return { kind: "damaged" };
+  const path = join(folder, MANIFEST);
+  if (await entryAt(path) === undefined) return { kind: "incomplete" };
+  if (!await isPrivate(path, platform)) return { kind: "exposed" };
+  let manifest: Partial<KeptManifest> | null;
+  try { manifest = JSON.parse(await readFile(path, "utf8")) as Partial<KeptManifest> | null; }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return { kind: "damaged" };
+  }
+  if (typeof manifest?.version === "number" && manifest.version > VERSION) return { kind: "newer" };
+  if (manifest?.version !== VERSION || ![manifest.containers, manifest.volumes, manifest.receiptImages, manifest.files, manifest.kinds].every(Array.isArray)) return { kind: "damaged" };
+  for (const file of manifest.files!) {
+    const held = join(folder, file.name);
+    if (await entryAt(held) === undefined || !await isPrivate(held, platform) || sha256(await readFile(held, "utf8")) !== file.sha256) return { kind: "damaged" };
+  }
+  return { kind: "complete", manifest: manifest as KeptManifest };
+}
+
+/** Until an install can take them over, it must not build over kept gateways. */
+export async function keptGatewaysRefusal(environment: Readonly<{ HOME?: string | undefined }>): Promise<string | undefined> {
+  if (environment.HOME === undefined) return undefined;
+  const folder = keptGatewaysFolder(environment.HOME);
+  if (await entryAt(folder) === undefined) return undefined;
+  return await entryAt(join(folder, MANIFEST)) === undefined
+    ? `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`
+    : `Nothing changed. ${folder} holds kept model gateways. Update Cairn, or delete them: see ${join(folder, REMOVE_NOTES)}.`;
+}
+
+type GatewayEvidence = Readonly<{
+  resources: (readonly ModelGatewayResourceRecord[] | undefined);
+  docker: ModelGatewayDockerAdapter;
+  address: string | undefined;
+  /** The record entries that name this Docker's gateway; none when only the state folder does. */
+  entries: readonly string[];
+}>;
+
+/** Every Docker that holds a gateway is asked before anything goes; one that does not answer stops the run. */
+export async function unreadableGateways(engines: readonly GatewayEvidence[],
+  where: Readonly<{ record: string; receipt: string | undefined; receiptAddress: string | undefined; config: string; environment: NodeJS.ProcessEnv; state: readonly string[] }>,
+  command: string): Promise<string[]> {
+  let silent: GatewayEvidence | undefined;
+  for (const engine of engines) if (silent === undefined && engine.resources !== undefined && !await dockerAvailable(engine.docker)) silent = engine;
+  if (silent === undefined) return [];
+  const { docker, address, entries } = silent;
+  if (address === where.receiptAddress && !configReadable(where.environment)) return [`Nothing removed. ${where.config} can't be read. Fix it, then run: ${command}`];
+  // The receipt is checked against the configured Docker alone; a moved gateway's removal names its own images.
+  const receipt = where.receipt === undefined || address !== where.receiptAddress ? "" : ` and the "docker" lines from ${where.receipt}`;
+  const gone = entries.length === 0 ? `remove ${where.state.join(" and ")}${receipt}` : `remove ${entries.join(" and ")} from ${where.record}${receipt}`;
+  return [`Nothing removed. Docker${address === undefined ? "" : ` at ${address}`} did not answer. Start it, then run: ${command}`,
+    ...docker.unavailableReason === undefined ? [] : [docker.unavailableReason],
+    `If Docker${address === undefined ? "" : ` at ${address}`} is gone for good, ${gone}, and run the uninstall again.`];
+}

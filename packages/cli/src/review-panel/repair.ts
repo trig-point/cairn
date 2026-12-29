@@ -12,7 +12,7 @@ import { approachGates, removeView } from "./approach.ts";
 import { reviewGit, runPanel, type ReviewExecution } from "./command.ts";
 import { requestIdOption } from "./options.ts";
 import { readRepairDifference, type RepairDifference } from "./repair-difference.ts";
-import { repositoryOf } from "./repository-of.ts";
+import { remoteOf } from "./repository-of.ts";
 import { roundStop, roundStopReason } from "./round-stop.ts";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "./seat-login.ts";
 
@@ -114,11 +114,11 @@ async function askSeat(seat: ApproachSeat, { requestId, repo }: Options, prompt:
 }
 
 /** Reads the difference and asks the models in order. Only one that gave no answer at all lets the next one try. */
-async function checkRepair(options: Options, ready: RepairReady, login: SeatLogin, round: Round, drained: () => boolean): Promise<Outcome> {
+async function checkRepair(options: Options, remote: string, ready: RepairReady, login: SeatLogin, round: Round, drained: () => boolean): Promise<Outcome> {
   const { repo, head, pr, repository, authors, moved, requestId } = options;
   const { admission, signal, deadline, unverifiedDrain, refused, step } = round;
   step("reading the pull request from GitHub");
-  const difference = await readRepairDifference(() => reviewGit(repo), repo, pr, head, ready);
+  const difference = await readRepairDifference(() => reviewGit(repo), repo, remote, pr, head, ready);
   const prompt = repairPrompt(options, ready, difference);
   const size = Buffer.byteLength(prompt);
   if (size > approachBriefLimit) return notChecked(`too large: ${size} bytes, at most ${approachBriefLimit}`);
@@ -178,8 +178,7 @@ function showProgress() {
 async function runRepair(options: Options, output: (text: string) => void, { openAdmission, ask = askReviewStore }: Execution): Promise<number> {
   options = { ...options, repo: realpathSync.native(options.repo) };
   const { repo, repository, pr, head, authors, moved, requestId } = options;
-  const origin = await repositoryOf(reviewGit(repo), "origin");
-  if (origin !== repository) throw new Error(`this checkout's origin is ${origin}, not ${repository}`);
+  const remote = await remoteOf(reviewGit(repo), repository);
   const login = readSeatLogin(repairSeats);
   const startable = repairSeats.filter(seat => seat.kind !== "muse" && seat.kind !== "gateway" && seatNotSetUp({ kind: seat.kind }, login) === undefined).map(seat => seat.model);
   const answer = await ask({ name: "review_repair_start", arguments: { repository, pr, head, authors: [...authors], moved: [...moved], startable } }) as RepairAnswer | RepairReady;
@@ -200,7 +199,7 @@ async function runRepair(options: Options, output: (text: string) => void, { ope
       };
       const refused = (seat: string, error: unknown) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }));
       const round = { admission, signal: AbortSignal.any([budget, abort.signal]), deadline, unverifiedDrain, refused, step: progress.step };
-      try { return { result: resultOf(await checkRepair(options, answer, login, round, () => drained)) }; }
+      try { return { result: resultOf(await checkRepair(options, remote, answer, login, round, () => drained)) }; }
       catch (error) { return { result: resultOf(notChecked(messageOf(error))) }; }
       finally { progress.stop(); }
     },

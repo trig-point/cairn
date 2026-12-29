@@ -1,5 +1,6 @@
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
+import { glmReviewModelId } from "@cairn/contract/review-panel";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
@@ -27,6 +28,7 @@ import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../src/review-panel/repair.ts";
 import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import { ReviewStoreRefusal, type HistoryAsk, type PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
@@ -398,6 +400,7 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   const over = await run("patch-fit", far);
   assert.ok(over.sizes, "the refusal names both sizes");
   assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
+  assert.match(errors.join(""), /Its largest files, before and after together: "removed\.ts" \(\d+ bytes\)\.\nLeave generated files out with --leave-out <path>/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
   const printed: string[] = [];
   await runShipReviewCommand(["run", "--expected-head", gitIn(repo, ["rev-parse", "HEAD"]).trim(), "--request-id", "patch-ship-1", "--prompt-file", prompt,
@@ -618,6 +621,21 @@ void test("a paused seat is refused by name in review mode and stays excludable"
   if (options === "help") assert.fail("Expected review options");
   assert.ok(options.seats.every(seat => seat.id !== "gemini-4-neon"));
   assert.doesNotThrow(() => refusePausedSeats(["gemini-4-neon"], []));
+});
+
+void test("the old and the new GLM name both mean the one GLM seat", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "glm-names"];
+  const seatsOf = (...more: string[]) => {
+    const options = parseReviewPanelOptions([...args, ...more]);
+    return options === "help" ? assert.fail("Expected review options") : options.seats.map(seat => seat.id);
+  };
+  assert.deepEqual(seatsOf("--include", "glm-5.3,glm-5.4"), ["glm-gw"]);
+  for (const name of ["glm-5.3", "glm-5.4"]) {
+    assert.deepEqual(seatsOf("--include", name), ["glm-gw"]);
+    assert.deepEqual(seatsOf("--include", "qwen3.8,glm-5.3", "--exclude", name), ["qwen3.8-gw"]);
+    assert.ok(!seatsOf("--exclude", `${name},qwen3.8,kimi-k3.1-pro`).includes("glm-gw"), name);
+  }
+  assert.deepEqual(reviewPanelRoster.filter(seat => seat.id === "glm-gw").map(seat => [seat.model, seat.displayName]), [[glmReviewModelId, "GLM-5.4 (gateway)"]]);
 });
 
 void test("retired gateway IDs remain accepted only as exclusions", () => {
@@ -2277,7 +2295,7 @@ void test("a Neon seat that ran and failed counts like any failed seat", posix, 
   context.after(() => gemini.close());
   gemini.listen(0, "127.0.0.1");
   await once(gemini, "listening");
-  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: glmReviewModelId }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
     prepare: (scratch, _repo, bin) => {
       writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
@@ -2296,7 +2314,7 @@ void test("a Neon seat that ran and failed counts like any failed seat", posix, 
 });
 
 void test("a Neon seat on a machine with no Gemini gateway is named and raises no bar", posix, async context => {
-  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: "glm-5.3" }] } }, "glm-5.3,neon-agy", undefined, {
+  const round = await gatewayRound(context, { status: 200, body: { object: "list", data: [{ id: glmReviewModelId }] } }, "glm-5.3,neon-agy", undefined, {
     heldModel: (response, model) => { response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model)); },
   });
   assert.equal(round.seats.get("neon-agy")?.[0], "unavailable", round.stderr);
@@ -2307,7 +2325,7 @@ void test("a Neon seat on a machine with no Gemini gateway is named and raises n
 const refused = (model: string) => ["config_error", `Gateway answered HTTP 400 for model ${model}: request-refused`];
 
 void test("a gateway seat whose model is not on the list is named and makes no call", posix, async context => {
-  const data = ["glm-5.3", "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const data = [glmReviewModelId, "ember-1", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
   const listCurl = watchListProcess(context);
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,kimi-k3.1-pro");
   assert.deepEqual(round.seats.get("kimi-k3.1-pro-gw"), ["unavailable", "Gateway model list has no model kimi-k3.1-pro"]);
@@ -2415,7 +2433,7 @@ void test("a round that waited longer than its seats' limit still gives them the
     }, () => 100),
   });
   assert.equal(round.stopReason, undefined, round.stderr);
-  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), ["glm-5.3", "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.requests.filter(request => request !== "list").sort(), [glmReviewModelId, "qwen3.8-2.4t-a95b"].sort());
 });
 
 void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
@@ -2494,7 +2512,7 @@ void test("a second caller that takes over gives up 60 minutes after its own sta
 
 void test("a refused seat launch is named on its seat and as the stop of the others", posix, async context => {
   const asked = Promise.withResolvers<void>();
-  const data = ["glm-5.3", "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
+  const data = [glmReviewModelId, "qwen3.8-2.4t-a95b"].map(id => ({ id, object: "model" }));
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,glm-5.3,kimi-k3.1-pro", undefined, {
     heldModel: () => asked.resolve(),
     seatLaunch: launch => (...parameters) => parameters[4] !== "glm-gw" ? launch(...parameters)
@@ -2587,7 +2605,7 @@ function reviewStream(model: string, review = shipReview): string {
 void test("a seat whose request fails ends alone and the other seat still reviews", posix, async context => {
   const round = await gatewayRound(context, emptyList, undefined, undefined, {
     heldModel: (response, model) => {
-      if (model === "glm-5.3") return void response.destroy();
+      if (model === glmReviewModelId) return void response.destroy();
       response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
     },
   });
@@ -2653,8 +2671,8 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
-  assert.deepEqual(round.seats.get("glm-gw"), refused("glm-5.3"));
-  assert.deepEqual(round.requests.sort(), ["glm-5.3", "list", "qwen3.8-2.4t-a95b"]);
+  assert.deepEqual(round.seats.get("glm-gw"), refused(glmReviewModelId));
+  assert.deepEqual(round.requests.sort(), [glmReviewModelId, "list", "qwen3.8-2.4t-a95b"].sort());
   assert.match(round.stderr, /^Yo adapter model list could not be read; gateway seats start unchecked$/mu);
 }
 
@@ -2840,6 +2858,15 @@ void test("a pull request panel stores each answer for the exact commit without 
   // The Gemini reviewer is not set up here, so it is stored without a vote.
   assert.deepEqual(write.seats.map(seat => [seat.seatId, seat.status, seat.text.endsWith("VERDICT: SHIP"), seat.cannotRunHere, seat.votes]).sort(),
     [["codex-gpt-6.2-sol", "reviewed", true, false, true], ["neon-agy", "unavailable", false, true, false]]);
+  assert.deepEqual(write.seats.map(seat => [seat.seatId, seat.askedEffort]).sort(),
+    [["codex-gpt-6.2-sol", "xhigh"], ["neon-agy", "medium"]]);
+  const defaultEffort = await fixture.run("provider-default-effort", "--include", "qwen3.8");
+  assert.equal(defaultEffort.exitCode, 0, fixture.errors.join(""));
+  const defaultRun = fixture.sent.find(({ arguments: run }) => run.runId === "provider-default-effort");
+  assert.ok(defaultRun, fixture.errors.join(""));
+  const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
+  assert.ok(qwen);
+  assert.equal(qwen.askedEffort, "default");
   // Every reviewer it knows is named, chosen or not.
   assert.deepEqual(write.setUp!.map(entry => entry.seatId), reviewPanelRoster.map(seat => seat.id));
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
@@ -2851,6 +2878,39 @@ void test("a pull request panel stores each answer for the exact commit without 
     line => output.push(line), fixture.execution);
   assert.deepEqual(fixture.sent.at(-1)!.arguments.seats.filter(seat => seat.seatId.startsWith("codex-")).map(seat => [seat.seatId, seat.status, seat.votes]).sort(),
     [["codex-gpt-6.1-terra", "reviewed", true], ["codex-gpt-6.2-sol", "reviewed", true]]);
+});
+
+void test("a review without a brief gets the standard one, and an empty brief is refused instead", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const start = (id: string, ...brief: string[]) => runReviewPanelCommand([...brief, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+    "--include", "codex-gpt-6.2-sol"], () => {}, fixture.execution);
+  assert.equal(await start("standard-run"), 0);
+  const { brief, seats } = fixture.sent[0]!.arguments;
+  assert.equal(brief.text, STANDARD_REVIEW_BRIEF);
+  assert.ok(seats[0]!.text.includes(STANDARD_REVIEW_BRIEF.trim()), "the reviewer read it");
+  assert.match(seats[0]!.text, /Commit messages between base and head.*\nchange\n/u);
+  assert.equal(await start("own-brief-run", "--prompt-file", fixture.prompt), 0);
+  assert.doesNotMatch(fixture.sent[1]!.arguments.seats[0]!.text, /Commit messages between/u);
+  const manifest = readReviewRunManifest(join(resolveReviewRunsRoot(), "standard-run"));
+  assert.ok(manifest.kind === "ok" && !("promptFile" in manifest.manifest));
+  writeFileSync(fixture.prompt, " \n");
+  assert.equal(await start("empty-file", "--prompt-file", fixture.prompt), 2);
+  assert.equal(await start("empty-name", "--prompt-file", ""), 2);
+  assert.match(fixture.errors.join(""), /Review prompt is empty or too large\n[^]*--prompt-file is empty\n/u);
+  assert.equal(fixture.sent.length, 2);
+});
+
+void test("calibrate and ship refuse to start without a brief of the caller's own", async context => {
+  const args = ["--request-id", "no-brief-run", "--include", "codex-gpt-6.2-sol"];
+  assert.throws(() => calibrationPanelIdentity(args), /--prompt-file is required/u);
+  let opened = 0;
+  const printed: string[] = [];
+  context.mock.method(process.stderr, "write", (line: string) => { printed.push(line); return true; });
+  const exitCode = await runShipReviewCommand(["run", ...args, "--expected-head", "a".repeat(40)], line => printed.push(line),
+    { openAdmission: () => { opened += 1; return Promise.reject(new Error("opened")); } });
+  assert.notEqual(exitCode, 0);
+  assert.match(printed.join(""), /--prompt-file is required/u);
+  assert.equal(opened, 0);
 });
 
 void test("a run the host cannot be reached for keeps its result, and store sends the saved write whatever changed since", posix, async context => {
@@ -3251,17 +3311,18 @@ void test("with another company set up the request and the profile are named as 
   mkdirSync(join(process.env.HOME!, ".codex"), { recursive: true });
   writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
   mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
-  const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture"]);
+  // Both names hash each seat's model; GLM is left out because its model is meant to change.
+  const options = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "glm-5.3"]);
   assert.ok(options !== "help");
   const round = joinAloneSeats(options, {});
   assert.equal(requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
-    "66f4d6b15a966e3f71752c9e8caf4ef46e1e5046d0c474cb594b1e5b4c306824");
-  const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "opus"]);
+    "b71a3e6db7090c27fc070a9b1392b3093874a74d7db81d37d460da764e50a9a9");
+  const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "glm-5.3,opus"]);
   assert.ok(excluding !== "help");
   assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(options, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
-  assert.equal(profileName, "review-panel-v1:578e4f51632a067aaef38bcd184ad43510abde35d9a483f5f809b320e59c1b63");
+  assert.equal(profileName, "review-panel-v1:93e3f41b3a31211f36b20e316821067d0899d9cb3fe9c094a6ece9ddeaf2d0fe");
 });
 
 void test("only a reviewer that is plainly not set up is called so", posix, context => {
@@ -3379,7 +3440,7 @@ void test("a repair's difference holds the author's work only, and what git cann
   const { repo, commit, push } = repairCheckout(scratch, "difference");
   const base = commit({ "app.ts": appLines("start"), "main.ts": "old\n", "logo.png": "\0old", "pnpm-lock.yaml": "old\n" });
   const reviewed = commit({ "app.ts": appLines("reviewed") });
-  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, 7, head,
+  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, "origin", 7, head,
     { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: [], ...from });
 
   const main = commit({ "main.ts": "main moved\n" }, base);
@@ -3437,6 +3498,36 @@ void test("a repair's difference holds the author's work only, and what git cann
   await assert.rejects(read(older, { mergeBase: main }), /older place/u);
   push(older, older);
   await assert.rejects(read(older), /already in main/u);
+});
+
+void test("a repair in a checkout of a fork is read through the remote of the pull request's repository", posix, async context => {
+  const { scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) =>
+    void response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, "REPAIR: PASS")));
+  const { repo, commit, push } = repairCheckout(scratch, "fork");
+  const fork = `git@${BACKUP_GITHUB_SSH_HOST}:Someone/Repo.git`;
+  gitIn(repo, ["remote", "rename", "origin", "upstream"]);
+  gitIn(repo, ["remote", "add", "origin", fork]);
+  gitIn(repo, ["config", `url.${join(scratch, "no-fork")}.insteadOf`, fork]);
+  gitIn(repo, ["remote", "add", "elsewhere", join(scratch, "elsewhere")]);
+  const base = commit({ "app.ts": appLines("start") });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const head = commit({ "app.ts": appLines("reviewed", "repaired") });
+  push(base, head);
+  const ask: RepairAsk = operation => Promise.resolve(operation.name === "review_repair_record" ? { receipt: { result: "pass" } }
+    : { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: ["gemini-4-neon"] });
+  const run = async (id: string, repository: string) => {
+    const printed: string[] = [];
+    await runReviewRepairCommand(["--pr", "7", "--pr-repo", repository, "--head", head, "--repo", repo, "--request-id", id, "--author", "claude-opus-5-6"],
+      text => printed.push(text), { openAdmission, ask });
+    return JSON.parse(printed[0]!) as { result: string; cause?: string };
+  };
+  const checked = await run("repair-of-fork", "owner/repo");
+  assert.equal(checked.result, "pass", checked.cause);
+  assert.match(JSON.stringify(gemini.requests[0]?.body.messages), /\+repaired/u);
+  const other = await run("repair-no-remote", "owner/other");
+  assert.deepEqual([other.result, other.cause], ["not-checked", "no remote of this checkout is owner/other: origin is someone/repo"]);
+  assert.equal(gemini.requests.length, 1, "a refused checkout asks no model");
 });
 
 void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {
@@ -3511,7 +3602,7 @@ void test("a repair check stores one answer of a model that isn't the author, an
   reply = undefined;
   const silent = await run("repair-silent");
   assert.equal(silent.result, "not-checked");
-  assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-4-hydrogen"], "the next one tries only when one gave no answer");
+  assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-helium"], "the next one tries only when one gave no answer");
 
   const kept = async () => (await ask({ name: "review_run_read", arguments: { repository: "owner/repo", commit: head } }) as { repair: { result: string } }).repair.result;
   lost = true;

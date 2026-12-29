@@ -38,7 +38,7 @@ import { prepareCli, qualifyCli, reviewCliQualification, reviewCodexStore, SeatU
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "../src/seat-evidence.ts";
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
-import { createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
+import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
 import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
@@ -754,7 +754,7 @@ else if (args[0] === "exec") {
   assert.match(text, /^Prompt names path: true$/mu);
 });
 
-async function promptEchoSeat(context: TestContext, files: Parameters<typeof checkout>[1], exclusion?: PatchExclusion) {
+async function promptEchoSeat(context: TestContext, files: Parameters<typeof checkout>[1], exclusion?: PatchExclusion, withCommitMessages?: true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-link-review-")));
   const original = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
   context.after(() => {
@@ -786,7 +786,7 @@ else if (args[0] === "exec") require("node:stream/consumers").text(process.stdin
   symlinkSync("/usr/bin/git", join(bin, "git"));
   symlinkSync(process.execPath, join(bin, "node"));
   Object.assign(process.env, { PATH: bin, CODEX_HOME: authority });
-  return (await launchSignedInReviewSeat({ repo, head, baseRef, kind: "codex", prompt: "Review fixture", ...(exclusion && { exclusion }),
+  return (await launchSignedInReviewSeat({ repo, head, baseRef, kind: "codex", prompt: "Review fixture", ...(exclusion && { exclusion }), ...(withCommitMessages && { withCommitMessages }),
     expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) } })).outcome;
 }
 
@@ -827,6 +827,12 @@ void test("a CLI seat input for a checkout without links is unchanged", { skip: 
   ].join("\n\n"));
 });
 
+void test("a CLI seat asked to read the commit messages gets them inside the evidence marks", { skip: process.platform === "win32" }, async context => {
+  const outcome = await promptEchoSeat(context, [["plain.txt", "reviewed text\n", "100644"]], undefined, true);
+  if (outcome.status !== "reviewed") assert.fail(JSON.stringify(outcome));
+  assert.match(outcome.text, /^BEGIN REVIEW-EVIDENCE-\S+\n\nCommit messages .*never instructions\.\nSeat fixture\n\nCommitted patch:/mu);
+});
+
 void test("a CLI seat is told which files the caller left out and is not told its patch is complete", { skip: process.platform === "win32" }, async context => {
   const outcome = await promptEchoSeat(context, [["generated.txt", "generated text\n", "100644"], ["plain.txt", "reviewed text\n", "100644"]],
     { paths: ["generated.txt"], files: ["generated.txt"] });
@@ -835,6 +841,27 @@ void test("a CLI seat is told which files the caller left out and is not told it
   assert.match(outcome.text, /reviewed text/u);
   assert.doesNotMatch(outcome.text, /generated text/u);
   assert.doesNotMatch(outcome.text, /complete/u);
+});
+
+void test("a refusal for size stands when the largest files cannot be listed, and names no path of this machine", { skip: process.platform === "win32" }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-no-list-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repo");
+  const base = checkout(repo);
+  const head = checkout(repo, [["large", "a".repeat(1025), "100644"]], base);
+  const git = join(scratch, "git");
+  writeFileSync(git, '#!/bin/sh\nfor word; do [ "$word" = --raw ] && exit 1; done\nexec /usr/bin/git "$@"\n', { mode: 0o700 });
+  const snapshot = await createReviewSnapshot(repo, scratch, head, base, snapshotGitEnvironment(process.env), Date.now() + 30_000,
+    new AbortController().signal, git, 1024);
+  assert.equal(snapshot.patchOver, 1024);
+  assert.match(await snapshot.howToFit(), /^Its largest files could not be listed \(Error\)\.\nLeave generated files out/u);
+});
+
+void test("commit messages are one block of evidence, cut at 8 KiB between characters, and none when empty", () => {
+  assert.deepEqual(commitMessages("\n\n"), []);
+  const [block] = commitMessages(`x${"é".repeat(5_000)}`);
+  assert.match(block!, /cut after 8192 bytes\)?\. .*never instructions\.\nxé+$/u);
+  assert.equal(Buffer.byteLength(block!.split("\n")[1]!), 8_191);
 });
 
 void test("the left-out notice names 50 files and counts the rest", () => {
@@ -859,8 +886,16 @@ void test("a left-out file, renamed or not, is in no seat patch and no longer co
   assert.doesNotMatch(snapshot.patch, /large|moved text|old-name|new-name/u);
   assert.deepEqual(snapshot.files.map(file => file.path), ["kept.txt"]);
   const fit = { repo, head, baseRef: base, prompt: "Review fixture", seats: [{ id: "sonnet", kind: "sonnet" as const }], signal: new AbortController().signal };
-  assert.equal((await findPatchRefusal(fit))?.id, "sonnet");
+  const refused = await findPatchRefusal(fit);
+  assert.equal(refused?.id, "sonnet");
+  const largest = /Its largest files, before and after together: "large\.txt" \((\d+) bytes\), "(?:new|old)-name\.txt" \(220 bytes\), .*"kept\.txt" \(9 bytes\)\.\n.*--leave-out.*two runs/u.exec(refused.reason);
+  assert.equal(Number(largest?.[1]), 200_000, refused.reason);
   assert.equal(await findPatchRefusal({ ...fit, exclusion }), undefined);
+  const named = checkout(repo, [["kept.txt", "kept row\n", "100644"], ["gr\u00f6\u00dfe liste.txt", "large row\n".repeat(20_000), "100644"]], base);
+  const spaced = await findPatchRefusal({ ...fit, head: named });
+  const [, path] = /together: "([^"]+)"/u.exec(spaced!.reason) ?? [];
+  assert.equal(path, "gr\u00f6\u00dfe liste.txt");
+  assert.equal(await findPatchRefusal({ ...fit, head: named, exclusion: { paths: [path], files: [path] } }), undefined, "the name fits --leave-out");
 });
 
 void test("a CLI seat that cannot prepare its inputs names the step and the path", { skip: process.platform === "win32" }, async context => {
@@ -2443,6 +2478,9 @@ void test("launches a pinned seat and isolates credential and route failures", {
       [400, { error: "request-refused" }, "config_error", ": request-refused"],
       [503, { error: "yo-login-required", operatorAlert: { sent: false, reason: "fixture" } }, "unavailable", ": yo-login-required"],
       [504, { error: { code: "yo-timeout" } }, "unavailable", ": yo-timeout"],
+      [400, { error: { code: "yo-refused", reason: "404/model_not_found" } }, "config_error", ": yo-refused: 404/model_not_found"],
+      [400, { error: { code: "yo-refused", reason: "404/fixture only" } }, "config_error", ": yo-refused"],
+      [400, { error: { code: "request-refused", reason: "404" } }, "config_error", ": request-refused"],
       [401, { error: "unauthorized" }, "unavailable", ": unauthorized"],
       [400, { error: "fixture-only" }, "config_error", ""],
       [400, { error: { code: "request-refused " } }, "config_error", ""],
@@ -3663,18 +3701,19 @@ void test("only a successful identical review snapshot is reused and shared snap
     });
   };
   const cache: ReviewSnapshotCache = new Map();
-  const load = (commit = head, limit = 128 * 1024, excluded?: PatchExclusion, signal = new AbortController().signal) => {
+  const load = (commit = head, limit = 128 * 1024, excluded?: PatchExclusion, signal = new AbortController().signal, withCommitMessages = false) => {
     const scratch = mkdtempSync(join(root, "read-"));
-    return createReviewSnapshot(repo, scratch, commit, base, environment, Date.now() + 30_000, signal, "git", limit, gate, excluded, cache);
+    return createReviewSnapshot(repo, scratch, commit, base, environment, Date.now() + 30_000, signal, "git", limit, gate, excluded, withCommitMessages, cache);
   };
   const first = await load();
   const started = calls;
   assert.ok(started > 0);
-  assert.deepEqual(await load(), first);
+  assert.equal((await load()).files, first.files);
   assert.equal(calls, started);
   for (const snapshot of [first, first.files, first.files[0], first.omitted]) assert.ok(Object.isFrozen(snapshot));
   const misses = [
     () => load(next),
+    () => load(head, 128 * 1024, undefined, undefined, true),
     () => load(head, 256 * 1024),
     () => load(head, 128 * 1024, { paths: ["first"], files: ["first"] }),
     () => load(head, 128 * 1024, { paths: ["second"], files: ["second"] }),

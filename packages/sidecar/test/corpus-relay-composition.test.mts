@@ -145,7 +145,7 @@ void test("the composed sidecar routes a member's relayed write and read to the 
     const read = frameOfType(member, "connector.corpus.read.reply");
     member.send(serializeFrame({ type: "connector.corpus.read", requestId: "composed-read-1", canonicalNodeId: CANONICAL_NODE_ID, tool: "aidb_get", arguments: { relative_path: "notes.md" } }));
     assert.deepEqual((await awaitUplinkOperation(read, "member read reply")).result,
-      { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL_NODE_ID, message: `Corpus host ${CANONICAL_NODE_ID} is unreachable` });
+      { outcome: "refused", refusal: "host-unreachable", canonicalNodeId: CANONICAL_NODE_ID, message: `Corpus host ${CANONICAL_NODE_ID} is unreachable: its connector is not connected (stopped, or the machine is off)` });
   });
 });
 

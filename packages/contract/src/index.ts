@@ -79,6 +79,23 @@ export {
 } from "./corpus-mcp-tools.ts";
 export type { CorpusHelperReading } from "./corpus-helper.ts";
 export {
+  corpusAvailabilityLine,
+  corpusConnectorDownMessage,
+  corpusConnectorFullMessage,
+  corpusConnectorLostMessage,
+  corpusConnectorRefusedMessage,
+  corpusNoHostMessage,
+  corpusOwnLinkLostMessage,
+  corpusWrongHostMessage,
+  corpusHostSilentMessage,
+  corpusHostUnreachableMessage,
+  corpusLinkNotReadyMessage,
+  corpusReaderRestartingMessage,
+  corpusReaderSilentMessage,
+  corpusReadLimitMessage,
+  notCorpusHostMessage,
+} from "./corpus-refusals.ts";
+export {
   ATTACHMENT_LINE_PREFIX,
   ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS,
   MAX_CLIENT_FRAME_BYTES,
@@ -204,6 +221,10 @@ export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
   CLAUDE_EFFORT_LEVELS,
+  GEMINI_HELIUM_CUSTOM_MODELS,
+  GEMINI_HELIUM_EFFORTS,
+  GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   UNRECORDED_LAUNCH_VALUE,
   agentKindAcceptsEffort,
   isAgentEffortLevel,
