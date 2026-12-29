@@ -74,10 +74,12 @@ function hostStepParts(options: SetupHostStepOptions) {
   const runtime = (context: SetupContext<SetupAnswers>): SetupHostRuntime => {
     let current = runtimes.get(context);
     if (current === undefined) {
-      current = options.runtime?.(context) ?? createSetupHostRuntime({
-        ...context, docker: options.docker, deferLauncher: options.deferLauncher === true,
-        ...(options.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: options.onFirstPersonSetup }),
-      }, options.print, {}, options.legacySetup);
+      current = options.runtime === undefined
+        ? createSetupHostRuntime({
+          ...context, docker: options.docker, deferLauncher: options.deferLauncher === true,
+          ...(options.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: options.onFirstPersonSetup }),
+        }, options.print, {}, options.legacySetup)
+        : options.runtime(context);
       runtimes.set(context, current);
     }
     return current;
