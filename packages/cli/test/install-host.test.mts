@@ -352,7 +352,7 @@ void test("host corpus ignores retired repository flags; a foreign or invalid pu
   });
 });
 
-void test("reruns preserve later corpus, member, Access, routes, passphrase and credential setup with or without overwrite", async () => {
+void test("reruns preserve later corpus, member, Access, routes, passphrase and credential setup with or without overwrite", async (context) => {
   await sandbox(async (fixture) => {
     await installed(fixture);
     const config = await rawConfig(fixture);
@@ -377,22 +377,18 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
       assert.equal(next.sidecar.authToken, token);
       assert.equal(await readFile(fixture.paths.credentialPath, "utf8"), credential);
     }
-  });
-});
-
-void test("the installer replaces the HTTPS origin for its browser hostname and keeps other origins", async () => {
-  await sandbox(async (fixture) => {
-    await installed(fixture);
-    const config = await rawConfig(fixture);
-    const alternate = `https://another.${DOMAIN}`;
-    config.sidecar.allowedOrigins.push(alternate);
-    await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
-    const browser = new URL(request.browserOrigin!);
-    browser.port = "8443";
-    await installed(fixture, { ...rerun, browserOrigin: browser.origin, overwrite: true });
-    const next = await rawConfig(fixture);
-    assert.deepEqual(next.sidecar.allowedOrigins, [browser.origin, alternate]);
-    assert.equal(next.tunnel.browserHostname, browser.hostname);
+    await context.test("the installer replaces the HTTPS origin for its browser hostname and keeps other origins", async () => {
+      const config = await rawConfig(fixture);
+      const alternate = `https://another.${DOMAIN}`;
+      config.sidecar.allowedOrigins.push(alternate);
+      await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
+      const browser = new URL(request.browserOrigin!);
+      browser.port = "8443";
+      await installed(fixture, { ...rerun, browserOrigin: browser.origin, overwrite: true });
+      const next = await rawConfig(fixture);
+      assert.deepEqual(next.sidecar.allowedOrigins, [browser.origin, alternate]);
+      assert.equal(next.tunnel.browserHostname, browser.hostname);
+    });
   });
 });
 
