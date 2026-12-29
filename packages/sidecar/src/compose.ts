@@ -863,13 +863,7 @@ function setupHostAuthenticator(hostNodeId: string, admissionGate: StartupAdmiss
   };
 }
 
-/**
- * Where the fleet rows come from. `sidecar.fleet.machines` is the registry; a config that carries
- * only the older connector credential is served as a one-row registry so a machine already in the
- * fleet keeps working, and the deprecation line names the key that replaces it. Exported for the
- * reload test, because resolving these rows is the step that reads a file and can fail.
- */
-export function subscribeSeenAgents(consumer: FeedConsumer, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined): void {
+function subscribeSeenAgents(consumer: FeedConsumer, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined): void {
   if (seenAgents !== undefined) consumer.onRosterComplete(nodeId => {
     const listed = consumer.listedAgents(nodeId);
     if (listed === undefined) return;
@@ -879,7 +873,13 @@ export function subscribeSeenAgents(consumer: FeedConsumer, seenAgents: ReturnTy
   });
 }
 
-async function fleetRegistryRows(
+/**
+ * Where the fleet rows come from. `sidecar.fleet.machines` is the registry; a config that carries
+ * only the older connector credential is served as a one-row registry so a machine already in the
+ * fleet keeps working, and the deprecation line names the key that replaces it. Exported for the
+ * reload test, because resolving these rows is the step that reads a file and can fail.
+ */
+export async function fleetRegistryRows(
   config: CairnConfig,
   onDiagnostic: (message: string) => void,
 ): Promise<readonly MachineRegistryRow[]> {
