@@ -723,6 +723,9 @@ void test("at phone width an open or collapsed header shows one Stop in either v
     await page.getByRole("tab", { name: "Terminal" }).click();
     const idle = await header();
     assert.ok(idle <= 97, "the idle header stays within its height before Stop was added");
+    await page.getByRole("button", { name: "Collapse agent header" }).click();
+    assert.equal(await header(), 28, "the collapsed terminal header stays short while idle");
+    await page.getByRole("button", { name: "Expand agent header" }).click();
     await page.evaluate(() => window.terminalPage.ask(null));
     await stop.waitFor();
     const working = await header();
@@ -735,6 +738,7 @@ void test("at phone width an open or collapsed header shows one Stop in either v
       assert.equal(await stop.count(), 1, view + ", header open");
       await page.getByRole("button", { name: "Collapse agent header" }).click();
       assert.equal(await page.evaluate(() => localStorage.getItem("cairn.agent.headerCollapsed")), "true");
+      assert.equal(await header(), 28, view + ", collapsed header height");
       assert.equal(await stop.count(), 1, view + ", header collapsed");
       await page.getByRole("button", { name: "Expand agent header" }).click();
     }

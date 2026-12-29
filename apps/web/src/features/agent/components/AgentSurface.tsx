@@ -1904,7 +1904,7 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
   return (
     <>
       {stop === undefined ? null : (
-        <Button aria-label="stop agent" className={`shrink-0 in-data-[agent-surface-layout=phone]:w-[44px] ${stop.visible ? "" : "invisible transition-none"}`} data-touch-exempt="agent-header"
+        <Button aria-label="stop agent" className={`shrink-0 in-data-[agent-surface-layout=phone]:w-[44px] in-data-[agent-surface-layout=phone]:in-data-[agent-header-collapsed]:w-5 in-data-[agent-surface-layout=phone]:in-data-[agent-header-collapsed]:px-0 ${stop.visible ? "" : "invisible transition-none"}`} data-touch-exempt="agent-header"
           data-walk="agent-stop" disabled={!stop.visible || stop.pending} onClick={stop.press} type="button" variant="outline">
           <Square aria-hidden className="hidden fill-current in-data-[agent-surface-layout=phone]:block" />
           <span className="in-data-[agent-surface-layout=phone]:hidden">Stop</span>
