@@ -117,7 +117,8 @@ void test("Gemini admits exactly the native methods and approved model IDs", OPT
   const acceptedModels = [
     "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
     "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash",
-    "gemini-helium", "gemini-3.1-flash-lite",
+    "gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium",
+    "gemini-helium-high", "gemini-helium-xhigh", "gemini-3.1-flash-lite",
   ];
   const operations = ["generateContent", "streamGenerateContent", "countTokens"];
   const approved = ["GET " + CATALOG, ...acceptedModels.flatMap(model => [
@@ -134,7 +135,7 @@ void test("Gemini admits exactly the native methods and approved model IDs", OPT
   }
   for (const [method, path] of [
     ["POST", CATALOG], ["POST", MODEL], ["HEAD", MODEL], ["GET", MODEL + ":generateContent"],
-    ["GET", CATALOG + "/gemini-unknown"], ["POST", MODEL + ":other"], ["GET", MODEL + "/"],
+    ["GET", CATALOG + "/gemini-unknown"], ["GET", CATALOG + "/gemini-helium-max"], ["POST", MODEL + ":other"], ["GET", MODEL + "/"],
     ["GET", CATALOG + "/../models/gemini-4-neon"], ["GET", CATALOG + "/%67emini-4-neon"],
     ["GET", CATALOG + "/./gemini-4-neon"], ["GET", CATALOG + "\\gemini-4-neon"],
     ["GET", "http://lane" + CATALOG], ["GET", CATALOG + "#fragment"], ["POST", "/v1/chat/completions"],

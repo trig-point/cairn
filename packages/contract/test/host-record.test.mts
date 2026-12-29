@@ -358,12 +358,13 @@ void test("an outcome changes only from open to started or went-back and from st
   for (const from of outcomes) for (const to of ["started", "done", "went-back"] as const) {
     const { environment, recordPath, save } = await machine(context);
     const other = entry(2, "other", { role: "gateways" });
-    await save(recordPath, { version: 1, entries: [entry(1, "this"), other, entry(2, "other", { outcome: from })] });
+    const before = entry(2, "other", { outcome: from, ...from === "open" && { receiverKey: "c".repeat(64) } });
+    await save(recordPath, { version: 1, entries: [entry(1, "this"), other, before] });
     const change = recordMoveOutcome({ role: "host", number: 2 }, to, environment);
     const name = `${from} to ${to}`;
     const changes = from === to || allowed.includes(name);
     await (changes ? change : assert.rejects(change, { message: `The host move 2 is ${from}, so it can't become ${to}.` }, name));
-    assert.deepEqual(await entriesIn(recordPath), [entry(1, "this"), other, entry(2, "other", { outcome: changes ? to : from })], name);
+    assert.deepEqual(await entriesIn(recordPath), [entry(1, "this"), other, changes ? entry(2, "other", { outcome: to }) : before], name);
   }
   const { environment, recordPath, save } = await machine(context);
   await assert.rejects(recordMoveOutcome({ role: "host", number: 1 }, "started", environment), { message: "No host entry has number 1." });
