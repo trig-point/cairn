@@ -156,7 +156,7 @@ function checkMainCiForm(event: MainCiEvent, jobs: Record<string, WorkflowJob>, 
   }
 }
 
-type WorkflowJob = { name?: string; steps?: (GuardrailStep & { if?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown; "working-directory"?: string })[]; "continue-on-error"?: unknown; permissions?: Record<string, string>; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean | string }; strategy?: { matrix?: Record<string, unknown> } };
+type WorkflowJob = { name?: string; steps?: (GuardrailStep & { if?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown; "working-directory"?: string })[]; "continue-on-error"?: unknown; permissions?: Record<string, string> | string; needs?: string | string[]; if?: string; "runs-on"?: string; "timeout-minutes"?: number; concurrency?: { group?: string; "cancel-in-progress"?: boolean | string }; strategy?: { matrix?: Record<string, unknown> } };
 
 const windowsGroup = "ci-windows-${{ github.event.pull_request.number || github.sha }}";
 
@@ -224,11 +224,14 @@ function checkQueuePublisher(result: WorkflowJob): void {
     final.env?.CI_ACTIONS_TOKEN !== "${{ github.token }}" || final.env.CI_QUEUE_BASE !== "${{ needs.route.outputs.base }}") {
     throw new Error("The queue must publish tested PR checks only after its verdict");
   }
-  const checkouts = result.steps?.filter(step => step.uses === "actions/checkout@v4") ?? [];
-  if (!isDeepStrictEqual(checkouts.map(step => step.with), [
-    { path: BUNDLE_CHECKOUT, "fetch-depth": 0, "persist-credentials": false },
-    { ref: "refs/heads/main", path: QUEUE_CHECKOUT, "persist-credentials": false },
-  ])) throw new Error("The queue must read the full bundle history and use the publisher from main");
+  const steps = result.steps ?? [];
+  if (steps.length !== 5 || steps[2]?.uses !== "actions/setup-node@v4" ||
+    steps.slice(0, 3).some(step => step.if !== undefined || step["continue-on-error"] !== undefined || step.run !== undefined) ||
+    !steps.slice(0, 2).every(step => step.uses === "actions/checkout@v4") ||
+    !isDeepStrictEqual(steps.slice(0, 2).map(step => step.with), [
+      { path: BUNDLE_CHECKOUT, "fetch-depth": 0, "persist-credentials": false },
+      { ref: "refs/heads/main", path: QUEUE_CHECKOUT, "persist-credentials": false },
+    ])) throw new Error("The queue must read the full bundle history and use the publisher from main");
 }
 
 function checkQueueJobs(jobs: Record<string, WorkflowJob>): void {
@@ -240,7 +243,8 @@ function checkQueueJobs(jobs: Record<string, WorkflowJob>): void {
     throw new Error("queue-result must use its reserved name only on a queue push and need all of its result jobs");
   }
   if (!isDeepStrictEqual(result.permissions, { contents: "read", checks: "write" }) ||
-    Object.entries(jobs).some(([job, definition]) => job !== "queue-result" && definition.permissions?.checks === "write")) {
+    Object.entries(jobs).some(([job, definition]) => job !== "queue-result" &&
+      (definition.permissions === "write-all" || (typeof definition.permissions === "object" && definition.permissions.checks === "write")))) {
     throw new Error("Only queue-result can write check runs");
   }
   checkQueuePublisher(result);
@@ -266,7 +270,7 @@ function checkCiConcurrency(concurrency: { group: unknown; "cancel-in-progress":
 
 export function checkCiLayout(source: string, guardrailsSource?: string, targetsSource = readFileSync(targetsPath, "utf8"), mergifySource?: string): void {
   checkTestTimeouts(source, targetsSource);
-  const workflow = parse(source) as { jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; on: { pull_request: Record<string, unknown> } & Record<string, unknown> };
+  const workflow = parse(source) as { jobs: Record<string, WorkflowJob>; concurrency: { group: unknown; "cancel-in-progress": unknown }; permissions?: unknown; on: { pull_request: Record<string, unknown> } & Record<string, unknown> };
   const queue = Object.hasOwn(workflow.jobs, "queue-result");
   const expected = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "ci-result", "platform-result"];
   if (queue) expected.push(...QUEUE_JOBS);
@@ -279,6 +283,7 @@ export function checkCiLayout(source: string, guardrailsSource?: string, targets
   const ciNeeds = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"];
   const platformNeeds = ["route", "windows", "macos"];
   if (queue) {
+    if (!isDeepStrictEqual(workflow.permissions, { contents: "read" })) throw new Error("Queue CI must have read-only workflow defaults");
     ciNeeds.push(QUICK_TESTS_JOB);
     checkQueueJobs(workflow.jobs);
     checkMergifyConfig(mergifySource ?? readFileSync(MERGIFY_CONFIG_PATH, "utf8"));

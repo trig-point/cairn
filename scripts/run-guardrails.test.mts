@@ -267,6 +267,7 @@ const queueSetup = { "quick-tests": 5, "queue-result": 0 };
 
 function queueLayoutFixture() {
   const workflow = {
+    permissions: { contents: "read" },
     on: { pull_request: { types: ["ready_for_review"] }, workflow_dispatch: null, push: { branches: [mergeQueueGlob] } },
     concurrency: {
       group: `ci-\${{ ${queuePush} && 'merge-queue' || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.sha) }}`,
@@ -302,6 +303,7 @@ function queueLayoutFixture() {
     steps: [
       { uses: "actions/checkout@v4", with: { path: "bundle", "fetch-depth": 0, "persist-credentials": false } },
       { uses: "actions/checkout@v4", with: { ref: "refs/heads/main", path: ".queue-main", "persist-credentials": false } },
+      { uses: "actions/setup-node@v4", with: { "node-version": "22.23.4" } },
       { run: "node ../.queue-main/scripts/ci-result.mts --queue", "working-directory": "bundle", env: { CI_NEEDS: "${{ toJSON(needs) }}" } },
       { run: "node ../.queue-main/scripts/queue-result.mts", "working-directory": "bundle", env: { CI_ACTIONS_TOKEN: "${{ github.token }}", CI_QUEUE_BASE: "${{ needs.route.outputs.base }}" } },
     ],
@@ -331,7 +333,7 @@ void test("the queue CI guard requires both triggers and permits one cancellable
   assert.throws(() => check(guardrails.replace(`, '${mergeQueueGlob}'`, "")), /Guardrails must start/u);
   const mergify = readFileSync(".mergify.yml", "utf8").replace("max_parallel_checks: 1", "max_parallel_checks: 2");
   assert.throws(() => check(guardrails, mergify), /one bundle at a time/u);
-  const publisher = workflow.jobs["queue-result"] as { steps: { if?: string }[]; permissions: { checks: string } };
+  const publisher = workflow.jobs["queue-result"] as { steps: { if?: string; run?: string }[]; permissions: { checks: string } };
   const last = publisher.steps.at(-1)!;
   last.if = "always()";
   assert.throws(() => check(), /only after its verdict/u);
@@ -339,6 +341,10 @@ void test("the queue CI guard requires both triggers and permits one cancellable
   publisher.permissions.checks = "read";
   assert.throws(() => check(), /Only queue-result can write/u);
   publisher.permissions.checks = "write";
+  const setup = publisher.steps[2]!;
+  publisher.steps[2] = { ...setup, run: "echo unexpected" };
+  assert.throws(() => check(), /use the publisher from main/u);
+  publisher.steps[2] = setup;
   const original = workflow.concurrency.group;
   workflow.concurrency.group = "ci-all-runs";
   assert.throws(() => check(), /keep the existing groups/u);
