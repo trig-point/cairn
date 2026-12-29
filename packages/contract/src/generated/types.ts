@@ -1948,7 +1948,7 @@ export type AgentSessionsListMessage = {
   type: "agent.sessions.list";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
 };
 
@@ -3266,7 +3266,7 @@ export type AgentSessionsListedMessage = {
   type: "agent.sessions.listed";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
   entries: Array<{
     sessionId: string;

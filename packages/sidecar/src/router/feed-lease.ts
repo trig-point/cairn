@@ -1579,14 +1579,19 @@ export class FeedLeaseRouterController {
       : { kind: "handler", handle: (message, context) => this.listSessions(message, context) };
   }
 
-  private async listSessions(message: AgentSessionsListMessage, context: RouterHandlerContext): Promise<void> {
+  private listSessions(message: AgentSessionsListMessage, context: RouterHandlerContext): void {
     if (!this.isLiveConnection(context) || this.sessionListReader === undefined) {
       return;
     }
-    const response = await this.sessionListReader.list(message);
-    if (this.isLiveConnection(context)) {
-      context.send(response);
-    }
+    // Not awaited: a stalled CLI must not hold this connection's input for the list's whole deadline.
+    void this.sessionListReader.list(message).then((response) => {
+      if (this.isLiveConnection(context)) context.send(response);
+    }).catch((error: unknown) => {
+      this.diagnostics(error);
+      if (this.isLiveConnection(context)) {
+        context.send({ type: "error", requestId: message.requestId, code: "internal", message: "Past conversations could not be listed" });
+      }
+    });
   }
 
   // Like the recent read, a transcript read needs no lease.
