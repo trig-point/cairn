@@ -62,7 +62,7 @@ A ready pull request gets the quick checks when the repository variable `MERGE_Q
 
 Quick CI runs the repository checks, typechecks affected packages and runs changed or new package tests it can launch on Linux. The bundle runs the affected Linux and web suites, Storybook when enabled, and the eligible Windows and macOS suites. Quick CI lists deferred tests, including touched nightly-only files. Keep `CI_PILOT` off when quick checks are enabled.
 
-Queue a PR with Mergify's queue command after `guardrails` and either `ci-result` or `ci-result-quick` pass. A PR can share a bundle only when every changed path matches a `mergeTogether` pattern. Renames count both paths. Every other PR needs full CI and a direct merge. Mergify groups up to three PRs, waits up to five minutes for a bundle, and checks one bundle at a time. CI compares the whole bundle with its merge base on `main`, including the changes from its first PR. A replacement bundle cancels the previous CI run. Mergify requires `queue-result`, `ci-result` and `guardrails` on the bundle. The queue publishes `ci-result` on each PR commit that was part of the tested bundle.
+Queue a PR with Mergify's queue command after `guardrails` and either `ci-result` or `ci-result-quick` pass. A PR can share a bundle only when every changed path matches a `mergeTogether` pattern. Renames count both paths. Every other PR needs full CI and a direct merge. Mergify groups up to three PRs, waits up to five minutes for a bundle, and checks one bundle at a time. CI compares the whole bundle with its merge base on `main`, including the changes from its first PR. A replacement bundle cancels the previous CI run. Mergify requires `queue-result`, `ci-result` and `guardrails` on the bundle. The queue publishes `ci-result` on each PR commit that was part of the tested bundle. Mergify merges queued pull requests as `mhaslinsky`, and GitHub still demands `ci-result` on `main`.
 
 Run a bundle with quick PR checks still off before activating them. Set `MERGE_QUEUE` to `off` to restore full CI for new PR runs. Run full CI before directly merging a head with only `ci-result-quick`. A bundle cancelled while it publishes can leave a green `ci-result` on its first PR heads. Run full CI on those heads before a direct merge.
 
@@ -75,10 +75,6 @@ Run a bundle with quick PR checks still off before activating them. Set `MERGE_Q
 - `keel-log.mts` checks that a PR records changes to the work plan.
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
-
-### Merge queue
-
-Mergify merges queued pull requests as `mhaslinsky`, and GitHub still demands `ci-result` on `main`.
 
 ### Journeys
 
