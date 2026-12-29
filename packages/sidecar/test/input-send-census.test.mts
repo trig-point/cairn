@@ -56,6 +56,12 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "automatic answer, vetoed unless the feed shows a parsed question",
   "packages/sidecar/src/answer/index.ts :: deliverFreeTextAnswer :: port.sendText :: ":
     "automatic answer, vetoed unless the feed shows a parsed question",
+  "packages/sidecar/src/api-error-retries.ts :: observeQuestionAnswers :: port.sendKeys :: ":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/api-error-retries.ts :: observeQuestionAnswers :: port.sendText :: ":
+    "sidecar to connector forwarder",
+  "packages/sidecar/src/api-error-retries.ts :: observeQuestionAnswers :: port.submitPrompt :: ":
+    "sidecar to connector forwarder",
   "packages/sidecar/src/input/index.ts :: #deliverKeys :: this.#port.sendKeys :: ":
     "operator input under the session lease",
   "packages/sidecar/src/input/index.ts :: #deliverStop :: this.#port.sendKeys :: ":
