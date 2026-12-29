@@ -115,7 +115,15 @@ Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | Conv
 - `$go.target.sha` must begin with the release named in the alert. If it does not, stop. With an unfinished restore, go on:
   it comes first, and a later alert can name another update.
 - `$go.rollback.sha` is the old release.
-- All four paths must be `True`.
+- All four paths must be `True` for a restore.
+- **The third path, the new release, is `False` and a refusal named a damaged journal:** do not
+  restore. The update died before it changed anything. Close its journal with the Node program that
+  the update task uses, then stop here:
+
+  ```powershell
+  $node = (Get-ScheduledTask -TaskPath '\' -TaskName 'Cairn-deploy-runner').Actions[0].Arguments.Split('"')[1]
+  & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
+  ```
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
 - **The steps have `store-backup` but no `install`:** do not restore. The backup did not finish.
 

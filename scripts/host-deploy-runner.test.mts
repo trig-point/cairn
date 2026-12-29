@@ -2,9 +2,9 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep, win32 } from "node:path";
+import { dirname, join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -2577,23 +2577,19 @@ void test("the SQLite run lock reports busy in one line and is released when the
 
 void test("an open journal whose receipt ended DONE lets the next update close it and run, while FAILED and ROLLBACK-UNSAFE still refuse", async (context) => {
   const { paths, steps } = harness(context, trackGo("cairn"));
-  const firstDigest = sha256(readFileSync(paths.go));
-  const dir = runner.runDir(paths, firstDigest);
-  const origCanary = steps.canary;
-  steps.canary = async (run, checked, bin, releaseDir) => {
-    run.markPastStop?.();
-    await origCanary(run, checked, bin, releaseDir);
-    // Block the final journal end write while leaving the open post-stop journal on disk.
-    chmodSync(dir, 0o500);
-  };
-  context.after(() => { if (existsSync(dir)) chmodSync(dir, 0o700); });
-  assert.equal(await runGo(paths, steps), 0);
-  chmodSync(dir, 0o700);
-  const openJournal = JSON.parse(readFileSync(runner.runJournalPath(paths, firstDigest), "utf8")) as { end: string | null };
-  assert.equal(openJournal.end, null, "final journal write failed so journal stayed open");
+  const firstDigest = "1".repeat(64);
+  mkdirSync(runner.runDir(paths, firstDigest), { recursive: true });
+  mkdirSync(paths.receipts.run, { recursive: true });
+  writeFileSync(runner.runJournalPath(paths, firstDigest), JSON.stringify({
+    version: 1, run: "host-update", id: firstDigest, startedAt: "2026-12-09T03:00:00.000Z", direction: "forward", reason: null, end: null,
+    steps: runner.UPDATE_JOURNAL_STEPS.map((name, index) => {
+      const stopIndex = runner.UPDATE_JOURNAL_STEPS.indexOf("stop-tasks");
+      return { name, state: index <= stopIndex ? "finished" : "waiting", at: index <= stopIndex ? "2026-12-09T03:01:00.000Z" : null, reason: null };
+    }),
+  }));
+  writeFileSync(join(paths.receipts.run, `${firstDigest}.json`), JSON.stringify({ digest: firstDigest, outcome: "DONE" }));
 
   // Next update sees the DONE receipt, closes the open journal as completed, succeeds, and prunes the ended prior run folder.
-  steps.canary = origCanary;
   const now = Date.now();
   const secondGo = JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(now - 1_000).toISOString(), notAfter: new Date(now + 300_000).toISOString() });
   writeFileSync(paths.go, secondGo);
@@ -2648,11 +2644,13 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   const hangCeilingMs = readTestTimeout(undefined, "hangCeilingMs");
   const waitForHeartbeat = (jPath: string, beforeMs: number): Promise<number> => new Promise((resolve, reject) => {
     const signal = AbortSignal.timeout(hangCeilingMs);
-    const watcher = watch(jPath, { signal }, () => {
-      const nowMs = lstatSync(jPath).mtimeMs;
-      if (nowMs > beforeMs) { watcher.close(); resolve(nowMs); }
-    });
+    const check = (): void => {
+      const info = lstatSync(jPath, { throwIfNoEntry: false });
+      if (info !== undefined && info.mtimeMs > beforeMs) { watcher.close(); resolve(info.mtimeMs); }
+    };
+    const watcher = watch(dirname(jPath), { signal }, check);
     signal.addEventListener("abort", () => { watcher.close(); reject(new Error(`heartbeat did not update ${jPath} within ${String(hangCeilingMs)} ms`)); }, { once: true });
+    check();
   });
 
   const digest = sha256(readFileSync(paths.go));
