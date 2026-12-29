@@ -150,6 +150,10 @@ out again. **Move to group** is greyed out until a group exists. The host stores
 every browser sees the same ones. When the host can't save groups, **New group** is greyed out and
 its tooltip says why.
 
+The Fleet page shows the same groups, in the rail's order of groups and members, with the agents in
+no group after them. It shows a group's agents even when the group is closed in the rail. Make,
+rename and move groups in the rail.
+
 An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 
 To put a named group's rows in your own order, drag a top-level row up or down inside the group. A

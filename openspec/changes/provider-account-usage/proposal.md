@@ -6,7 +6,7 @@ The operator walks to the Mac to check TeamClaude and codex-lb. Cairn should sho
 
 ## What Changes
 
-- Add a Usage page with one row per Claude or Codex account, labeled with its dashboard label. Show percent used, reset time, and the last read time.
+- Add a Usage page that links each installed balancer's own page and names the machine it opens on. Accounts and readings are read there (operator decision, Dec 28; it replaces the page's account rows).
 - Serve the same current snapshot from the authenticated plane API and `cairn usage --json`, including explicit states for incomplete or unavailable readings.
 - Read the upstream dashboards from their own gateway machines and send only the account usage snapshot to the plane.
 

@@ -58,7 +58,7 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
   });
   // From the tap to the answer the row reads as switching, not as still stopped.
   const shown: RowSwitch = action.isPending && action.variables === "start"
-    ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting" } : saved;
+    ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting", ...(saved.forRole === undefined ? {} : { forRole: saved.forRole }) } : saved;
   const reading = switchReading(shown, { running, paneGone });
   if (reading === undefined) return null;
   // A start that has begun cannot be cancelled.

@@ -4,7 +4,7 @@ Kept all other Git checkouts and agent logins.
 Delete this yourself: Cloudflare tunnel cairn, in Zero Trust > Networks > Tunnels.
 Delete this yourself: Cloudflare DNS record browser.<DOMAIN>, in the zone's DNS > Records.
 Delete this yourself: Cloudflare DNS record uplink.<DOMAIN>, in the zone's DNS > Records.
-Delete this yourself: Cloudflare Access application Cairn (browser.<DOMAIN>) or Tidewaiter (browser.<DOMAIN>), in Zero Trust > Access > Applications.
+Delete this yourself: Cloudflare Access application <ACCESS_APP_NAMES>, in Zero Trust > Access > Applications.
 Kept <SCRATCH>/state/cairn/install-lock.db: shared setup or install lock.
 Would remove service cairn.connector.
 Would remove service cairn.herdr.

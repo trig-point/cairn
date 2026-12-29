@@ -1244,12 +1244,14 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
       const calibration = () => sidecar.connectorUplink?.laneCalibrationFor(LOCAL_NODE_ID).kind;
       const heartbeatFields = { sentAtMilliseconds: 0, agentCliPresence: { claude: "present", codex: "present" } } as const;
       heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "1", reviewCapacityProbe: true }));
-      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "2", laneCalibration: { kind: "evidence", digest, body, observation },
+      heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "2", machineLoad: { sequence: 1, cpuBusy: null, cpuCount: null, loadAverage: null, loadAverageUnsupported: false,
+        memory: null, disks: { state: { freeBytes: 12e9, totalBytes: 1000e9 } } }, laneCalibration: { kind: "evidence", digest, body, observation },
         reviewCapacity: { activity: { revision: 0, observation: { activePanelCount: 2, observedAt: Date.now() } } } }));
       await waitForCondition(() => calibration() === "current", "verified calibration");
       await waitForCondition(() => sidecar.connectorUplink?.reviewCapacityFor(LOCAL_NODE_ID).activity.kind === "current", "review activity accepted");
       const occupancyResponse = await fetch(`http://127.0.0.1:${sidecar.address.port}/fleet-occupancy`);
-      assert.partialDeepStrictEqual(await occupancyResponse.json(), { nodes: { [LOCAL_NODE_ID]: { reviewCapacity: { activePanelCount: { kind: "current", value: 2 } } } } });
+      assert.partialDeepStrictEqual(await occupancyResponse.json(), { nodes: { [LOCAL_NODE_ID]: { reviewCapacity: { activePanelCount: { kind: "current", value: 2 } } } },
+        disks: [{ nodeId: LOCAL_NODE_ID, use: "state", space: { freeBytes: 12e9, totalBytes: 1000e9, limitBytes: 50e9, low: true, recovered: false } }] });
       const measured: CairnConfig = { ...configured, sidecar: { ...configured.sidecar,
         fleet: { ...configured.sidecar.fleet!, laneCapacityMode: "measured", laneCeilings: { [LOCAL_NODE_ID]: 2 } } } };
       assert.equal((await sidecar.reloadFleet(measured)).kind, "applied");
@@ -2849,6 +2851,47 @@ void test("an Access operator's list request reaches codex-lb on the gateway mac
       await connector.stop();
       await sidecar.close();
       await daemon.close();
+    }
+  });
+});
+
+void test("the host's own Muse row takes the conversation its connector lists, and binds its record on a Mac", async () => {
+  await withLocalWorld(async (world) => {
+    const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+    const recordId = "0b8c0eff-e5eb-469c-b79e-c548e775ac3f";
+    const muse = { terminal_id: "host-muse", agent_status: "idle", agent: "muse", name: "host-muse-lane",
+      pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace" } as const;
+    const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: conversation } as const;
+    const rosterPath = join(world.root, "roster.json");
+    await writeFile(resolveAgentIdentitiesPath(rosterPath), JSON.stringify({ version: 1, records: { [recordId]: {
+      herdrSession: "default", agentKind: "muse", tuple, launchPaneId: LOCAL_PANE_ID, launchTerminalId: "host-muse",
+    } } }));
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse] });
+    await inPhase("daemon.ready", async () => (daemon.ready()));
+    const base = world.configWith([world.localRow]);
+    const composed = await inPhase("composeSidecar", async () => (composeSidecar(world,
+      { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath } }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
+    let leg: RawControlLeg | undefined;
+    let browser: BrowserSocket | undefined;
+    try {
+      browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-muse-hello")));
+      const { messages, socket } = browser;
+      socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-muse-feed" }));
+      const row = () => messages.findLast((message) => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
+      await waitForCondition(() => row() !== undefined, "the host's own Muse row");
+      leg = await inPhase("openRawControlLeg", async () => (openRawControlLeg(composed, world.lastUplinkPort, LOCAL_NODE_ID, LOCAL_SECRET, "host-muse")));
+      leg.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{ ...muse, agent_session: tuple }] } }));
+      await waitForCondition(() => {
+        const latest = row();
+        return latest?.type === "agent.state" && latest.sessionId === conversation;
+      }, "the connector's conversation on the host's row");
+      const served = row();
+      assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", process.platform === "darwin" ? recordId : undefined);
+    } finally {
+      leg?.socket.close();
+      await inPhase("browser.close", async () => (browser?.close()));
+      await inPhase("composed.close", async () => (composed.close()));
+      await inPhase("daemon.close", async () => (daemon.close()));
     }
   });
 });

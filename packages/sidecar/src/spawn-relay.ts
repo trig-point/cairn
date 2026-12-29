@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -62,9 +62,8 @@ const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestra
 /** Why `--orchestrator` cannot be honoured, before anything starts. */
 function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
   if (request.orchestrator !== true) return undefined;
-  if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
-  if (request.oneShot) return "a one-shot lane cannot be an orchestrator";
-  if (request.kind === "muse") return "Muse cannot be an orchestrator";
+  const never = orchestratorStartRefusal({ kind: request.kind, resumed: request.resumeSessionId !== undefined, oneShot: request.oneShot === true });
+  if (never !== undefined) return never;
   if (director === undefined) return "run this from the director's own pane";
   return "refused" in director ? director.refused : undefined;
 }
@@ -530,8 +529,8 @@ export class SpawnRelay {
     if (missing !== undefined) return missing;
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {
-      const { type: resultType, requestId: correlation, ...facts } = result;
-      void resultType; void correlation;
+      const { type: resultType, requestId: correlation, orchestratorRole: unused, ...facts } = result;
+      void resultType; void correlation; void unused;
       return confirmedPlacementRefusal(result, refusalCode) ?? { relay: 1, outcome: "placement", ...facts,
         ...(resumeSessionId === undefined || facts.offer === undefined ? {} : {
           resumeOfferProof: this.resumeOfferProof(ownerId, admissionPayload, facts.offer).toString("hex"),
