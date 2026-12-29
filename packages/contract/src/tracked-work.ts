@@ -369,6 +369,8 @@ const reviewRoundSchema = zod.object({
   touches: zod.array(zod.enum([...REVIEW_TOUCHES, NOT_RECORDED])),
   /** The reviewers or runs a count without a result still lacks. */
   missing: zod.array(zod.string().min(1).max(REVIEW_MISSING_LIMITS.characters)).max(REVIEW_MISSING_LIMITS.entries).optional(),
+  /** Present when counted from a stored review run for the requested target branch; absent without a stored run. */
+  targetBranch: zod.string().min(1).optional(),
 }).strict();
 export type ReviewRound = zod.output<typeof reviewRoundSchema>;
 /** A row stored before the open findings were read says so for both. */
