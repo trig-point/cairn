@@ -8,6 +8,7 @@ import { join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
@@ -1443,7 +1444,7 @@ void test("after a passed update only its own saved set stays, and after a faile
     mkdirSync(join(paths.owned, "runs", "0".repeat(64)), { recursive: true });
     writeFileSync(olderRun, JSON.stringify({ version: 1, run: "host-update", id: "0".repeat(64), startedAt: "2026-12-09T04:00:00.000Z", direction: "forward", reason: null, end: "completed", steps: [{ name: "preflight", state: "finished", at: "2026-12-09T04:00:01.000Z", reason: null }] }));
     await runGo(paths, steps);
-    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, ownList, "another-folder", "runs"] : [own, ownList, older, olderList, "another-folder", "runs"]).sort());
+    assert.deepEqual(readdirSync(paths.owned).sort(), (passed ? [own, ownList, "another-folder", "run.lock", "runs"] : [own, ownList, older, olderList, "another-folder", "run.lock", "runs"]).sort());
     assert.equal(existsSync(join(paths.owned, "runs", "0".repeat(64))), !passed, "older ended run folder is removed only on pass");
   }
   const { paths, steps } = harness(context, trackGo("cairn"), { canary: () => {
@@ -2469,4 +2470,102 @@ void test("a kill between result persistence and receipt write remakes the recei
   assert.equal(existsSync(join(paths.root, `go-${digest}.json`)), true);
   const journal = JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as { end: string };
   assert.equal(journal.end, "completed");
+});
+
+void test("failed journal, facts and result writes refuse in preparation, never steer a run after stop-tasks, and never fail a succeeded resumeRestore", async (context) => {
+  const blockRunDir = (paths: Paths, digest: string) => {
+    const dir = runner.runDir(paths, digest);
+    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(dir, "not a directory");
+  };
+
+  // 1. Fails in preparation -> REFUSED with nothing stopped.
+  {
+    const { paths, steps } = harness(context, trackGo("cairn"));
+    const digest = sha256(readFileSync(paths.go));
+    let stopped = false;
+    const origPreflight = steps.preflight;
+    steps.preflight = async (run, archive) => {
+      blockRunDir(paths, digest);
+      return origPreflight(run, archive);
+    };
+    steps.saveStores = () => { stopped = true; return Promise.resolve({ folder: paths.owned }); };
+    assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
+    assert.equal(stopped, false, "nothing stopped when preparation journal write fails");
+    assert.equal(receiptOf(paths).outcome, "REFUSED");
+  }
+
+  // 2. Fails from stop-tasks on -> ends DONE with a receipt naming the failed files.
+  {
+    const { paths, steps } = harness(context, trackGo("cairn"));
+    const digest = sha256(readFileSync(paths.go));
+    const origSave = steps.saveStores;
+    steps.saveStores = async (run, checked, bin, releaseDir) => {
+      blockRunDir(paths, digest);
+      run.updateFacts?.({ backupFolder: "x" });
+      return origSave(run, checked, bin, releaseDir);
+    };
+    assert.equal(await runGo(paths, steps), 0);
+    const receipt = receiptOf(paths) as { outcome?: string; journalWriteProblems?: { file: string; error: string }[] };
+    assert.equal(receipt.outcome, "DONE");
+    assert.ok((receipt.journalWriteProblems?.length ?? 0) >= 3, "facts, result and journal write failures are recorded");
+    assert.ok(receipt.journalWriteProblems?.some((entry) => entry.file.endsWith("journal.json")));
+    assert.ok(receipt.journalWriteProblems?.some((entry) => entry.file.endsWith("facts.json")));
+    assert.ok(receipt.journalWriteProblems?.some((entry) => entry.file.endsWith("result.json")));
+  }
+
+  // 3. Fails during way-back -> ends ROLLED-BACK with a receipt naming the failed file.
+  {
+    const { paths, steps } = harness(context, trackGo("cairn"), {
+      deploy: () => Promise.reject(new Error("install failed")),
+      rollBack: (run) => {
+        blockRunDir(paths, run.digest);
+        run.step("rollback-restore");
+        return Promise.resolve();
+      },
+    });
+    assert.equal(await runGo(paths, steps), 1);
+    const receipt = receiptOf(paths) as { outcome?: string; journalWriteProblems?: { file: string; error: string }[] };
+    assert.equal(receipt.outcome, "ROLLED-BACK");
+    assert.ok(receipt.journalWriteProblems?.some((entry) => entry.file.endsWith("journal.json")));
+  }
+
+  // 4. resumeRestore succeeds even if closing the journal fails, noting the file and how to end it.
+  {
+    const { paths, resume } = await cutOff(context, "files", false);
+    const digest = goDigestOf(paths);
+    blockRunDir(paths, digest);
+    const after = await resume({ child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
+    assert.equal(after.code, 0);
+    const receipt = receiptOf(paths) as { outcome?: string; journalCloseProblem?: { file: string; error: string; howToEnd: string } };
+    assert.equal(receipt.outcome, "ROLLED-BACK");
+    assert.ok(receipt.journalCloseProblem?.file.endsWith("journal.json"));
+    assert.match(receipt.journalCloseProblem?.howToEnd ?? "", /close-journal/u);
+  }
+});
+
+void test("the SQLite run lock reports busy in one line and is released when the holding process is killed", async (context) => {
+  const { paths } = harness(context, trackGo("cairn"));
+  mkdirSync(paths.owned, { recursive: true });
+  const lockPath = join(paths.owned, "run.lock");
+  const worker = new Worker(
+    `const { parentPort, workerData } = require("node:worker_threads");
+     const { DatabaseSync } = require("node:sqlite");
+     const db = new DatabaseSync(workerData);
+     db.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
+     parentPort.postMessage("held");
+     setInterval(() => {}, 10_000);`,
+    { eval: true, workerData: lockPath },
+  );
+  context.after(() => worker.terminate());
+  await new Promise((resolve) => worker.once("message", resolve));
+  const logged = context.mock.method(console, "error", () => {});
+  const busyResult = await runner.withRunLock(paths, () => Promise.resolve("acquired"));
+  assert.equal(busyResult, undefined);
+  assert.equal(logged.mock.calls.length, 1);
+  assert.match(String(logged.mock.calls[0]?.arguments[0]), /^Another host update holds /u);
+
+  await worker.terminate();
+  const afterKill = await runner.withRunLock(paths, () => Promise.resolve("acquired"));
+  assert.equal(afterKill, "acquired");
 });

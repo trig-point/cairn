@@ -1895,16 +1895,30 @@ function retireGoFile(paths: Pick<Paths, "root" | "go">, digest: string): void {
   whileHeld(() => { renameSync(paths.go, join(paths.root, `go-${digest}.json`)); });
 }
 
-async function withRunLock<Result>(paths: Pick<Paths, "owned">, digest: string, action: () => Promise<Result>): Promise<Result | undefined> {
+const SQLITE_BUSY = 5;
+const isSqliteBusy = (error: unknown): boolean =>
+  (error as { errcode?: unknown } | undefined)?.errcode === SQLITE_BUSY || /database is locked/u.test(message(error));
+
+/** Process-scoped SQLite lock: released by the OS if the holder dies. */
+export async function withRunLock<Result>(paths: Pick<Paths, "owned">, action: () => Promise<Result>): Promise<Result | undefined> {
   mkdirSync(paths.owned, { recursive: true });
   const lock = runLockPath(paths);
-  try { writeFileSync(lock, JSON.stringify({ pid: process.pid, digest, at: new Date().toISOString() }), { flag: "wx" }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+  const database = new DatabaseSync(lock);
+  database.exec("PRAGMA busy_timeout = 0");
+  try {
+    database.exec("BEGIN IMMEDIATE");
+  } catch (error) {
+    database.close();
+    if (isSqliteBusy(error)) {
+      console.error(`Another host update holds ${lock}`);
+      return undefined;
+    }
     throw error;
   }
   try { return await action(); }
-  finally { rmSync(lock, { force: true }); }
+  finally {
+    try { database.exec("ROLLBACK"); } finally { database.close(); }
+  }
 }
 
 /** Ends an open journal, or moves a damaged one aside and records the end so later updates can run. */
@@ -2018,7 +2032,9 @@ function applyStepToJournal(journal: RunJournal, name: string, at: string, field
 type UpdateJournalHandle = {
   step: (name: string, fields?: Record<string, unknown>) => void;
   updateFacts: (patch: Record<string, unknown>) => void;
-  flush: () => Promise<void>;
+  setPastStop: (value: boolean) => void;
+  recordProblem: (file: string, error: unknown) => void;
+  flush: (throwPrepError?: boolean) => Promise<void>;
   finish: (outcome: ReceiptOutcome, reason: string | undefined) => Promise<void>;
   stopHeartbeat: () => void;
 };
@@ -2039,14 +2055,30 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
     tasks: go.expectedTasks, backupFolder: null, herdrBefore: null, herdrAfter: null, warnings: [],
   };
   replaceFile(fPath, `${JSON.stringify(facts, null, 2)}\n`);
+  let pastStop = false;
+  let prepError: { file: string; error: unknown } | undefined;
+  const recordProblem = (file: string, error: unknown): void => {
+    const list = (receipt.journalWriteProblems as { file: string; error: string }[] | undefined) ?? [];
+    list.push({ file, error: message(error) });
+    receipt.journalWriteProblems = list;
+  };
   let pending = Promise.resolve();
-  const queue = (write: () => Promise<void>) => { pending = pending.then(write); };
+  // Catch inside the chain so a failed write can never become an unhandled rejection.
+  const queue = (write: () => Promise<void>) => {
+    pending = pending.then(async () => {
+      try { await write(); } catch (error) {
+        if (pastStop) recordProblem(jPath, error);
+        else prepError ??= { file: jPath, error };
+      }
+    });
+  };
   const heartbeat = setInterval(() => {
     void showJournalAlive(jPath).catch((error: unknown) => { receipt.heartbeatError = message(error); });
   }, JOURNAL_HEARTBEAT_MS);
   heartbeat.unref();
   return {
     step: (name, fields) => {
+      if (name === "stop-tasks") pastStop = true;
       const next = applyStepToJournal(journal, name, new Date().toISOString(), fields);
       if (next === journal) return;
       journal = next;
@@ -2059,9 +2091,19 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
       const warnings = facts.warnings as unknown[];
       if (warning !== undefined) warnings.push(warning);
       if (Array.isArray(resumeIssues)) warnings.push(...(resumeIssues as unknown[]));
-      replaceFile(fPath, `${JSON.stringify(facts, null, 2)}\n`);
+      try { replaceFile(fPath, `${JSON.stringify(facts, null, 2)}\n`); } catch (error) {
+        if (!pastStop) throw new Refused(`cannot write update facts (${fPath}): ${message(error)}`, { cause: error });
+        recordProblem(fPath, error);
+      }
     },
-    flush: () => pending,
+    setPastStop: (value) => { pastStop = value; },
+    recordProblem,
+    flush: async (throwPrepError = true) => {
+      await pending;
+      if (throwPrepError && !pastStop && prepError !== undefined) {
+        throw new Refused(`cannot write update journal (${prepError.file}): ${message(prepError.error)}`, { cause: prepError.error });
+      }
+    },
     finish: async (outcome, reason) => {
       clearInterval(heartbeat);
       await pending;
@@ -2073,7 +2115,7 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
         return entry;
       });
       journal = { ...journal, end, reason: reason ?? null, steps };
-      await saveRunJournal(jPath, journal);
+      try { await saveRunJournal(jPath, journal); } catch (error) { recordProblem(jPath, error); }
     },
     stopHeartbeat: () => { clearInterval(heartbeat); },
   };
@@ -2147,14 +2189,18 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
     }
     // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
     clearUpdateNotice(receipt, true);
-    const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
+    const makeBody = () => `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     const active = journal?.();
     if (active !== undefined) {
-      replaceFile(runResultPath(paths, digest), body);
+      const resultFile = runResultPath(paths, digest);
+      try { replaceFile(resultFile, makeBody()); } catch (error) { active.recordProblem(resultFile, error); }
       await active.finish(outcome, reason);
     }
+    const body = makeBody();
     for (const folder of folders) (over ? replaceFile : writeOnce)(join(folder, `${digest}.json`), body);
-    if (active !== undefined && !over) retireGoFile(paths, digest);
+    if (active !== undefined && !over) {
+      try { retireGoFile(paths, digest); } catch (error) { active.recordProblem(paths.go, error); }
+    }
     return EXIT_CODES[outcome];
   };
   return { step, finish };
@@ -2164,7 +2210,7 @@ type ClaimOutcome = { exit: number } | { error: unknown } | { go?: Go; journal?:
 
 async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: number, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>): Promise<ClaimOutcome> {
   if (mode !== "run") return writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`) ? {} : { exit: 3 };
-  const claimed = await withRunLock(paths, digest, async (): Promise<ClaimOutcome> => {
+  const claimed = await withRunLock(paths, async (): Promise<ClaimOutcome> => {
     const resultFile = runResultPath(paths, digest);
     const receiptFile = join(paths.receipts.run, `${digest}.json`);
     if (existsSync(resultFile) && !existsSync(receiptFile)) {
@@ -2275,13 +2321,15 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       step("crossing");
       await activeJournal?.flush();
       crossed = true;
+      activeJournal?.setPastStop(true);
       backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
         // The tasks are running the rollback release again, so nothing has changed.
-        if (error instanceof Refused) crossed = false;
+        if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
         throw error;
       });
       if (backup !== undefined) break;
       crossed = false;
+      activeJournal?.setPastStop(false);
       checked = await onceNoJudgeRuns(checked);
     }
     const saving = checked, { folder } = backup;
@@ -2353,7 +2401,13 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO): Pr
     const first = join(paths.receipts.run, `${digest}.json`);
     if (existsSync(first)) receipt.earlier = readJson(first);
     const reason = "The restore went on after a restart of Windows";
-    await closeRunJournal(paths, digest, "went-back", reason);
+    try { await closeRunJournal(paths, digest, "went-back", reason); } catch (error) {
+      receipt.journalCloseProblem = {
+        file: runJournalPath(paths, digest),
+        error: message(error),
+        howToEnd: `node "${paths.runner}" close-journal ${digest} went-back`,
+      };
+    }
     await finish("ROLLED-BACK", reason, true);
     return 0;
   } catch (error) {

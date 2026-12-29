@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
+import { JOURNAL_REPLACE_DELAYS_MS, readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
 import { endedMoveOf } from "../src/fleet/role-number.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
 import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
@@ -199,6 +199,7 @@ void test("writeRunJournalAtomically retries replacement while the target is hel
   context.after(() => rm(root, { recursive: true, force: true }));
   const target = join(root, "journal.json");
   let attempts = 0;
+  const waits: number[] = [];
   await writeRunJournalAtomically(target, "{\"ok\":1}\n", async (temporary, dest) => {
     attempts += 1;
     if (attempts <= 2) {
@@ -206,17 +207,21 @@ void test("writeRunJournalAtomically retries replacement while the target is hel
       throw error;
     }
     await writeFile(dest, await readFile(temporary, "utf8"));
-  });
+  }, (ms) => { waits.push(ms); return Promise.resolve(); });
   assert.equal(attempts, 3);
+  assert.deepEqual(waits, [JOURNAL_REPLACE_DELAYS_MS[0], JOURNAL_REPLACE_DELAYS_MS[1]]);
   assert.equal(await readFile(target, "utf8"), "{\"ok\":1}\n");
 
   let exhausted = 0;
+  const fullWaits: number[] = [];
   await assert.rejects(
     writeRunJournalAtomically(target, "{\"ok\":2}\n", () => {
       exhausted += 1;
       return Promise.reject(Object.assign(new Error("still held"), { code: "EPERM" }));
-    }),
+    }, (ms) => { fullWaits.push(ms); return Promise.resolve(); }),
     /still held/u,
   );
-  assert.equal(exhausted, 6);
+  assert.equal(exhausted, JOURNAL_REPLACE_DELAYS_MS.length + 1);
+  assert.deepEqual(fullWaits, [...JOURNAL_REPLACE_DELAYS_MS]);
+  assert.equal(fullWaits.reduce((sum, ms) => sum + ms, 0), 500);
 });
