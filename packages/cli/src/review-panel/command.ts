@@ -19,7 +19,7 @@ import { emitCommandRun } from "../command-telemetry.ts";
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
 import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
-import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { countCompleteReviews, noReviewerVerdict, recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
@@ -283,11 +283,11 @@ function failure(error: unknown): ReviewRequestResult {
 }
 
 function panelResult(envelope: ReturnType<typeof buildPanelEnvelope>, otherwiseSucceeded: boolean): ReviewRequestResult {
-  const noVerdict = !envelope.seats.some(({ outcome }) => outcome.verdict === "SHIP" || outcome.verdict === "HOLD");
+  const noVerdict = countCompleteReviews(envelope.seats) === 0;
   return {
     exitCode: otherwiseSucceeded && !noVerdict ? 0 : 2,
     stdout: JSON.stringify(envelope),
-    stderr: [stoppedLine(envelope.stopReason), noVerdict ? "No reviewer gave a verdict." : ""].filter(Boolean).join("\n"),
+    stderr: [stoppedLine(envelope.stopReason), noVerdict ? noReviewerVerdict : ""].filter(Boolean).join("\n"),
   };
 }
 

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { panelRunInput } from "@cairn/contract/review-history-tools";
+import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
+import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import { type HistoryAsk } from "../src/review-request.ts";
@@ -248,4 +251,63 @@ void test("each way a run ends badly has its own stop code", () => {
     [{}, "failed"],
   ];
   for (const [end, code] of cases) assert.equal(panelStopCode({ ...ended, ...end }), code, JSON.stringify(end));
+});
+
+void test("a panel with no verdict exits 2 and replays its failed result without starting again", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const starts = join(fixture.repo, "..", "seat-starts");
+  fixture.seatAlso(`fs.appendFileSync(${JSON.stringify(starts)}, "started\\n"); console.error("HTTP 429"); process.exit(1);`);
+  const requestId = "no-verdict";
+  const first = await fixture.run(requestId);
+  assert.match(fixture.errors.join(""), /^No reviewer gave a verdict\.$/mu);
+  fixture.errors.length = 0;
+  const replay = await fixture.run(requestId);
+  const envelope = JSON.parse(first.output[0]!) as PanelEnvelope;
+  assert.equal(first.exitCode, 2);
+  assert.equal(envelope.verdictSeatCount, 0);
+  assert.equal(envelope.panelStatus, "failed");
+  assert.deepEqual(envelope.seats.map(seat => seat.outcome.status), ["unavailable"]);
+  assert.match(fixture.errors.join(""), /^No reviewer gave a verdict\.$/mu);
+  assert.equal(fixture.sent.length, 1);
+  const stored = panelRunInput.parse(fixture.sent[0]!.arguments);
+  assert.deepEqual([stored.complete, stored.stopCode], [false, "failed"]);
+  assert.ok(envelope.sidecarRunDir);
+  const manifest = readReviewRunManifest(envelope.sidecarRunDir);
+  assert.equal(manifest.kind, "ok");
+  assert.equal(manifest.manifest.status, "failed");
+  assert.deepEqual(replay, first);
+  assert.equal(readFileSync(starts, "utf8"), "started\n");
+});
+
+void test("one verdict from three seats still exits 0 with a failed panel", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const gateway = process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  context.after(() => {
+    if (gateway === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+    else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = gateway;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:1/v1";
+  const result = await fixture.run("one-verdict", "--include", "qwen3.8,glm-5.3");
+  assert.equal(result.output.length, 1, fixture.errors.join(""));
+  const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
+  assert.deepEqual([result.exitCode, envelope.verdictSeatCount, envelope.panelStatus, envelope.seats.length], [0, 1, "failed", 3]);
+  assert.ok(envelope.seats.every(seat => !seat.notSetUp));
+});
+
+void test("a verdict from an observer alone still exits 0", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const gateway = process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  context.after(() => {
+    if (gateway === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+    else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = gateway;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:1/v1";
+  const result = await fixture.run("observer-verdict", "--exclude", "codex-gpt-6.2-sol", "--include", "codex-gpt-6.1-terra");
+  assert.equal(result.output.length, 1, fixture.errors.join(""));
+  const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
+  assert.deepEqual(envelope.seats.map(({ id, voteWeight, outcome }) => [id, voteWeight, outcome.verdict]),
+    [["codex-gpt-6.1-terra", 0, "SHIP"]]);
+  assert.equal(envelope.verdictSeatCount, 0);
+  assert.equal(result.exitCode, 0);
+  assert.doesNotMatch(fixture.errors.join(""), /^No reviewer gave a verdict\.$/mu);
 });

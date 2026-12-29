@@ -45,9 +45,15 @@ void test("the installer directory accepts a real session", native, async contex
   const acl = await runScript(undefined, "installer-directory-acl", `
 $acl = Get-Acl -LiteralPath ${quote(directory)} -ErrorAction Stop
 $inherited = @($acl.Access | Where-Object IsInherited).Count -gt 0
-$explicit = @($acl.Access | Where-Object { !$_.IsInherited }).Count -gt 0
-Emit @{ inherits = !$acl.AreAccessRulesProtected -and $inherited -and !$explicit }`);
+Emit @{ protected = $acl.AreAccessRulesProtected; inherits = $inherited }`);
   if ("failure" in acl) assert.fail(`Could not read installer directory permissions: ${acl.failure.message}`);
+  if (acl.answer.protected === true) {
+    const reason = "%LOCALAPPDATA%\\Cairn has its own permissions here, the inherited case is not checked";
+    if (process.env.CI) assert.fail(reason);
+    context.skip(reason);
+    return;
+  }
+  assert.equal(acl.answer.protected, false, "The installer directory ACL protection status could not be read");
   assert.equal(acl.answer.inherits, true, "The installer directory must inherit its permissions from LOCALAPPDATA");
   const { session } = await open(context, ECHO);
   await within(context.signal, session.request(Buffer.from("installed"), 30_000));

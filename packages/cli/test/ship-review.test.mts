@@ -11,12 +11,15 @@ import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { gitIn } from "./support/backup-sandbox.mts";
 
-import { storedRunFixture } from "./support/review-panel-fixtures.mts";
+import { echoingCodex, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
 const posix = { skip: process.platform !== "darwin" && process.platform !== "linux" };
 const expected = "a".repeat(40);
 type Result = { ok: boolean; kind: string; runDir: string; envelope: PanelEnvelope;
   manifest: unknown;
+  reason?: string;
+  envelopeHash?: string;
+  transcripts?: Record<string, string>;
   adapted: { inventory: { unavailable: { seat: string }[] } };
 };
 
@@ -44,9 +47,10 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   await provisionReviewAdmission("fixture", admission);
   const dirty = join(repo, "dirty");
   let statusAtPublication: string | undefined;
+  let now = 100;
   const execution = { artifactRoot, openAdmission: async () => {
     const opened = await ReviewAdmission.open(admission, {
-      boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
+      boot: reviewBootIdentity(), wall: () => now, now: () => now, inspect: () => "fixture-owner",
     });
     const finish = opened.finish.bind(opened);
     opened.finish = (id, drained, result) => {
@@ -59,11 +63,14 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
     return opened;
   } };
   const args = ["run", "--expected-head", head, "--request-id", "ship-fixture", "--repo", repo, "--prompt-file", prompt,
-    "--include", "musewonder-1.0", "--sidecar-dir", join(root, "unused-sidecars")];
+    "--include", "codex-gpt-6.2-sol", "--sidecar-dir", join(root, "unused-sidecars")];
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
-  context.mock.property(process, "env", { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) });
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  const codexHome = join(root, "codex-home");
+  mkdirSync(codexHome);
+  writeFileSync(join(codexHome, "auth.json"), "{}", { mode: 0o600 });
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: codexHome, PATH: [bin, process.env.PATH].join(delimiter) });
   writeFileSync(dirty, "dirty");
   assert.equal((await run(args, execution)).code, 2);
   rmSync(dirty);
@@ -72,12 +79,13 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal(first.code, 0, JSON.stringify(first.result));
   assert.equal(first.result.envelope.headSha, head);
   assert.deepEqual(first.result.manifest, JSON.parse(readFileSync(join(first.result.runDir, "run.json"), "utf8")));
-  assert.deepEqual(first.result.adapted.inventory.unavailable.map((seat: { seat: string }) => seat.seat), ["musewonder-1.0"]);
+  assert.equal(first.result.envelope.seats[0]?.outcome.verdict, "SHIP");
   assert.deepEqual(await run(args, execution), first);
   assert.equal(await runReviewPanelCommand(args.slice(3), () => {}, execution), 2);
   const wrong = await run(args.map(arg => arg === head ? expected : arg === "ship-fixture" ? "wrong-head" : arg), execution);
   assert.equal(wrong.code, 2);
   assert.equal(existsSync(join(artifactRoot, "wrong-head")), false);
+  now += 60_000;
   const changed = args.map(arg => arg === "ship-fixture" ? "changed-run" : arg);
   assert.equal((await run(changed, execution)).code, 2);
 });
@@ -104,8 +112,14 @@ void test("ship checks a one-company round against the reviewers the panel chose
     boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
   }) };
   const { code, result } = await run(["run", "--expected-head", head, "--request-id", "one-company", "--repo", repo, "--prompt-file", prompt], execution);
-  assert.equal(code, 0, JSON.stringify(result));
+  assert.equal(code, 2, JSON.stringify(result));
+  assert.deepEqual([result.ok, result.kind, result.reason], [false, "review", "No reviewer gave a verdict."]);
   assert.ok(result.envelope.selectedSeatIds.includes("opus"), result.envelope.selectedSeatIds.join(" "));
+  assert.equal(result.envelope.verdictSeatCount, 0);
+  assert.match(result.envelopeHash ?? "", /^[0-9a-f]{64}$/u);
+  assert.deepEqual(result.manifest, JSON.parse(readFileSync(join(result.runDir, "run.json"), "utf8")));
+  assert.deepEqual(Object.keys(result.transcripts ?? {}), result.envelope.selectedSeatIds);
+  assert.ok(result.adapted.inventory.unavailable.length > 0);
 });
 
 async function movingCheckout(context: TestContext, move: "base-during-seats" | "base-while-queued" | "head") {
@@ -127,8 +141,11 @@ async function movingCheckout(context: TestContext, move: "base-during-seats" | 
   await provisionReviewAdmission("fixture", admission);
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
-  context.mock.property(process, "env", { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) });
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  const codexHome = join(root, "codex-home");
+  mkdirSync(codexHome);
+  writeFileSync(join(codexHome, "auth.json"), "{}", { mode: 0o600 });
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: codexHome, PATH: [bin, process.env.PATH].join(delimiter) });
   const execution = { artifactRoot, openAdmission: async () => {
     const opened = await ReviewAdmission.open(admission, {
       boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
@@ -144,7 +161,7 @@ async function movingCheckout(context: TestContext, move: "base-during-seats" | 
     return opened;
   } };
   const args = ["run", "--expected-head", head, "--request-id", "moving-run", "--repo", repo, "--prompt-file", prompt,
-    "--include", "musewonder-1.0"];
+    "--include", "codex-gpt-6.2-sol"];
   return { args, execution, pinned, head, later, reviews: join(artifactRoot, "moving-run"),
     base: () => gitIn(repo, ["rev-parse", "refs/remotes/origin/main"]).trim() };
 }
@@ -175,7 +192,7 @@ void test("ship refuses a moved head and names the finished reviews", posix, asy
   context.mock.method(process.stderr, "write", (text: string) => { errors.push(text); return write(text); });
   assert.equal((await run(fixture.args, fixture.execution)).code, 2);
   assert.ok(errors.join("").includes(`changed during the run; finished reviews are in ${fixture.reviews}`), errors.join(""));
-  assert.equal(existsSync(join(fixture.reviews, "musewonder-1.0.json")), true);
+  assert.equal(existsSync(join(fixture.reviews, "codex-gpt-6.2-sol.json")), true);
 });
 
 void test("ship lists the files left out, refuses the run ID under other paths, and starts nothing for a refused path", posix, async context => {
@@ -195,8 +212,11 @@ void test("ship lists the files left out, refuses the run ID under other paths, 
   await provisionReviewAdmission("fixture", admission);
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
-  context.mock.property(process, "env", { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) });
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  const codexHome = join(root, "codex-home");
+  mkdirSync(codexHome);
+  writeFileSync(join(codexHome, "auth.json"), "{}", { mode: 0o600 });
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: codexHome, PATH: [bin, process.env.PATH].join(delimiter) });
   const errors: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
   context.mock.method(process.stderr, "write", (text: string) => { errors.push(text); return write(text); });
@@ -204,7 +224,7 @@ void test("ship lists the files left out, refuses the run ID under other paths, 
     boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
   }) };
   const attempt = (...paths: string[]) => run(["run", "--expected-head", head, "--request-id", "leave-out-run", "--repo", repo,
-    "--prompt-file", prompt, "--include", "musewonder-1.0", ...paths.flatMap(path => ["--leave-out", path])], execution);
+    "--prompt-file", prompt, "--include", "codex-gpt-6.2-sol", ...paths.flatMap(path => ["--leave-out", path])], execution);
   const refused = async (paths: string[], reason: RegExp) => {
     errors.length = 0;
     assert.equal((await attempt(...paths)).code, 2);

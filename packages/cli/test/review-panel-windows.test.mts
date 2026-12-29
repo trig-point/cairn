@@ -230,7 +230,7 @@ else if (args.includes("login")) console.log("Logged in using ChatGPT");
 else if (args[0] === "debug") console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }, { slug: "gpt-6.1-terra" }] }));
 else process.stdin.resume().on("end", () => {
   ${review}
-  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change.\\nAPPROVE" }));
+  fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ review: "The fixture reviewed the committed change with enough detail for the output contract.\\nVERDICT: SHIP" }));
   console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } }));
 });
 })();

@@ -115,6 +115,8 @@ function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
   return panelSeatVerdict(outcome.status, outcome.status === "reviewed" ? outcome.text : "");
 }
 
+export const noReviewerVerdict = "No reviewer gave a verdict.";
+
 export function countCompleteReviews(results: readonly Readonly<{ outcome: SeatOutcome }>[]): number {
   return results.filter(({ outcome }) => reviewVerdict(outcome) !== null).length;
 }

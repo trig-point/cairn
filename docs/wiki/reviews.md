@@ -89,6 +89,7 @@ count.
 The result is one long line of JSON. Each entry in `seats` is a reviewer: `outcome.verdict` is its
 verdict and `outcome.text` is what it wrote. `sidecarRunDir` names the folder with one file for each
 of them. `panelStatus` only says whether enough reviewers answered, not that they said `SHIP`.
+The command exits with 0 on success and 2 if it fails or no reviewer gives a verdict.
 
 Then record what you decided about the findings, even when there are none:
 
