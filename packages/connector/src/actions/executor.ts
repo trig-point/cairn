@@ -219,6 +219,7 @@ import {
 } from "../launch-identity.ts";
 import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
+import { codexSkillPrompt } from "../slash-commands.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
 import {
@@ -374,6 +375,7 @@ type ConfiguredDirectoryResolverPort = DirectoryResolverPort & Readonly<{
 }>;
 
 export type ActionExecutorOptions = Readonly<{
+  codexSkills?: ((cwd: string | undefined) => readonly string[]) | undefined;
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
@@ -598,6 +600,8 @@ export type ActionExecutorOptions = Readonly<{
   laneHiddenSkills?: LaneHiddenSkillsConfig | undefined;
   /** The machine config's `connector.allowBypass`; absent is false, so a bypass start is refused. */
   allowBypass?: boolean;
+  /** Whether this connector reads Muse conversations; absent is false, so a Muse bypass start is refused. */
+  museRead?: boolean;
 }>;
 
 export type AgentIdentityPort = Readonly<{
@@ -1360,6 +1364,7 @@ export class ActionExecutor {
   private readonly codexPermissionMode: ActionExecutorOptions["codexPermissionMode"];
   private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
+  private readonly codexSkills: ActionExecutorOptions["codexSkills"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly laneHiddenSkills: LaneHiddenSkillsConfig | undefined;
@@ -1373,6 +1378,7 @@ export class ActionExecutor {
   /** Panes this connector made and has started nothing in: a start there is a new one, not an agent coming back. */
   private readonly unstartedPanes = new Set<string>();
   private readonly allowBypass: boolean;
+  private readonly museRead: boolean;
   private accepting = true;
 
   public constructor(options: ActionExecutorOptions) {
@@ -1499,10 +1505,12 @@ export class ActionExecutor {
     this.codexPermissionMode = options.codexPermissionMode;
     this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
+    this.codexSkills = options.codexSkills;
     this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
     this.allowBypass = options.allowBypass === true;
+    this.museRead = options.museRead === true;
     this.processTable = options.processTable;
     this.terminalReset = options.terminalReset;
     this.restoredWorkspaces = options.restoredWorkspaces;
@@ -3545,7 +3553,7 @@ export class ActionExecutor {
   private async writePromptImages(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ text: string; result: PromptActionResult; afterFailure: () => Promise<void> }>> {
+  ): Promise<Readonly<{ paths: readonly string[]; result: PromptActionResult; afterFailure: () => Promise<void> }>> {
     const store = this.promptAttachments;
     if (payload.attachments === undefined || store === undefined) {
       throw new ActionRefusalError("unsupported-action", "this connector has nowhere to write prompt images");
@@ -3560,7 +3568,7 @@ export class ActionExecutor {
       throw new ActionRefusalError("attachment-write-failed", "a prompt image could not be written");
     }
     return {
-      text: attachmentPromptText(payload.text, paths),
+      paths,
       result: { accepted: true, attachmentPaths: [...paths] },
       afterFailure: async () => {
         if (!entry.sent) {
@@ -3681,7 +3689,7 @@ export class ActionExecutor {
         verifyText = true;
         textBaseline = await this.textPromptBaseline(entry, payload.paneId);
       }
-      prompted = await this.writePromptDelivery(entry, payload.paneId, images?.text ?? payload.text, deliveryTarget);
+      prompted = await this.writeChatPrompt(entry, payload.paneId, payload.text, images?.paths, agent, deliveryTarget);
     } catch (error: unknown) {
       await images?.afterFailure();
       throw error;
@@ -3690,6 +3698,25 @@ export class ActionExecutor {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
     }
     return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
+  }
+
+  private async writeChatPrompt(entry: PendingAction, paneId: string, text: string, imagePaths: readonly string[] | undefined,
+    agent: Record<string, unknown> | undefined, deliveryTarget: PromptDeliveryTarget | undefined) {
+    const target = text.startsWith("/") && this.codexSkills !== undefined
+      ? agent ?? await this.codexPromptOccupant(entry, paneId) : undefined;
+    const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
+    const rewritten = deliveryKindOfAgent(target) === "codex"
+      ? codexSkillPrompt(text, this.codexSkills?.(cwd) ?? [], "send") : text;
+    const delivered = imagePaths === undefined ? rewritten : attachmentPromptText(rewritten, imagePaths);
+    return this.writePromptDelivery(entry, paneId, delivered, deliveryTarget);
+  }
+
+  private async codexPromptOccupant(entry: PendingAction, paneId: string): Promise<Record<string, unknown> | undefined> {
+    try { return asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true })); }
+    catch (error) {
+      this.onDiagnostic("Could not check the agent for a Codex skill send", error);
+      return undefined;
+    }
   }
 
   private async finalizeExecutePrompt(
@@ -6470,11 +6497,19 @@ export class ActionExecutor {
     if (await this.readShellState(info) !== "left") throw new ActionRefusalError("busy", "Lane shell changed.");
   }
 
+  private checkMuseBypass(payload: AgentStartActionPayload): void {
+    // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
+    if (payload.kind === "muse" && payload.permissionMode === "bypass" && !this.museRead) {
+      throw new ActionRefusalError("bypass-unrecorded", `agent.start ${payload.name} refused: Muse can't run in bypass on this machine yet`);
+    }
+  }
+
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
     if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
+    this.checkMuseBypass(request.payload);
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);

@@ -30,7 +30,7 @@ import {
   type MachineFeed,
 } from "../../shared/fleet/model.ts";
 import { machineSupportsSpawn } from "./capabilities.ts";
-import { bypassKindRefusal, kindAcceptsEffort } from "./launchOptions.ts";
+import { kindAcceptsEffort } from "./launchOptions.ts";
 
 /** start-unconfirmed: the machine took the spawn, and the agent never appeared within the wait. */
 export type SpawnStatus = "pending" | "confirm" | "reusable" | "acknowledged" | "start-unconfirmed" | "failed" | "unknown";
@@ -376,7 +376,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
     ...emptySpawnDraft,
     machine: template.machine ?? "", name: name || "lane", kind,
     workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
-    ...(template.bypass === true && bypassKindRefusal(kind) === undefined ? { bypass: true } : {}),
+    ...(template.bypass === true ? { bypass: true } : {}),
     ...(template.orchestrator === true ? { orchestrator: true } : {}),
   };
 }
@@ -421,9 +421,7 @@ function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
     || kindAcceptsEffort(nextKind, currentDraft.effort);
   // A model belongs to the kind it was picked for.
   const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-  const next = { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
-  // A ticked box the new type refuses would be shut and still block Start.
-  return bypassKindRefusal(nextKind) === undefined ? next : draftWithoutBypass(next);
+  return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
 }
 
 export function updateSpawnDraft(

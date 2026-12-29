@@ -142,6 +142,7 @@ export type OutsideCommandRequest = Readonly<{
   wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   clock?: ToolClock | undefined; stderr?: "bytes" | undefined;
   limitMs?: number | undefined;
+  log?: "failure" | undefined;
   identity?: readonly string[] | undefined;
 }>;
 type OutsideCommandReading = Readonly<{ exitCode: number | null; stderr: string; errorCode?: string }>;
@@ -220,6 +221,8 @@ function commandFailureReason(tool: string, caller: AbortSignal, step: StepDeadl
 async function recordCommandReading(context: CommandContext, scope: CommandScope | undefined, log: CommandLog | undefined,
   request: OutsideCommandRequest, tool: string, elapsedMs: number, limitMs: number | null, reading: OutsideCommandReading, redact: (text: string) => string): Promise<string | undefined> {
   if (log === undefined) return undefined;
+  // Quiet checks (such as Windows file-privacy reads) only open a log when they fail.
+  if (request.log === "failure" && reading.exitCode === 0 && reading.stderr === "" && reading.errorCode === undefined) return undefined;
   (context.commandLog ?? setupCommandLog)(commandLogLine(request, reading, tool, elapsedMs, limitMs, scope?.step, redact));
   if (context.platform === "win32") return undefined;
   const note = await publishLog(context, log);
