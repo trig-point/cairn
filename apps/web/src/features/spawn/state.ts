@@ -675,7 +675,10 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const chosen = continuing ?? draft;
+    // Confirmation can drop an unsupported effort while keeping the rest of the offered start.
+    const chosen = continuing?.status === "confirm" && continuing.kind === "codex" && draft.effort === ""
+      ? { ...continuing, effort: "" }
+      : continuing ?? draft;
     // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
     const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;

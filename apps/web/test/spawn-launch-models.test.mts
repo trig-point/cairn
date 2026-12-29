@@ -7,6 +7,7 @@ import { Children, createElement, isValidElement, type ComponentType, type React
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { effortOptionsForKind, knownModelsForKind, reachableFeeds, withModelEffort } from "../src/features/spawn/launchOptions.ts";
+import { emptySpawnDraft, SpawnStateStore, type SpawnDraft } from "../src/features/spawn/state.ts";
 import { reduceFleetMessage, type FleetFeedMessage } from "../src/shared/fleet/liveMapper.ts";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -65,6 +66,10 @@ void test("Spawn offers a Gemini catalog ID with its effort and no separate effo
   assert.deepEqual(knownModelsForKind("gemini", feed), [model]);
   assert.deepEqual(effortOptionsForKind("gemini", model, feed), []);
   assert.ok(effortOptionsForKind("gemini", "gemini-4-helium", feed).includes("high"));
+  assert.ok(feed);
+  const shared = { machine: "member", disabled: false, feed: { ...feed, agentCliPresence: { codex: "present" as const } } };
+  const draft = { kind: "gemini", model, effort: "high" };
+  assert.equal(withModelEffort(draft, reachableFeeds("", [shared], draft.kind)).effort, "high");
 });
 
 const lunaLevels = ["low", "medium"];
@@ -98,6 +103,12 @@ void test("the effort field reads Agent decides when the model does not take the
     kind: "codex", draft: { model: "gpt-6-luna", effort: "ultra" }, machineFeed: codexFeed(), disabled: false, onChange: () => undefined,
   }));
   assert.match(markup, /<option value="" selected="">Agent decides<\/option>/u);
+  const resumed = renderToStaticMarkup(createElement(form.ModelAndEffortFields, {
+    kind: "codex", draft: { model: "", effort: "", resumeSessionId: "session" }, machineFeed: codexFeed(),
+    disabled: false, onChange: () => undefined,
+  }));
+  assert.match(resumed, /<option value="" selected="">Use session setting<\/option>/u);
+  assert.match(resumed, /<option value="ultra">ultra<\/option>/u);
 });
 
 const allCodexLevels = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -110,9 +121,17 @@ function machineOption(machine: string, levels: readonly string[] | undefined) {
 }
 
 void test("every cell of the Codex effort table: new start, resume and confirmation by named machine, Automatic and no list", () => {
-  const listed = [machineOption("a", ["low", "medium"]), machineOption("b", ["medium", "high"]), machineOption("late", undefined)];
+  const disabled = { ...machineOption("disabled", ["high"]), disabled: true };
+  const withoutCodex = machineOption("without-codex", ["high"]);
+  const listed = [
+    machineOption("a", ["low", "medium"]),
+    machineOption("b", ["medium", "high"]),
+    machineOption("late", undefined),
+    disabled,
+    { ...withoutCodex, feed: { ...withoutCodex.feed, agentCliPresence: { codex: "missing" as const } } },
+  ];
   const unread = [machineOption("a", undefined), machineOption("b", undefined)];
-  const columns = [reachableFeeds("a", listed), reachableFeeds("", listed), reachableFeeds("", unread)];
+  const columns = [reachableFeeds("a", listed, "codex"), reachableFeeds("", listed, "codex"), reachableFeeds("", unread, "codex")];
   const rows = [
     ["new start and template", "gpt-6-luna", false, [["low", "medium"], ["medium"], allCodexLevels]],
     ["resume without a model", "", true, [allCodexLevels, allCodexLevels, allCodexLevels]],
@@ -137,17 +156,19 @@ void test("a template on Automatic is started and saved with no level one possib
   const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
     [{ templateHandlers: (input: Record<string, unknown>) => { start: (template: unknown) => void; save?: (id: string) => void } }];
   const sent: Array<{ effort: string }> = [];
+  const filled: SpawnDraft[] = [];
   const saved: Array<{ effort?: string }> = [];
   const draft = { machine: "", name: "lane", kind: "codex", workingDirectory: "work", model: "gpt-6-luna", effort: "high", parentAgentId: null, parentNodeId: null };
   const handlers = form.templateHandlers({
     formLocked: false, draft, snapshot: emptySnapshot(),
     machineOptions: [machineOption("a", ["low", "medium"]), machineOption("b", ["medium", "high"])],
     onSubmit: (record: { effort: string }) => sent.push(record), onSaveTemplate: (template: { effort?: string }) => saved.push(template),
-    setLocalError: () => undefined, showDraft: () => undefined, confirmBypass: () => undefined,
+    setLocalError: () => undefined, showDraft: (entry: SpawnDraft) => filled.push(entry), confirmBypass: () => undefined,
   });
   const template = { id: "lane", kind: "codex", folder: "work", model: "gpt-6-luna", effort: "high" };
   handlers.start(template);
   handlers.save?.("lane");
+  assert.deepEqual(filled.map((entry) => entry.effort), [""]);
   assert.deepEqual(sent.map((record) => record.effort), [""]);
   assert.deepEqual(saved.map((entry) => entry.effort), [undefined]);
   assert.equal(template.effort, "high");
@@ -157,15 +178,33 @@ void test("Confirm and start says that the named machine does not take the level
   const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
     [{ PlacementActions: ComponentType<Record<string, unknown>> }];
   const named = machineOption("a", ["low"]).feed;
-  const record = { ...codexDraft("gpt-6-luna", "ultra"), requestId: "request", startId: "start", status: "confirm",
-    offer: { nodeId: "a", startId: "start", kind: "codex", route: { kind: "direct" } } };
-  const sent: Array<{ effort: string }> = [];
-  const props = { record, snapshot: { ...emptySnapshot(), feeds: [named] }, onSubmit: (draft: { effort: string }) => sent.push(draft) };
+  const store = new SpawnStateStore();
+  const draft = { ...emptySpawnDraft, ...codexDraft("gpt-6-luna", "ultra"), name: "lane", workingDirectory: "work" };
+  const preview = store.prepareRequest(draft, "preview");
+  assert.ok(preview?.type === "agent.spawn.managed");
+  const offer = { nodeId: "a", startId: preview.placement.startId, kind: "codex",
+    route: { label: "Own login", revision: "a".repeat(64) } };
+  store.receive({ type: "agent.spawn.placement", requestId: preview.requestId, status: "confirm", offer });
+  const record = store.get(preview.requestId);
+  assert.equal(record?.status, "confirm");
+  const sent: Array<ReturnType<SpawnStateStore["prepareRequest"]>> = [];
+  const props = { record, snapshot: { ...emptySnapshot(), feeds: [named] },
+    onSubmit: (updated: SpawnDraft, previousRequestId?: string) => sent.push(store.prepareRequest(updated, "confirmed", previousRequestId)) };
   const markup = renderToStaticMarkup(createElement(form.PlacementActions, props));
   assert.match(markup, /a does not offer effort ultra\. The agent decides\./u);
   const rendered = (form.PlacementActions as (input: typeof props) => ReactElement<{ children: ReactNode }>)(props);
   const press = Children.toArray(rendered.props.children).find((child): child is ReactElement<{ onClick: () => void }> =>
     isValidElement(child) && child.type === "button");
-  press?.props.onClick();
-  assert.deepEqual(sent.map((draft) => draft.effort), [""]);
+  assert.ok(press);
+  press.props.onClick();
+  assert.equal(sent.length, 1);
+  const confirmed = sent[0];
+  assert.ok(confirmed?.type === "agent.spawn.managed");
+  assert.equal(confirmed.effort, undefined);
+  assert.deepEqual(confirmed.placement.confirmation, offer);
+  store.receive({ type: "error", requestId: confirmed.requestId, code: "internal", message: "Connection lost" });
+  const retry = store.prepareRequest(draft, "retry", confirmed.requestId);
+  assert.ok(retry?.type === "agent.spawn.managed");
+  assert.equal(retry.effort, undefined);
+  assert.deepEqual(retry.placement.confirmation, offer);
 });

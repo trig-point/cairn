@@ -55,7 +55,9 @@ export function followsModelCatalog(kind: string, model: string, feeds: EffortFe
 export function reachableFeeds(
   machine: string,
   options: readonly Readonly<{ machine: string; disabled: boolean; feed: MachineFeed | undefined }>[],
+  kind: string,
 ): readonly MachineFeed[] {
+  if (machine === "" && kind !== "codex") return [];
   return options.flatMap(({ machine: name, disabled, feed }) => feed !== undefined
     && (machine === "" ? !disabled && availableAgentKinds(feed).includes("codex") : name === machine) ? [feed] : []);
 }

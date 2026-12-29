@@ -32,7 +32,7 @@ import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
 
 // Projections of real `codex debug models` captures, produced by fixtures/codex-debug-models/project.mts.
-function capturedCatalog(machine: "mac" | "windows"): string {
+function capturedCatalog(machine: "mac" | "mac-efforts" | "windows"): string {
   return readFileSync(new URL(`./fixtures/codex-debug-models/${machine}.json`, import.meta.url), "utf8");
 }
 
@@ -216,11 +216,10 @@ void test("each refresh replaces the codex list with the catalog codex printed l
 
 void test("a failed or unrecognised refresh keeps the last good codex list", async () => {
   const diagnostics: string[] = [];
-  // A whole catalog names effort levels; this older capture was stored without them.
-  const complete = JSON.parse(capturedCatalog("mac")) as { models: Array<Record<string, unknown>> };
-  for (const model of complete.models) model.supported_reasoning_levels = [{ effort: "low" }];
+  const listed = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"];
   const runs: CodexCatalogRun[] = [
-    { kind: "output", stdout: JSON.stringify(complete) },
+    { kind: "output", stdout: capturedCatalog("mac-efforts") },
     { kind: "failed", reason: "no answer within 10000 ms" },
     { kind: "output", stdout: "not json" },
   ];
@@ -230,9 +229,9 @@ void test("a failed or unrecognised refresh keeps the last good codex list", asy
   });
   await probe.refresh();
   await probe.refresh();
-  assert.deepEqual(probe.current().codex, expectedListedCodexModels);
+  assert.deepEqual(probe.current().codex, listed);
   await probe.refresh();
-  assert.deepEqual(probe.current().codex, expectedListedCodexModels);
+  assert.deepEqual(probe.current().codex, listed);
   assert.deepEqual(diagnostics, [
     "codex debug models failed (no answer within 10000 ms); keeping the last codex launch list",
     "codex debug models printed an unrecognised catalog; keeping the last codex launch list",
