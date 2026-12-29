@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
+
 import { type AgentCompactRequestMessage, type AgentCompactResultMessage, type AgentStateMessage,
   type ErrorMessage, type PromptSender } from "@cairn/contract";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import type { AgentCompactProof, UplinkActionName } from "@cairn/contract/fleet";
+import { handoffConfirmationLine, type AgentCompactProof, type UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 
 import { isLiveOperator } from "./access/index.ts";
@@ -25,7 +27,7 @@ const CALLER_PANE = "agent.compact";
 export const handoffQuestion = (pressId: string): string => "Before compacting: bring your handoff up to date. Use your handoff skill if you "
   + "have one, else save one with create_handoff. Rewrite it if it is older than your last compaction or context alert, or if you received "
   + "any message or answer since you wrote it. If you have neither, say so and leave the last line out. When it is up to date, end your "
-  + `reply with this line and nothing after it: Handoff current ${pressId}`;
+  + `reply with this line and nothing after it: ${handoffConfirmationLine(pressId)}`;
 
 type Press = NonNullable<AgentStateMessage["compactPress"]>;
 type EndReason = NonNullable<Press["reason"]>;
@@ -348,7 +350,7 @@ export function agentCompactDisposition(presses: CompactPresses): RouterDisposit
     }
     const target = { nodeId, sessionId };
     const reason = step === "cancel" ? presses.cancel(target)
-      : presses.start(requestId, target, { kind: "operator", via: "web" }, step === "anyway");
+      : presses.start(randomUUID(), target, { kind: "operator", via: "web" }, step === "anyway");
     context.send({ type: "agent.compact.result", requestId, outcome: reason === undefined ? "accepted" : "refused",
       ...(reason === undefined ? {} : { reason }) } satisfies AgentCompactResultMessage);
   } };

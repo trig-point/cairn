@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { handoffConfirmationLine } from "@cairn/contract/fleet";
+
 import { agentCompactDisposition, CompactPresses, ENDED_SHOWN_MILLISECONDS, type CompactPressOptions } from "../src/compact-press.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
@@ -153,7 +155,7 @@ void test("the question names no private skill, and /compact carries the press i
   const press = host(context, await storePath(context));
   press.presses.start("press-1", TARGET, SENDER);
   await press.ended;
-  assert.ok(press.typed[0]!.prompt.endsWith("Handoff current press-1"));
+  assert.ok(press.typed[0]!.prompt.endsWith(handoffConfirmationLine("press-1")));
   assert.doesNotMatch(press.typed[0]!.prompt, /\/watch/u);
   assert.deepEqual(press.typed.map(({ guard }) => guard), [
     { handoffAsk: true }, { sessionCommand: true, compact: { confirmed: { pressId: "press-1", from: 100 } } },
