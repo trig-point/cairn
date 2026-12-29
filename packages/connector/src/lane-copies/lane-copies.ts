@@ -461,14 +461,15 @@ export class LaneCopies {
     const { removal, ...restored } = copy;
     if (removal === undefined) return;
     const { aside } = removal;
+    const suffix = ` Could not put it back. Its copy is at ${aside}.`;
+    const original = reason.endsWith(suffix) ? reason.slice(0, -suffix.length) : reason;
     if (await exists(aside)) {
       try {
         if (await folderIdentity(aside) !== removal.identity) throw new Error("The moved folder's identity changed.");
         await cleanup.move(aside, copy.root);
         syncDirectory(dirname(aside), process.platform);
       } catch (error) {
-        const suffix = ` Could not put it back. Its copy is at ${aside}.`;
-        const kept = reason.endsWith(suffix) ? reason : `${reason}${suffix}`;
+        const kept = `${original}${suffix}`;
         this.writeCleanupKept(copy, kept);
         cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${kept}`);
         this.options.report?.(`Could not restore moved lane copy ${aside}`, error);
@@ -477,8 +478,8 @@ export class LaneCopies {
     } else if (!await exists(copy.root) || await folderIdentity(copy.root) !== removal.identity) {
       return this.noteKept(copy, "The folder to restore could not be found.");
     }
-    this.options.store.write({ ...restored, kept: reason });
-    cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${reason}`);
+    this.options.store.write({ ...restored, kept: original });
+    cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${original}`);
   }
 
   private async resumeRemoval(copy: LaneCopy, cleanup: Cleanup, git: CopyGit, signal: AbortSignal): Promise<void> {

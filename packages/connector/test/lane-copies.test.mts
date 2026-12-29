@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile, chmod } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, symlink, writeFile, chmod } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -953,6 +953,12 @@ void describe("post-merge copy cleanup", () => {
     assert.match(reason ?? "", /Could not put it back/u);
     await sweep();
     assert.equal(store.read(copy.attemptId)?.kept, reason);
+    await rmdir(copy.root);
+    await sweep();
+    assert.equal(await readFile(join(copy.root, "new.txt"), "utf8"), "new work");
+    assert.equal(existsSync(beside), false);
+    assert.equal(store.read(copy.attemptId)?.removal, undefined);
+    assert.equal(store.read(copy.attemptId)?.kept, "It holds changes or files.");
   });
 
   void test("native move refuses an existing sibling directory", async context => {
