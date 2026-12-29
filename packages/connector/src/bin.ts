@@ -427,6 +427,17 @@ export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[
     openCodexRoute, { diagnostic }) };
 }
 
+function createAgentProcessReader(
+  platform: ReturnType<typeof processTablePlatformFor>,
+  readProcessInfo: (paneId: string) => Promise<unknown>,
+  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>,
+  onDiagnostic: (message: string, error?: unknown) => void,
+): AgentProcessReader | undefined {
+  return platform === undefined ? undefined : new AgentProcessReader({
+    readProcessInfo, readStartedAtMs: platform === "windows" ? readers.windows : readers.posix, onDiagnostic,
+  });
+}
+
 /**
  * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
  * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
@@ -639,18 +650,15 @@ export async function buildConnector(
     return result.process_info;
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
-  const processReader = processTablePlatform === undefined ? undefined : new AgentProcessReader({
-    readProcessInfo: readPaneProcessInfo,
-    readStartedAtMs: processTablePlatform === "windows"
-      ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
-        Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
-      : async (pid, bounds) => await readPosixProcessStartedAtMs({
-        pid, signal: bounds?.signal,
-        timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
-        maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-      }),
-    onDiagnostic,
-  });
+  const processReader = createAgentProcessReader(processTablePlatform, readPaneProcessInfo, {
+    windows: async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
+      Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal),
+    posix: async (pid, bounds) => await readPosixProcessStartedAtMs({
+      pid, signal: bounds?.signal,
+      timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+      maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+    }),
+  }, onDiagnostic);
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
