@@ -169,10 +169,10 @@ jobs:
     if: ${{ !cancelled() && needs.release.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One clean-up deletes every old build, so only the newest one waits. A replaced one shows its run as cancelled.
     concurrency:
       group: clean-builds
       cancel-in-progress: false
-      queue: max
     permissions:
       contents: write
     steps:
