@@ -3,6 +3,7 @@ import {
   closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, statfsSync, type BigIntStats,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { FLEET_REVIEW_TOKEN_FILE_NAME } from "@cairn/contract/host-state-list";
 import { openWindowsCredentialFile, windowsCredentialDirectory, windowsCredentialFile } from "./credential-windows.ts";
 import { installedAdmissionDirectory } from "./review-admission/admission-host.ts";
 import {
@@ -136,7 +137,7 @@ function readFleetToken(descriptor: number, expected: bigint): string {
 
 function readWindowsFleetCredential(directory: string): string {
   return withFleetCredentialDirectory(directory, false, (_parent, recheck) => {
-    const path = join(directory, "fleet-review-token");
+    const path = join(directory, FLEET_REVIEW_TOKEN_FILE_NAME);
     const { descriptor, info } = openWindowsCredentialFile(path, MAX_TOKEN_BYTES + 2);
     try {
       const token = readFleetToken(descriptor, info.size);
@@ -153,7 +154,7 @@ export function readFleetCredential(directory = installedAdmissionDirectory()): 
   try {
     if (process.platform === "win32") return readWindowsFleetCredential(directory);
     return withFleetCredentialDirectory(directory, false, (parent, recheck) => {
-      const path = join(directory, "fleet-review-token");
+      const path = join(directory, FLEET_REVIEW_TOKEN_FILE_NAME);
       if (!lstatSync(path, { bigint: true }).isFile()) throw new Error(invalidSource);
       const descriptor = openSync(path, readFlags);
       try {

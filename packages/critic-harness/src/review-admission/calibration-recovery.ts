@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
+import { REVIEW_CALIBRATION_RESULTS_DIRECTORY } from "@cairn/contract/host-state-list";
 import { fileStamp, privateCredentialDirectory, privateCredentialFile, readBounded, verifyPrivateAccess } from "../seat-credential.ts";
 
 type Thresholds = { minLoad: number; maxLoad: number; minFreeBytes: number; maxSwapBytes: number; maxMemoryPressure: number };
@@ -22,7 +23,7 @@ export function readRecoveryPlan(directory: string, node: string, step: { id: st
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(step.id) || !step.approval.trim() ||
     !Number.isSafeInteger(step.recovery_ms) || !bounded(step.recovery_ms, 1, 600_000)) return undefined;
   try {
-    const root = join(directory, "calibration-results");
+    const root = join(directory, REVIEW_CALIBRATION_RESULTS_DIRECTORY);
     const stepDir = join(root, step.id);
     privateCredentialDirectory(root);
     privateCredentialDirectory(stepDir);

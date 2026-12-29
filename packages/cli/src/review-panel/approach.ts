@@ -8,6 +8,7 @@ import {
   type SeatProcessGate, type SeatProviderRoute,
 } from "@cairn/critic-harness";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { APPROACH_RUN_STAGING_PREFIX, REVIEW_NO_CHECKOUT_DIRECTORY } from "@cairn/contract/host-state-list";
 import { approachTickets, type ApproachRecord } from "@cairn/contract/review-history-tools";
 import { APPROACH_WORDS } from "@cairn/contract/tracked-work";
 import { requestIdOption } from "./options.ts";
@@ -126,7 +127,7 @@ export async function prepareApproach(options: ApproachOptions, routes: Routes, 
   login: SeatLogin;
 }> {
   // Without a repository no checkout is read, so an empty folder of our own stands in for one.
-  const empty = join(dirname(root), "no-checkout");
+  const empty = join(dirname(root), REVIEW_NO_CHECKOUT_DIRECTORY);
   if (!options.repository) mkdirSync(empty, { recursive: true, mode: 0o700 });
   const cwd = realpathSync.native(options.repository ? process.cwd() : empty);
   let repository: ApproachRepository | undefined;
@@ -160,7 +161,7 @@ function startRun(root: string, manifest: ReviewRunManifest): string {
   ensureReviewRunDirectory(root);
   const runDir = join(root, manifest.runId);
   if (lstatSync(runDir, { throwIfNoEntry: false })) throw new Error("Approach run directory already exists");
-  const temporary = mkdtempSync(join(dirname(root), ".approach-run-"));
+  const temporary = mkdtempSync(join(dirname(root), APPROACH_RUN_STAGING_PREFIX));
   try {
     writeReviewRunManifest(temporary, manifest);
     renameSync(temporary, runDir);

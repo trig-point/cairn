@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } 
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { accountStateFolder } from "@cairn/contract/config";
+import { REVIEW_SCRATCH_DIRECTORY } from "@cairn/contract/host-state-list";
 import type { SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { createApproachView, OPERATOR_RULES_PATH, setViewDirectories } from "./approach-view.ts";
 import { checkoutGitEnvironment, resolveCheckout } from "./seat-checkout.ts";
@@ -196,7 +197,7 @@ function failedReview(error: unknown, stopped: boolean, step: string, scratch: s
 
 /** Where review seats keep their scratch folders. */
 export function reviewSeatScratchRoot(home = homedir()): string {
-  return process.platform === "win32" ? join(accountStateFolder(home), "review-scratch") : realpathSync.native("/tmp");
+  return process.platform === "win32" ? join(accountStateFolder(home), REVIEW_SCRATCH_DIRECTORY) : realpathSync.native("/tmp");
 }
 
 /** The scratch root, ready for a seat's own folder. It reads no checkout, so there is nothing to overlap. */
