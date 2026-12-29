@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
-import { installPhase, installPhases, installStep, installWait } from "../src/install-progress.ts";
+import { installPhase, installPhases, installStep, installTiming, installWait } from "../src/install-progress.ts";
 import type { AdmissionClock } from "../src/admission-probe.ts";
 
 
@@ -43,6 +43,14 @@ void test("install phases write start, exit and duration for each marked phase, 
     "[timing] 1970-01-01T00:00:01.500Z exit=0 ms=100 setup host-install: inspecting sidecar",
     "[timing] 1970-01-01T00:00:01.600Z exit=failed ms=60000 setup host-install: waiting for services to start",
     "[timing] 1970-01-01T00:01:01.600Z exit=error ms=0 setup host-install: after waiting for services to start"]);
+});
+
+void test("a redirected install gets its timing lines and a terminal gets none", () => {
+  const written: string[] = [];
+  const write = (text: string) => { written.push(text); return true; };
+  assert.equal(installTiming({ isTTY: true, write }), undefined);
+  installTiming({ isTTY: false, write })?.("[timing] one");
+  assert.deepEqual(written, ["[timing] one\n"]);
 });
 
 void test("broken progress clocks and output preserve the operation result and error", async () => {

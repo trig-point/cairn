@@ -1,7 +1,9 @@
 import type { SupportedAgentKind } from "./agent-kinds.ts";
 
 /** How each kind takes another model for one session; a kind that is absent has no verified way. */
-export const MODEL_SWITCH_WAYS: Readonly<Partial<Record<SupportedAgentKind, "menu">>> = { claude: "menu", codex: "menu" };
+export const MODEL_SWITCH_WAYS: Readonly<Partial<Record<SupportedAgentKind, "menu" | "restart">>> = {
+  claude: "menu", codex: "menu", gemini: "restart",
+};
 
 // Not `/model`, which saves a default: a connector that does not know this text types a command no agent has.
 const COMMAND = "/session-model ";

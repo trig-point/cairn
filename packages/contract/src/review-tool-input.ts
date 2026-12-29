@@ -242,7 +242,20 @@ const storedSeat = z.object({
   usage: usageFields.optional(),
 }).transform((seat) => ({ ...seat, verdict: panelSeatVerdict(seat.status, seat.text) }));
 
+/** Who worked on the reviewed pull request when the round was asked for. */
+export const pullRequestAgentRecord = z.strictObject({
+  commit: z.string(), askedAt: z.string(),
+  state: z.enum(["worker", "orchestrator", "not-open", "not-known"]),
+  repository: z.string().optional(), number: z.number().int().positive().optional(),
+  agent: z.string().optional(), machine: z.string().optional(),
+  // The ticket through which the agent was found; without it the agent was named.
+  ticket: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
+
 export const panelRunInput = z.strictObject({
+  pullRequestAgent: pullRequestAgentRecord.optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),

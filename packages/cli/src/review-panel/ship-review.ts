@@ -67,15 +67,20 @@ function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, 
 async function runReview(args: string[], execution: PanelExecution, answer: (settle: () => object & { ok: boolean }) => void) {
   const parsed = parseReviewPanelOptions(args);
   if (parsed === "help") throw new Error("Use ship --help for adapter options");
-  const config = parsed.panel ? undefined : readReviewConfig();
-  const expectedHead = reviewHeadOption(parsed.expectedHead);
+  const options = parsed.panel ? parsed : joinAloneSeats(parsed, readReviewConfig());
+  const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
   let answered = false;
+  let refusal: string | undefined;
   const settle = (exit: number) => {
     answered = true;
-    answer(() => readResult(exit, outputs, config ? joinAloneSeats(parsed, config) : parsed, expectedHead, execution.artifactRoot));
+    answer(() => {
+      if (refusal !== undefined) throw new Error(refusal);
+      return readResult(exit, outputs, options, expectedHead, execution.artifactRoot);
+    });
   };
-  const exit = await runReviewPanelCommand(args, text => outputs.push(text), { ...execution, beforeDelivery: settle });
+  const exit = await runReviewPanelCommand(args, text => outputs.push(text),
+    { ...execution, beforeDelivery: settle, onRefusal: line => { refusal = line; } });
   if (!answered) settle(exit);
 }
 

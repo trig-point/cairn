@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parseExistingConfig, resolveConfigFilePath, resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { readClaudeCorpusDefinition } from "./mcp-install.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { claudeTarget, configFile, readRegistrationRecord, registeredEntry } from "./mcp-registration-record.ts";
+import { claudeTarget, configFile, readRegistrationRecord, registeredEntry, switchedOff } from "./mcp-registration-record.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { redactCommandText } from "./command-redaction.ts";
 import { createSetupCliResolver } from "./setup-command-runner.ts";
@@ -15,13 +15,13 @@ import { checkInstallReceipt, markInstallReceipt, receiptSite, recordInstallWrit
 import { rootBefore, type PathRules } from "./release-paths.ts";
 import { McpRegistrationFailed, SetupCancelled, SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
+import { SETUP_AGENTS, type SetupAgent } from "./setup-agent-types.ts";
 import type { SetupContext, SetupStep, SetupCheck } from "./setup-runner.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait, type InstallProgress } from "./install-progress.ts";
 
-// Gemini has no Cairn tools yet (CAI-7194), so setup registers nothing for it.
-type Agent = "claude" | "codex";
+type Agent = SetupAgent;
 type McpContext = SetupContext<Pick<SetupAnswers, "nodeId">>;
 /** Where a registration's `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are judged: the agent's environment and its platform's path rules. */
 export type ConfigScope = Readonly<{ environment: ConfigEnvironment; platform: NodeJS.Platform }>;
@@ -33,11 +33,16 @@ const SERVER_BUNDLE = ["packages", "mcp", "dist", "server.mjs"];
 /** The lookup confirmed there is no such CLI, which is not a failure to look. */
 class AgentNotInstalled extends Error {}
 
+/** Gemini's entry is read from its file, so a missing agy shows only when it is written. */
+function agyMissing(agent: Agent, error: unknown): boolean {
+  return agent === "gemini" && (error instanceof AgentNotInstalled || error instanceof Error && agyMissing(agent, error.cause));
+}
+
 async function execute(context: McpContext, agent: Agent | "cairn", args: readonly string[], signal: AbortSignal): Promise<ToolProcessResult> {
   const tool = { ...context, signal, architecture: process.arch };
   if (agent === "cairn") return captureLoggedToolProcess(tool, process.execPath,
     [join(context.repositoryRoot, "packages/cli/dist/bin.js"), ...args], context.environment);
-  const lookup = await createSetupCliResolver(tool, undefined, "direct")(agent);
+  const lookup = await createSetupCliResolver(tool, undefined, "direct")(SETUP_AGENTS[agent].command);
   if (!lookup.found) throw lookup.absent === true ? new AgentNotInstalled(lookup.detail) : new Error(lookup.detail);
   return runResolvedAgentCli(lookup, args, context.platform,
     (program, argv, environment) => captureLoggedToolProcess(tool, program, argv, environment));
@@ -174,11 +179,18 @@ async function earlierMux(value: unknown, context: McpContext): Promise<boolean>
 }
 
 function addArgs(agent: Agent, definition: SetupMcpInvocation): string[] {
-  const environmentArgs = Object.entries(definition.env).flatMap(([name, value]) => [agent === "codex" ? "--env" : "-e", `${name}=${value}`]);
-  return [...(agent === "codex" ? ["mcp", "add", NAME] : ["mcp", "add", "--scope", "user", NAME]), ...environmentArgs, "--", definition.command, ...definition.args];
+  const environmentArgs = Object.entries(definition.env).flatMap(([name, value]) => [agent === "claude" ? "-e" : "--env", `${name}=${value}`]);
+  const launch = ["--", definition.command, ...definition.args];
+  // agy takes its options only before the server's name.
+  if (agent === "gemini") return ["mcp", "add", ...environmentArgs, NAME, ...launch];
+  return [...(agent === "codex" ? ["mcp", "add", NAME] : ["mcp", "add", "--scope", "user", NAME]), ...environmentArgs, ...launch];
 }
-function removeArgs(agent: Agent): string[] {
-  return agent === "codex" ? ["mcp", "remove", NAME] : ["mcp", "remove", "--scope", "user", NAME];
+export function removeArgs(agent: Agent): string[] {
+  return agent === "claude" ? ["mcp", "remove", "--scope", "user", NAME] : ["mcp", "remove", NAME];
+}
+/** The command a person can run for an agent's MCP call. */
+export function agentCommand(agent: Agent, args: readonly string[]): string[] {
+  return [SETUP_AGENTS[agent].command, ...args];
 }
 
 function namedServer(servers: unknown): unknown {
@@ -206,22 +218,28 @@ async function inProjectFile(start: string): Promise<boolean> {
 
 /** `stale` says what of the earlier registration is still there. */
 type Reading = Readonly<{ check: SetupCheck; stale?: string; releases?: string; uninstalled?: true }>;
-/** Adds the registration, first removing an earlier release's. */
+/** Adds the registration, or replaces an earlier release's. */
 async function write(run: Execute, context: McpContext, agent: Agent, add: string[], replacing: boolean, readBack: () => Promise<Reading>, signal: AbortSignal): Promise<void> {
-  if (replacing) {
+  const replaceFailed = async (error: SetupStepFailed): Promise<never> => {
+    // Read again, because a failed call may still have changed the registration.
+    const left = await readBack();
+    if (left.stale === undefined) throw error;
+    throw new SetupStepFailed(`${error.message}\n${left.stale} ${left.releases ?? ""}`.trim(), { cause: error });
+  };
+  // agy's add replaces the entry, so a failed call loses nothing.
+  const removing = replacing && agent !== "gemini";
+  if (removing) {
     try { await call(run, context, agent, "remove", removeArgs(agent), signal); }
     catch (error) {
       if (!(error instanceof SetupStepFailed)) throw error;
-      // Read again, because a failed call may still have changed the registration.
-      const left = await readBack();
-      if (left.stale === undefined) throw error;
-      throw new SetupStepFailed(`${error.message}\n${left.stale} ${left.releases ?? ""}`.trim(), { cause: error });
+      await replaceFailed(error);
     }
   }
   try { await call(run, context, agent, "add", add, signal); }
   catch (error) {
     if (!replacing || !(error instanceof SetupStepFailed)) throw error;
-    throw new SetupStepFailed(`${error.message}\n${agent} MCP ${NAME} was removed and not added back. Run: ${shellCommandLine(context.platform, [agent, ...add])}`, { cause: error });
+    if (!removing) return await replaceFailed(error);
+    throw new SetupStepFailed(`${error.message}\n${agent} MCP ${NAME} was removed and not added back. Run: ${shellCommandLine(context.platform, agentCommand(agent, add))}`, { cause: error });
   }
 }
 /** Why a repoint's read-back is not this release, or nothing when it is. */
@@ -234,10 +252,34 @@ function readBackFailure(agent: Agent, left: Reading, print: (line: string) => v
     : `${agent} MCP read-back found no registration.`;
 }
 
+function userHome(context: ConfigScope): string | undefined {
+  const environment: NodeJS.ProcessEnv = context.environment;
+  return context.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+}
+
+/** Reads Gemini's entry from agy's file, since `agy mcp list` shows no arguments. The file can hold keys, so only its path is reported. */
+async function geminiReading(context: McpContext, matching: (entry: unknown) => Promise<Reading>): Promise<Reading> {
+  const home = userHome(context);
+  if (home === undefined) throw new SetupStepFailed("Home directory missing.");
+  const file = configFile("gemini", {}, home);
+  const entry = await registeredEntry("gemini", file)
+    .catch((error: unknown) => {
+      const why = error instanceof Error && error.name === "SyntaxError" ? " It must be JSON without comments." : "";
+      throw new SetupStepFailed(`Cannot read gemini MCP ${NAME} in ${file}.${why}`, { cause: error });
+    });
+  if (entry === undefined) return { check: { state: "absent" } };
+  const shown = (args: readonly string[]) => shellCommandLine(context.platform, agentCommand("gemini", args));
+  // agy's add would switch it on again.
+  if (switchedOff("gemini", record(entry))) return { check: { state: "conflicting", reason: `gemini MCP ${NAME} is switched off in ${file}. Switch it on with: ${shown(["mcp", "enable", NAME])}` } };
+  const found = await matching(entry);
+  return found.check.state !== "conflicting" ? found
+    : { check: { ...found.check, reason: `${found.check.reason} It is in ${file}. Remove it with: ${shown(removeArgs("gemini"))}` } };
+}
+
 /** Whether Codex's own file holds, or may hold, the entry. The file can hold keys, so nothing from it is reported. */
 async function codexMayBeRegistered(context: McpContext): Promise<boolean> {
   const environment: NodeJS.ProcessEnv = context.environment;
-  const home = context.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  const home = userHome(context);
   if (home === undefined) return true;
   return await registeredEntry("codex", configFile("codex", environment, home)).catch((error: unknown) => error) !== undefined;
 }
@@ -273,16 +315,18 @@ function mcpSteps(run: Execute, progress: InstallProgress): SetupStep<SetupAnswe
 const mcpSite = (context: McpContext) => receiptSite(context.environment, context.platform, "setup");
 
 function registrations(run: Execute, keepSpelling = false) {
-  return (["claude", "codex"] as const).map(agent => {
+  return (["claude", "codex", "gemini"] as const).map(agent => {
     const unknown: SetupCheck = { state: "unknown", reason: `Cannot check ${agent} MCP ${NAME}.` };
     const conflict: SetupCheck = { state: "conflicting", reason: `${agent} MCP ${NAME} differs.` };
     // A registration written but not recorded; its read-back stays unknown so the runner cannot report it as done.
     let recordFailure: string | undefined;
     /** Records a registration only once its write is confirmed; it is an entry in the agent's own config, so it is shared (CAI-3300). */
     const recorded = async (context: McpContext): Promise<void> => {
+      // The previous release cannot read a receipt line for Gemini; uninstall finds the entry in agy's own file.
+      if (agent === "gemini") return;
       try { await recordInstallWrite(mcpSite(context), { kind: "mcp", cli: agent, name: NAME }, "shared"); }
       catch (error) {
-        recordFailure = `Registered ${agent} MCP ${NAME} but could not record it. Remove it with: ${shellCommandLine(context.platform, [agent, ...removeArgs(agent)])}`;
+        recordFailure = `Registered ${agent} MCP ${NAME} but could not record it. Remove it with: ${shellCommandLine(context.platform, agentCommand(agent, removeArgs(agent)))}`;
         throw new SetupStepFailed(recordFailure, { cause: error });
       }
     };
@@ -313,6 +357,7 @@ function registrations(run: Execute, keepSpelling = false) {
           if (saved.scope === "none") return { check: { state: "absent" } };
           return saved.scope === "user" ? await matching(context, saved.registration, await desired(context, agent, keepSpelling)) : { check: conflict };
         }
+        if (agent === "gemini") return await geminiReading(context, async entry => matching(context, entry, await desired(context, agent, keepSpelling)));
         const result = await call(run, context, agent, "read-back", ["mcp", "list", "--json"], signal);
         const found = namedEntries(JSON.parse(result.stdout)).filter(item => item.name === NAME);
         if (found.length === 0) return { check: { state: "absent" } };
@@ -368,6 +413,10 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
       repointed.push(agent);
     } catch (error) {
       if (error instanceof SetupCancelled || signal.aborted) throw error;
+      if (agyMissing(agent, error)) {
+        print(`gemini MCP registration skipped: ${publicSetupFailureReason(error, "agy is not installed.")}`);
+        continue;
+      }
       failed.push(agent);
       reasons.push(publicSetupFailureReason(error, `${agent} MCP registration unconfirmed.`));
     }
