@@ -59,7 +59,7 @@ function host(context: TestContext) {
     messages: !storeAvailable ? undefined : { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
-      if (accepted.kind === "differs") return Promise.resolve({ state: "differs" });
+      if (accepted.kind === "differs") return Promise.resolve({ state: "differs", sameSender: accepted.sameSender });
       world.sent.push(message);
       store.toldPending(message.id);
       if (world.fail === "after") return Promise.reject(new Error("broke after saving"));
@@ -180,15 +180,19 @@ void test("a report to the director's parent place goes into the inbox and is de
   assert.equal(world.posted.length, 1);
 });
 
-void test("a repeated ID answers from the saved state and refuses another target or text", async (context) => {
+void test("a repeated ID answers from the saved state and distinguishes conflicts by sender", async (context) => {
   const { world, send } = host(context);
   await send("a-orch", { agent: "lane-a", requestId: "once" });
   world.agents = world.agents.filter((agent) => agent.name !== "lane-a");
   assert.partialDeepStrictEqual(await send("a-orch", { agent: "lane-a", requestId: "once" }),
     { outcome: "pending", target: { name: "lane-a", machine: "m1" } });
-  for (const other of [{ agent: "b-orch" }, { agent: "lane-a", text: "other" }]) {
-    assert.equal((await send("a-orch", { ...other, requestId: "once" })).reason, "this ID was used for something else");
+  for (const other of [{ agent: "b-orch" }, { agent: "lane-a", text: "other" }, { agent: "lane-a", question: true }]) {
+    assert.partialDeepStrictEqual(await send("a-orch", { ...other, requestId: "once" }), {
+      outcome: "not-confirmed", reason: "This ID belongs to another message that may have arrived. This text was not sent.",
+    });
   }
+  assert.partialDeepStrictEqual(await send("b-orch", { agent: "lane-a", requestId: "once" }),
+    { outcome: "refused", reason: "this ID was used for something else" });
   assert.equal(world.sent.length, 1);
 });
 
@@ -498,4 +502,42 @@ void test("a repeated ID cannot rule out delivery while the store is unavailable
   assert.partialDeepStrictEqual(await send("a-orch", request, false),
     { outcome: "not-confirmed", reason: "the host can't keep messages" });
   assert.equal(world.sent.length, 1);
+});
+
+void test("an unread sender role cannot authorize a send inferred from the name or children", async (context) => {
+  const { world, send } = host(context);
+  for (const sender of ["a-orch", "lead"]) {
+    world.roleUnread.add(`c-${sender}`);
+    assert.equal((await send(sender, { agent: "b-orch" })).reason, UNTOLD);
+  }
+  assert.equal(world.sent.length, 0);
+});
+
+void test("an unread target role cannot authorize a send inferred from the name or children", async (context) => {
+  const { world, send } = host(context);
+  for (const target of ["b-orch", "lead"]) {
+    world.roleUnread.add(`c-${target}`);
+    assert.equal((await send("a-orch", { agent: target })).reason, UNTOLD);
+  }
+  assert.equal(world.sent.length, 0);
+});
+
+void test("a hidden unsettled row cannot delay a message to the director inbox", async (context) => {
+  const { world, listed, send } = host(context);
+  listed("boss").unsettled = true;
+  world.hidden.add("pane-boss");
+  assert.equal((await send("a-orch", { parent: true })).outcome, "delivered");
+  assert.equal(world.posted.length, 1);
+});
+
+void test("a machine filter limits name search but not the machines reported for a chain refusal", async (context) => {
+  const { world, listed, send } = host(context);
+  world.away.add(listed("a-orch").node);
+  const machine = listed("lane-b").node;
+  assert.partialDeepStrictEqual(await send("lane-a", { agent: "lane-b", machine }), {
+    outcome: "refused", reason: UNTOLD, unsearched: [listed("a-orch").node],
+  });
+  assert.partialDeepStrictEqual(await send("lane-a", { agent: "missing", machine }), {
+    outcome: "refused", reason: `no agent named missing on ${machine}`, unsearched: [],
+  });
 });

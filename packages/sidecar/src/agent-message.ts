@@ -37,6 +37,9 @@ type AgentMessageOptions = Fleet & Readonly<{
 }>;
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
+const conflictingId = (sameSender: boolean): Answer => sameSender
+  ? { outcome: "not-confirmed", reason: "This ID belongs to another message that may have arrived. This text was not sent." }
+  : refused("this ID was used for something else");
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the host can't tell now who is under whom; try again";
 const YOURSELF = "you can't send to yourself";
@@ -120,7 +123,14 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
   const up = parentWalk(agents, from);
   const down = parentWalk(agents, to);
   if (up.end === "circle" || down.end === "circle") return { refused: CIRCLE };
-  if (orchestrator ? down.chain.includes(from) || isOrchestrator(agents, to) : up.chain.includes(to)) return "yes";
+  const senderRoleUnread = agents[from]!.roleUnread === true;
+  if (up.chain.includes(to) && (!orchestrator || senderRoleUnread)) return "yes";
+  if (senderRoleUnread) return "wait";
+  if (orchestrator) {
+    if (down.chain.includes(from)) return "yes";
+    if (agents[to]!.roleUnread === true) return "wait";
+    if (isOrchestrator(agents, to)) return "yes";
+  }
   // Without a saved role, an unread link may hide an agent under this one, which makes it an orchestrator.
   const unread = agents.filter((agent) => agent.linksUnreadable);
   const unsure = (at: number) => agents[at]!.role === undefined && unread.length > 0 && !isOrchestrator(agents, at);
@@ -140,7 +150,7 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
   // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
   const why = orchestrator
     ? doubt(down, to, `Cairn can't tell whether ${target} is in your chain`, `${target} isn't in your chain, and Cairn can't tell whether it is an orchestrator`)
-    : up.end === "unknown" || agents[from]!.roleUnread === true || down.end === "unknown" || isOrchestrator(agents, to)
+    : up.end === "unknown" || agents[from]!.roleUnread === true || down.end === "unknown" || agents[to]!.roleUnread === true || isOrchestrator(agents, to)
       ? doubt(up, from, `Cairn can't tell whether ${target} is above you`, `${target} isn't above you, and Cairn can't tell whether you are an orchestrator`)
       : undefined;
   if (why !== undefined) return why;
@@ -215,7 +225,7 @@ async function deliver(send: Send, target: MessageAgent, to: number | undefined)
       : { outcome: "not-confirmed", reason: "the host failed while sending" };
   }
   const named = { target: { name: target.name!, machine: target.node }, unsearched };
-  if (outcome.state === "differs") return refused("this ID was used for something else");
+  if (outcome.state === "differs") return conflictingId(outcome.sameSender);
   if (outcome.state === "given-up") return { ...refused(outcome.reason!), ...named };
   return { outcome: outcome.state === "unconfirmed" ? "not-confirmed" : outcome.state,
     ...(outcome.reason === undefined ? {} : { reason: outcome.reason }), ...named };
@@ -278,7 +288,7 @@ async function toParent(send: Send): Promise<Answer> {
   const to = chain[1] ?? -1;
   const director = options.director();
   // The link names the director's own ID, and a listed row that may be it hasn't settled.
-  if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((_, at) => mayBeDirector(options, agents, at))) return refused(UNREADABLE);
+  if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((agent, at) => agent.hidden !== true && mayBeDirector(options, agents, at))) return refused(UNREADABLE);
   if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return postToDirector(send, director, to);
   if (to < 0) {
     const parent = unlistedParent(wire);
@@ -312,13 +322,14 @@ async function byName(send: Send, name: string): Promise<Answer> {
   if (another !== undefined) {
     return refused(`more than one agent is named ${name}: ${found.map((index) => `${name} on ${agents[index]!.nodeId}`).join(", ")}`);
   }
-  if (mayBeDirector(options, agents, to)) return refused(UNREADABLE);
+  if (mayBeDirector(options, agents, to)) return { ...refused(UNREADABLE), unsearched: unread(options) };
   const target = agents[to]!;
   if (!target.sessionId || !target.agentKind) return refused(`${name} is still starting`);
   const may = mayWriteTo(options, agents, from, to);
   if (may !== "yes") {
     const reason = may === "wait" ? UNREADABLE : may.refused;
-    return refused(reason.includes("writes only") ? withUnread(reason, unsearched) : reason);
+    const unreadFleet = unread(options);
+    return { ...refused(reason.includes("writes only") ? withUnread(reason, unreadFleet) : reason), unsearched: unreadFleet };
   }
   return await deliver(send, { node: target.nodeId, agentKind: target.agentKind, sessionId: target.sessionId, name,
     ...(target.cairnAgentIdStatus === "bound" && target.cairnAgentId ? { cairnAgentId: target.cairnAgentId } : {}) }, to);
@@ -328,7 +339,7 @@ async function byName(send: Send, name: string): Promise<Answer> {
 function answeredBefore(store: AgentMessageStore, request: AgentMessageRequest): Answer | undefined {
   const known = store.hear(request);
   if (known === undefined) return undefined;
-  if (known.kind === "differs") return refused("this ID was used for something else");
+  if (known.kind === "differs") return conflictingId(known.sameSender);
   const saved = store.targetOf(request.id) as unknown as MessageAgent;
   const target = saved.name === undefined ? {} : { target: { name: saved.name, machine: saved.node } };
   if (known.state === "given-up") return { ...refused(known.reason!), ...target };
@@ -360,7 +371,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   // A post whose record failed is still in the inbox, wherever the sender stands now.
   const ref = stableAgentRef(agents[from]!);
   if (ref !== undefined && inboxTook(options, requestId, ref, inboxText(message, request))) return { outcome: "delivered", unsearched };
-  if (mayBeDirector(options, agents, from)) return refused(UNREADABLE);
+  if (mayBeDirector(options, agents, from)) return { ...refused(UNREADABLE), unsearched: unread(options) };
   return parent === true ? await toParent(send) : await byName(send, agent!);
 }
 
@@ -373,7 +384,7 @@ export function agentMessageDisposition(options: AgentMessageOptions): RouterDis
       options.diagnostics(error);
       answer = { outcome: "not-confirmed", reason: "the host failed while sending" };
     }
-    if (answer.outcome === "refused") answer = { ...answer, unsearched: unread(options, message.machine) };
+    if (answer.outcome === "refused" && answer.unsearched === undefined) answer = { ...answer, unsearched: unread(options, message.machine) };
     context.send({ type: "agent.message.result", requestId: message.requestId, ...answer } satisfies AgentMessageResultMessage);
   } };
 }

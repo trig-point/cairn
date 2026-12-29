@@ -11,7 +11,7 @@ import { AGENT_SEND_USAGE, runAgentSendCommand } from "../src/agent-send.ts";
 import { fakePlane, HERE } from "./fake-lane-plane.mts";
 
 type Reply = Partial<AgentMessageResultMessage> | "lost" | "old-host" | "internal";
-type Setup = Readonly<{ text?: string | Buffer; environment?: NodeJS.ProcessEnv; offline?: boolean; inPane?: boolean; platform?: NodeJS.Platform; fileName?: string; stdin?: AsyncIterable<string | Buffer> }>;
+type Setup = Readonly<{ text?: string | Buffer; environment?: NodeJS.ProcessEnv; offline?: boolean; inPane?: boolean; platform?: NodeJS.Platform; fileName?: string; stdin?: AsyncIterable<string | Buffer>; progress?: (line: string) => void }>;
 
 async function send(context: TestContext, args: readonly string[], reply: Reply = {}, setup: Setup = {}) {
   const folder = await mkdtemp(join(tmpdir(), "agent-send-"));
@@ -31,7 +31,7 @@ async function send(context: TestContext, args: readonly string[], reply: Reply 
   const code = await runAgentSendCommand(args.map(arg => arg === "FILE" ? file : arg), {
     environment: setup.environment ?? { HERDR_PANE_ID: "w1:p1" }, stdin: setup.stdin ?? Readable.from([Buffer.from("from stdin")]),
     ...(setup.platform === undefined ? {} : { platform: setup.platform }),
-    print: line => printed.push(line), warn: () => undefined, progress: { write: () => undefined, isTerminal: false },
+    print: line => printed.push(line), warn: () => undefined, progress: { write: setup.progress ?? (() => undefined), isTerminal: false },
     checkPane: () => Promise.resolve(setup.inPane === false ? { refusal: "not-in-pane" } : undefined),
     connect: () => (setup.offline ? Promise.reject(new Error("no connection")) : Promise.resolve({ plane: fake.plane, nodeId: HERE })) });
   const sent = fake.sent.filter((message: ClientMessage) => message.type === "agent.message.request");
@@ -135,4 +135,16 @@ void test("agent send stops reading stdin at the same byte limit as a file", asy
   const piped = await send(context, ["lane", "--file", "-"], {}, { stdin });
   const file = await send(context, ["lane", "--file", "FILE"], {}, { text: Buffer.alloc(80_001, "a") });
   assert.deepEqual([piped.code, piped.sent.length, piped.last], [1, 0, file.last]);
+});
+
+void test("agent send shows elapsed progress before it reads stdin", async context => {
+  const progress: string[] = [];
+  function* input() {
+    assert.match(progress.join(""), /reading message from stdin \(0s\)/u);
+    yield Buffer.from("hello");
+  }
+  const result = await send(context, ["lane", "--file", "-"], {}, {
+    stdin: Readable.from(input()), progress: line => progress.push(line),
+  });
+  assert.equal(result.code, 0);
 });

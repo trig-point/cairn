@@ -120,7 +120,10 @@ export async function runAgentSendCommand(args: readonly string[], runtime: Agen
   const platform = runtime.platform ?? process.platform;
   let text: string;
   try {
-    text = await readText(command.file, runtime.stdin);
+    text = command.file === "-"
+      ? await installWait({ ...runtime, elapsed: true, heartbeat: true }, "reading message from stdin", installProgressClock,
+        () => readText(command.file, runtime.stdin))
+      : await readText(command.file, runtime.stdin);
   } catch (error: unknown) {
     // Reading failed before the request could be sent.
     const reason = error instanceof TypeError ? "the text is not valid UTF-8" : messageOf(error);

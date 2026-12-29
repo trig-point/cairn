@@ -21,9 +21,9 @@ cairn agent send --parent --file <path | -> [--question] [--id <uuid>]
 | 3 | pending | The host has the message and delivers it when it can. | Don't send it again. |
 | 4 | not confirmed | It may or may not have arrived. | Repeat only with the same `--id`. |
 
-For 3 and 4 the line ends with the full command to repeat. Repeating it types nothing twice: it
-tells you where the message stands. After a repeat fails to reach the host, the answer is 4, not 1,
-because the earlier try may have typed.
+For 3 and 4 the line ends with the full command to repeat. Use the same text and options with the
+same ID to check where the message stands without typing it again. If the repeat cannot reach the
+host, it exits 4 because the earlier try may have typed.
 
 For Claude, "delivered" rests on proof that the message was submitted. For Codex, Gemini and Muse it
 means the message was typed.
@@ -33,7 +33,7 @@ means the message was typed.
 - A lane writes to the agents above it.
 - An orchestrator writes to the agents below it and to other orchestrators.
 - The director writes to anyone.
-- Nobody writes to the director's terminal. Use `cairn director post`. A lane directly under the
+- Nobody writes to the director's terminal. Use `cairn director post`. An agent directly under the
   director can use `--parent`, which puts the message in the director's inbox.
 
 An agent that you started by hand needs a name in Herdr to write and to be written to. If such an
