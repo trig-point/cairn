@@ -3032,19 +3032,14 @@
           ]
         },
         {
-          "name": "Host maintenance",
-          "boxes": [
-            "host-update"
-          ]
-        },
-        {
           "name": "Optional services",
           "boxes": [
             "model-relay",
             "model-gateway",
             "yo-adapter",
             "notify",
-            "role-move"
+            "role-move",
+            "host-update"
           ]
         }
       ]
