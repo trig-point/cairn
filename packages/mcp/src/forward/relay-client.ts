@@ -5,6 +5,7 @@
  */
 import {connect, type Socket} from "node:net";
 
+import {corpusConnectorDownMessage, corpusConnectorFullMessage, corpusConnectorLostMessage, corpusConnectorRefusedMessage} from "@cairn/contract";
 import {retryConnect, type RetryClock} from "@cairn/contract/connect-retry";
 import {isQuizWrite, isTopicNaming, KNOWLEDGE_READ_UPGRADE_REQUIRED, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, MAX_CORPUS_READ_REPLY_BYTES, parseCorpusReadLocalReply, parseCorpusRelayLocalReply, type CorpusReadLocalRequest, type CorpusRelayLocalReply, type CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 
@@ -65,10 +66,8 @@ export function exchangeCorpusReadRelay(target: RelayTarget, request: CorpusRead
 	connectTo: (socketPath: string) => Socket = connect, clock?: RetryClock): Promise<ExchangeResult> {
 	return retryConnect(() => exchangeRelay(target, request, timer, connectTo),
 		(result) => !result.ok && !result.sent && result.code !== undefined && UNTAKEN_READ_CODES.has(result.code) ? result.code : undefined,
-		{clock}).then((result) => !result.ok && result.code === "input-overloaded" ? {...result, message: STAYED_FULL} : result);
+		{clock}).then((result) => !result.ok && result.code === "input-overloaded" ? {...result, message: corpusConnectorFullMessage(target.nodeId)} : result);
 }
-
-const STAYED_FULL = "This machine's connector stayed full while the read waited. Nothing was sent.";
 
 function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | CorpusReadLocalRequest, timer: RelayTimer, connectTo: (socketPath: string) => Socket): Promise<ExchangeResult> {
 	return new Promise((settle) => {
@@ -79,8 +78,19 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 		// Armed before connecting, so a connect that never completes still ends the call, as unsent.
 		const cancelTimer = timer(() => finish(written
 			? {ok: false, sent: true, message: `no reply from this machine's connector within ${String(target.replyTimeoutMilliseconds)} ms`}
-			: {ok: false, sent: false, code: "connector-relay-down", message: "This machine's connector did not accept the connection. Nothing was sent."}),
+			: {ok: false, sent: false, code: "connector-relay-down", message: corpusConnectorRefusedMessage(target.nodeId)}),
 		target.replyTimeoutMilliseconds);
+
+		/** A read the connector took and then dropped says so; a write keeps its own words, because it may have landed. */
+		const dropped = (otherwise: string): ExchangeResult => "type" in request && written
+			? {ok: false, sent: true, code: "connector-relay-down", message: corpusConnectorLostMessage(target.nodeId)}
+			: {ok: false, sent: written, message: otherwise};
+
+		/** A reply that stops before its end is a connection that was lost. */
+		const unreadable = (line: string): ExchangeResult => {
+			const otherwise = "this machine's connector closed the relay without a readable reply";
+			return line.trimEnd().endsWith("}") ? {ok: false, sent: true, message: otherwise} : dropped(otherwise);
+		};
 
 		function finish(result: ExchangeResult): void {
 			if (settled) return;
@@ -131,7 +141,7 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				}
 				reply = parseCorpusRelayLocalReply(line);
 			} catch {
-				finish({ok: false, sent: true, message: "this machine's connector closed the relay without a readable reply"});
+				finish(unreadable(line));
 				return;
 			}
 			if (!("type" in request) && request.directWriteReceipts === true && !reply.sent && reply.operationId === undefined
@@ -158,11 +168,11 @@ function exchangeRelay(target: RelayTarget, request: CorpusRelayLocalRequest | C
 				return;
 			}
 			if (!written && RELAY_DOWN_CODES.has(error.code ?? "")) {
-				finish({ok: false, sent: false, code: "connector-relay-down", message: "This machine's connector is not running. Nothing was sent."});
+				finish({ok: false, sent: false, code: "connector-relay-down", message: corpusConnectorDownMessage(target.nodeId)});
 				return;
 			}
-			finish({ok: false, sent: written, message: error.message});
+			finish(dropped(error.message));
 		});
-		socket.on("close", () => finish({ok: false, sent: written, message: "this machine's connector closed the relay before replying"}));
+		socket.on("close", () => finish(dropped("this machine's connector closed the relay before replying")));
 	});
 }

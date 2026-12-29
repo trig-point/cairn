@@ -294,15 +294,15 @@ export function isMissingFileError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-async function readForwardRecords(
+/** The complete lines from `startOffset` on, a block at a time; returns where the unfinished line starts. */
+export async function* forwardRecords(
   fileHandle: Awaited<ReturnType<typeof openFile>>,
   startOffset: number,
   fileSize: number,
   blockSize: number,
   label: string,
   makeError: JsonlErrorFactory,
-): Promise<Readonly<{ records: JsonlRawRecord[]; lineStart: number }>> {
-  const records: JsonlRawRecord[] = [];
+): AsyncGenerator<JsonlRawRecord, number> {
   const lineBuffers: Buffer[] = [];
   let lineStart = startOffset;
   let readOffset = startOffset;
@@ -313,11 +313,11 @@ async function readForwardRecords(
     let newlineIndex = block.indexOf(NEWLINE_BYTE, segmentStart);
     while (newlineIndex !== -1) {
       lineBuffers.push(block.subarray(segmentStart, newlineIndex));
-      records.push({
+      yield {
         raw: Buffer.concat(lineBuffers).toString("utf8"),
         startOffset: lineStart,
         endOffset: readOffset + newlineIndex,
-      });
+      };
       lineBuffers.length = 0;
       lineStart = readOffset + newlineIndex + 1;
       segmentStart = newlineIndex + 1;
@@ -328,7 +328,20 @@ async function readForwardRecords(
     }
     readOffset += block.length;
   }
-  return { records, lineStart };
+  return lineStart;
+}
+
+async function readForwardRecords(
+  ...[fileHandle, startOffset, fileSize, blockSize, label, makeError]: Parameters<typeof forwardRecords>
+): Promise<Readonly<{ records: JsonlRawRecord[]; lineStart: number }>> {
+  const records: JsonlRawRecord[] = [];
+  const lines = forwardRecords(fileHandle, startOffset, fileSize, blockSize, label, makeError);
+  let next = await lines.next();
+  while (next.done !== true) {
+    records.push(next.value);
+    next = await lines.next();
+  }
+  return { records, lineStart: next.value };
 }
 
 async function readBackwardRecords(
@@ -497,7 +510,7 @@ async function verifyPathIdentity(
   }
 }
 
-function validateSessionId(sessionId: string, label: string, makeError: JsonlErrorFactory): void {
+export function validateSessionId(sessionId: string, label: string, makeError: JsonlErrorFactory): void {
   if (typeof sessionId !== "string" || !SESSION_ID_PATTERN.test(sessionId)) {
     throw makeError("invalid-payload", `${label} session id has an invalid shape`);
   }

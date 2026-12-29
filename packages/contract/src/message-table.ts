@@ -746,6 +746,7 @@ const actionCapabilitiesField = {
       "agent.settings.read",
       "agent.paid-model.read",
       "agent.command.proof",
+      "agent.compact.proof",
       "gateway.key.issue",
       "gateway.key.store",
       "gateway.keys.reconcile",

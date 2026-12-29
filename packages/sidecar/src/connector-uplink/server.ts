@@ -1,3 +1,4 @@
+import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
@@ -1701,7 +1702,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const flagged = [[frame.agentParentSet, "agent.parent.set"], [frame.agentTicketSet, "agent.ticket.set"], [frame.agentRestarts, "agent.restarts"],
       [frame.agentSettingsRead, "agent.settings.read"],
       [frame.agentSessionsTokens, "agent.sessions.tokens"],
-      [frame.agentCommandProof, "agent.command.proof"]] as const;
+      [frame.agentCommandProof, "agent.command.proof"], [frame.agentCommandProof, "agent.compact.proof"]] as const;
     leg.capabilities = [...leg.capabilities, ...flagged.filter(([offered]) => offered === true).map(([, action]) => action)];
     if (frame.corpusPublishApprovalAccess === true && leg.socket.privateTransport === true
       && leg.nodeId === this.localNodeId && leg.nodeId === this.canonicalCorpusNodeId) {
@@ -2307,11 +2308,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     };
     const router = this.corpusReads;
     if (router === undefined) {
-      answer({ outcome: "refused", refusal: "not-canonical-host", message: "This host has no corpus configured" });
+      answer({ outcome: "refused", refusal: "not-canonical-host", message: corpusNoHostMessage(frame.canonicalNodeId) });
       return;
     }
     if (leg.role !== "control" || this.connections.get(leg.nodeId)?.leg !== leg) {
-      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: "This machine's link to the host is not ready" });
+      answer({ outcome: "refused", refusal: "host-corpus-restarting", message: corpusLinkNotReadyMessage(frame.canonicalNodeId) });
       return;
     }
     void router.relay(leg.nodeId, frame, (canonicalNodeId) => this.corpusServeHost(canonicalNodeId), leg.knowledgeTopicList).then(answer);

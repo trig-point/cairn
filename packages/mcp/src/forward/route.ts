@@ -23,6 +23,8 @@ export interface SidecarTarget {
 /** This machine's connector relay socket, which carries the write up the connector's own uplink. */
 export interface RelayTarget {
 	readonly socketPath: string;
+	/** This machine, named in the refusals about its connector. */
+	readonly nodeId: string;
 	readonly canonicalNodeId: string;
 	readonly replyTimeoutMilliseconds: number;
 }
@@ -108,7 +110,7 @@ export function relayRouteFor(config: CairnConfig): WriteRoute {
 	}
 	return {
 		route: "forward",
-		target: {socketPath, canonicalNodeId, replyTimeoutMilliseconds: config.corpus.writeTimeoutMilliseconds + RELAY_REPLY_WAIT_MARGIN_MILLISECONDS},
+		target: {socketPath, nodeId: config.daemon.nodeId, canonicalNodeId, replyTimeoutMilliseconds: config.corpus.writeTimeoutMilliseconds + RELAY_REPLY_WAIT_MARGIN_MILLISECONDS},
 	};
 }
 

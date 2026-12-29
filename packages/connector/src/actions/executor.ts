@@ -143,6 +143,7 @@ import {
   type AgentPaidModelReadResult,
   type AgentSessionsTokensActionResult,
   type AgentCommandProof,
+  type AgentCompactProof,
   type AgentSessionsListActionResult,
   type ConversationCheck,
   type AgentStartActionPayload,
@@ -738,6 +739,7 @@ type ActionResult =
   | AgentSessionsListActionResult
   | AgentRestartsResult
   | AgentCommandProof
+  | AgentCompactProof
   | TerminalOpenActionResult
   | TerminalListActionResult
   | TerminalCloseActionResult
@@ -754,6 +756,18 @@ const MAX_SEEN_REQUEST_IDS_PER_LEG = 1_024;
 const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
   ["draft", "prompt-draft-present"], ["queued", "prompt-messages-queued"], ["busy", "busy"],
 ]);
+/** A send that is typed only under the session command's guard, checked again at the write. */
+const isStrictSend = (required: PromptInputActionPayload["requireIdleEmpty"]): boolean =>
+  required?.sessionCommand === true || required?.handoffAsk === true || required?.compact !== undefined;
+/** Why a `/compact` is refused for each reading of the conversation that does not confirm its press. */
+const COMPACT_PROOF_REFUSALS: Readonly<Record<Exclude<AgentCompactProof["state"], "confirmed">, readonly [UplinkRefusalCode, string]>> = {
+  "no-line": ["handoff-unconfirmed", "the agent did not confirm its handoff"],
+  pending: ["handoff-pending", "the agent has not confirmed its handoff yet"],
+  outdated: ["handoff-outdated", "something came after the confirmation"],
+  queued: ["prompt-messages-queued", "messages are queued"],
+  compacted: ["handoff-compacted", "the conversation was compacted since the press"],
+  unreadable: ["handoff-unreadable", "the conversation cannot be read to its end"],
+};
 const RETRY_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([...SESSION_COMMAND_SCREEN_REFUSALS, ["menu", "prompt-menu-open"]]);
 
 /** What a retry finds on the screen; "ready" only over an empty input line with no turn and nothing open. */
@@ -1102,6 +1116,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.paid-model.read": new Map(),
   // Reads the session's own transcript file.
   "agent.command.proof": new Map(),
+  "agent.compact.proof": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
@@ -1137,6 +1152,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "terminal.list",
   "terminal.run.read",
   "agent.command.proof",
+  "agent.compact.proof",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -1518,7 +1534,7 @@ export class ActionExecutor {
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
-        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.settings.read"
+        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.compact.proof" && actionName !== "agent.settings.read"
         && actionName !== "agent.sessions.tokens"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
@@ -1987,6 +2003,11 @@ export class ActionExecutor {
         return await this.agentRestarts(entry.request.payload.dismiss, () => this.assertRunnable(entry));
       case "agent.command.proof":
         return await this.executeCommandProof(entry, entry.request.payload);
+      case "agent.compact.proof": {
+        if (this.commandProof === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no compaction proof");
+        const { claudeSessionId, from, pressId } = entry.request.payload;
+        return await this.compactState(entry, claudeSessionId, from, pressId);
+      }
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
@@ -3622,7 +3643,7 @@ export class ActionExecutor {
 
   private async executePrompt(entry: PendingAction, payload: PromptInputActionPayload): Promise<PromptActionResult> {
     if (payload.requireFailedTurn !== undefined) return await this.executeFailedTurnPrompt(entry, payload, payload.requireFailedTurn);
-    if (payload.requireIdleEmpty?.sessionCommand === true) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty.claudeSessionId);
+    if (isStrictSend(payload.requireIdleEmpty)) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty!);
     const hasImages = payload.attachments !== undefined;
     // Check image-delivery eligibility before staging image files on disk.
     const preImageDelivery = hasImages && payload.delivery !== undefined
@@ -4117,30 +4138,76 @@ export class ActionExecutor {
     }
   }
 
-  private async executeSessionCommand(entry: PendingAction, payload: PromptInputActionPayload, sessionId: string): Promise<PromptActionResult> {
+  private async executeSessionCommand(
+    entry: PendingAction, payload: PromptInputActionPayload, required: NonNullable<PromptInputActionPayload["requireIdleEmpty"]>,
+  ): Promise<PromptActionResult> {
     const { paneId, text, expectedAgent } = payload;
-    if (expectedAgent?.sessionId !== sessionId || !isSessionCommandText(text)) {
+    const { claudeSessionId: sessionId, sessionCommand, handoffAsk, compact } = required;
+    const fits = handoffAsk === true ? sessionCommand !== true && compact === undefined
+      : compact === undefined ? isSessionCommandText(text) : sessionCommand === true && text === "/compact";
+    if (expectedAgent?.sessionId !== sessionId || !fits) {
       throw new ActionRefusalError("invalid-payload", "Invalid session command");
     }
-    const model = modelSwitchTarget(text);
+    const model = handoffAsk === true ? undefined : modelSwitchTarget(text);
     if (model !== undefined) return await this.executeModelSwitch(entry, paneId, sessionId, expectedAgent.terminalId, model);
+    const marked = handoffAsk === true || compact !== undefined;
+    let mark: number | undefined;
     await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
       writeWithConnect: true,
-      beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
+      beforeWrite: async () => {
+        if (compact?.confirmed !== undefined) await this.refuseUnlessConfirmed(entry, sessionId, compact.confirmed);
+        if (marked) mark = await this.sendMark(sessionId, handoffAsk === true || compact?.confirmed !== undefined);
+        // The screen is read last, so nothing stands between the empty box and the write.
+        await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId);
+      },
     });
+    if (handoffAsk === true) return { accepted: true, ...markField(mark) };
     try {
       // Claude lists the command's matches until Enter lands; only a menu that outlasts this wait is one.
       const listDeadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
       for (;;) {
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, listDeadline);
-        if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered" };
+        if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered", ...markField(mark) };
         if (listDeadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS
-          || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open" };
+          || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open", ...markField(mark) };
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
     } catch (error: unknown) {
       this.onDiagnostic("Could not read pane after session command", error);
-      return { accepted: true, sessionCommand: "unknown" };
+      return { accepted: true, sessionCommand: "unknown", ...markField(mark) };
+    }
+  }
+
+  /** Only "Compact anyway" goes on without a mark; every other strict send reads from it. */
+  private async sendMark(sessionId: string, needed: boolean): Promise<number | undefined> {
+    try {
+      return await this.commandProof?.mark(sessionId);
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not mark the conversation before a send", error);
+      if (needed) throw new ActionRefusalError("handoff-unreadable", "the conversation cannot be opened");
+      return undefined;
+    }
+  }
+
+  /** A conversation that cannot be opened or read is "unreadable", which a caller asks again. */
+  private async compactState(entry: PendingAction, sessionId: string, from: number, pressId?: string): Promise<AgentCompactProof> {
+    try {
+      return await this.commandProof!.compact(sessionId, from, pressId, entry.abort.signal);
+    } catch (error: unknown) {
+      if (entry.abort.signal.aborted) throw error;
+      this.onDiagnostic("Could not read the conversation for a compaction proof", error);
+      return { state: "unreadable" };
+    }
+  }
+
+  /** Refuses a `/compact` whose press is not confirmed by the conversation as it stands now. */
+  private async refuseUnlessConfirmed(
+    entry: PendingAction, sessionId: string, { pressId, from }: Readonly<{ pressId: string; from: number }>,
+  ): Promise<void> {
+    const { state } = await this.compactState(entry, sessionId, from, pressId);
+    if (state !== "confirmed") {
+      const [code, why] = COMPACT_PROOF_REFUSALS[state];
+      throw new ActionRefusalError(code, why);
     }
   }
 
@@ -10047,7 +10114,7 @@ function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusal
     const { attachments, requireIdleEmpty, requireFailedTurn } = request.payload;
     // A retry is one plain text write, and any other field would be dropped unread.
     if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
-    if (requireIdleEmpty?.sessionCommand === true && attachments !== undefined) return "invalid-payload";
+    if (isStrictSend(requireIdleEmpty) && attachments !== undefined) return "invalid-payload";
     return attachments !== undefined && checkEncodedPromptAttachments(attachments) !== undefined
       ? "invalid-payload"
       : undefined;
