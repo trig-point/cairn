@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { reportUninstallCommandFailure, runUninstallTool } from "./uninstall-command.ts";
 import { BACKUP_GITHUB_SSH_HOST, resolveFleetStatePath, type ConfigEnvironment } from "@cairn/contract/config";
-import { resolveMemberInstallPaths, type resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { resolveMemberInstallPaths, SNAPSHOT_PRODUCER_LABEL, type resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, inspectNativeFile, parseWindowsTaskName, tryTakeRunLock, windowsTaskLauncherPath, withNativeFileHelper, type HostCleanup, type WindowsTaskName, type WindowsTaskServiceOptions, type ServiceDefinition, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
 import type { ToolRunner } from "./herdr-signing/mac-tools.ts";
 import type { InstallRecord } from "./host-install-record.ts";
@@ -20,11 +20,17 @@ type Paths = ReturnType<typeof resolveHostInstallPaths>;
 type WindowsManager = ReturnType<typeof createWindowsTaskServiceManager>;
 export type UninstallService = Readonly<{ target: ServiceTarget; definitions: readonly ServiceDefinition[] }>;
 export type GithubCall = (argumentsList: readonly string[], signal?: AbortSignal) => Promise<{ exitCode: number; stdout: string; stderr?: string }>;
-export const SNAPSHOT_PRODUCER_LABEL = "cairn.corpus-snapshot";
+export { SNAPSHOT_PRODUCER_LABEL };
 export const LEGACY_SNAPSHOT_PRODUCER_LABEL = "com.aidb.corpus.install";
 export const CORPUS_SYNC_LAUNCHD_PREFIX = "cairn.corpus-sync.";
 export const LEGACY_CORPUS_SYNC_LAUNCHD_LABEL = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.cairn-corpus-sync\.([A-Za-z0-9][A-Za-z0-9._-]*)$/u;
 export const CORPUS_SYNC_WINDOWS_PREFIX = "cairn-corpus-sync-";
+
+/** The only recorded Windows tasks that may be missing from Task Scheduler: the retired snapshot producer and corpus sync tasks. */
+export function retiredTaskMayBeAbsent(taskName: string): boolean {
+  const lower = taskName.toLowerCase();
+  return lower === SNAPSHOT_PRODUCER_LABEL.toLowerCase() || lower.startsWith(CORPUS_SYNC_WINDOWS_PREFIX.toLowerCase());
+}
 
 export function isRetiredCorpusSyncTarget(target: ServiceTarget, platform: NodeJS.Platform): boolean {
   if (target.kind === "launchd" && platform === "darwin") {

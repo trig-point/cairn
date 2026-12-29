@@ -48,7 +48,8 @@ shows the departure page.
 
 ## Typing to an agent
 
-The composer under the terminal or chat sends a prompt to the agent.
+The message box under the chat sends a prompt to the agent. Terminal view has no box: you type
+straight into the terminal, and **Stop** stands at the top.
 
 If the machine refuses a message before typing any of it, the message comes back into the empty box
 with its images and a short reason, or `Not sent`. If you have typed or attached something else, the
@@ -58,7 +59,7 @@ does not come back, and neither does a slash command or an answer to a question.
 
 Claude Code and Gemini can have text standing in the input line, for example a message you stopped within a few
 seconds. Your next message would be typed behind it, so Cairn types nothing and says `Input line has
-text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send. A
+text`, with the rows as they stand. Press **Clear line** to remove exactly those rows, then send; in Terminal view it stands under the terminal. A
 slash command held back this way returns to the box too. On the Operator asks page the same notice
 names the agent, and **Retry delivery** sends the saved answer once the line is clear.
 
@@ -73,8 +74,10 @@ the oldest message go first.
   lists the agent's built-in and custom commands that match what you type. Use the arrow keys and
   Enter to pick one, or Esc to close it.
 - **Attach image** adds PNG or JPEG images to the prompt, up to 4 per prompt, 16 MB each and
-  32 MB in all. You can also drop an image onto an agent's Terminal or Chat view, or paste it
-  there from a clipboard containing only an image. In Terminal view, pasted text goes to the
+  32 MB in all. The button is in the chat. You can also drop an image onto an agent's Terminal or Chat view, or paste it
+  there from a clipboard containing only an image. An image added in Terminal view opens the chat,
+  where it waits with the cursor in the message box; nothing is sent by itself. In Terminal view,
+  pasted text goes to the
   terminal even if the clipboard also contains an image. On Windows and Linux, use the browser's
   Paste command or press Ctrl+V in the message box for images. The terminal's Ctrl+Shift+V
   shortcut reads text. The images wait beside the message box until you send. Each thumbnail
@@ -102,7 +105,7 @@ the oldest message go first.
   approval or menu is open, the page tells you and leaves it open. A prompt returned to the
   agent's input line stays there for you to review. **Stop** requires a machine that can check
   the terminal before sending the key.
-- On a touch screen, Terminal view adds a row of keys under the composer: `Esc`, `Tab`, `Ctrl`
+- On a touch screen, Terminal view adds a row of keys under the terminal: `Esc`, `Tab`, `Ctrl`
   (sticky), the arrow keys, `^C`, `^D`, `^U`, `^L`, `^R` and `Enter`, plus `⇧Tab` and a few
   shortcuts for Claude Code and Codex. Swipe the row sideways to see them all; `Enter` stays put.
   The row sits above the phone's keyboard while it is open.
@@ -461,7 +464,7 @@ including `--template` for saved spawn templates.
 
 ## Design decisions
 
-When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one.
+When you decide how something is built, the agent that hears it records your words with `cairn decision add`; `cairn decision list` shows them, and no agent can change or remove one. When a decision can't be built as it stands, an agent runs `cairn decision pivot` to ask you. Only your answer changes or ends it.
 
 `cairn receipt check --words <text> --message <id>` (or `--ask <id>`) says whether you wrote those words there, and changes nothing. It ends with 0 when they are found, 1 when they are not in it, 2 on wrong use, 3 when somebody else sent the message, 4 when it could not be read, 5 when it is not checked yet, 6 when the request is refused and 7 when the host cannot be reached.
 
@@ -522,7 +525,11 @@ why. A failed start removes its copy only while the copy holds no work.
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
-shows the model and effort Muse itself recorded.
+shows the model and effort Muse itself recorded. For Codex, **effort** offers the levels the chosen model
+accepts on the selected machine. **Automatic** offers the levels shared by the eligible machines
+that have reported model effort levels. All levels are available until effort levels arrive. Once they
+arrive, the field reads `Agent decides` whenever no level is selected. When resuming without a model,
+you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
 and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
@@ -541,7 +548,8 @@ template keeps it. An agent whose name ends in `-orch` starts as an orchestrator
   templates, and `cairn lane start --template <id>` uses one.
 - Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
-  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
+  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal. Claude, Codex and Gemini conversations that ran while the host was running can appear after they end.
+  The host keeps up to 200 ended agents per machine for 30 days.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
 - A Muse resume needs the gateway. On Linux and Windows, Cairn cannot tell that a Muse conversation
@@ -595,12 +603,27 @@ never edits your main checkout. It lies under `paths.spawnRoot` on that machine,
 copy shows its folder, agent, ticket, branch and why it is still there:
 
 - `Its agent runs.`
-- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `No agent runs there.`, then what would be lost if the copy went away, or that its folder is away.
+  Changed, untracked and ignored files count. If an agent started in the copy, Cairn skips ignored
+  files in rebuildable folders such as `node_modules`, `dist`, `build` and `coverage` when the commit
+  contains no files there. It also skips ignored `.DS_Store` and `Thumbs.db` files in those copies.
+  - `It holds another checkout or repository.`
+  - `Merged, nothing would be lost.`: a pull request made after the copy was merged into its base
+    branch and holds its commits.
+  - `It holds commits that exist nowhere else.`: no other branch, tag, remote ref or merged pull
+    request holds them.
+  - `No merged pull request holds it.`
+  - `Merged, but it holds commits that exist nowhere else.`
+  - `Merge not read.`: the merge check could not finish, for example when GitHub had more results
+    for the branch than Cairn read.
 - `Half made: its start did not finish making it.`
 - `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
   removal was just refused, the line reads `its empty folder is still open in a program:`: close that
   program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
+
+The list may fetch a merged pull request's head into the main checkout to check its commits. Cairn
+then removes the temporary ref.
 
 An agent that left while its terminal's shell stays open can still read as running.
 

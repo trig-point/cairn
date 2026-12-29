@@ -310,7 +310,8 @@ export class AgentProfileRoutes {
   }
 
   #operatorOrigin(signInAvailable: boolean, action: "review" | "confirmation"): string {
-    if (!signInAvailable || this.#origin === undefined) throw new Error(`Profile ${action} requires operator sign-in.`);
+    if (!signInAvailable) throw new Error(`Profile ${action} requires operator sign-in.`);
+    if (this.#origin === undefined) throw new Error("Profile page address is missing or ambiguous.");
     const access = this.#config.sidecar.access;
     if (access !== undefined && access.operatorEmail === undefined) throw new Error("Profile operator email is missing.");
     return this.#origin;

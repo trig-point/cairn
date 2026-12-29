@@ -161,6 +161,7 @@ const answered = (answer: object) => ({ type: "tracked-work.may-start.result", a
 void test("tracked-work may-start prints each answer in words and as JSON, and only not-read exits with its own code", SOCKET, async context => {
   for (const [answer, words] of [
     [{ kind: "ready" }, "ready"], [{ kind: "ready", first: { ticket: "CAI-7", title: "Store it" } }, "ready, but CAI-7 comes first (Store it)"],
+    [{ kind: "ready", lifted: { id: "lift-1", by: "operator@cairn.invalid" } }, "ready, lifted by operator@cairn.invalid (lift lift-1)"],
     [{ kind: "already-started" }, "already started"], [{ kind: "finished" }, "finished"],
     [{ kind: "waits-for-task", task: "1.1", ticket: "CAI-9", title: "Store it" }, "waits for CAI-9 (Store it)"],
     [{ kind: "waits-for-task", task: "4.12", ticket: null, title: "Decide" }, "waits for task 4.12 (Decide)"],
@@ -568,12 +569,12 @@ void test("tracked-work show says that a listed project is over the limit, and t
 void test("tracked-work starts prints what holds a start and the time of its facts", SOCKET, async context => {
   const row = { startId: "start-1", requestId: null, startedAt: "2026-12-25T18:06:00.000Z", endedAt: null, via: "web", requesterNode: null, requesterName: null, nodeId: "box", agentName: "lane",
     agentKind: "claude", resumed: false, ticket: "CAI-1", ticketFrom: "named", outcome: "started", answer: "waits", wouldRefuse: true, unreadCauses: [{ kind: "plan" }], factsAt: "2026-12-25T18:07:00.000Z",
-    reasons: [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "CAI-9" }, { kind: "wait", words: "a key", where: "description" }, { kind: "blocker", connectionId: "work", ticket: "CAI-8" }] };
+    reasons: [{ kind: "plan-task", repository: "acme/app", change: "change", task: "1.1", ticket: "CAI-9" }, { kind: "wait", words: "a key", where: "description" }, { kind: "blocker", connectionId: "work", ticket: "CAI-8" }, { kind: "blocker", connectionId: "work", ticket: "CAI-7", liftId: "lift-1", liftedBy: "operator" }] };
   const list = { readAt: "2026-12-25T19:00:00.000Z", state: "read", rows: [row], leftOut: 0, lost: 0, waiting: 0, recordingSince: [] };
   const secret = randomBytes(32).toString("base64url");
   const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
     trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.slice.snapshot", requestId: message.requestId, slice: JSON.stringify(list) }] });
   context.after(plane.close);
   const { out } = await (await member(context, plane.endpoint.url, secret))("starts");
-  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits (not read: plan)  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  facts Dec 25, 1:07 PM ET  by web"]);
+  assert.deepEqual(out, ["Dec 25, 1:06 PM ET  start-1  lane on box  CAI-1  started  waits (not read: plan)  would refuse  waits for task 1.1 (CAI-9)  waits for: a key  blocked by CAI-8  blocked by CAI-7, lifted by operator (lift lift-1)  facts Dec 25, 1:07 PM ET  by web"]);
 });

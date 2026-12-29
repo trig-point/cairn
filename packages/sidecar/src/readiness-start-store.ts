@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { READINESS_STARTS_MAX_ROWS, type ReadinessStart, type ReadinessStarts } from "@cairn/contract/tracked-work-page";
+import type { Lift, StartReason } from "@cairn/contract/lifted-stops";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
 import type { Judgment, StartToJudge } from "./tracked-work-judge-start.ts";
 import type { EarlierStart, Worked } from "./start-earlier-work.ts";
@@ -33,6 +34,12 @@ export type ResumeTicketLookup = (sessionId: string, beforeMs: number) => Resume
 export type RecordedStart = Readonly<{ ended(outcome: StartOutcomeName): void }>;
 
 type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversation-unseen" | "queue-full" | "host-stopped";
+type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null }>;
+function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
+  const holding = (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
+    .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
+  return { ticket: String(row.ticket), outcome: row.outcome as WaitingTicket["outcome"], holding, unread: (JSON.parse(String(row.unread_causes)) as unknown[]).length > 0 };
+}
 type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "attempt" | null; answer: "no-ticket" | "not-read"; cause: UnreadCause | null }>;
 /** The row a queued start is written to, which is known only once it has been written. */
 type Ref = { id: string; dropped?: true };
@@ -209,6 +216,44 @@ export class ReadinessStartStore {
     if (this.#closed || this.#jobs.filter(job => job.kind === "settle").length >= this.#limits.rows) return;
     this.#jobs.push({ kind: "settle", attemptId, outcome, atMs: this.#now() });
     this.#schedule();
+  }
+
+  /** For each ticket whose newest judged start since `sinceMs` waits, returns the holds, their lifts and whether a source was unread. */
+  public waitingTickets(sinceMs: number): Readonly<{ state: "read" | "not-read"; rows: readonly WaitingTicket[] }> {
+    const rows = this.#query((database) => database.prepare(`SELECT ticket, answer, outcome, reasons, unread_causes, max(started_ms) AS newest
+      FROM readiness_starts WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ? GROUP BY ticket
+      ORDER BY newest DESC`).all(sinceMs).filter(({ answer }) => answer === "waits").map(waitingOf));
+    return rows === undefined ? { state: "not-read", rows: [] } : { state: "read", rows };
+  }
+
+  /** True when an agent started with the lift, null when one may run or its judgment is missing. Undefined when the store is unread. */
+  public liftsStarted(lifts: readonly Lift[]): ReadonlyMap<string, true | null> | undefined {
+    return this.#query((database) => {
+      const started = new Map(database.prepare(`SELECT reason.value ->> 'liftId' AS lift, max(outcome IS 'started') AS started
+        FROM readiness_starts, json_each(reasons) AS reason
+        WHERE (outcome IS NULL OR outcome IN ('started', 'unconfirmed')) AND lift IS NOT NULL GROUP BY lift`).all()
+        .map(({ lift, started }) => [String(lift), started === 1 ? true : null] as const));
+      const unknown = new Map(database.prepare(`SELECT ticket, max(started_ms) AS newest FROM readiness_starts
+        WHERE ticket IS NOT NULL AND (outcome IS NULL OR outcome IN ('started', 'unconfirmed'))
+          AND answer IS NOT 'clear' AND answer IS NOT 'waits' GROUP BY ticket`).all().map(({ ticket, newest }) => [String(ticket), Number(newest)]));
+      for (const lift of lifts) {
+        const newest = unknown.get(lift.ticket);
+        if (newest !== undefined && newest >= Date.parse(lift.at) && !started.has(lift.id)) started.set(lift.id, null);
+      }
+      return started;
+    });
+  }
+
+  #query<Result>(read: (database: DatabaseSync) => Result): Result | undefined {
+    this.drain();
+    const database = this.#closed ? undefined : this.#openDatabase();
+    if (database === undefined) return undefined;
+    try {
+      return read(database);
+    } catch (error: unknown) {
+      this.#report("read", error);
+      return undefined;
+    }
   }
 
   /** Newest first, filtered before anything is cut. What still waits is written first. */

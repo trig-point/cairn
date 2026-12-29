@@ -44,9 +44,9 @@ export type SavedAgentMessage = Omit<NewAgentMessage, "text"> & Readonly<{
   createdAt: number;
 }>;
 
-export type AgentMessageAnswer = Readonly<{ kind: "saved"; state: AgentMessageState; reason: string | undefined }> | Readonly<{ kind: "differs"; sameSender: boolean }>;
+export type AgentMessageAnswer = Readonly<{ kind: "saved"; state: AgentMessageState; reason: string | undefined }> | Readonly<{ kind: "differs" }>;
 export type AgentMessageHeard = Readonly<{ kind: "saved"; state: Exclude<AgentMessageState, "held" | "trying"> | "pending"; reason: string | undefined }>
-  | Readonly<{ kind: "differs"; sameSender: boolean }>;
+  | Readonly<{ kind: "differs" }>;
 export type AgentMessageAccepted = Readonly<{ kind: "held" }> | Readonly<{ kind: "full"; reason: string }> | AgentMessageAnswer;
 
 const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -104,7 +104,7 @@ export class AgentMessageStore {
     const found = this.#db.prepare("SELECT sender_key, written, question, hash, state, reason FROM messages WHERE id = ?").get(id);
     if (found === undefined) return undefined;
     if (found.sender_key !== senderKey || found.written !== written || (found.question === 1) !== question || found.hash !== digest(text)) {
-      return { kind: "differs", sameSender: found.sender_key === senderKey };
+      return { kind: "differs" };
     }
     return { kind: "saved", state: found.state as AgentMessageState, reason: typeof found.reason === "string" ? found.reason : undefined };
   }

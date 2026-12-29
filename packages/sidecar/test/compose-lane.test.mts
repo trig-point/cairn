@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -28,7 +28,7 @@ import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
 import { ManualSourceTimer } from "./support/manual-source-timer.mts";
@@ -159,7 +159,7 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
-async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true },
+async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; allowedOrigins?: string[] },
   report?: {
     reviewCheckpoint?: true;
     launchRoutes?: object;
@@ -177,6 +177,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     screenOf?: (paneId: string) => string | undefined;
     interactiveReady?: boolean;
     terminalPane?: true;
+    laneModelSettings?: true;
     savedLanes?: readonly (object | undefined)[];
     savedMessages?: readonly NewAgentMessage[];
     killTiming?: Partial<CairnConfig["kill"]>;
@@ -238,13 +239,14 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     config.corpus = { ...config.corpus, canonicalNodeId: config.daemon.nodeId, authoringRoot: corpus };
     config.sidecar = { ...config.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG,
       ...(profile?.omitOperatorEmail ? {} : { operatorEmail: OPERATOR_EMAIL }) },
-      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
+      authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: profile?.allowedOrigins ?? [ALLOWED_ORIGIN] };
     config.tunnel.browserHostname = new URL(ALLOWED_ORIGIN).hostname;
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
+    ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
     ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
@@ -1026,6 +1028,35 @@ void test("a composed sidecar pins a lane review post to the admitted checkpoint
   } finally { database.close(); }
   assert.partialDeepStrictEqual(await detail("after-review-retry"), { result: { ask: { reviewReceipt: "saved" } } });
   assert.equal(world.actionRequests.filter(request => request.action === "review-round.write").length, 1);
+});
+
+void test("the composed host refuses an ordinary lane's model settings write and accepts the named director's write", async context => {
+  const world = await startWorld(context, {}, { laneModelSettings: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "settings-feed" }));
+  world.control.send(agentList("idle"));
+  const state = () => lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  await waitFor(() => state() !== undefined, "the lane's feed row");
+  const agent = state();
+  assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
+  const document: unknown = JSON.parse(await readFile(new URL("./fixtures/lane-model-settings.json", import.meta.url), "utf8"));
+  const write = async (requestId: string) => {
+    const reply = await exchange(lane, { type: "lane-model-settings.request", requestId, operation: {
+      op: "write", paneId: PANE_ID, change: JSON.stringify({ revision: "unset", document }),
+    } });
+    assert.equal(reply?.type, "lane-model-settings.result");
+    return laneModelSettingsAnswerSchema.parse(JSON.parse(reply.answer));
+  };
+  assert.deepEqual(await write("ordinary-write"), { status: "unreadable", error: "Model settings request refused" });
+  const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const role = await exchange(browser, { type: "agent.roles.request", requestId: "settings-director-role",
+    operation: { action: "set", ref, role: "director" } });
+  assert.equal(role?.type, "agent.roles.snapshot");
+  const designation = await exchange(browser, { type: "operator.ask.request", requestId: "settings-director",
+    operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
+  assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+  assert.partialDeepStrictEqual(await write("director-write"), { status: "fresh", document, savedBy: "lane-target" });
 });
 
 void test("the operator answer to an inbox escalation is sent to the director's pane", async context => {
@@ -2291,7 +2322,22 @@ void test("operator confirmation binds action, head and backup bytes", (context)
   assert.equal((await fetch(publish.url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
     authorization: `Bearer ${PROFILE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ confirmation: publish.confirmation }) })).status, 403);
   assert.equal((await confirm(publish, assertion, { action: "restore" })).status, 409);
-  const first = await profileReply(await confirm(publish));
+  await context.test("profile confirmation checks the signed-in page origin", async () => {
+    for (const origin of ["null", UNTRUSTED_ORIGIN]) {
+      const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin, "content-type": "application/json" },
+        body: JSON.stringify({ confirmation: publish.confirmation }) });
+      assert.equal(refused.status, 403, origin);
+    }
+  });
+  await context.test("profile confirmation takes JSON from the signed-in page", async () => {
+    const refused = await fetch(publish.url, { method: "POST", headers: { ...headers, origin: ALLOWED_ORIGIN, "content-type": "text/plain" },
+      body: JSON.stringify({ confirmation: publish.confirmation }) });
+    assert.equal(refused.status, 409);
+    assert.equal((await profileReply(refused)).error, "Profile confirmation refused.");
+  });
+  const accepted = await confirm(publish);
+  assert.equal(accepted.status, 200);
+  const first = await profileReply(accepted);
   assert.equal(typeof first.head.revision, "string");
   const desired = profileReplyFrame(world.control, "published-profile");
   world.control.send(serializeFrame({ type: "connector.agent-profile.request", requestId: "published-profile", request: { operation: "desired" } }));
@@ -2365,6 +2411,17 @@ void test("profile review links require a configured Access operator", (context)
     assert.equal(refused.status, 409, action);
     assert.equal((await profileReply(refused)).error, "Profile operator email is missing.");
   }
+
+  await context.test("profile confirmation names an ambiguous Access page address", async (ambiguous) => {
+    const other = await startWorld(ambiguous, { allowedOrigins: [ALLOWED_ORIGIN, `${ALLOWED_ORIGIN}:8443`], separation: () => Promise.resolve("accepted-gap") });
+    const { call, propose } = await profileReview(other);
+    const draft = await propose("Review configuration.");
+    for (const action of ["review", "publish"]) {
+      const refused = await call(action, draft);
+      assert.equal(refused.status, 409, action);
+      assert.equal((await profileReply(refused)).error, "Profile page address is missing or ambiguous.");
+    }
+  });
 }));
 
 void test("profile replace refuses expired operator approval and a changed head after staging bytes", (context) => withSharedPowerShell(async () => {

@@ -112,7 +112,6 @@ function CodeSignInPanel({ notice, enterCode }: {
       <Panel>
         <h1>Sign in</h1>
         <p className="lede">Run {LOCAL_SIGN_IN_COMMAND} on the host computer</p>
-        <p>Other programs on your account can request a code too.</p>
         <form className="grid gap-4" onSubmit={handleSubmit} aria-busy={isSigningIn}>
           <label className="grid gap-2 text-step--1 text-ink-2">
             Code

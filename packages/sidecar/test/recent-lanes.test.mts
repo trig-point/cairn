@@ -1,3 +1,4 @@
+import { reopenAgentName } from "@cairn/connector";
 import assert from "node:assert/strict";
 import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
+import { isValidAgentName, RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
 import { readRecentLaneHistory, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { startLocalSignInTestSidecar, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
@@ -143,4 +144,25 @@ void test("recent folders rank starts per machine before the fleet-wide lane cap
   assert.deepEqual(result.folders?.["box-a"], ["/running", "/new", "/old", "C:/Work/Folder/", "/starting"]);
   assert.equal(result.folders?.["box-b"]?.length, 5);
   assert.equal(result.lanes.every((lane) => lane.machine === "box-b"), true);
+});
+
+void test("the page's list shows one conversation once, as its attempt row with the newer end", () => {
+  const conversation = { machine: "box-a", kind: "claude", phase: "done", sessionId: sid(1) };
+  const rows = selectRecentClosedLanes([
+    { ...conversation, name: "as-started", order: 1, endedAt: "2026-12-09T10:00:00Z", model: "opus" },
+    { ...conversation, name: "as-seen", order: 0, endedAt: "2026-12-09T11:00:00Z", seen: true },
+  ], new Set(), new Set(["box-a"]));
+  assert.deepEqual(rows.map(row => [row.name, row.model, row.endedAt]), [["as-started", "opus", "2026-12-09T11:00:00.000Z"]]);
+});
+
+void test("recently closed gives an unnamed conversation a valid name for the start form", () => {
+  const sessionId = "abcdef00-0000-4000-8000-000000000001";
+  const name = "unnamed agent (terminal-one)";
+  const [row] = selectRecentClosedLanes([
+    { machine: "box-a", name, kind: "claude", phase: "done", order: 0,
+      sessionId: sessionId.toUpperCase(), workingDirectory: "/work/one", seen: true },
+  ], new Set(), new Set(["box-a"]));
+  assert.ok(row);
+  assert.equal(isValidAgentName(row.name), true);
+  assert.equal(row.name, reopenAgentName({ name, machine: "box-a", sessionId }));
 });

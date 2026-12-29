@@ -8,9 +8,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { SEEN_ABSENCE_MS } from "../src/seen-agents.ts";
 import { MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
 import nodeTest, { beforeEach, type TestContext } from "node:test";
 import {
+  readLaneAttempts,
   AgentProcessReader,
   createAgentIdentities,
   recordAgentIdentity,
@@ -92,7 +94,7 @@ import {
   type FakeObservation,
   type ResourceRegistrar,
 } from "./connector-uplink-harness.mts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeWebSocket, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
@@ -324,7 +326,7 @@ async function openProgram(port: number, helloRequestId: string, protocols: stri
   const socket = new WebSocket(url.toString(), protocols, {
     origin: ALLOWED_ORIGIN,
   });
-  register?.(() => socket.terminate());
+  register(() => socket.terminate());
   await withTestDeadline(
     new Promise<void>((resolveOpen, reject) => {
       socket.once("open", () => resolveOpen());
@@ -350,11 +352,7 @@ async function finishBrowserHello(socket: WebSocket, helloRequestId: string, reg
   return {
     socket,
     messages,
-    close: async () => {
-      const closed = once(socket, "close");
-      socket.close();
-      await closed;
-    },
+    close: () => closeWebSocket(socket),
   };
 }
 
@@ -1539,6 +1537,54 @@ void test("load-timer recovery clears the slot after an operator releases a laun
   });
 });
 
+void test("a replaced connection does not end a running agent, and a confirmed end survives host restart", async () => {
+  await withLocalWorld(async world => {
+    let now = Date.now();
+    const compose = () => composeSidecar(world, world.configWith([world.remoteRow]), { seenAgentsClock: () => now });
+    let composed = await compose();
+    let remote: RawControlLeg | undefined;
+    const ended = () => readLaneAttempts(`${world.statePath}.lane-attempts.sqlite`).ended.map(row => [row.name, row.machine, row.sessionId, row.endedAtMs]);
+    const sessionId = "50000000-0000-4000-8000-000000000002";
+    const builder = { terminal_id: "lane-terminal", agent_status: "working", agent: "claude", name: "builder", pane_id: "lane-pane",
+      workspace_id: "lane-workspace", agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId } };
+    const other = { ...builder, terminal_id: "other-terminal", name: "other", pane_id: "other-pane",
+      agent_session: { ...builder.agent_session, value: "50000000-0000-4000-8000-000000000003" } };
+    const list = (agents: unknown[]) => remote!.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents } } as never));
+    const waitForSlots = (count: number) => waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === count, `roster with ${count} slots`);
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "seen-agents");
+      list([builder]);
+      await waitForSlots(1);
+      const predecessor = remote;
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "seen-agents-replacement");
+      await waitForCondition(() => predecessor.closes.length > 0, "the old connection to be replaced");
+      list([]);
+      await waitForSlots(0);
+      assert.deepEqual(ended(), []);
+      now += SEEN_ABSENCE_MS;
+      list([other]);
+      await waitForSlots(1);
+      assert.deepEqual(ended(), []);
+      list([builder, other]);
+      await waitForSlots(2);
+      const firstAbsent = now;
+      list([other]);
+      await waitForSlots(1);
+      assert.deepEqual(ended(), []);
+      now += SEEN_ABSENCE_MS;
+      list([other]);
+      await waitForCondition(() => ended().length === 1, "the agent's end");
+      remote.socket.terminate();
+      await composed.close();
+      composed = await compose();
+      assert.deepEqual(ended(), [["builder", REMOTE_NODE_ID, sessionId, firstAbsent]]);
+    } finally {
+      remote?.socket.terminate();
+      await composed.close();
+    }
+  });
+});
+
 void test("the load timer stores which session a listed lane works in and on which ticket", async context => {
   context.mock.timers.enable({ apis: ["setInterval"] });
   await withLocalWorld(async world => {
@@ -2612,6 +2658,7 @@ void nodeTest("published managed web spawn sends the approved identity and prese
         { type: "lease.rejected" });
       assert.partialDeepStrictEqual(await sendSetup({ type: "lease.release", requestId: "setup-release", ...key, epoch: claim.epoch }),
         { type: "lease.released", epoch: claim.epoch });
+      await Promise.all([host.close(), secondHost.close()]);
       const creates = frames.map(parseSidecarFrame).flatMap(frame =>
         frame.type === "connector.action.request" && frame.action === "workspace.create" ? [frame.payload.profile] : []);
       assert.deepEqual(creates, [{ harness: "codex", identity }, null, null]);

@@ -36,7 +36,7 @@ async function connectorUplinkAddress(nodeId: string, address: string, transport
 }
 export type MemberConfiguration = (nodeId: string, config: Record<string, unknown>) => Record<string, unknown>;
 export type GatewaySetupContext = Readonly<{ root: string; hostEnvironment: NodeJS.ProcessEnv; hostConfig: Record<string, unknown>; members: readonly string[] }>;
-type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPlacement?: boolean; access?: boolean; idleMembers?: boolean; revokedCredential?: boolean; passphrase?: string; leaseTtlMilliseconds?: number; promptWaitMilliseconds?: number; webBuildDirectory?: string; connectorUplink?: ConnectorUplink; echoPrompts?: boolean; standInWaitsForPrompt?: boolean;
+type JourneyStartOptions = Readonly<{ plane?: Plane; corpus?: boolean; browserPlacement?: boolean; access?: boolean; idleMembers?: boolean; revokedCredential?: boolean; passphrase?: string; leaseTtlMilliseconds?: number; promptWaitMilliseconds?: number; promptActionDeadlineMilliseconds?: number; webBuildDirectory?: string; connectorUplink?: ConnectorUplink; echoPrompts?: boolean; standInWaitsForPrompt?: boolean;
   publicOrigin?: string; gatewaySetup?: (context: GatewaySetupContext) => Promise<MemberConfiguration>; gatewayKind?: GatewayKind }>;
 
 function browserSettings(options: JourneyStartOptions) {
@@ -292,7 +292,8 @@ export class JourneyHarness {
     const sidecarConfig = { ...base,
       tunnel: { ...base.tunnel, browserHostname },
       corpus: { ...base.corpus, ...corpus }, connector: undefined, lease: { ttlMilliseconds: options.leaseTtlMilliseconds ?? base.lease.ttlMilliseconds },
-      input: { ...base.input, deliveryTimeoutMilliseconds: options.promptWaitMilliseconds ?? base.input.deliveryTimeoutMilliseconds }, sidecar: { ...base.sidecar, authToken: passphrase ?? null,
+      input: { ...base.input, deliveryTimeoutMilliseconds: options.promptWaitMilliseconds ?? base.input.deliveryTimeoutMilliseconds,
+        daemonCallDeadlineMilliseconds: options.promptActionDeadlineMilliseconds ?? base.input.daemonCallDeadlineMilliseconds }, sidecar: { ...base.sidecar, authToken: passphrase ?? null,
         webBuildDirectory, access, port: 0, allowedOrigins, fleet } };
     const setup = await prepareJourneyStart(options, { root: this.root, hostEnvironment: sidecarEnvironment, hostConfig: sidecarConfig, members: MEMBERS });
     await installStandIn(this.root, options.gatewayKind ?? "claude", this.signal);

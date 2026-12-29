@@ -4,7 +4,8 @@ import { formatQuietAge, formatQuietAgeOrBlank } from "../../../shared/chromeFor
 import { needsYouItems } from "../../../shared/fleet/derive.ts";
 import { launchPartsForRow, launchSourceText } from "../../../shared/fleet/launchText.ts";
 import type { AgentRow, MachineFeed, NeedsYouItem } from "../../../shared/fleet/model.ts";
-import { isInReview, statusWord, type StatusTone } from "../../../shared/fleet/statusWord.ts";
+import type { StatusTone } from "../../../shared/fleet/statusWord.ts";
+import { agentWord, unsaidText } from "../railCardWords.ts";
 import type { RailGroupsDocument } from "../railGroups.ts";
 import { placeRailGroups, type RailUnit } from "../railGroupsPlacement.ts";
 import { groupAgents, workingLanesStatus } from "../rollup.ts";
@@ -16,6 +17,12 @@ export interface CardStatus {
   /** Empty for a stand-in parent, whose status the rail leaves blank too. */
   readonly word: string;
   readonly tone: StatusTone;
+  /** The word's hover. */
+  readonly title: string;
+  /** What a screen reader hears beside the word, or null. */
+  readonly unsaid: string | null;
+  /** "N lanes working" beside an orchestrator that is at rest; otherwise empty. */
+  readonly lanesText: string;
   /** How long the agent has been in that state, or the time its feed stopped; empty when unknown. */
   readonly time: string;
   readonly stale: boolean;
@@ -86,18 +93,23 @@ function activityTime(row: AgentRow): { time: string; stale: boolean } {
   return { time: formatQuietAgeOrBlank(row.quietSeconds), stale: false };
 }
 
-/** The status word and time a card shows, read the way the rail and the Needs you strip read them. */
-export function cardStatus(card: DashboardCard, lanes: readonly AgentRow[] = []): CardStatus {
+/**
+ * The status word and time a card shows, in the rail's words. `lanes` is given only for the head of
+ * a card, which then speaks of itself.
+ */
+export function cardStatus(card: DashboardCard, lanes?: readonly AgentRow[]): CardStatus {
   const { row } = card;
   if (row.isParentStub === true) {
-    return { word: "", tone: "ink-3", time: "", stale: false, stuck: false };
+    return { word: "", tone: "ink-3", title: "", unsaid: null, lanesText: "", time: "", stale: false, stuck: false };
   }
-  const lanesStatus = workingLanesStatus(row, lanes);
-  const { word, tone } = lanesStatus ?? statusWord(row);
-  // The age is dropped beside "In review #N", which leaves the name its room on a phone.
-  const aged = lanesStatus === null && !isInReview(row);
-  const activity = aged ? activityTime(row) : { time: "", stale: false };
-  return { word, tone, ...activity, stuck: isStartingAgentStuck(row) };
+  const status = agentWord(row, lanes !== undefined);
+  const lanesText = workingLanesStatus(row, lanes ?? [])?.word ?? "";
+  const { word, tone, title } = status;
+  // A pull request and working lanes take no age, which leaves the name its room on a phone.
+  const activity = status.run !== undefined ? { time: status.run.age, stale: false }
+    : lanesText !== "" || word === "in PR" ? { time: "", stale: false }
+    : activityTime(row);
+  return { word, tone, title, unsaid: unsaidText(status, true), lanesText, ...activity, stuck: isStartingAgentStuck(row) };
 }
 
 /** How a board card was launched and where it runs; a value the row does not carry is left out. */

@@ -13,7 +13,7 @@ import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract
 import {agentInstructions} from "@cairn/contract/guides";
 import type {Transport} from "@modelcontextprotocol/sdk/shared/transport.js";
 import {withReaderMemory} from "./reader-memory.ts";
-import {canonicalBrowserOrigin, configuredPageOrigin, loadConfig} from "@cairn/contract/config";
+import {canonicalBrowserOrigin, configuredPageOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
 import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -28,9 +28,22 @@ import {registerDirectorTools} from "./director-tools.ts";
 import {registerGuideTool} from "./guide-tool.ts";
 import {createForwardWrite} from "./forward/forward-write.ts";
 import {createForwardRead} from "./forward/forward-read.ts";
+import {readLaneModelSettings} from "./lane-model-settings.ts";
 import {createPublicationReader} from "./publication.ts";
 import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
 import {createToolRegistrar} from "./tool-registrar.ts";
+
+if (process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings") {
+	const started = performance.now();
+	const progress = setInterval(() => {
+		const seconds = Math.floor((performance.now() - started) / 1000);
+		process.stderr.write(`cairn: Reading lane model settings (${seconds}s)\n`);
+	}, 2_000).unref();
+	const answer = await readLaneModelSettings(process.env, line => process.stderr.write(`${line}\n`))
+		.finally(() => clearInterval(progress));
+	await new Promise<void>(resolve => process.stdout.write(`${JSON.stringify(answer)}\n`, () => resolve()));
+	process.exit(answer.status === "unreadable" ? 1 : 0);
+}
 
 try {
 	await preflightCorpusHome(process.env);
@@ -64,11 +77,11 @@ async function resolveDocumentUrl(relativePath: string): Promise<string | undefi
 	if (process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) return undefined;
 	try {
 		const config = await loadConfig({onWarning: warnOncePerProcess});
-		const memberUplink = config.sidecar.fleet === undefined ? config.connector?.uplink : undefined;
-		const memberOrigin = canonicalBrowserOrigin(memberUplink?.browserOrigin ?? "");
-		const origin = memberUplink === undefined
-			? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
-			: memberOrigin?.startsWith("https:") === true ? memberOrigin : undefined;
+		const host = config.sidecar.fleet?.machines.some(machine => machine.nodeId === config.daemon.nodeId) === true;
+		const memberOrigin = canonicalBrowserOrigin(config.connector?.uplink.browserOrigin ?? "");
+		const origin = host ? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
+			: memberOrigin?.startsWith("https:") === true ? memberOrigin
+			: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname);
 		return origin === undefined ? undefined : `${origin}${corpusDocumentHref(sanitizeReadPath(relativePath))}`;
 	} catch {
 		return undefined;
