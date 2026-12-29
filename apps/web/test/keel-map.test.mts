@@ -59,6 +59,13 @@ void test("a box names its open tasks by ticket or number and title, says how ma
   assert.equal(nodes.find((node) => node.id === "fold:alpha:1")?.description, undefined);
 });
 
+void test("CAI-7813: a long reason stays one line of the box, for the page to wrap", () => {
+  const waitsFor = "the operator to name a machine that can run the whole check from start to end";
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, waitsFor, dependsOn: [] } : task)) };
+  const box = mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3");
+  assert.deepEqual([box?.descriptionByLine, box?.description?.split("\n")[1]], [true, `  Waits for: ${waitsFor}`]);
+});
+
 void test("an open task that waits says for which tickets, events and unread tickets, and one that waits for nothing says nothing", () => {
   const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.2" ? { ...task, waitsFor: "the operator", dependsOn: ["2.1", "1.1", "1.3"], afterUnread: [{ ticket: "1.3", state: "not-read" as const }] } : task)) };
   const lines = (id: string) => mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === id)?.description?.split("\n");

@@ -8,6 +8,7 @@ import { ClaudeTranscriptReader } from "../src/transcript/claude/mapping.ts";
 import test from "node:test";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { createPaneReaders } from "../src/agent-readings.ts";
+import { museSessionLaunchReader } from "../src/muse-session-launch.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { CLAUDE_PERMISSION_MODES, CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
 
@@ -234,6 +235,7 @@ async function resumedSession(run: (lane: Readonly<{
     transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
     claudeProcesses: status, openMask: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+    readMuse: false,
   });
   const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
     agent_status: "idle", agent: "claude", permission_mode: "bypass", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } }] };
@@ -366,7 +368,7 @@ void test("without a Codex server, a Codex agent's session file is found by its 
   const { livePermissionMode } = createPaneReaders({
     transcript: { codexHome, inlineClipBytes: 1024 }, stateRoot: codexHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined,
-    claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+    claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {}, readMuse: false,
   });
   const list: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
     agent_status: "idle", agent: "codex", agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: sessionId } }] };
@@ -375,6 +377,95 @@ void test("without a Codex server, a Codex agent's session file is found by its 
   const stamped = livePermissionMode.apply(list);
   await livePermissionMode.settled();
   assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "high" });
+});
+
+const MUSE_SESSION = "01a2ba9b-b6cf-7682-b4fe-ded777171e6e";
+
+// Record shape measured from a Muse 1.5.5 session file.
+const museMode = (files: string | undefined, approval: string) => `${JSON.stringify({
+  payload_type: "runtime.session.permission_profile_committed",
+  payload: { resolved_snapshot: { ...(files === undefined ? {} : { filesystem: { mode: files } }), approval } },
+})}\n`;
+
+async function museFolder(context: test.TestContext): Promise<Readonly<{ home: string; file: string }>> {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "live-mode-muse-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const folder = join(home, "muse", "sessions", "2026", "12", "28", MUSE_SESSION);
+  await mkdir(folder, { recursive: true });
+  return { home, file: join(folder, "session.jsonl") };
+}
+
+function museReaders(home: string, readMuse: boolean) {
+  const before = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = home;
+  try {
+    return createPaneReaders({
+      transcript: { inlineClipBytes: 1024 }, stateRoot: home, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
+      claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined, claudeProcesses: undefined,
+      codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {}, readMuse,
+    });
+  } finally {
+    if (before === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = before;
+  }
+}
+
+async function museRowMode(reader: LivePermissionModeReader): Promise<string | undefined> {
+  const list: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "term", pane_id: "w1:p1", workspace_id: "w1",
+    agent_status: "idle", agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: MUSE_SESSION } }] };
+  reader.apply(list);
+  await reader.settled();
+  const stamped = reader.apply(list);
+  await reader.settled();
+  return stamped.event === "agent.list" ? stamped.agents[0]?.live_permission_mode : "no list";
+}
+
+void test("a Muse row carries the mode its conversation last recorded", async (context) => {
+  const { home, file } = await museFolder(context);
+  const { livePermissionMode } = museReaders(home, true);
+  await writeFile(file, "{}\n");
+  assert.equal(await museRowMode(livePermissionMode), undefined, "no permission record is no reading");
+  await appendFile(file, museMode("unrestricted", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), "bypass");
+  await appendFile(file, museMode("managed", "on_request"));
+  assert.equal(await museRowMode(livePermissionMode), "default", "bypass needs both");
+  await appendFile(file, museMode("unrestricted", "allow_all") + museMode(undefined, "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), undefined, "a damaged record is no reading, and no older one stands in");
+  const unread = museReaders(home, false).livePermissionMode;
+  await appendFile(file, museMode("unrestricted", "allow_all"));
+  assert.deepEqual([unread.readsMuse, await museRowMode(unread)], [false, undefined]);
+});
+
+void test("a broken complete Muse line clears the older mode", async (context) => {
+  const { home, file } = await museFolder(context);
+  const { livePermissionMode } = museReaders(home, true);
+  await writeFile(file, museMode("unrestricted", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), "bypass");
+  await appendFile(file, "{broken}\n");
+  assert.equal(await museRowMode(livePermissionMode), undefined);
+});
+
+void test("unknown Muse permission values give no live mode", async (context) => {
+  const { home, file } = await museFolder(context);
+  const { livePermissionMode } = museReaders(home, true);
+  await writeFile(file, museMode("unrestricted", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), "bypass");
+  await appendFile(file, museMode("unknown", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), undefined);
+  await appendFile(file, museMode("managed", "unknown"));
+  assert.equal(await museRowMode(livePermissionMode), undefined);
+});
+
+void test("a Muse mode the time limit cut off is no reading, not the one read before", async (context) => {
+  const { home, file } = await museFolder(context);
+  const limit = new AbortController();
+  const read = museSessionLaunchReader({ museHome: join(home, "muse"), limit: () => limit.signal, seeks: "mode" });
+  await writeFile(file, museMode("unrestricted", "allow_all"));
+  assert.equal((await read({ sessionId: MUSE_SESSION })).mode, "bypass");
+  limit.abort();
+  await appendFile(file, museMode("managed", "on_request") + `${JSON.stringify({ payload_type: "other", text: "x".repeat(2048) })}\n`.repeat(2048));
+  const cut = await read({ sessionId: MUSE_SESSION });
+  assert.deepEqual([cut.cutOff, cut.mode], [true, undefined]);
 });
 
 void test("a Codex permission change no turn has followed counts, and a granular approval is read", () => {

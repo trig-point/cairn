@@ -24,8 +24,7 @@
 .tracked-work__silent,
 .tracked-work__numbers {
   margin: 0;
-  padding: var(--spacing-3) var(--spacing-5);
-  list-style: none;
+  padding: var(--spacing-1) var(--spacing-5);
   border-bottom: 1px solid var(--color-border);
   color: var(--color-ink-2);
   font-size: var(--step--1);
@@ -33,6 +32,16 @@
 
 .tracked-work__numbers {
   overflow-wrap: anywhere;
+}
+
+.tracked-work__numbers > button {
+  cursor: pointer;
+}
+
+.tracked-work__numbers ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .tracked-work__numbers-action {
@@ -197,15 +206,138 @@
 }
 
 .tracked-work-project {
-  gap: var(--spacing-4);
-  padding: var(--spacing-6) var(--spacing-5);
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-5);
 }
 
 .tracked-work-project__header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.tracked-work-project__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--spacing-2) var(--spacing-4);
-  align-items: start;
+}
+
+/* A wide screen keeps the header on one row, so the long parts are cut; each keeps its whole text in the hover or in Details. */
+[data-layout-range="desktop"] .tracked-work-project__row {
+  flex-wrap: nowrap;
+  gap: var(--spacing-3);
+}
+
+[data-layout-range="desktop"] .tracked-work-project__title-line {
+  flex: 0 4 auto;
+  flex-wrap: nowrap;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__name {
+  min-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__name a {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__status {
+  flex: none;
+  max-width: 14rem;
+}
+
+/* The menu gives way first, so the lane count beside it is never cut. */
+[data-layout-range="desktop"] .tracked-work-project__row > .tracked-work-project__meta {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--spacing-2);
+  white-space: nowrap;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__orchestrator {
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 17rem;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__orchestrator label {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-width: 0;
+}
+
+[data-layout-range="desktop"] .tracked-work-project__orchestrator select {
+  min-width: 0;
+}
+
+.tracked-work-project__warnings {
+  flex: 1 1 7rem;
+  min-width: 7rem;
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-caution);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A single warning needs no count while its text shows. */
+.tracked-work-project__warnings-count[data-single] {
+  display: none;
+}
+
+/* A narrow row keeps only the warnings' count and gives the name two smaller lines; hover and Details keep the text. */
+@container (width < 75rem) {
+  [data-layout-range="desktop"] .tracked-work-project__warnings {
+    flex: none;
+    min-width: 0;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__warnings-count[data-single] {
+    display: inline;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__warnings-text {
+    display: none;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__name {
+    display: -webkit-box;
+    font-size: var(--step-0);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  [data-layout-range="desktop"] .tracked-work-project__name a {
+    display: inline;
+  }
+}
+
+.tracked-work-project__details-toggle {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@media (pointer: fine) {
+  .tracked-work__numbers > button,
+  .tracked-work-project__details-toggle {
+    min-height: 2rem;
+  }
+}
+
+.tracked-work-project__details[hidden] {
+  display: none;
 }
 
 .tracked-work-project__title-line {
@@ -242,7 +374,7 @@
 }
 
 .tracked-work-project__meta {
-  grid-column: 1;
+  min-width: 0;
   margin: 0;
   color: var(--color-ink-2);
   font-family: var(--font-mono);
@@ -271,17 +403,7 @@
 }
 
 .tracked-work-project__views {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-}
-
-/* Three tabs beside the name squeeze it on a narrow phone. */
-@media (max-width: 40rem) {
-  .tracked-work-project__views {
-    grid-column: 1 / -1;
-    grid-row: auto;
-    justify-self: start;
-  }
+  margin-left: auto;
 }
 
 /* Let the list grow past its fixed height so the 44 px touch tabs sit inside its padding. */
@@ -331,7 +453,6 @@
 }
 
 .tracked-work-project__notes {
-  grid-column: 1 / -1;
   color: var(--color-caution);
   font-size: var(--step--1);
   overflow-wrap: anywhere;
@@ -350,17 +471,11 @@
   font-weight: 600;
 }
 
+/* Never cut: a long reason wraps inside its own width. */
 .tracked-work-project__map-note {
-  grid-column: 2;
+  flex: 0 0 auto;
+  max-width: 12rem;
   margin: 0;
   color: var(--color-ink-2);
   font-size: var(--step--1);
-  text-align: right;
-}
-
-@media (max-width: 40rem) {
-  .tracked-work-project__map-note {
-    grid-column: 1 / -1;
-    text-align: left;
-  }
 }

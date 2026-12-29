@@ -14,6 +14,7 @@ import {
   AgentIdentityCache,
   FleetConnector,
   AgentProcessReader,
+  createPaneReaders,
   IdentityHintWriter,
   deleteAgentIdentity,
   readAgentIdentities,
@@ -338,12 +339,13 @@ export type IdentityHarness = Readonly<{
   records(): Promise<readonly AgentIdentityRecord[]>;
   bypassFor(nodeId: string): "allowed" | "not-allowed" | undefined;
   resumeFor(nodeId: string): boolean;
+  museReadFor(nodeId: string): boolean;
   stop(): Promise<void>;
 }>;
 
 export async function identityHarness(
   options: Readonly<{ laneTickets?: true; allowBypass?: boolean; recordFails?: Error; sessionFind?: (sessionId: string) => boolean;
-    paidSessions?: Readonly<Record<string, string>> }> = {},
+    paidSessions?: Readonly<Record<string, string>>; museRead?: boolean }> = {},
 ): Promise<IdentityHarness> {
   const directory = await mkdtemp(join(tmpdir(), "cairn-identity-harness-"));
   const storePath = resolveAgentIdentitiesPath(join(directory, "dispatch-roster.json"));
@@ -429,6 +431,10 @@ export async function identityHarness(
     paidConversationsPath: paidFolder,
     ...(options.laneTickets === undefined ? {} : { startAttemptStateRoot: directory }),
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
+    ...(options.museRead === true ? { livePermissionMode: createPaneReaders({ transcript: { inlineClipBytes: 1024 }, stateRoot: directory,
+      nodeId: IDENTITY_NODE_ID, spawnRoot: undefined, agentRoutes: undefined, claudeReader: { readLive: () => Promise.resolve({}) },
+      openMask: undefined, claudeProcesses: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}),
+      onDiagnostic: () => undefined, readMuse: true }).livePermissionMode } : {}),
     ...(options.sessionFind === undefined
       ? {}
       : {
@@ -490,6 +496,7 @@ export async function identityHarness(
     },
     bypassFor: (nodeId) => server.bypassFor(nodeId),
     resumeFor: (nodeId) => server.resumeFor(nodeId),
+    museReadFor: (nodeId) => server.museReadFor(nodeId),
     stop: async () => {
       await connector.stop();
       consumer.close();

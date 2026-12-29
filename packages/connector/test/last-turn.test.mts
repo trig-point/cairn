@@ -45,6 +45,7 @@ async function listedAgent(harness: "claude" | "codex", run: (agent: Listed) => 
     transcript, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: claudePermissionModeReaderFromConfig(transcript, root, onDiagnostic),
     claudeProcesses: undefined, openMask: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic,
+    readMuse: false,
   });
   const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
     agent_status: "idle", agent: harness, agent_session: { agent: harness, source: `herdr:${harness}`, kind: "id", value: sessionId } }] };

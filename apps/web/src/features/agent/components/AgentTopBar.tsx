@@ -73,7 +73,7 @@ function BackControl({ onBack, backCount }: { onBack: (() => void) | undefined; 
   );
 }
 
-/** While the bar is collapsed only a notice's button can show here, and it has to fit the bar's height. */
+/** Stop and notice buttons fit inside the collapsed bar. */
 const COLLAPSED_COMMANDS = "min-w-0 flex-1 [&_button]:h-5! [&_button]:min-w-0!";
 
 /** The agent page's top bar: back, who the agent is and what it is doing, and its controls. */
@@ -160,7 +160,7 @@ export function AgentTopBar({
           data-agent-controls=""
           tabIndex={-1}
         >
-          <div className={collapsed ? "hidden" : "flex min-w-0 flex-wrap items-center gap-1"}>
+          <div className={collapsed ? "flex shrink-0 items-center [&>:not([data-walk=agent-stop])]:hidden" : "flex min-w-0 flex-wrap items-center gap-1 in-data-[agent-surface-layout=phone]:has-[[data-walk=agent-stop]]:flex-nowrap"}>
             {commands}
             <div className="contents" ref={setRenameTarget} />
             {kill}

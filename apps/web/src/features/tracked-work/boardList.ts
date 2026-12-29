@@ -108,17 +108,18 @@ function stopsFound(stops: BoardList["stops"]): string | null {
 }
 
 /** The stops line and what opens under it; `detail` is null without a usable list, and null altogether when the setting names nothing. */
-export function boardStopsText(list: BoardList | null, failed: boolean): Readonly<{ line: string; detail: readonly string[] | null }> | null {
+export function boardStopsText(list: BoardList | null, failed: boolean): Readonly<{ line: string; detail: readonly string[] | null; notRead?: true }> | null {
   const name = `Stops, ${BOARD_WINDOW_DAYS} days`;
-  const notRead = { line: `${name}: not read`, detail: null };
+  const notRead = { line: `${name}: not read`, detail: null, notRead: true as const };
   if (list === null) return failed ? notRead : null;
   if (list.unreadable.includes("projects")) return notRead;
   const named = list.projects.flatMap((project) => (project.named ? [project] : []));
   const over = list.projects.filter((project) => !project.named && project.overLimit);
-  if (named.length + over.length + list.skipped.length === 0) return null;
+  if (named.length + over.length + list.skipped.length === 0) return failed ? notRead : null;
   const basis = basisOf(list, undefined, failed);
   return {
     line: `${name}: ${standing(stopsFound(list.stops), "none seen", basis)}`,
+    ...(failed ? { notRead: true as const } : {}),
     detail: [
       ...list.stops.map(({ group, types }) => `${boardWords(BOARD_GROUP_WORDS, group)}: ${standing(types.length === 0 ? null : types.map(stopWords).join(", "), "none seen", basis)}`),
       ...named.map((project) => `${project.name}: ${boardRecordedText(project)}`),

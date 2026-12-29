@@ -9,8 +9,9 @@ it then.
 
 The browser draws the frame at the pane's own rows when the machine reports them, and at its
 columns once the machine has confirmed them. Otherwise it uses what fits the space on your page.
-What fits your page is also what your page asks the pane to resize to, and the input lease decides
-whether it gets to:
+In Terminal view, your page can ask the pane to resize to fit the visible terminal. Chat keeps
+the pane at its current size. When you return to Terminal, its available space determines the
+requested size. The input lease decides whether the request takes effect:
 
 - If you hold the lease, your page resizes the pane whenever the space on your page settles at a new
   size.

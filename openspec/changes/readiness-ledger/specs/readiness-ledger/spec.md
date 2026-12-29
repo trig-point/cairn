@@ -220,7 +220,7 @@ When the ledger cannot be read, a repository with the required check SHALL NOT g
 
 ### Requirement: Only the operator lifts a stop
 
-Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or one ticket's start, and SHALL need a reason. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end it. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
+Only the operator's own signed-in session SHALL be able to lift a stop. It lifts one pull request at one commit, or the starts of one ticket, and SHALL need a reason. The operator SHALL be able to take a lift of a ticket's starts back, and its reasons then count again. The host SHALL record who, what, which stop and why. It SHALL cover only the reasons shown when it was lifted, and a new commit SHALL end one for a commit. A lifted reason SHALL no longer count; when none is left, the answer SHALL be "may merge" with the name of the person who lifted it, and the check on GitHub SHALL turn green. Neither a director nor an orchestrator SHALL be able to lift one, except by the setting for one named agent.
 
 #### Scenario: A director tries to lift a stop
 
