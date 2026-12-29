@@ -86,6 +86,9 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
+  if (request.local === true && record.text !== undefined && await recordHasTunnelService(paths.recordPath)) {
+    return { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." };
+  }
   if (nodeIdDefaulted === true && record.text !== undefined) return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
   validateHostNodeId(resolved.nodeId);
   return { request: resolved };
@@ -285,7 +288,9 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
   }
   const mode: HostInstallMode = request.local === true ? "local" : existingMode ?? "web-address";
   if (mode === "local" && hasTunnelRecord) {
-    problems.push("Cannot use --local with an existing tunnel service; run cairn uninstall first.");
+    problems.push(request.local === true
+      ? "Cannot use --local with an existing tunnel service; run cairn uninstall first."
+      : "Cannot keep local host mode with an existing tunnel service; run cairn uninstall first.");
     return undefined;
   }
   const sharedInputs = {

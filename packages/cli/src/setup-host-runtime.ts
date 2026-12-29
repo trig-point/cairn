@@ -39,8 +39,7 @@ const conflict = (reason = "Host install settings or services differ."): SetupCh
 const legacyConflict = (error: unknown): boolean => error instanceof Error && error.message === LEGACY_CORPUS_CHANGED;
 
 async function checkEmptyHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Promise<SetupCheck> {
-  const completion = expectedHostCompletion(request.local === true ? "local" : "web-address");
-  const names = [...completion.requiredServices, ...(request.modelGatewayMachine === undefined ? [] : ["relay"])];
+  const names = ["sidecar", "herdr", "connector", "tunnel", ...(request.modelGatewayMachine === undefined ? [] : ["relay"])];
   for (const name of names) {
     const target = context.platform === "win32" ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}${name}`.toLowerCase() } : { kind: "launchd" as const, label: `${context.servicePrefix}${name}` };
     const state = await manager.inspect(target);
@@ -122,6 +121,11 @@ function checkedCloudflaredProgram(
   return { found: true, program: pathsFor.join(lookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") };
 }
 
+function checkedTunnelService(text: string | undefined, program: string | undefined): Readonly<{ text: string; program: string }> | "missing-program" | undefined {
+  if (text === undefined) return undefined;
+  return program === undefined ? "missing-program" : { text, program };
+}
+
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
@@ -140,9 +144,8 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
     const cloudflared = checkedCloudflaredProgram(request, context, tunnelLookup, requiresCloudflared);
     if (herdr === undefined || !cloudflared.found) return unknown();
-    const tunnel = plan.tunnelText !== undefined && cloudflared.program !== undefined
-      ? { text: plan.tunnelText, program: cloudflared.program }
-      : undefined;
+    const tunnel = checkedTunnelService(plan.tunnelText, cloudflared.program);
+    if (tunnel === "missing-program") return unknown();
     const services = await requiredHostServices(parsed.data, configText, tunnel, paths, { ...context, ...context.host, resolveCli: resolver }, herdr, problems, record);
     if (problems.length > 0 || services.length === 0) {
       const pairingProblem = problems.find(problem => problem.startsWith("Antigravity:"));

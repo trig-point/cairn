@@ -10,7 +10,7 @@ import { createReviewHistory } from "@cairn/review-store";
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
 import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, hostInstallMode, LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
-import { planHostConfig } from "../src/host-install-config.ts";
+import { planHostConfig, resolveHostInstallRequest } from "../src/host-install-config.ts";
 import type { HostInstallRequest } from "../src/install-types.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
@@ -504,4 +504,38 @@ void test("fresh --local install refuses when an existing install record still h
   const result = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
   assert.equal(result.planned, undefined);
   assert.deepEqual(result.problems, ["Cannot use --local with an existing tunnel service; run cairn uninstall first."]);
+});
+
+void test("resolveHostInstallRequest refuses --local over a recorded tunnel service before asking for --node-id", async (context) => {
+  const { environment, paths } = await setupPlan(context);
+  await mkdir(dirname(paths.recordPath), { recursive: true });
+  await writeFile(paths.recordPath, JSON.stringify({
+    version: 1,
+    services: {
+      "cairn.tunnel": { target: { kind: "launchd", label: "cairn.tunnel" }, recorded: [{ path: join(paths.home, "cairn.tunnel.plist"), text: "tunnel" }], pending: null, adopted: false, appliedDigest: null },
+    },
+    pendingRestarts: [],
+    tunnelDigest: null,
+  }));
+  const resolved = await resolveHostInstallRequest({ role: "host", nodeId: "default-node", nodeIdDefaulted: true, local: true, overwrite: false }, environment);
+  assert.deepEqual(resolved, { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." });
+});
+
+void test("plain rerun of a local host with a recorded tunnel service refuses without mentioning --local", async (context) => {
+  const { paths, planRequest, save } = await setupPlan(context);
+  const local = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
+  assert.deepEqual(local.problems, []);
+  await save(local.planned!);
+  await mkdir(dirname(paths.recordPath), { recursive: true });
+  await writeFile(paths.recordPath, JSON.stringify({
+    version: 1,
+    services: {
+      "cairn.tunnel": { target: { kind: "launchd", label: "cairn.tunnel" }, recorded: [{ path: join(paths.home, "cairn.tunnel.plist"), text: "tunnel" }], pending: null, adopted: false, appliedDigest: null },
+    },
+    pendingRestarts: [],
+    tunnelDigest: null,
+  }));
+  const rerun = await planRequest({ role: "host", nodeId: "fixture", overwrite: false });
+  assert.equal(rerun.planned, undefined);
+  assert.deepEqual(rerun.problems, ["Cannot keep local host mode with an existing tunnel service; run cairn uninstall first."]);
 });

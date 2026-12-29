@@ -1125,8 +1125,9 @@ async function checkedHostServicePlans(request: HostInstallRequest, context: Hos
       return reading;
     },
   };
+  const problemsBeforeTunnel = problems.length;
   const tunnel = hostTunnelService(tunnelText, programs.cloudflared, problems);
-  const required = problems.length > 0 ? [] : await requiredHostServices(config, text, tunnel, paths, context, programs.herdr, problems, record);
+  const required = problems.length > problemsBeforeTunnel ? [] : await requiredHostServices(config, text, tunnel, paths, context, programs.herdr, problems, record);
   const plans: ServicePlan[] = [];
   for (const service of required) {
     const plan = await timeInstallOperation(context, `planning ${serviceName(service.spec.target)}`, () =>
