@@ -3,7 +3,7 @@ import { writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, resolveLaneTemplatesPath } from "@cairn/contract/config";
+import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, resolveLaneTemplatesPath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
@@ -32,6 +32,16 @@ function describeRequestedReload(result: RequestedReloadResult): string | undefi
   if (result.kind === "no-request" || result.kind === "already-handled") return undefined;
   if (result.kind === "refused") return `fleet registry reload request refused: ${result.cause}`;
   return describeReloadOutcome(result.outcome);
+}
+
+/** Undefined when the release's files cannot be read; the server runs without it. */
+async function readRuntimeDigest(releaseRoot: string): Promise<string | undefined> {
+  try {
+    return process.platform === "win32" ? await readSidecarRuntimeDigestParallel(releaseRoot) : readSidecarRuntimeDigest(releaseRoot);
+  } catch {
+    process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
+    return undefined;
+  }
 }
 
 async function main(): Promise<void> {
@@ -101,12 +111,8 @@ async function main(): Promise<void> {
     const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
     const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);
     const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
-    let runtimeDigest: string | undefined;
-    try {
-      runtimeDigest = readSidecarRuntimeDigest(releaseRoot);
-    } catch {
-      process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
-    }
+    // Only reload reports use it, so the server listens without waiting for a slow disk.
+    const readingDigest = readRuntimeDigest(releaseRoot);
     const sidecar = await composeSidecar(config, {
       hostNumber: hostStart.number,
       hostSince: hostStart.since,
@@ -116,6 +122,13 @@ async function main(): Promise<void> {
       commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
       laneTemplatesPath: resolveLaneTemplatesPath(),
     });
+    let reloadTrigger: Awaited<ReturnType<typeof startRegistryReloadTrigger>> | undefined;
+    // Set before the wait for the digest, so a stop during a slow read closes the sidecar at once.
+    closeSidecar = async () => {
+      reloadTrigger?.close();
+      await sidecar.close();
+    };
+    if (shutdownRequested) close();
     if (!shutdownRequested && process.connected) {
       process.send?.({ type: "cairn-sidecar-listening", browserPort: sidecar.address.port, uplinkPort: sidecar.connectorUplink?.address().port }, (error) => {
         if (error) process.stderr.write(`cairn-sidecar: could not report listening ports: ${error.message}\n`);
@@ -130,7 +143,7 @@ async function main(): Promise<void> {
       } catch (error: unknown) {
         sidecar.invalidateLaneAdmissionConfig();
         const failure = error instanceof ExactReloadConfigError ? error : new ExactReloadConfigError("unavailable");
-        const status = await reportRegistryReload(process.env, failure.configDigest, runtimeDigest, {
+        const status = await reportRegistryReload(process.env, failure.configDigest, await readingDigest, {
           kind: "refused", reason: failure.message, cause: failure.cause,
         });
         process.stdout.write(`cairn-sidecar: fleet registry reload refused: ${failure.message}\n`);
@@ -139,7 +152,7 @@ async function main(): Promise<void> {
         }
         return;
       }
-      const reporter = await captureRegistryReloadReporter(process.env, next.configDigest, runtimeDigest);
+      const reporter = await captureRegistryReloadReporter(process.env, next.configDigest, await readingDigest);
       const outcome = await sidecar.reloadFleet(next.config, next.configDigest);
       const status = await reporter(outcome);
       process.stdout.write(`cairn-sidecar: ${describeReloadOutcome(outcome)}\n`);
@@ -148,9 +161,8 @@ async function main(): Promise<void> {
       }
     };
     // Windows: the request is the trigger, so the registry is applied only for a checked, matching request.
-    const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: runtimeDigest,
+    const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: await readingDigest,
       onConfigUnavailable: sidecar.invalidateLaneAdmissionConfig, apply: (next, digest) => sidecar.reloadFleet(next, digest) });
-    let reloadTrigger: Awaited<ReturnType<typeof startRegistryReloadTrigger>>;
     try {
       reloadTrigger = await startRegistryReloadTrigger(process.env, async () => {
         const result = await requestedReload();
@@ -169,14 +181,8 @@ async function main(): Promise<void> {
     } catch (error: unknown) {
       process.stdout.write(`cairn-sidecar: fleet reload trigger unavailable: ${describeError(error)}\n`);
     }
-    // Set once the trigger exists, so a shutdown requested while it started still closes it.
-    closeSidecar = async () => {
-      reloadTrigger?.close();
-      await sidecar.close();
-    };
-    if (shutdownRequested) {
-      close();
-    }
+    // A stop that came while the trigger started found none to close.
+    if (shutdownRequested) reloadTrigger?.close();
     const stopAsFault = (error: unknown): void => {
       process.stderr.write(`${describeError(error)}\n`);
       process.exitCode = 1;

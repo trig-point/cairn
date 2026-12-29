@@ -109,6 +109,8 @@ interface ReviewSnapshot {
   readonly howToFit: () => Promise<string>;
 }
 
+export type ReviewSnapshotCache = Map<string, Omit<ReviewSnapshot, "howToFit">>;
+
 /** One spelling per committed file, so a path a seat typed matches the tree's. */
 export function readPathKey(path: string): string {
   return path.split(/[\\/]/u).filter(part => part !== "" && part !== ".").join("/").normalize("NFC").toLowerCase();
@@ -190,38 +192,57 @@ export function snapshotGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 
 export async function createReviewSnapshot(
   repo: string, scratch: string, head: string, baseRef: string, env: NodeJS.ProcessEnv, deadline: number, signal: AbortSignal, command: string,
-  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion, withCommitMessages = false,
+  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion, withCommitMessages = false, cache?: ReviewSnapshotCache,
 ): Promise<ReviewSnapshot> {
-  const supervised = reviewPreparation(gate, signal);
-  const base = await checkoutGit(repo, deadline, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], env, command, supervised);
-  if (!/^(?:[\da-f]{40}|[\da-f]{64})$/u.test(base)) throw new Error("Invalid review base");
-  const objects = await checkoutGit(repo, deadline, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], env, command, supervised);
-  const isolated = join(scratch, "objects.git");
-  const run = async (cwd: string, environment: NodeJS.ProcessEnv, argumentList: string[], maxBuffer: number, input?: string): Promise<Buffer> => {
-    signal.throwIfAborted();
-    try {
-      if (gate) return await runReviewPreparation({ command, args: argumentList, cwd, env: environment,
-        limit: maxBuffer, ...(input === undefined ? {} : { input }) },
-      AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]), gate);
-      return execFileSync(command, argumentList, {
-        cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
-        env: environment, input, maxBuffer, timeout: Math.max(1, deadline - Date.now()), windowsHide: true,
-      });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOBUFS") throw new ReviewContextOverflow();
-      throw error;
+  signal.throwIfAborted();
+  const pinned = /^(?:[\da-f]{40}|[\da-f]{64})$/u;
+  // Full commit IDs pin the snapshot to immutable Git objects.
+  const key = cache !== undefined && pinned.test(head) && pinned.test(baseRef)
+    ? JSON.stringify([repo, head, baseRef, env.PATH, command, patchBound, withCommitMessages, exclusion?.paths, exclusion?.files]) : undefined;
+  const cached = key === undefined ? undefined : cache?.get(key);
+  const remember = (snapshot: Omit<ReviewSnapshot, "howToFit">) => {
+    if (key !== undefined) {
+      signal.throwIfAborted();
+      for (const file of snapshot.files) Object.freeze(file);
+      Object.freeze(snapshot.files);
+      Object.freeze(snapshot.omitted);
+      Object.freeze(snapshot.messages);
+      if (snapshot.excluded) Object.freeze(snapshot.excluded);
+      cache?.set(key, Object.freeze(snapshot));
     }
+    return Object.freeze({ ...snapshot, howToFit });
   };
-  // Git reads only the source object store through a repository with its own config and refs.
-  await run(scratch, env, ["init", "--bare", "--template=", `--object-format=${head.length === 64 ? "sha256" : "sha1"}`, isolated], TREE_LIMIT);
-  const git = (argumentList: string[], limit: number, input?: string): Promise<Buffer> =>
-    run(dirname(isolated), { ...env, GIT_OBJECT_DIRECTORY: objects },
-      ["--git-dir", isolated, "-c", "core.commitGraph=false", "-c", `core.attributesFile=${gitNullFile}`, ...argumentList], limit, input);
-  const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", head], TREE_LIMIT);
-  const entries = readCommittedTree(tree);
-  const omitted = decoder.decode(tree).split("\0").filter(row => LINK_ROW.test(row)).map(row => row.slice(row.indexOf("\t") + 1));
+  const supervised = reviewPreparation(gate, signal);
+  const base = cached !== undefined && Date.now() < deadline ? baseRef : await checkoutGit(repo, deadline, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], env, command, supervised);
+  if (!/^(?:[\da-f]{40}|[\da-f]{64})$/u.test(base)) throw new Error("Invalid review base");
+  const openGit = async () => {
+    const objects = await checkoutGit(repo, deadline, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], env, command, supervised);
+    const isolated = join(scratch, "objects.git");
+    const run = async (cwd: string, environment: NodeJS.ProcessEnv, argumentList: string[], maxBuffer: number, input?: string): Promise<Buffer> => {
+      signal.throwIfAborted();
+      try {
+        if (gate) return await runReviewPreparation({ command, args: argumentList, cwd, env: environment,
+          limit: maxBuffer, ...(input === undefined ? {} : { input }) },
+        AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]), gate);
+        return execFileSync(command, argumentList, {
+          cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+          env: environment, input, maxBuffer, timeout: Math.max(1, deadline - Date.now()), windowsHide: true,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOBUFS") throw new ReviewContextOverflow();
+        throw error;
+      }
+    };
+    // Git reads only the source object store through a repository with its own config and refs.
+    await run(scratch, env, ["init", "--bare", "--template=", `--object-format=${head.length === 64 ? "sha256" : "sha1"}`, isolated], TREE_LIMIT);
+    return (argumentList: string[], limit: number, input?: string): Promise<Buffer> =>
+      run(dirname(isolated), { ...env, GIT_OBJECT_DIRECTORY: objects },
+        ["--git-dir", isolated, "-c", "core.commitGraph=false", "-c", `core.attributesFile=${gitNullFile}`, ...argumentList], limit, input);
+  };
+  let opened: ReturnType<typeof openGit> | undefined;
+  const git = async (args: string[], limit: number, input?: string) => (await (opened ??= openGit()))(args, limit, input);
   const range = `${base}...${head}`;
-  const excluded = exclusion && { excluded: exclusion.files };
+  const excluded = exclusion && { excluded: [...exclusion.files] };
   const diffTail = reviewDiffArgs(range, exclusion?.paths);
   const howToFit = async (): Promise<string> => {
     let largest: string;
@@ -233,6 +254,10 @@ export async function createReviewSnapshot(
     }
     return `${largest}\nLeave generated files out with --leave-out <path>, or record two runs that each leave out what the other reads.`;
   };
+  if (cached !== undefined && base === baseRef && Date.now() < deadline) return Object.freeze({ ...cached, howToFit });
+  const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", head], TREE_LIMIT);
+  const entries = readCommittedTree(tree);
+  const omitted = decoder.decode(tree).split("\0").filter(row => LINK_ROW.test(row)).map(row => row.slice(row.indexOf("\t") + 1));
   const messages = withCommitMessages ? commitMessages((await git(commitMessageArgs(base, head), TREE_LIMIT)).toString()) : [];
   let patch: Buffer;
   try {
@@ -240,7 +265,7 @@ export async function createReviewSnapshot(
       "--binary", "--full-index", "--no-color", ...diffTail], patchBound);
   } catch (error) {
     if (!(error instanceof ReviewContextOverflow)) throw error;
-    return { patch: "", files: [], omitted, messages, howToFit, patchOver: patchBound, ...excluded };
+    return remember({ patch: "", files: [], omitted, messages, patchOver: patchBound, ...excluded });
   }
   const patchText = isUtf8(patch) ? decoder.decode(patch)
     : patch.toString("latin1").split("\n").map((line) => committedText(Buffer.from(line, "latin1"))).join("\n");
@@ -255,7 +280,7 @@ export async function createReviewSnapshot(
   const selected = entries.filter(({ path }) => required.has(path));
   const files = (await readCommittedBlobs(selected, git)).map(({ path, bytes }) => ({ path, text: committedText(bytes),
     convention: conventionNames.includes(posix.basename(path)), readable: isText(bytes) && pageablePath(path) }));
-  return { patch: patchText, files, omitted, messages, howToFit, ...excluded };
+  return remember({ patch: patchText, files, omitted, messages, ...excluded });
 }
 
 export async function readCommittedBlobs(entries: readonly BlobEntry[],

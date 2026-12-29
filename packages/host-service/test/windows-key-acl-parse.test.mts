@@ -5,9 +5,11 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keyDescriptorInvocation, readKeyDescriptor } from "../src/windows-key-acl.ts";
+import { readFileSync } from "node:fs";
+import { readWindowsFileDescriptor } from "../src/windows-key-acl.ts";
 
 const USER_SID = "S-1-5-21-1-2-3-1001";
+const fixturePath = "C:\\scratch\\gateway-client-key";
 const PLAIN_ENTRY = { type: 0, flags: 0, sid: USER_SID, mask: 0x12_0089 };
 
 function answer(entries: readonly unknown[], label: unknown = "none"): { exitCode: number; stdout: string; stderr: string } {
@@ -15,8 +17,10 @@ function answer(entries: readonly unknown[], label: unknown = "none"): { exitCod
   return { exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\r\n`, stderr: "" };
 }
 
-void test("an entry with every raw field reads as those exact values", () => {
-  const reading = readKeyDescriptor(answer([PLAIN_ENTRY, { type: 0x9, flags: 0x19, sid: USER_SID, mask: 0xffff_ffff }, { type: 0xff, flags: 0xff, sid: "", mask: 0 }]));
+const readDescriptor = (run: ReturnType<typeof answer>) => readWindowsFileDescriptor(fixturePath, () => Promise.resolve(run));
+
+void test("an entry with every raw field reads as those exact values", async () => {
+  const reading = await readDescriptor(answer([PLAIN_ENTRY, { type: 0x9, flags: 0x19, sid: USER_SID, mask: 0xffff_ffff }, { type: 0xff, flags: 0xff, sid: "", mask: 0 }]));
   assert.equal(reading.kind, "read");
   assert.deepEqual(reading.kind === "read" ? reading.descriptor.entries : [], [
     { type: 0, flags: 0, sid: USER_SID, mask: 0x12_0089 },
@@ -25,7 +29,7 @@ void test("an entry with every raw field reads as those exact values", () => {
   ]);
 });
 
-void test("a missing or malformed type code, flags byte, SID or mask makes the descriptor unreadable, never a default", () => {
+void test("a missing or malformed type code, flags byte, SID or mask makes the descriptor unreadable, never a default", async () => {
   const without = (field: keyof typeof PLAIN_ENTRY): Record<string, unknown> => Object.fromEntries(Object.entries(PLAIN_ENTRY).filter(([name]) => name !== field));
   const malformed: ReadonlyArray<readonly [string, unknown]> = [
     ["no type code", without("type")],
@@ -47,16 +51,16 @@ void test("a missing or malformed type code, flags byte, SID or mask makes the d
     ["a bare number", 0],
   ];
   for (const [what, entry] of malformed) {
-    const reading = readKeyDescriptor(answer([PLAIN_ENTRY, entry]));
+    const reading = await readDescriptor(answer([PLAIN_ENTRY, entry]));
     assert.equal(reading.kind, "unreadable", what);
   }
 });
 
-void test("the label reads as no entries for \"none\" and as its raw entries otherwise; anything else makes the descriptor unreadable", () => {
+void test("the label reads as no entries for \"none\" and as its raw entries otherwise; anything else makes the descriptor unreadable", async () => {
   const high = { type: 0x11, flags: 0, sid: "S-1-16-12288", mask: 0x2 };
-  const none = readKeyDescriptor(answer([PLAIN_ENTRY]));
+  const none = await readDescriptor(answer([PLAIN_ENTRY]));
   assert.deepEqual(none.kind === "read" ? none.descriptor.label : "unreadable", []);
-  const labelled = readKeyDescriptor(answer([PLAIN_ENTRY], [high]));
+  const labelled = await readDescriptor(answer([PLAIN_ENTRY], [high]));
   assert.deepEqual(labelled.kind === "read" ? labelled.descriptor.label : "unreadable", [{ type: 0x11, flags: 0, sid: "S-1-16-12288", mask: 0x2 }]);
   const malformed: ReadonlyArray<readonly [string, unknown]> = [
     ["no label field", undefined],
@@ -70,26 +74,29 @@ void test("the label reads as no entries for \"none\" and as its raw entries oth
   for (const [what, label] of malformed) {
     const framed = JSON.parse(answer([PLAIN_ENTRY], label).stdout.slice("cairn-task-result:".length)) as Record<string, unknown>;
     if (label === undefined) delete framed.label;
-    const reading = readKeyDescriptor({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\r\n`, stderr: "" });
+    const reading = await readDescriptor({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\r\n`, stderr: "" });
     assert.equal(reading.kind, "unreadable", what);
   }
 });
 
-void test("elevation reads only as a boolean the reader sent; absent stays absent and any other shape makes the descriptor unreadable", () => {
-  const withElevated = (elevated: unknown) => {
+void test("elevation reads only as a boolean the reader sent; absent stays absent and any other shape makes the descriptor unreadable", async () => {
+  const withElevated = async (elevated: unknown) => {
     const framed = JSON.parse(answer([PLAIN_ENTRY]).stdout.slice("cairn-task-result:".length)) as Record<string, unknown>;
     framed.elevated = elevated;
-    return readKeyDescriptor({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\r\n`, stderr: "" });
+    return await readDescriptor({ exitCode: 0, stdout: `cairn-task-result:${JSON.stringify(framed)}\r\n`, stderr: "" });
   };
-  const elevated = withElevated(true);
+  const elevated = await withElevated(true);
   assert.equal(elevated.kind === "read" ? elevated.descriptor.elevated : "unreadable", true);
-  const absent = readKeyDescriptor(answer([PLAIN_ENTRY]));
+  const absent = await readDescriptor(answer([PLAIN_ENTRY]));
   assert.equal(absent.kind === "read" && "elevated" in absent.descriptor, false);
-  for (const shape of ["true", 1, null]) assert.equal(withElevated(shape).kind, "unreadable", JSON.stringify(shape));
+  for (const shape of ["true", 1, null]) assert.equal((await withElevated(shape)).kind, "unreadable", JSON.stringify(shape));
 });
 
-void test("the key descriptor script reads elevation from this process's token", () => {
-  const invocation = keyDescriptorInvocation("C:\\scratch\\gateway-client-key");
-  assert.ok("script" in invocation);
-  assert.ok(invocation.script.includes("elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
+void test("the key descriptor script reads elevation from this process's token", async () => {
+  let script = "";
+  await readWindowsFileDescriptor(fixturePath, (_executable, argumentsList) => {
+    script = readFileSync(argumentsList.at(-1)!, "utf8");
+    return Promise.resolve(answer([PLAIN_ENTRY]));
+  });
+  assert.ok(script.includes("elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))"));
 });

@@ -18,7 +18,7 @@ import { isLoopbackBind } from "./protocol.ts";
 export { absentPathIdentity, reviewRoundTokenDirectoryAllowed, reviewRoundTokenHome, validLocalDirectoryPath } from "./review-round-token-directory.ts";
 
 export { ownReleasePath, runningRelease } from "./own-release.ts";
-export { readConnectorRuntimeDigest, readSidecarRuntimeDigest, readReleaseDigests, readNotificationRuntimeDigest, readModelRelayRuntimeDigest, type ReleaseDigests } from "./runtime-release.ts";
+export { readConnectorRuntimeDigest, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, readReleaseDigests, readNotificationRuntimeDigest, readModelRelayRuntimeDigest, type ReleaseDigests } from "./runtime-release.ts";
 
 export {
   configSchema,
