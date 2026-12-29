@@ -2124,8 +2124,12 @@ function fileIdentities(identityPath: string): NonNullable<ActionExecutorOptions
 }
 
 function launchCopy(context: TestContext, root: string) {
-  const store = new LaneCopyStore(join(root, "launch-copy.sqlite"));
-  context.after(() => store.close());
+  const directory = mkdtempSync(join(tmpdir(), "cairn-launch-copy-"));
+  const store = new LaneCopyStore(join(directory, "launch-copy.sqlite"));
+  context.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
   const attemptId = "own-copy";
   store.write({ id: attemptId, attemptId, phase: "ready", root, startFolder: root, mainCheckout: root,
     repository: "owner/repo", branch: "agent/lane", base: "main", commit: "a".repeat(40),
