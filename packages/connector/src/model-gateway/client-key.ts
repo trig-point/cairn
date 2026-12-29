@@ -6,7 +6,7 @@ import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, withWi
 
 const MAX_CLIENT_KEY_FILE_BYTES = 4096;
 const KEY_PATTERN = /^[\x21-\x7e]{1,1024}$/u;
-export const GENERATED_GATEWAY_KEY = { prefix: "cairn-gw-", randomBytes: 24 } as const;
+const GENERATED_GATEWAY_KEY = { prefix: "cairn-gw-", randomBytes: 24 } as const;
 export const GENERATED_GATEWAY_KEY_PATTERN = new RegExp(`${GENERATED_GATEWAY_KEY.prefix}[0-9a-f]{${String(GENERATED_GATEWAY_KEY.randomBytes * 2)}}`);
 const KEY_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
