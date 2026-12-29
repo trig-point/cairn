@@ -20,6 +20,8 @@ import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
 import { MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsReplyFrameSchema, laneAttemptsRequestFrameSchema, type LaneAttemptsReplyFrame, type LaneAttemptsRequestFrame } from "./lane-attempts.ts";
+import { mergedPullRequestsReplyFrameSchema, mergedPullRequestsRequestFrameSchema, type MergedPullRequestsReplyFrame,
+  type MergedPullRequestsRequestFrame } from "../merged-pull-requests.ts";
 import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
@@ -2434,6 +2436,7 @@ export type ConnectorToSidecarFrame =
   | ConnectorCorpusServeReplyFrame
   | ConnectorRevokeSelfRequestFrame
   | GitHubTokenRequestFrame
+  | MergedPullRequestsRequestFrame
   | LaneAttemptsRequestFrame
   | AgentProfileRequestFrame;
 
@@ -2452,6 +2455,7 @@ export type SidecarToConnectorFrame =
   | ConnectorCorpusServeFrame
   | ConnectorRevokeSelfReplyFrame
   | GitHubTokenReplyFrame
+  | MergedPullRequestsReplyFrame
   | LaneAttemptsReplyFrame
   | AgentProfileReplyFrame;
 
@@ -6392,6 +6396,18 @@ function parseNegotiatedAgentReport(text: string, record: unknown, version?: num
   return parseAgentReport(text, record);
 }
 
+function parseMergedPullRequestsRequest(record: unknown): MergedPullRequestsRequestFrame {
+  const parsed = mergedPullRequestsRequestFrameSchema.safeParse(record);
+  if (!parsed.success) throw new UplinkWireError(`Invalid merged pull requests field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
+  return parsed.data;
+}
+
+function parseMergedPullRequestsReply(record: unknown): MergedPullRequestsReplyFrame {
+  const parsed = mergedPullRequestsReplyFrameSchema.safeParse(record);
+  if (!parsed.success) throw new UplinkWireError(`Invalid merged pull requests reply field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
+  return parsed.data;
+}
+
 function parseGitHubTokenRequest(record: unknown): GitHubTokenRequestFrame {
   const parsed = githubTokenRequestFrameSchema.safeParse(record);
   if (!parsed.success) throw new UplinkWireError(`Invalid GitHub token request field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
@@ -6483,6 +6499,8 @@ export function parseConnectorFrame(
       return parseRevokeSelfRequest(record);
     case "connector.github-token.request":
       return parseGitHubTokenRequest(record);
+    case "connector.merged-pulls.request":
+      return parseMergedPullRequestsRequest(record);
     case "connector.lane-attempts.read":
       return parseLaneAttemptsRequest(record);
   }
@@ -6560,6 +6578,8 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
       if (!reply.success) throw new UplinkWireError(`Invalid GitHub token reply field ${reply.error.issues[0]?.path.join(".") || "frame"}`);
       return reply.data;
     }
+    case "connector.merged-pulls.reply":
+      return parseMergedPullRequestsReply(record);
     case "connector.lane-attempts.reply": {
       if (Buffer.byteLength(text) > MAX_LANE_ATTEMPTS_REPLY_BYTES) throw new UplinkWireError("Lane attempts reply too large");
       const reply = laneAttemptsReplyFrameSchema.safeParse(record);

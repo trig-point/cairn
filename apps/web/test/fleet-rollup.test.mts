@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement, useContext, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   groupAgents,
   workingLanesStatus,
 } from "../src/features/fleet/rollup.ts";
-import { asksAbove, fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
+import { agentWord, asksAbove, fitParts, laneLineParts, ownWord, railWord, type LinePart } from "../src/features/fleet/railCardWords.ts";
 import { lineageLabel } from "../src/features/agent/identityText.ts";
+import type { AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
 import type { AgentRow } from "../src/features/fleet/types.ts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 /**
  * Test contract corrected because: the sidecar now stamps a machine-qualified reference on every
@@ -272,4 +277,112 @@ void test("a fit gives back what an earlier one hid, after the part lost its ran
 void test("a run is the word of the row and of its orchestrator's card", () => {
   const waiting = createRow("orch", "orch", { assignment: "waiting", liveness: "idle", activeRun: { label: "build", elapsedSeconds: null } });
   assert.deepEqual([railWord(waiting).word, ownWord(waiting).word], ["waiting on run", "waiting on run"]);
+});
+
+// Rows on which the pages' old words differ from the rail's: a head at rest with a pull request, a
+// head with its own shell, and lanes in review, on a stopped feed and waiting on a run.
+const worded: readonly AgentRow[] = [
+  createRow("orch-1", "orch-1", { role: "orchestrator", liveness: "idle", reviewPullRequest: 5 }),
+  createRow("busy-1", "busy-1", { ...under("orch-1"), assignment: "working" }),
+  createRow("review-1", "review-1", { ...under("orch-1"), liveness: "idle", reviewPullRequest: 12 }),
+  createRow("frozen-1", "frozen-1", { ...under("orch-1"), assignment: "question", feed: "dropped" }),
+  createRow("run-1", "run-1", { ...under("orch-1"), liveness: "idle", activeRun: { label: "web tests", elapsedSeconds: 720 } }),
+  createRow("orch-2", "orch-2", { role: "orchestrator", assignment: "working", background: true }),
+];
+const wordOf = (row: AgentRow): string => agentWord(row, row.role === "orchestrator").word;
+const feeds = [{ machine: "atlas", feed: "live", since: null }];
+const noGroups = { read: { kind: "missing" }, writable: true, notSaved: false };
+const pageProps = { rows: worded, machineFeeds: feeds, fragment: "", onAgentSelect: () => undefined, onPreSessionSelect: () => undefined };
+const ceiling = { timeout: WEB_TEST_HANG_CEILING_MS };
+
+/** The word a page's card prints after the agent's name. */
+function printed(markup: string, name: string, attribute: string): string | undefined {
+  return new RegExp(`title="${name}">${name}</span>[\\s\\S]*?${attribute}=""[^>]*>([^<]*)`, "u").exec(markup)?.[1];
+}
+
+async function component<Props>(path: string, name: string): Promise<ComponentType<Props>> {
+  const [loaded] = await loadWebSsrModules([path]) as [Record<string, ComponentType<Props>>];
+  return loaded[name]!;
+}
+
+void test("the wide Fleet page words each agent as the rail's word function does", ceiling, async () => {
+  const page = await component<Record<string, unknown>>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
+  const markup = renderToStaticMarkup(createElement(page, { ...pageProps, railGroups: noGroups }));
+  assert.deepEqual(worded.map((row) => printed(markup, row.name, "data-status-word")?.trim()), worded.map(wordOf));
+  assert.match(markup, /title="stale: the feed stopped, last seen: question">stale<span class="sr-only">: the feed stopped, last seen: question</u);
+  assert.match(markup, /class="sr-only">: pull request #12</u);
+  assert.match(markup, />waiting on run<span class="sr-only">: web tests<\/span>/u);
+  assert.match(markup, />idle<[\s\S]*?data-lanes-working="">1 lane working</u);
+});
+
+void test("the phone and tablet Fleet page words each agent as the rail's word function does", ceiling, async () => {
+  const page = await component<Record<string, unknown>>("/src/features/fleet/dashboard/FleetDashboard.tsx", "FleetDashboard");
+  const markup = renderToStaticMarkup(createElement(page, {
+    ...pageProps, variant: "list", creatingGroup: false, onCreatingGroupChange: () => undefined, railGroups: { snapshot: noGroups },
+  }));
+  assert.deepEqual(worded.map((row) => printed(markup, row.name, "data-card-status")?.trim()), worded.map(wordOf));
+  assert.match(markup, /data-lanes-working="">1 lane working</u);
+  assert.equal(/title="(waiting on run: web tests[^"]*)"/u.exec(markup)?.[1], "waiting on run: web tests, 12m");
+  assert.match(markup, />waiting on run<span class="sr-only">: web tests<\/span> <span[^>]*>12m</u);
+});
+
+void test("the agent page words its agent as the rail's word function does", ceiling, async () => {
+  const [surface, stories] = await loadWebSsrModules([
+    "/src/features/agent/components/AgentSurface.tsx",
+    "/src/features/agent/components/AgentSurface.stories.tsx",
+  ]) as [
+    { AgentSurface: ComponentType<AgentSurfaceProps>; OwnCardContext: import("react").Context<boolean> },
+    { LeaseYours: { args: AgentSurfaceProps } },
+  ];
+  const shown = worded.map((row) => renderToStaticMarkup(createElement(surface.OwnCardContext, { value: row.role === "orchestrator" },
+    createElement(surface.AgentSurface, { ...stories.LeaseYours.args, agent: row }))));
+  assert.deepEqual(shown.map((markup) => /data-agent-status="([^"]*)"/u.exec(markup)?.[1]), worded.map(wordOf));
+  // A run shows its own age there, not how long the terminal has been quiet.
+  assert.match(shown[4]!, /data-agent-feed="live">12m</u);
+  assert.match(shown[4]!, />waiting on run<span class="sr-only">: web tests<\/span>/u);
+});
+
+void test("the hover on an agent's name words it as the rail's word function does", ceiling, async () => {
+  const [page, hover] = await loadWebSsrModules(["/src/app/LiveAgents.tsx", "@cairn/chat-view/agentHover"]) as [
+    { LiveAgents: ComponentType<{ snapshot: object; children?: import("react").ReactNode }> },
+    { LinkableAgentsContext: import("react").Context<ReadonlyMap<string, { state: string; doing: string }>> },
+  ];
+  let linked: ReadonlyMap<string, { state: string; doing: string }> = new Map();
+  const Read = (): null => {
+    linked = useContext(hover.LinkableAgentsContext);
+    return null;
+  };
+  renderToStaticMarkup(createElement(page.LiveAgents, { snapshot: { agents: worded, feeds } }, createElement(Read)));
+  assert.deepEqual(worded.map((row) => linked.get(row.name)?.state), worded.map(wordOf));
+  assert.equal(linked.get("orch-1")?.doing, "idle · 1 lane working");
+  assert.equal(linked.get("run-1")?.doing, "web tests, 12m");
+
+  const runningHead = createRow("orch-1", "orch-1", {
+    role: "orchestrator", liveness: "idle", activeRun: { label: "web tests", elapsedSeconds: 720 },
+  });
+  const workingLanes = ["busy-1", "busy-2"].map((name) => createRow(name, name, { ...under("orch-1"), assignment: "working" }));
+  renderToStaticMarkup(createElement(page.LiveAgents, {
+    snapshot: { agents: [runningHead, ...workingLanes], feeds },
+  }, createElement(Read)));
+  assert.equal(linked.get("orch-1")?.state, "waiting on run");
+  assert.equal(linked.get("orch-1")?.doing, "web tests, 12m · 2 lanes working");
+});
+
+void test("an empty group on the wide page says No agents under its name", ceiling, async () => {
+  const page = await component<Record<string, unknown>>("/src/features/fleet/overview/FleetOverview.tsx", "FleetOverview");
+  const document = { version: 2, revision: 1, groups: [{ id: "away", name: "All away", memberIds: [], expanded: true }] };
+  const markup = renderToStaticMarkup(createElement(page, { ...pageProps, railGroups: { ...noGroups, read: { kind: "valid", document } } }));
+  assert.match(markup, />All away<\/h2><p class="fleet-overview__group-empty">No agents<\/p><\/section>/u);
+});
+
+void test("the rail's card head says what a stopped feed last saw, as a word and as a dot", ceiling, async () => {
+  const rail = await component<Record<string, unknown>>("/src/features/fleet/components/FleetRail.tsx", "FleetRail");
+  const rows = [
+    createRow("orch-3", "orch-3", { role: "orchestrator", assignment: "question", feed: "dropped" }),
+    createRow("lane-3", "lane-3", under("orch-3")),
+  ];
+  const [wide, narrow] = [560, 180].map((railWidth) =>
+    renderToStaticMarkup(createElement(rail, { rows, machineFeeds: feeds, railWidth })));
+  assert.match(wide!, />stale<span class="fleet-rail__hidden-text">: the feed stopped, last seen: question</u);
+  assert.match(narrow!, /class="fleet-rail__hidden-text">stale: the feed stopped, last seen: question</u);
 });
