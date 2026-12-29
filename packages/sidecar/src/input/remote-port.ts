@@ -207,7 +207,7 @@ export class RemoteInputPort implements DaemonInputPort {
     }>,
   ): Promise<void> {
     const idleEmpty = options?.requireIdleEmpty;
-    if (idleEmpty !== undefined && (idleEmpty.sessionCommand === true || idleEmpty.handoffAsk === true)) {
+    if (idleEmpty !== undefined && isStrict(idleEmpty)) {
       return this.#submitStrict(nodeId, paneId, prompt, admission, idleEmpty, options?.requestId);
     }
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
@@ -265,8 +265,7 @@ export class RemoteInputPort implements DaemonInputPort {
     if (!writesEveryImage(result)) {
       throw new PromptAttachmentRefusal(ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT, "delivery-unconfirmed");
     }
-    const mark = (result as PromptActionResult | undefined)?.transcriptMark;
-    if (typeof mark === "number") idleEmpty?.onMark?.(mark);
+    readTranscriptMark(result, idleEmpty?.onMark);
     const unsubmitted = unsubmittedText(result, attachments !== undefined)
       ?? (confirmationMissing(result) ? ATTACHMENT_DELIVERY_UNCONFIRMED_TEXT : undefined);
     if (unsubmitted !== undefined) {
@@ -565,6 +564,11 @@ export class RemoteInputPort implements DaemonInputPort {
     }
     return unsettledPortError(nodeId, action, outcome, reasonText, admission);
   }
+}
+
+function readTranscriptMark(result: unknown, onMark: StrictSend["onMark"]): void {
+  const mark = (result as PromptActionResult | undefined)?.transcriptMark;
+  if (typeof mark === "number") onMark?.(mark);
 }
 
 type StrictSend = Readonly<{

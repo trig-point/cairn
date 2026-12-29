@@ -184,8 +184,8 @@ export class CompactPresses {
       const state = await this.#proof(run, from, pressId);
       if (this.#ended(run)) break;
       if (state === "confirmed") return true;
-      if (state === "outdated" || state === "queued") { this.#end(run, "out-of-date"); break; }
-      if (state === "compacted") { this.#end(run, "already-compacted"); break; }
+      const refusal = confirmationRefusal(state);
+      if (refusal !== undefined) { this.#end(run, refusal); break; }
       // A turn that just ended can go on (a Stop hook), so only an agent that stays idle ends the press.
       const quiet = (state === "no-line" || state === "pending") && isIdle(found);
       quietSince = quiet ? quietSince ?? this.#clock.now() : undefined;
@@ -307,6 +307,11 @@ export class CompactPresses {
       this.#options.feed.restateCompactPress(run.nodeId, run.sessionId);
     }).catch(this.#options.diagnostics);
   }
+}
+
+function confirmationRefusal(state: AgentCompactProof["state"] | undefined): EndReason | undefined {
+  if (state === "outdated" || state === "queued") return "out-of-date";
+  return state === "compacted" ? "already-compacted" : undefined;
 }
 
 const isAsking = (agent: AgentStateMessage): boolean => agent.questionId !== null && agent.questionId !== undefined;

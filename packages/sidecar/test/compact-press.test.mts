@@ -49,8 +49,7 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   let now = 0;
   let finish!: () => void;
   const ended = new Promise<void>((resolve) => { finish = resolve; });
-  let presses!: CompactPresses;
-  presses = new CompactPresses({
+  const presses = new CompactPresses({
     feed: {
       getRoster: () => state.agent === undefined ? [] : [{ nodeId: TARGET.nodeId, message: state.agent }],
       rosterTargets: () => [{ occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId }],
@@ -71,7 +70,8 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
       issued();
       const refusal = state.refuse(prompt);
       if (refusal !== undefined) return { type: "error", code: "validation-failed", message: refusal };
-      const { onMark, claudeSessionId: _session, ...guard } = dispatch.idleEmpty;
+      const { onMark, ...guard } = dispatch.idleEmpty;
+      delete guard.claudeSessionId;
       typed.push({ prompt, guard });
       onMark(prompt === "/compact" ? 200 : 100);
       return { type: "prompt.delivered" };
