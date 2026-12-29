@@ -75,6 +75,8 @@ import type {
   TrackedWorkLiftedStopsResultMessage,
   DirectorStartupAsksRequestMessage,
   DirectorStartupAsksResultMessage,
+  LaneModelSettingsRequestMessage,
+  LaneModelSettingsResultMessage,
   DirectorGatewayRequestMessage,
   DirectorGatewayResultMessage,
   GatewayPauseRequestMessage,
@@ -900,6 +902,7 @@ export const operatorRulingRequestSchema = zod.object({
   "operation": zod.discriminatedUnion("action", [zod.object({
     "action": zod.literal("list"),
     "includeEnded": zod.boolean(),
+    "withTexts": zod.boolean().optional(),
     "cursor": zod.object({
       "storeId": zod.string().min(1),
       "revision": zod.number().int().min(0),
@@ -947,12 +950,49 @@ export const operatorRulingRequestSchema = zod.object({
       }).strip().optional(),
       "legacy": zod.literal(true).optional(),
     }).strip(),
+    "rawSource": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
+    "confirmedSource": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("clear"),
     "id": zod.string().min(1),
     "setAt": zod.string().min(1),
     "clearedAt": zod.string().min(1),
     "clearedReason": zod.string().min(1).optional(),
+    "words": zod.string().min(1).optional(),
+    "source": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("retire"),
     "id": zod.string().min(1),
@@ -961,6 +1001,18 @@ export const operatorRulingRequestSchema = zod.object({
       "at": zod.string().min(1),
       "session": zod.string().min(1),
     }).strip(),
+    "source": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("scope"),
     "id": zod.string().min(1),
@@ -971,6 +1023,18 @@ export const operatorRulingRequestSchema = zod.object({
       "session": zod.string().min(1),
       "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
     }).strip().optional(),
+    "source": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("import"),
     "entries": zod.array(zod.object({
@@ -1067,6 +1131,49 @@ export const operatorRulingResultSchema = zod.object({
         "machine": zod.string().min(1),
         "receivedAt": zod.string().min(1),
       }).strip(),
+      "receipts": zod.object({
+        "raw": zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip(),
+        "confirmed": zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip().optional(),
+        "ended": zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip().optional(),
+        "earlier": zod.array(zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip()),
+      }).strip().optional(),
+      "textsLeftOut": zod.boolean().optional(),
     }).strip()),
     "nextOffset": zod.number().int().min(1).nullable(),
   }).strict(), zod.object({
@@ -1117,6 +1224,49 @@ export const operatorRulingResultSchema = zod.object({
     }).strip(),
     "revision": zod.number().int().min(0),
     "changed": zod.boolean(),
+    "receipts": zod.object({
+      "raw": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip(),
+      "confirmed": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip().optional(),
+      "ended": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip().optional(),
+      "earlier": zod.array(zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip()),
+    }).strip().optional(),
+    "notes": zod.array(zod.string().min(1)).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("import"),
     "storeId": zod.string().min(1),
@@ -1649,6 +1799,22 @@ export const directorStartupAsksResultSchema = zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["pane-not-found", "not-the-director", "no-director-named", "not-signed-in-as-lane", "unavailable"]),
   }).strict()]),
+}).strict();
+export const laneModelSettingsRequestSchema = zod.object({
+  "type": zod.literal("lane-model-settings.request"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "operation": zod.discriminatedUnion("op", [zod.object({
+    "op": zod.literal("read"),
+  }).strict(), zod.object({
+    "op": zod.literal("write"),
+    "paneId": zod.string().min(1),
+    "change": zod.string(),
+  }).strict()]),
+}).strict();
+export const laneModelSettingsResultSchema = zod.object({
+  "type": zod.literal("lane-model-settings.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "answer": zod.string(),
 }).strict();
 export const directorGatewayRequestSchema = zod.object({
   "type": zod.literal("director.gateway.request"),
@@ -4550,6 +4716,8 @@ export const wireMessageSchemas = {
   "tracked-work.lifted-stops.result": trackedWorkLiftedStopsResultSchema,
   "director.startup-asks.request": directorStartupAsksRequestSchema,
   "director.startup-asks.result": directorStartupAsksResultSchema,
+  "lane-model-settings.request": laneModelSettingsRequestSchema,
+  "lane-model-settings.result": laneModelSettingsResultSchema,
   "director.gateway.request": directorGatewayRequestSchema,
   "director.gateway.result": directorGatewayResultSchema,
   "gateway.pause.request": gatewayPauseRequestSchema,
@@ -4717,6 +4885,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkOrchestratorSetSchema,
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
+  laneModelSettingsRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
   gatewayMoveAgentsRequestSchema,
@@ -4809,6 +4978,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkOrchestratorSavedSchema,
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
+  laneModelSettingsResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
   gatewayMoveAgentsResultSchema,
@@ -4916,6 +5086,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkOrchestratorSetSchema,
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
+  laneModelSettingsRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
   gatewayMoveAgentsRequestSchema,
@@ -5006,6 +5177,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkOrchestratorSavedSchema,
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
+  laneModelSettingsResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
   gatewayMoveAgentsResultSchema,
@@ -5218,6 +5390,10 @@ type DirectorStartupAsksRequestMessageConformance = AssertMutuallyAssignable<Dir
 void (true satisfies DirectorStartupAsksRequestMessageConformance);
 type DirectorStartupAsksResultMessageConformance = AssertMutuallyAssignable<DirectorStartupAsksResultMessage, zod.infer<typeof directorStartupAsksResultSchema>>;
 void (true satisfies DirectorStartupAsksResultMessageConformance);
+type LaneModelSettingsRequestMessageConformance = AssertMutuallyAssignable<LaneModelSettingsRequestMessage, zod.infer<typeof laneModelSettingsRequestSchema>>;
+void (true satisfies LaneModelSettingsRequestMessageConformance);
+type LaneModelSettingsResultMessageConformance = AssertMutuallyAssignable<LaneModelSettingsResultMessage, zod.infer<typeof laneModelSettingsResultSchema>>;
+void (true satisfies LaneModelSettingsResultMessageConformance);
 type DirectorGatewayRequestMessageConformance = AssertMutuallyAssignable<DirectorGatewayRequestMessage, zod.infer<typeof directorGatewayRequestSchema>>;
 void (true satisfies DirectorGatewayRequestMessageConformance);
 type DirectorGatewayResultMessageConformance = AssertMutuallyAssignable<DirectorGatewayResultMessage, zod.infer<typeof directorGatewayResultSchema>>;
