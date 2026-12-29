@@ -3279,25 +3279,25 @@ void test("--panel auto runs the panel the risk level names, and code whose leve
   assert.match(none.said, /no panel needed, only text changed/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "auto-none-text")), false);
   assert.deepEqual(asked, [question]);
-  const cases: [string, object, readonly string[], object | undefined][] = [
+  const cases: [string, object, readonly string[], object | undefined, number?][] = [
     ["auto-none-code", { level: "none", reasons: ["very-low-score"] }, quickSeats, { panel: "quick", level: "none" }],
     ["auto-quick", {}, quickSeats, { panel: "quick", level: "quick" }],
     ["auto-full", { level: "full", reasons: ["auth-place"] }, full, { panel: "full", level: "full" }],
-    ["auto-undecided", { state: "could-not-decide", level: undefined, reasons: ["unread-change"] }, full, undefined],
-    ["auto-unknown-level", { level: "half" }, full, undefined],
+    ["auto-undecided", { state: "could-not-decide", level: undefined, mergeBase: null, reasons: ["unread-base"] }, full, undefined],
+    ["auto-unknown-level", { level: "half" }, full, undefined, 2],
     ["auto-other-base", { ...text, mergeBase: head }, full, { panel: "full", level: "none" }],
     ["auto-no-pr-quick", { pr: null }, full, { panel: "full", level: "quick" }],
     ["auto-no-pr-text", { ...text, pr: null }, full, { panel: "full", level: "none" }],
     ["auto-from-head", { ...text, fromHead: true }, full, { panel: "full", level: "none" }],
     ["off-answered", { ...text, picksPanel: false }, full, undefined],
     ["off-calculating", { state: "calculating", picksPanel: false }, full, undefined],
-    ["off-old-host", { picksPanel: undefined }, full, undefined],
+    ["off-old-host", { picksPanel: undefined }, full, undefined, 2],
   ];
-  for (const [id, answer, seats, choice] of cases) {
+  for (const [id, answer, seats, choice, requests = 1] of cases) {
     asked.length = sent.length = 0;
     const ran = await (says(answer), auto(id));
     assert.deepEqual([ran.status, ran.seats], ["passed", seats], `${id}: ${ran.said}`);
-    assert.deepEqual(asked, [question], id);
+    assert.deepEqual(asked, Array.from({ length: requests }, () => question), id);
     const stored: (typeof sent)[number]["arguments"]["panelChoice"] = sent[0]!.arguments.panelChoice;
     assert.deepEqual(stored && { panel: stored.panel, level: stored.level }, choice, id);
     assert.deepEqual([sent[0]!.arguments.pullRequestAgent?.state, sent[0]!.arguments.pullRequestAgent?.commit], ["worker", head], id);
@@ -3383,26 +3383,59 @@ void test("a quick panel checks its checkout after waiting and leaves the ID fre
   assert.deepEqual([retry.exitCode, retry.seats], [0, quickSeats], retry.said);
 });
 
-void test("a checkout dirtied while awaiting the risk answer or store reply needs the full panel or refuses a pinned run", posix, async context => {
-  const { auto, says, execution, repo, head, full } = await autoFixture(context);
+void test("a checkout dirtied while awaiting the risk answer needs the full panel or refuses a pinned run", posix, async context => {
+  const { auto, execution, repo, head, full } = await autoFixture(context);
   const changed = join(repo, "while-waiting.txt");
-  const dirty = () => writeFileSync(changed, "changed\n");
   const askRisk = async (...args: Parameters<typeof execution.askRisk>) => {
     const answer = await execution.askRisk(...args);
-    dirty();
+    writeFileSync(changed, "changed\n");
     return answer;
   };
+  assert.deepEqual((await auto("dirty-during-risk", { askRisk })).seats, full);
+  rmSync(changed);
+  assert.equal((await auto("pinned-dirty-during-risk", { askRisk }, "--expected-head", head)).exitCode, 2);
+});
+
+void test("a recorded skip replays when the checkout changes during the store reply", posix, async context => {
+  const { auto, says, execution, repo, head } = await autoFixture(context);
+  const changed = join(repo, "while-waiting.txt");
   const sendPanelRun: PanelSend = async (...args) => {
-    if (args[0].name === "review_no_panel_record") dirty();
-    return execution.sendPanelRun(...args);
+    const reply = await execution.sendPanelRun(...args);
+    if (args[0].name === "review_no_panel_record") writeFileSync(changed, "changed\n");
+    return reply;
   };
-  for (const [stage, overrides] of [["risk", { askRisk }], ["store", { sendPanelRun }]] as const) {
-    if (stage === "store") says({ level: "none", reasons: ["harmless-text"] });
-    assert.deepEqual((await auto(`dirty-during-${stage}`, overrides)).seats, full);
-    rmSync(changed);
-    assert.equal((await auto(`pinned-dirty-during-${stage}`, overrides, "--expected-head", head)).exitCode, 2);
-    rmSync(changed);
-  }
+  says({ level: "none", reasons: ["harmless-text"] });
+  const flags = ["--expected-head", head];
+  const skipped = await auto("dirty-during-store", { sendPanelRun }, ...flags);
+  assert.deepEqual([skipped.exitCode, skipped.status, skipped.seats], [0, "not-needed", undefined]);
+  assert.deepEqual((await auto("dirty-during-store", {}, ...flags)).output, skipped.output);
+});
+
+void test("a full fallback reviews the new head when it moves during the risk question", posix, async context => {
+  const { auto, execution, repo, commit, head, full } = await autoFixture(context);
+  let moved = head;
+  const askRisk = async (...args: Parameters<typeof execution.askRisk>) => {
+    const answer = await execution.askRisk(...args);
+    writeFileSync(join(repo, "moved.txt"), `${moved}\n`);
+    moved = commit();
+    return answer;
+  };
+  const run = await auto("moved-during-risk", { askRisk });
+  assert.deepEqual([run.exitCode, run.seats], [0, full], run.said);
+  assert.equal((JSON.parse(run.output[0]!) as PanelEnvelope).headSha, moved);
+  assert.equal((await auto("pinned-moved-during-risk", { askRisk }, "--expected-head", moved)).exitCode, 2);
+});
+
+void test("a disposition or failed risk question still records the commit's risk", posix, async context => {
+  const { auto, asked, execution, head, base, full } = await autoFixture(context);
+  const question = { repo: "owner/repo", commit: head, base: "main", baseCommit: base };
+  const disposition = await auto("disposition-risk", {}, "--disposition", "needs-rewrite",
+    "--disposition-reason", "fixture", "--surviving-requirements", "fixture");
+  const recordedForDisposition = asked.splice(0);
+  let calls = 0;
+  const fallback = await auto("failed-risk-question", { askRisk: (...args) => ++calls === 1
+    ? Promise.reject(new Error("the selector could not read risk")) : execution.askRisk(...args) });
+  assert.deepEqual([disposition.seats, fallback.seats, recordedForDisposition, asked], [full, full, [question], [question]]);
 });
 
 void test("a no-panel request ID cannot start a repair", posix, async context => {

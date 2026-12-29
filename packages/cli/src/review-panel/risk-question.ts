@@ -44,7 +44,8 @@ export async function askRiskQuestion(checkout: { head: string; remote: string; 
 
 /** The host's answer for `--panel auto`. The first ask only starts the calculation, so it asks again until the time is up. */
 export async function readRiskAnswer(question: RiskQuestion, ended: AbortSignal, ask: RiskAsk = askHost,
-  limit: AbortSignal = AbortSignal.timeout(ANSWER_MILLISECONDS)): Promise<RiskReadReply> {
+  limit: AbortSignal = AbortSignal.timeout(ANSWER_MILLISECONDS),
+  wait: (milliseconds: number, signal: AbortSignal) => Promise<void> = (milliseconds, signal) => delay(milliseconds, undefined, { signal })): Promise<RiskReadReply> {
   const signal = AbortSignal.any([ended, limit]);
   const began = performance.now();
   const progress = setInterval(() => process.stderr.write(
@@ -55,7 +56,7 @@ export async function readRiskAnswer(question: RiskQuestion, ended: AbortSignal,
       if (!answer.success) throw new Error("the host's answer is not known here");
       // With the switch off no level matters, so nobody waits for it.
       if (answer.data.state !== "calculating" || !answer.data.picksPanel) return answer.data;
-      await delay(ASK_AGAIN_MILLISECONDS, undefined, { signal });
+      await wait(ASK_AGAIN_MILLISECONDS, signal);
     }
   } catch (error) {
     if (limit.aborted && !ended.aborted) throw new Error("the host gave no answer in time", { cause: error });

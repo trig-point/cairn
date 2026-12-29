@@ -2294,7 +2294,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores panel runs, skips, decisions and repair checks",
+      "label": "Reads risk and stores runs, skips, decisions and repairs",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

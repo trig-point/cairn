@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { setImmediate as checkpoint } from "node:timers/promises";
 import { GIT_RELAY_PATH } from "@cairn/connector";
 import { BACKUP_GITHUB_HTTPS_ORIGIN, BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { askRiskQuestion, readRiskAnswer } from "../src/review-panel/risk-question.ts";
@@ -33,9 +34,25 @@ void test("a panel asks about its commit by the address it has read, and a faile
 });
 
 void test("a calculation still running is asked for again until its answer comes", async () => {
-  const signal = new AbortController().signal;
+  const stop = new AbortController();
+  const { signal } = stop;
   const question = { repo: "owner/repo", commit: head, base: "main", baseCommit };
   const answers = [{ state: "calculating", picksPanel: true }, { state: "answered", picksPanel: true, level: "quick" }];
-  assert.equal((await readRiskAnswer(question, signal, () => Promise.resolve(answers.shift()), signal)).level, "quick");
-  assert.equal(answers.length, 0);
+  const clock = Promise.withResolvers<void>();
+  const pause = Promise.withResolvers<number>();
+  const reading = readRiskAnswer(question, signal, () => Promise.resolve(answers.shift()), signal, milliseconds => {
+    pause.resolve(milliseconds);
+    return clock.promise;
+  });
+  try {
+    assert.equal(await Promise.race([pause.promise, checkpoint()]), 500);
+    assert.equal(answers.length, 1);
+    clock.resolve();
+    assert.equal((await reading).level, "quick");
+    assert.equal(answers.length, 0);
+  } finally {
+    stop.abort();
+    clock.resolve();
+    await Promise.allSettled([reading]);
+  }
 });

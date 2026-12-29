@@ -432,8 +432,9 @@ type PickedPanel = (Exclude<PanelDecision, NoPanel> & { recordRisk?: true }) | (
 type AutomaticRun = Readonly<{ fingerprint: string; commits: Commits; recordRisk: boolean; message: string; worker: PullRequestAgentRecord | undefined }>;
 
 async function pickPanel(options: PanelOptions, commits: Commits, { billing, routes, config, execution, signal }: RiskChoice): Promise<PickedPanel> {
-  if (options.leftOutPaths || options.finalDisposition) return fullPanel("the request leaves files out or carries a disposition");
+  if (options.leftOutPaths) return fullPanel("the request leaves files out");
   if (options.baseRemote !== "origin") return fullPanel(`base remote ${options.baseRemote} is not origin`);
+  if (options.finalDisposition) return { ...fullPanel("the request carries a disposition"), recordRisk: true };
   const { head, base } = commits;
   if (!head || !base) return fullPanel("the checkout or its base could not be read");
   try {
@@ -452,7 +453,7 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ReviewCheckoutChanged) throw error;
-    return fullPanel(errorWords(error));
+    return { ...fullPanel(errorWords(error)), recordRisk: true };
   }
 }
 
@@ -470,7 +471,6 @@ async function recordNoPanel(options: PanelOptions, picked: NoPanel & { change: 
     const stored = await (execution.sendPanelRun ?? sendPanelRun)({ name: "review_no_panel_record", arguments: change,
       operationId: `no-panel-${createHash("sha256").update(change.runId).digest("hex")}` }, AbortSignal.any([signal, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)]));
     signal.throwIfAborted();
-    if (!await stillClean(options, change.commit)) return fullPanel("the checkout changed while recording no panel", said);
     if (stored.kind !== "stored") return fullPanel(`"no panel" was not stored: ${stored.why}`, said);
     const envelope = { ...noPanelEnvelope(change, said), ...(worker && { pullRequestAgent: worker }) };
     result = { exitCode: 0, stdout: JSON.stringify(envelope), stderr: "" };
@@ -739,7 +739,8 @@ async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, 
   }
   const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
     ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
-  const auto: AutomaticRun = { fingerprint, commits, worker, recordRisk: picked.recordRisk === true,
+  const roundCommits = picked.panel === "full" && options.expectedHead === undefined ? await requestedCommits(options) : commits;
+  const auto: AutomaticRun = { fingerprint, commits: roundCommits, worker, recordRisk: picked.recordRisk === true,
     message: `Review panel: ${picked.panel} panel, ${picked.why}\n` };
   return { round, auto };
 }

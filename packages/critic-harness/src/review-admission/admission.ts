@@ -1149,7 +1149,7 @@ export class ReviewAdmission {
           if (unknown) throw new Error(unknownOwnership);
           const step = this.step();
           if (step?.id !== id || step.phase !== "pending" || this.host.wall() >= step.wall_expires) throw new Error("Review calibration stopped");
-          if (this.panels().some(panel => panel.seq <= step.cutoff)) return false;
+          if (this.panels().some(panel => panel.seq <= step.cutoff && panel.profile !== noPanelProfile)) return false;
           this.database.prepare("UPDATE steps SET phase='active', lease=? WHERE id=?").run(this.host.now() + leaseMs, step.id);
           return true;
         })) {

@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
-import { RISK_RULES, type StoredRiskAnswer } from "@cairn/review-store/risk";
+import { RISK_RULES, SCORE_VERSION, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 import { KEPT } from "../src/review-risk.ts";
 
@@ -27,17 +27,22 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
   });
   const databasePath = join(directory, "history.sqlite");
   createReviewHistory(databasePath);
-  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false,
+    loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   const answer = (url: string): unknown => {
     const head = /\.\.\.([0-9a-f]{40})/u.exec(url)?.[1] ?? commit("a");
     if (url.includes("/compare/")) {
       return { status: "ahead", total_commits: 1, commits: [{ sha: head }], merge_base_commit: { sha: mergeBase },
-        files: [{ filename: changed, status: "modified", additions: 1, deletions: 0 }] };
+        files: github.cappedComparison
+          ? Array.from({ length: 300 }, (_, index) => ({ filename: `src/file-${index}.ts`, status: "modified", additions: 1, deletions: 0 }))
+          : [{ filename: changed, status: "modified", additions: 1, deletions: 0 }] };
     }
     if (url.includes("/commits/")) return [{ number: 1, state: "closed", head: { sha: url.split("/commits/")[1]!.slice(0, 40) } }];
-    if (url.includes("/pulls/")) return { head: { sha: commit("a") }, base: { sha: mergeBase, ref: "main" }, changed_files: 1 };
+    if (url.includes("/files?")) return [{ filename: changed, status: "modified", additions: 1, deletions: 0,
+      contents_url: new URL(`?ref=${head}`, url).href }];
+    if (url.includes("/pulls/")) return { head: { sha: commit("a") }, base: { sha: github.cappedComparison ? commit("d") : mergeBase, ref: "main" }, changed_files: 1 };
     const rows = url.includes(mergeBase) ? [] : [{ path: changed, mode: "100644", type: "blob", sha: "head" }];
     return { truncated: false, tree: rows };
   };
@@ -473,6 +478,21 @@ void test("a report that failed retries nothing", async (context) => {
 
 void test("the kept counts are four trees and two hundred blobs", () => {
   assert.deepEqual(Object.entries(KEPT), [["trees", 4], ["blobs", 200]]);
+});
+
+void test("a capped comparison cannot use today's README-only pull request to approve a skip against an older base", async (context) => {
+  const host = setup(context, true, "README.md");
+  host.github.cappedComparison = true;
+  const question = { commit: commit("a"), baseCommit: mergeBase, pr: 1 };
+  await host.ask(question);
+  await host.until(() => host.rows().length === 1);
+  const answer = await host.ask(question);
+  const reply = await host.send({ name: "review_no_panel_record", operationId: "capped-skip",
+    arguments: { runId: "capped-skip", repository: "owner/repo", commit: question.commit, targetBranch: "main", mergeBase,
+      scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version } });
+  assert.ok(reply.outcome === "tool-result", JSON.stringify(reply));
+  const { code } = JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as { code?: string };
+  assert.deepEqual([answer.state, answer.mergeBase, code], ["could-not-decide", null, "PANEL_NEEDED"]);
 });
 
 void test("no panel is stored only with the switch on, and only for the text change, base and merge base the host judged", async (context) => {
