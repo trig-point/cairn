@@ -37,6 +37,13 @@ export function herdrSessionSourceFor(kind: SupportedAgentKind): string {
   return AGENT_KIND_RUNTIME[kind].sessionSource;
 }
 
+/** The kinds the page starts with a plain agent.spawn: no managed placement and no profile. */
+export const DIRECT_START_KINDS = ["gemini", "muse"] as const satisfies readonly SupportedAgentKind[];
+
+export function isDirectStartKind(kind: string): kind is (typeof DIRECT_START_KINDS)[number] {
+  return (DIRECT_START_KINDS as readonly string[]).includes(kind);
+}
+
 export function agentCliExecutableFor(kind: SupportedAgentKind): string {
   return AGENT_KIND_RUNTIME[kind].executable;
 }

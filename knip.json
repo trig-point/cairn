@@ -51,6 +51,7 @@
         "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
+        "test-support/remove-scratch.mts",
         "scripts/assert-web-static-build.mts",
         "scripts/check-config-guard.mts",
         "scripts/check-depcruise-baseline.mts",
@@ -105,6 +106,7 @@
         "src/review-report.ts",
         "src/architecture.ts", // The host and the web app import the model check by this subpath.
         "src/guides.ts", // The CLI and the MCP server import it by this subpath.
+        "src/command-help.ts", // The CLI and the sidecar import it by this subpath.
         "src/tracked-work.ts",
         "src/tracked-work-page.ts",
         "src/tracked-work-page.testing.ts", // Sample data for web stories and tests.

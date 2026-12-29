@@ -2,7 +2,7 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import type { GlossaryAnswer, GlossarySource } from "./glossarySource.ts";
-import { POPOVER_MOTION_CLASSES, PopoverContainerContext, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
+import { POPOVER_MOTION_CLASSES, PopoverContainerContext, selectingText, useHoverPopover, usePopoverContainer } from "./hoverPopover.ts";
 
 const SEARCH_LABEL = "Search the web";
 
@@ -52,7 +52,7 @@ function GlossaryBody({ term, shown }: { term: string; shown: Shown }): React.JS
 }
 
 /** An inline code span that opens a short definition on hover, tap, Enter, or Space. */
-export function GlossaryTerm({ source, term, context, children }: { source: GlossarySource; term: string; context: string; children: ReactNode }): React.JSX.Element {
+export function GlossaryTerm({ source, term, context, element: Element = "code", children }: { source: GlossarySource; term: string; context: string; element?: "code" | "span"; children: ReactNode }): React.JSX.Element {
   const [shown, setShown] = useState<Shown>({ kind: "pending" });
   const mounted = useRef(true);
   const container = usePopoverContainer();
@@ -79,7 +79,7 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
     });
   };
 
-  const { open, trigger, content, openedByHover, show, move, out, contentProps } = useHoverPopover<HTMLElement>({ clock: source.clock, onOpen: lookUp, focusInside });
+  const { open, trigger, content, openedByHover, show, move, out, contentProps } = useHoverPopover<HTMLElement>({ clock: source.clock, onOpen: lookUp, focusInside, heldBack: selectingText });
 
   // A reply that arrives while focus is on the popover moves focus to the link.
   useEffect(() => {
@@ -96,13 +96,15 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
   return (
     <PopoverPrimitive.Root open={open}>
       <PopoverPrimitive.Anchor asChild data-slot="popover-anchor">
-        <code
+        <Element
           aria-expanded={open}
           aria-haspopup="dialog"
-          aria-label={`Define ${term}`}
+          // A label replaces the content for a screen reader, so only a term that is the whole text gets one.
+          aria-label={children === term ? `Define ${term}` : undefined}
           className="cursor-help underline decoration-dotted underline-offset-2"
           data-glossary-term={term}
-          onClick={() => show(false)}
+          // Releasing the button after selecting the text also clicks, and must not open a box over it.
+          onClick={() => { if (!selectingText()) show(false); }}
           onKeyDown={press}
           onPointerLeave={out}
           onPointerMove={move}
@@ -111,7 +113,7 @@ export function GlossaryTerm({ source, term, context, children }: { source: Glos
           tabIndex={0}
         >
           {children}
-        </code>
+        </Element>
       </PopoverPrimitive.Anchor>
       <PopoverPrimitive.Portal container={container}>
         <PopoverPrimitive.Content

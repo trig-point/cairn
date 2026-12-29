@@ -217,6 +217,11 @@ void test("gemini sends direct agent.spawn on an explicit machine", () => {
   });
 });
 
+void test("muse sends direct agent.spawn on an explicit machine", () => {
+  const message = new SpawnStateStore().prepareRequest({ ...draft, kind: "muse" }, "direct-muse");
+  assert.equal(message?.type, "agent.spawn");
+});
+
 void test("an unconfirmed direct gemini spawn releases the form for a new spawn", () => {
   const store = new SpawnStateStore();
   assert.equal(store.prepareRequest({ ...draft, kind: "gemini" }, "direct-pending")?.type, "agent.spawn");
