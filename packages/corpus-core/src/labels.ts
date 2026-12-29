@@ -33,7 +33,6 @@
  *     leaves an 8% cross-domain leak, most of it defensible on inspection.
  */
 import {splitFrontmatter} from "@cairn/core";
-import {docEmbedText} from "./chunk.ts";
 import type {Corpus} from "./corpus.ts";
 import {embedPassages} from "./embed.ts";
 import type {VecIndex} from "./hybrid.ts";
@@ -243,23 +242,11 @@ export async function suggestLabelsForEmbedText(
 	corpus: Corpus,
 	index: VecIndex,
 	embedText: string,
-	carriedLabels: ReadonlySet<LabelKey> = new Set(),
 ): Promise<SuggestedLabel[] | null> {
 	const embedded = await embedPassages([embedText]);
 	const queryVector = embedded?.[0];
 	if (!queryVector) return null;
-	return suggestLabelsForVector(corpus, index, queryVector, carriedLabels);
-}
-
-/** Suggests content not yet in the corpus. Passages use the same
- * normalization and embedding path as indexed documents. */
-export async function suggestLabelsForContent(
-	corpus: Corpus,
-	index: VecIndex,
-	content: string,
-	carriedLabels: ReadonlySet<LabelKey> = new Set(extractTags(content).map((tag) => key("tag", tag))),
-): Promise<SuggestedLabel[] | null> {
-	return suggestLabelsForEmbedText(corpus, index, docEmbedText(content), carriedLabels);
+	return suggestLabelsForVector(corpus, index, queryVector, new Set());
 }
 
 /** Full-corpus scan: every doc's gap suggestions, flattened and sorted by

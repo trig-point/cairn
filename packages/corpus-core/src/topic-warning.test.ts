@@ -253,6 +253,45 @@ describe("topicless write warnings in the writer", () => {
 		expect(warning).not.toMatch(/(?:^|[\s('"`])\/[^\s'"`]*/);
 	});
 
+	it("returns the staged locator with a topic-list timeout notice and placeholder line after 5 s", async () => {
+		await seedSuggestionCorpus();
+		const stagedPath = join(root, "_inbox", "p", "hanging-topics.md");
+		await mkdir(dirname(stagedPath), {recursive: true});
+		await writeFile(stagedPath, "# Hanging topics\n\nBody.\n", "utf8");
+		vi.useFakeTimers();
+		const originalReaddir = filesystem.readdir.bind(filesystem);
+		let markTopicsStalled: () => void = () => undefined;
+		const topicsStalled = new Promise<void>((resolve) => { markTopicsStalled = resolve; });
+		vi.spyOn(filesystem, "readdir").mockImplementation((...args) => {
+			const target = args[0];
+			if ((typeof target === "string" || target instanceof URL) && String(target).endsWith("_topics")) {
+				markTopicsStalled();
+				return new Promise(() => undefined);
+			}
+			return originalReaddir(...args);
+		});
+		syncBuiltinESMExports();
+
+		const pendingWarning = topicWarningForStage({
+			stage: {
+				absolutePath: stagedPath,
+				stagedRelativePath: "_inbox/p/hanging-topics.md",
+				promotesTo: "p/hanging-topics.md",
+			},
+			aidbRoot: root,
+		});
+		await topicsStalled;
+		await vi.advanceTimersByTimeAsync(TOPIC_WARNING_TIMEOUT_MS);
+		const warning = await pendingWarning;
+
+		expect(warning).not.toBeNull();
+		expect(warning).toContain("_inbox/p/hanging-topics.md");
+		expect(warning).toContain("the topic list was not ready in time");
+		expect(warning).toContain(PENDING_TOPIC_SUGGESTIONS_LINE);
+		expect(getVecIndex).not.toHaveBeenCalled();
+		expect(embedPassages).not.toHaveBeenCalled();
+	});
+
 	it("gives aidb_update the same placeholder warning after staging and skips categorized docs", async () => {
 		await seedSuggestionCorpus();
 		await seedLive("p/target.md", "# Target\n\nold body");

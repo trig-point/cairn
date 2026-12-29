@@ -161,8 +161,39 @@ async function loadTopicRoster(aidbRoot: string | undefined): Promise<{topics: P
 	}
 }
 
-/** Returns null if the staged result already has topic assignments or manifest membership. */
-export async function topicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
+const TOPIC_ROSTER_TIMED_OUT = Symbol("topic-roster-timed-out");
+
+/** Caps staged-file and topic-list reads locally without importing embed.ts. */
+function raceTopicReadTimeout<Value>(pending: Promise<Value>, limitMs: number): Promise<Value | typeof TOPIC_ROSTER_TIMED_OUT> {
+	return new Promise<Value | typeof TOPIC_ROSTER_TIMED_OUT>((resolve, reject) => {
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			resolve(TOPIC_ROSTER_TIMED_OUT);
+		}, limitMs);
+		(timer as {unref?: () => void}).unref?.();
+		pending.then(
+			(value) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				if (settled) {
+					console.error(`[cairn-mcp] late topic roster read failed: ${describeError(error)}`);
+					return;
+				}
+				settled = true;
+				clearTimeout(timer);
+				reject(error instanceof Error ? error : new Error(String(error)));
+			},
+		);
+	});
+}
+
+async function computeTopicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
 	let stagedContent: string;
 	try {
 		stagedContent = await readFile(options.stage.absolutePath, "utf8");
@@ -189,6 +220,20 @@ export async function topicWarningForStage(options: TopicWarningOptions): Promis
 		roster.failure,
 		PENDING_TOPIC_SUGGESTIONS_LINE,
 	);
+}
+
+/** Returns null if the staged result already has topic assignments or manifest membership. */
+export async function topicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
+	const outcome = await raceTopicReadTimeout(computeTopicWarningForStage(options), TOPIC_WARNING_TIMEOUT_MS);
+	if (outcome === TOPIC_ROSTER_TIMED_OUT) {
+		return formatWarning(
+			options.stage.stagedRelativePath,
+			null,
+			"the topic list was not ready in time",
+			PENDING_TOPIC_SUGGESTIONS_LINE,
+		);
+	}
+	return outcome;
 }
 
 /** True only when the warning carries the exact placeholder line awaiting reader suggestions. */
