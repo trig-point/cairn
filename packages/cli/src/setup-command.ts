@@ -515,15 +515,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       const moving = selected === "check" ? undefined : await installMoveRefusal(options.environment, heldLock.lock, resolveSetupLockPath(options.environment));
-      if (moving !== undefined) {
-        if (values["take-over-herdr"] === true) {
-          const recovery = await (options.recoverHerdr ?? recoverSetupHerdr)({
-            ...options, runningNodeVersion: process.versions.node, progress: bindInstallProgress(),
-          });
-          if (recovery?.status === "refused") throw new SetupInputError(recovery.reason);
-        }
-        throw new SetupInputError(moving);
-      }
+      if (moving !== undefined) await refuseSetupDuringMove(moving, values, options);
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
       if (confirmSaved && lockedAnswers === undefined) await reportUnusableAnswers(options, readError);
@@ -542,6 +534,16 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
+}
+
+async function refuseSetupDuringMove(moving: string, values: SetupValues, options: SetupCommandOptions): Promise<never> {
+  if (values["take-over-herdr"] === true) {
+    const recovery = await (options.recoverHerdr ?? recoverSetupHerdr)({
+      ...options, runningNodeVersion: process.versions.node, progress: bindInstallProgress(),
+    });
+    if (recovery?.status === "refused") throw new SetupInputError(recovery.reason);
+  }
+  throw new SetupInputError(moving);
 }
 
 function setupSelection(values: SetupValues, positionals: readonly string[], signal: AbortSignal) {
