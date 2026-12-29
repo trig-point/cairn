@@ -9,13 +9,13 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
-import { savePersonSetupPermit, type PersonState } from "../src/person-check-store.ts";
+import { openPersonCheckStore, savePersonSetupPermit, type PersonState } from "../src/person-check-store.ts";
 
 const HOUR = 60 * 60_000;
 const ORIGIN = "http://localhost:8319";
@@ -85,7 +85,7 @@ async function fixture(context: TestContext) {
     row: { ownerId: access.localOwnerId, browser: "Chrome on macOS", createdAt: time.value, usedAt: time.value },
   };
   const seed = (state: Omit<PersonState, "version">) => writeFile(path, JSON.stringify({ version: 1, ...state }));
-  return { path, time, open, request, verifier, caller, seed };
+  return { path, latch: join(directory, PERSON_CHECK_LATCH_FILE_NAME), time, open, request, verifier, caller, seed };
 }
 
 void test("a program is refused and a live browser writes unchecked on an unconfigured host", async context => {
@@ -121,20 +121,24 @@ void test("an unreadable check file asks to restore access", async context => {
 void test("a live sign-in can cancel a pending replacement without ending recovery", async context => {
   const host = await fixture(context);
   const recoveryAt = host.time.value;
+  const authenticator = softwareKey();
   await host.seed({
-    everActive: true, keys: [key], recoveryAt, pending: { key: { ...key, id: "replacement" }, activatesAt: recoveryAt + 24 * HOUR },
+    everActive: true, keys: [authenticator.key], recoveryAt, pending: { key: { ...key, id: "replacement" }, activatesAt: recoveryAt + 24 * HOUR },
     events: [{ kind: "recovery", at: recoveryAt }, { kind: "registered", at: recoveryAt }],
   });
   const other = { ...host.caller, signIn: "other-browser" };
   const checks = host.open();
+  const question = await checks.cancellationQuestion(host.caller);
+  assert.equal(question.outcome, "challenge");
   assert.deepEqual(await checks.cancel(other), { outcome: "verified" });
-  host.time.value += 24 * HOUR;
   const status = await checks.status(other);
   assert.ok("notices" in status);
   assert.equal(status.recoveryAt, recoveryAt);
   assert.equal(status.activatesAt, undefined);
   assert.equal(status.notices.at(-1)?.kind, "cancelled");
   assert.deepEqual(await checks.write(other, ACTION, CONTENT, undefined, assert.fail), { outcome: "closed" });
+  const proof = { id: question.id, response: authenticator.assertion(question.options.challenge) };
+  assert.deepEqual(await checks.cancel(host.caller, proof), { outcome: "verified" });
 });
 
 void test("pending first key writes unchecked until its saved deadline even after a restart and a clock setback", async context => {
@@ -206,7 +210,8 @@ void test("real assertions authorize one live write for the bound action, conten
     { name: "right answer", expected: "verified" },
     { name: "other action", action: "lift-stop" },
     { name: "other content", content: "different" },
-    { name: "other address", origin: "http://localhost:8320" },
+    { name: "other signed address", origin: "http://localhost:8320" },
+    { name: "other caller address", caller: { ...host.caller, origin: "http://localhost:8320" } },
     { name: "other sign-in", caller: { ...host.caller, signIn: "other" } },
     { name: "too late", late: true },
     { name: "ended sign-in", caller: { ...host.caller, live: () => false } },
@@ -230,30 +235,33 @@ void test("a first key waits without a permit and a refused registration preserv
   const host = await fixture(context);
   const permit = await savePersonSetupPermit(host.path, host.time.value);
   const checks = host.open();
+  assert.ok(host.caller.row);
+  const caller = { ...host.caller, row: { ...host.caller.row, createdAt: host.time.value + 0.5 } };
   async function register(setupPermit?: string, verified = true) {
-    const question = await checks.registration(host.caller);
+    const question = await checks.registration(caller);
     assert.equal(question.outcome, "challenge");
-    return checks.register(host.caller, {
+    return checks.register(caller, {
       id: question.id, response: softwareKey().registration(question.options.challenge, verified),
     }, setupPermit);
   }
   assert.deepEqual(await register(), { outcome: "verified" });
-  const pending = await checks.status(host.caller);
+  const pending = await checks.status(caller);
   assert.ok("activatesAt" in pending);
   assert.equal(pending.activatesAt, host.time.value + 24 * HOUR);
-  assert.deepEqual(pending.notices[0]?.signIn, host.caller.row);
+  assert.deepEqual(pending.notices[0]?.signIn, caller.row);
   assert.deepEqual(await register(permit, false), { outcome: "refused" });
   assert.deepEqual(await register(permit), { outcome: "verified" });
-  const activated = await checks.status(host.caller);
+  assert.equal(await readFile(host.latch, "utf8"), "");
+  const activated = await checks.status(caller);
   assert.ok("keyCount" in activated);
   assert.equal(activated.keyCount, 1);
   assert.equal(activated.activatesAt, undefined);
   assert.deepEqual(activated.notices.map(event => event.kind), ["registered", "cancelled", "activated"]);
-  assert.deepEqual(activated.notices.at(-1)?.signIn, host.caller.row);
+  assert.deepEqual(activated.notices.at(-1)?.signIn, caller.row);
   assert.deepEqual(await register(permit), { outcome: "required" }, "second key requires approval");
 });
 
-void test("a saved key repairs a missing sign-in flag before missing person state is refused", async context => {
+void test("a saved key recreates the latch and missing person state is refused", async context => {
   const host = await fixture(context);
   const signInPath = join(host.path, "..", LOCAL_SIGN_IN_FILE_NAME);
   const token = randomBytes(32).toString("base64url");
@@ -272,12 +280,28 @@ void test("a saved key repairs a missing sign-in flag before missing person stat
   assert.deepEqual(await signIns.verifier.personChecks?.question(caller, ACTION, CONTENT), { outcome: "no-key" });
   await host.seed({ everActive: true, keys: [key], events: [] });
   assert.equal((await signIns.verifier.personChecks?.question(caller, ACTION, CONTENT))?.outcome, "challenge");
-  assert.match(await readFile(signInPath, "utf8"), /"personKeyActivated":true/u);
+  assert.equal(await readFile(host.latch, "utf8"), "");
+  if (process.platform !== "win32") assert.equal((await stat(host.latch)).mode & 0o777, 0o600);
   await signIns.close();
   await rm(host.path);
   const restarted = await open();
   context.after(() => restarted.close());
   assert.equal((await requirePersonFor(host.request, restarted.verifier, ACTION, CONTENT, undefined, assert.fail)).outcome, "damaged");
+});
+
+void test("an activation latch refuses writes after restoring pre-activation state", async context => {
+  const host = await fixture(context);
+  await writeFile(host.latch, "");
+  await host.seed({ everActive: false, keys: [], events: [] });
+  assert.equal((await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail)).outcome, "damaged");
+});
+
+void test("an unreadable activation latch asks to restore access to the latch", async context => {
+  const host = await fixture(context);
+  await mkdir(host.latch);
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), {
+    outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_LATCH_FILE_NAME}, then try again.`,
+  });
 });
 
 void test("a hanging guarded write leaves the person-check queue free for questions and recovery", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
@@ -311,7 +335,7 @@ void test("Access requires the configured page and a live signed-in operator", a
     verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
   };
   const write = context.mock.fn(() => Promise.resolve());
-  assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, write, [origin]), { outcome: "refused" });
+  assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, write, [ORIGIN, origin]), { outcome: "refused" });
   host.request.headers.origin = origin;
   assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, write, [origin]), { outcome: "verified" });
   access.expiresAt = 0;
@@ -341,31 +365,17 @@ void test("an answer is consumed if the sign-in ends or its deadline passes afte
   }
 });
 
-void test("the first key waits when the host cannot save activation history", async context => {
+void test("a failed first activation save leaves the latch absent and activation retryable", async context => {
   const host = await fixture(context);
-  let marked = false;
-  let blocked = true;
-  const checks = openPersonChecks(host.path, () => host.time.value, undefined, {
-    has: () => Promise.resolve(marked),
-    async mark() {
-      await Promise.resolve();
-      if (blocked) throw new Error("cannot save sign-in history");
-      marked = true;
-    },
-  });
-  const permit = await savePersonSetupPermit(host.path, host.time.value);
-  async function enroll() {
-    const question = await checks.registration(host.caller);
-    assert.equal(question.outcome, "challenge");
-    return checks.register(host.caller, {
-      id: question.id, response: softwareKey().registration(question.options.challenge),
-    }, permit);
-  }
-  assert.equal((await enroll()).outcome, "unavailable");
-  assert.equal((await checks.question(host.caller, ACTION, CONTENT)).outcome, "no-key");
-  blocked = false;
-  assert.deepEqual(await enroll(), { outcome: "verified" });
-  assert.equal(marked, true);
+  await host.seed({ everActive: false, keys: [], events: [], pending: { key, activatesAt: host.time.value } });
+  const saved = await readFile(host.path, "utf8");
+  const blocked = openPersonCheckStore(host.path, () => host.time.value, () => Promise.reject(new Error("cannot save activation")));
+  const read = (state: PersonState) => Promise.resolve(state.everActive);
+  await assert.rejects(blocked(read), /cannot save activation/u);
+  await assert.rejects(stat(host.latch), { code: "ENOENT" });
+  assert.equal(await readFile(host.path, "utf8"), saved);
+  assert.equal(await openPersonCheckStore(host.path, () => host.time.value)(read), true);
+  assert.equal(await readFile(host.latch, "utf8"), "");
 });
 
 void test("open questions are capped per sign-in and enrollment approval belongs to that sign-in", async context => {

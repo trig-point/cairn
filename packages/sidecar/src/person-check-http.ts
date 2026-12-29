@@ -21,7 +21,8 @@ export async function requirePersonFor(
   if (verifier === undefined || request.headers.authorization !== undefined) return { outcome: "refused" } as const;
   if (verifier.localSignIn !== true) {
     const live = await verifySettingsOperator(request, verifier);
-    if (!await savesFromPage(request, allowedOrigins, verifier) || !live()) return { outcome: "refused" } as const;
+    const configured = request.headers.origin?.startsWith("https://") === true ? allowedOrigins : [];
+    if (!await savesFromPage(request, configured, verifier) || !live()) return { outcome: "refused" } as const;
     await write();
     return { outcome: "verified" } as const;
   }

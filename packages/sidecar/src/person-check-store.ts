@@ -1,20 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { PERSON_CHECK_SETUP_MS, type LocalSignInRow } from "@cairn/contract";
-import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
-import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { lstat, open, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { confirmConfigFileSurvives, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 
-export const PERSON_CHECK_WAIT_MS = 24 * 60 * 60_000;
 const NOTICE_MS = 7 * PERSON_CHECK_WAIT_MS;
 
 type PersonKey = { id: string; rpId: string; publicKey: string; counter: number };
 type Pending = { key: PersonKey; activatesAt: number; signIn?: LocalSignInRow };
 type Event = { kind: "registered" | "recovery" | "cancelled" | "activated"; at: number; signIn?: LocalSignInRow };
 type Setup = { hash: string; expiresAt: number };
-
-export type ActivationRecord = Readonly<{ has: () => Promise<boolean>; mark: () => Promise<void> }>;
 
 export type PersonState = {
   version: 1;
@@ -39,7 +36,7 @@ function key(value: unknown): value is PersonKey {
 
 function signIn(value: unknown): value is LocalSignInRow {
   return object(value) && typeof value.ownerId === "string" && typeof value.browser === "string"
-    && timestamp(value.createdAt) && timestamp(value.usedAt);
+    && typeof value.createdAt === "number" && typeof value.usedAt === "number";
 }
 
 function event(value: unknown): value is Event {
@@ -61,25 +58,65 @@ function valid(value: unknown): value is PersonState {
 
 export class DamagedPersonCheckFile extends Error {}
 
-async function readState(path: string, activation?: ActivationRecord): Promise<PersonState> {
-  let text: string;
+export class PersonCheckLatchError extends Error {}
+
+async function readText(path: string): Promise<string | undefined | Error> {
   try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      if (await activation?.has() === true) throw new DamagedPersonCheckFile("Person check file is missing", { cause: error });
-      return empty();
-    }
-    throw error;
-  }
-  let state: unknown;
-  try {
-    state = JSON.parse(text);
+    return await readFile(path, "utf8");
   } catch (cause) {
-    throw new DamagedPersonCheckFile("Invalid person check file", { cause });
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return new Error(`Cannot read ${path}`, { cause });
   }
-  if (!valid(state)) throw new DamagedPersonCheckFile("Invalid person check file");
-  return state;
+}
+
+async function readLatch(path: string): Promise<true | undefined | Error> {
+  try {
+    if (!(await lstat(path)).isFile()) return new Error(`Latch is not a file: ${path}`);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return new Error(`Cannot read ${path}`, { cause });
+  }
+  try {
+    await (await open(path, "r")).close();
+    return true;
+  } catch (cause) {
+    return new Error(`Cannot read ${path}`, { cause });
+  }
+}
+
+function parseState(text: string | undefined | Error): PersonState | undefined | Error {
+  if (typeof text !== "string") return text;
+  try {
+    const state: unknown = JSON.parse(text);
+    if (valid(state)) return state;
+  } catch (cause) {
+    return new DamagedPersonCheckFile("Invalid person check file", { cause });
+  }
+  return new DamagedPersonCheckFile("Invalid person check file");
+}
+
+function reconcileState(latch: true | undefined | Error, file: PersonState | undefined | Error): PersonState {
+  if (latch instanceof Error) throw new PersonCheckLatchError(latch.message, { cause: latch });
+  if (file instanceof Error) throw file;
+  if (latch !== undefined && file?.everActive !== true) {
+    throw new DamagedPersonCheckFile("An active person check file is required");
+  }
+  return file ?? empty();
+}
+
+async function createLatch(path: string): Promise<void> {
+  const operations = process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  try {
+    await operations.writeNewFile(path, "");
+  } catch (cause) {
+    const mayExist = (cause as NodeJS.ErrnoException).code === "EEXIST" || process.platform === "win32";
+    if (!mayExist || await readLatch(path) !== true) throw new PersonCheckLatchError(`Cannot create ${path}`, { cause });
+  }
+  try {
+    await confirmConfigFileSurvives(path);
+  } catch (cause) {
+    throw new PersonCheckLatchError(`Cannot sync ${path}`, { cause });
+  }
 }
 
 export async function savePersonSetupPermit(path: string, now: number, operations: ConfigWriteOperations = nodeConfigWriteOperations): Promise<string> {
@@ -90,21 +127,33 @@ export async function savePersonSetupPermit(path: string, now: number, operation
   return permit;
 }
 
-export function openPersonCheckStore(path: string, now: () => number, activation?: ActivationRecord) {
+export function openPersonCheckStore(path: string, now: () => number, write = writeOwnerOnlyFile) {
+  const latchPath = join(dirname(path), PERSON_CHECK_LATCH_FILE_NAME);
   let writing = Promise.resolve();
   return function withState<Result>(run: (state: PersonState, save: () => Promise<void>) => Promise<Result>): Promise<Result> {
     const previous = writing;
     let release!: () => void;
     writing = new Promise<void>(resolve => { release = resolve; });
     return previous.then(async () => {
-      const state = await readState(path, activation);
-      if (state.everActive && activation !== undefined && !await activation.has()) await activation.mark();
-      const save = async (): Promise<void> => {
-        await writeOwnerOnlyFile(path, JSON.stringify(state));
+      const latch = await readLatch(latchPath);
+      const state = reconcileState(latch, parseState(await readText(path)));
+      let needsLatch = latch === undefined;
+      const confirmActivation = async (): Promise<void> => {
+        if (state.everActive && needsLatch) {
+          await createLatch(latchPath);
+          needsLatch = false;
+        }
+      };
+      if (state.everActive && needsLatch) {
         await confirmConfigFileSurvives(path);
+        await confirmActivation();
+      }
+      const save = async (): Promise<void> => {
+        await write(path, JSON.stringify(state));
+        await confirmConfigFileSurvives(path);
+        await confirmActivation();
       };
       if (state.pending !== undefined && now() >= state.pending.activatesAt) {
-        if (activation !== undefined && !await activation.has()) await activation.mark();
         const { signIn } = state.pending;
         state.keys = [state.pending.key];
         state.everActive = true;

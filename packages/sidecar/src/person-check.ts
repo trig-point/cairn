@@ -3,8 +3,8 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { PERSON_CHECK_DAMAGED, PERSON_CHECK_REPAIR, type LocalSignInRow } from "@cairn/contract";
-import { DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PERSON_CHECK_WAIT_MS, type PersonState, type ActivationRecord } from "./person-check-store.ts";
+import { PERSON_CHECK_DAMAGED, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_REPAIR, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PersonCheckLatchError, type PersonState } from "./person-check-store.ts";
 
 const CHALLENGE_MS = 2 * 60_000;
 const MAX_CHALLENGES_PER_SIGN_IN = 16;
@@ -33,14 +33,15 @@ const eventSignIn = ({ row }: LocalCaller) => row === undefined ? {} : {
 
 const fingerprint = (intent: Intent): string => JSON.stringify([intent.kind, intent.action, personDigest(intent.content)]);
 
-export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (message: string) => void, activation?: ActivationRecord) {
-  const withState = openPersonCheckStore(path, now, activation);
+export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (message: string) => void) {
+  const withState = openPersonCheckStore(path, now);
   const challenges = new Map<string, Challenge>();
   let generation = 0;
   const report = (error: unknown): void => onDiagnostic?.(`Person check failed (${error instanceof Error ? error.name : "unknown error"})`);
   function run<Result>(operation: (state: PersonState, save: () => Promise<void>) => Promise<Result>) {
     return withState(operation).catch((error: unknown) => {
       report(error);
+      if (error instanceof PersonCheckLatchError) return { outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_LATCH_FILE_NAME}, then try again.` } as const;
       return error instanceof DamagedPersonCheckFile ? DAMAGED : UNAVAILABLE;
     });
   }
@@ -165,8 +166,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         const credential = checked.registrationInfo.credential;
         if (state.keys.some(key => key.id === credential.id && key.rpId === LOCAL_RP)) return REFUSED;
         const key = { id: credential.id, rpId: LOCAL_RP, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter };
-        if (immediate && activation !== undefined && !await activation.has()) await activation.mark();
-        if (!caller.live() || now() >= entry.expiresAt || (immediate && state.setup !== undefined && now() >= state.setup.expiresAt)) return REFUSED;
+        if (immediate && state.setup !== undefined && now() >= state.setup.expiresAt) return REFUSED;
         const registeredAt = Math.max(now(), state.events.at(-1)?.at ?? 0);
         if (additional || immediate) {
           if (state.pending !== undefined) state.events.push({ kind: "cancelled", at: registeredAt, ...eventSignIn(caller) });
@@ -197,7 +197,8 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       const answer = authentication(proof);
       return run(async (state, save) => {
         if (!caller.live() || (state.recoveryAt === undefined && state.pending === undefined)) return REFUSED;
-        if (state.recoveryAt !== undefined && (answer !== undefined || state.pending === undefined)) {
+        const endingRecovery = state.recoveryAt !== undefined && (answer !== undefined || state.pending === undefined);
+        if (endingRecovery) {
           const result = await verify(state, caller, cancellationIntent, answer);
           if (result.outcome !== "verified") return result;
           delete state.recoveryAt;
@@ -205,8 +206,10 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         delete state.pending;
         state.events.push({ kind: "cancelled", at: now(), ...eventSignIn(caller) });
         await save();
-        generation += 1;
-        challenges.clear();
+        if (endingRecovery) {
+          generation += 1;
+          challenges.clear();
+        }
         return VERIFIED;
       });
     },

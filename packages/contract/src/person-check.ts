@@ -1,4 +1,7 @@
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
+export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
+const HOUR_MS = 60 * 60_000;
+export const PERSON_CHECK_WAIT_MS = 24 * HOUR_MS;
 export const PERSON_CHECK_SETUP_MS = 5 * 60_000;
 export const PERSON_CHECK_DAMAGED = `Move damaged ${PERSON_CHECK_FILE_NAME} aside, then run cairn host-state restore <saved folder>.`;
 export const PERSON_CHECK_REPAIR = `Restore access to ${PERSON_CHECK_FILE_NAME}, then try again.`;
@@ -6,5 +9,5 @@ export const PERSON_CHECK_REPAIR = `Restore access to ${PERSON_CHECK_FILE_NAME},
 export const PERSON_CHECK_HELP = {
   safari: "Safari needs iCloud Keychain to save a key here.",
   windows: "Set up a Windows Hello PIN to save a key here.",
-  recovery: "If you lose your key, register a replacement. The new key works after 24 hours.",
+  recovery: `If you lose your key, register a replacement. The new key works after ${String(PERSON_CHECK_WAIT_MS / HOUR_MS)} hours.`,
 };

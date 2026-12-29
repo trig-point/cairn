@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { PERSON_CHECK_FILE_NAME } from "@cairn/contract";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/fleet-revocation";
 import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
@@ -333,6 +334,20 @@ async function changesSince(set: SavedSet, folder: string): Promise<Changes> {
   return { files, lines, unclear };
 }
 
+function stripPendingPersonKey(target: string): void {
+  const text = readFileSync(target, "utf8");
+  let state: unknown;
+  try { state = JSON.parse(text); }
+  catch (error) {
+    if (error instanceof SyntaxError) return;
+    throw error;
+  }
+  if (state !== null && typeof state === "object" && !Array.isArray(state) && Object.hasOwn(state, "pending")) {
+    delete (state as { pending?: unknown }).pending;
+    writeFileSync(target, JSON.stringify(state), { flush: true });
+  }
+}
+
 async function stage({ entry, live, saved }: StateFile, folder: string): Promise<void> {
   const target = stagedPath({ livePath: live });
   mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
@@ -341,10 +356,11 @@ async function stage({ entry, live, saved }: StateFile, folder: string): Promise
     // Made private while empty; the bytes then go in as they are.
     await createWindowsConfigWriteOperations().writeNewFile(target, "");
     writeFileSync(target, readFileSync(join(folder, saved)), { flush: true });
-    return;
+  } else {
+    copyFileSync(join(folder, saved), target);
+    if (entry.kind === "sqlite") chmodSync(target, 0o600);
   }
-  copyFileSync(join(folder, saved), target);
-  if (entry.kind === "sqlite") chmodSync(target, 0o600);
+  if (entry.path === PERSON_CHECK_FILE_NAME) stripPendingPersonKey(target);
 }
 
 const schemaOf = (database: DatabaseSync): string =>
@@ -535,8 +551,9 @@ const savedDigest = (set: SavedSet, live: string, folder: string): string | unde
 
 /** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
 function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
-  const moves = new Set([...back, ...extra].map(({ live }) => live));
+  const moves = new Map(planned([...back, ...extra]).map(({ live, entry }) => [live, entry]));
   return Object.entries(found).filter(([live, before]) => {
+    if (moves.get(live)?.restoreMissingOnly === true) return false;
     // Only a file that this restore moves can be missing because of the stop.
     if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
     const saved = savedDigest(set, live, folder);
@@ -613,6 +630,7 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   if (stopped !== undefined && otherRelease(set, stopped, host.system)) lines.push("The current release was changed since. The saved one is back.");
   for (const { live, entry } of [...all.back, ...all.extra]) {
     const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
+    if (entry.restoreMissingOnly === true) continue;
     if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
     if (there) keep(live);
     else {
@@ -669,6 +687,20 @@ async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void>
   if (set.release !== null && system.readRelease() !== set.release) await system.switchRelease(set.release);
 }
 
+function putMissingFile(live: string, output: Output): void {
+  const staged = stagedPath({ livePath: live });
+  try {
+    try { linkSync(staged, live); }
+    catch (error) {
+      if (!["EXDEV", "EPERM", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      copyFileSync(staged, live, constants.COPYFILE_EXCL);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  removeLeftover(staged, output);
+}
+
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
@@ -676,10 +708,7 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
     if (file.entry.restoreMissingOnly === true) {
-      const staged = stagedPath({ livePath: file.live });
-      try { linkSync(staged, file.live); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-      removeLeftover(staged, output);
+      putMissingFile(file.live, output);
       continue;
     }
     await moveAside(file.live, plan.kept?.[file.live], renamer);
