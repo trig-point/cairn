@@ -249,3 +249,7 @@ void test("a merge bundle rejects missing, invalid or overbroad path policies", 
     assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /mergeTogether.*protected/u, path);
   }
 });
+
+void test("changing the JUnit reporter selects Windows", () => {
+  assert.equal(selectPlatforms(["scripts/test-file-junit.mts"]).windows, true);
+});

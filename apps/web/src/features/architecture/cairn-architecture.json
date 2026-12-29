@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work (pr-read), host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, find PR owners, submit workflow changes (off Mac hosts) and read lane model settings (the director saves them). Non-lanes get Tracked Work, usage with Google limits (waiting up to 20s), role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
+      "details": "Setup registers it; connector passes it to Codex lanes. Host and member agents forward corpus reads via their connector (except aidb_conventions); only the host reader and publisher read locally. Host writes pass a secret scan, then await approval or go live. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts) and read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks, ready tickets and fresh PR reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -594,7 +594,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass and orchestrators before creating a pane where it cannot read Muse, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "Checks machine, directory and gateway account, refuses Muse bypass and orchestrators where Muse is unreadable, picks a machine if asked, gives a fresh ticket its own worktree, opens a workspace, waits for shell, starts the agent and watches the feed. With the switch on, a start can wait up to 11 seconds and be refused. A failed step closes an empty pane and says why. An agent not ready after 2 minutes (5 if writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane with an undelivered brief notifies its parent.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -746,12 +746,16 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads tracked Linear projects, outside plan tickets, tickets' approach requirements, imports initiatives, follows renamed repositories, stores PRs, last review rounds, approach checks, review tokens (data host), merges, started or ready tickets' checks, ready ones' waits. Machines give build tokens. A loopback listener checks webhooks; a tracked project's starts a read. Settings adds, deletes, lists off. The director adds projects, initiatives, sets orchestrators, board settings; stores its projects' next steps, PR agents, end reasons, ready orders, commits. Marks lanes in review or finished.",
+      "details": "Reads tracked Linear projects, outside plan tickets, tickets' approach requirements, imports initiatives, follows renamed repos, stores PRs, review rounds, approach checks, review tokens (data host), merges, started or ready tickets' checks, ready waits. Reads a PR fresh. Machines give build tokens. A loopback listener checks webhooks; a tracked project's starts a read. Settings adds, deletes, lists off. The director adds projects, initiatives, sets orchestrators, board settings; stores its projects' next steps, PR agents, end reasons, ready orders, commits. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-refresh.ts",
           "symbol": "export class TrackedWorkRefresher {"
+        },
+        {
+          "path": "packages/sidecar/src/tracked-work-read-pull.ts",
+          "symbol": "export function createReadPullNow("
         },
         {
           "path": "packages/sidecar/src/tracked-work-board-pass.ts",
@@ -923,8 +927,8 @@
       "kind": "part",
       "name": "Corpus relay socket",
       "technology": "Local socket or named pipe",
-      "description": "Takes corpus reads and writes from the local MCP server and sends them up.",
-      "details": "The corpus relay is a local socket where the machine's MCP server sends corpus reads, knowledge reads, writes and knowledge statements. Each connection carries one JSON request line and gets one reply line. Only the owner can connect on Unix. Requests are size limited, must finish arriving within a deadline, and the number of open connections is capped. The connector core forwards each request up the uplink and returns the answer.",
+      "description": "Takes corpus reads and writes from the local MCP server and routes them to the reader or uplink.",
+      "details": "The corpus relay is a local socket where the machine's MCP server sends corpus reads, knowledge reads, writes and knowledge statements. Each connection carries one JSON request line and gets one reply line. Only the owner can connect on Unix. Requests are size limited, must finish arriving within a deadline, and open connections are capped. On the corpus host, local reads go straight to its own corpus reader without the sidecar; member requests go up the uplink.",
       "parent": "connector",
       "pointers": [
         {
@@ -938,8 +942,8 @@
       "kind": "part",
       "name": "Corpus reader",
       "technology": "MCP over stdio",
-      "description": "On the host, keeps one MCP read helper running to answer member reads.",
-      "details": "On the corpus host, keeps one MCP read helper running over stdio to serve member corpus and knowledge reads through the sidecar; non-hosts refuse reads. On exit it restarts with growing backoff (reads wait up to 20 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time in memory (small wait queue), keep results of 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
+      "description": "On the host, keeps one MCP read helper running to answer host and member reads.",
+      "details": "On the corpus host, keeps one MCP read helper running over stdio to serve local host reads directly and member reads through the sidecar; non-hosts refuse reads. On startup or exit it restarts with growing backoff (reads wait up to 20 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time in memory (small wait queue), keep results of 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
       "parent": "connector",
       "pointers": [
         {
@@ -1946,11 +1950,15 @@
       "from": "connector-core",
       "to": "connector-corpus-reader",
       "kind": "call",
-      "label": "connector.corpus.serve",
+      "label": "Host local reads and connector.corpus.serve",
       "pointers": [
         {
           "path": "packages/connector/src/connector.ts",
           "symbol": "case \"connector.corpus.serve\":"
+        },
+        {
+          "path": "packages/connector/src/connector.ts",
+          "symbol": "public async relayCorpusRead("
         }
       ]
     },

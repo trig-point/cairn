@@ -65,6 +65,8 @@ import type {
   TrackedWorkSliceSnapshotMessage,
   TrackedWorkMayStartGetMessage,
   TrackedWorkMayStartResultMessage,
+  TrackedWorkPullRequestGetMessage,
+  TrackedWorkPullRequestResultMessage,
   TrackedWorkRegisterMessage,
   TrackedWorkRegisteredMessage,
   TrackedWorkRemoveMessage,
@@ -1775,6 +1777,173 @@ export const trackedWorkMayStartResultSchema = zod.object({
     "reason": zod.string().min(1),
   }).strict()]),
 }).strip();
+export const trackedWorkPullRequestGetSchema = zod.object({
+  "type": zod.literal("tracked-work.pull-request.get"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "version": zod.literal("1"),
+  "repository": zod.string().min(1),
+  "number": zod.number().int().min(1).max(2147483647),
+}).strip();
+export const trackedWorkPullRequestResultSchema = zod.object({
+  "type": zod.literal("tracked-work.pull-request.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "answer": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("reading"),
+    "commit": zod.string().min(1),
+    "branch": zod.string().min(1),
+    "headReadAt": zod.string().min(1),
+    "verifiedAt": zod.string().min(1),
+    "required": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("read"),
+      "value": zod.array(zod.object({
+        "name": zod.string().min(1),
+        "app": zod.number().int().min(1).nullable(),
+        "sources": zod.array(zod.enum(["rule", "protection"])),
+      }).strip()),
+      "readAt": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("not-read"),
+      "reason": zod.string().min(1),
+    }).strict()]),
+    "checks": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("read"),
+      "value": zod.discriminatedUnion("answer", [zod.object({
+        "answer": zod.literal("conflict"),
+      }).strict(), zod.object({
+        "answer": zod.literal("merge-queue"),
+      }).strict(), zod.object({
+        "answer": zod.literal("nothing-required"),
+      }).strict(), zod.object({
+        "answer": zod.literal("failed"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict(), zod.object({
+        "answer": zod.literal("not-read"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict(), zod.object({
+        "answer": zod.literal("running"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict(), zod.object({
+        "answer": zod.literal("missing"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict(), zod.object({
+        "answer": zod.literal("skipped"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict(), zod.object({
+        "answer": zod.literal("neutral"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict(), zod.object({
+        "answer": zod.literal("passed"),
+        "checks": zod.array(zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+        }).strip()),
+      }).strict()]),
+      "readAt": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("not-read"),
+      "reason": zod.string().min(1),
+    }).strict()]),
+    "review": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("read"),
+      "value": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("round"),
+        "round": zod.object({
+          "number": zod.number().int().min(1),
+          "result": zod.enum(["SHIP", "HOLD", "no-result", "findings-not-recorded", "not-recorded"]),
+          "commit": zod.string().min(1),
+          "at": zod.string().min(1),
+          "worst": zod.enum(["critical", "high", "medium", "low", "none", "not-recorded"]),
+          "touches": zod.array(zod.enum(["security", "keys", "money", "concurrency", "data-migration", "not-recorded"])),
+          "missing": zod.array(zod.string().min(1)).max(20).optional(),
+          "targetBranch": zod.string().min(1).nullable(),
+          "note": zod.string().min(1).optional(),
+        }).strip(),
+      }).strict(), zod.object({
+        "kind": zod.literal("none-for-this-commit"),
+        "olderCommit": zod.string().min(1).nullable(),
+      }).strict()]),
+      "readAt": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("not-read"),
+      "reason": zod.string().min(1),
+    }).strict()]),
+    "ticket": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("read"),
+      "value": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("no-stored-link"),
+      }).strict(), zod.object({
+        "kind": zod.literal("linked"),
+        "link": zod.object({
+          "key": zod.string().min(1),
+          "readAt": zod.string().min(1),
+        }).strip(),
+        "state": zod.discriminatedUnion("kind", [zod.object({
+          "kind": zod.literal("read"),
+          "value": zod.object({
+            "key": zod.string().min(1),
+            "title": zod.string().min(1),
+            "status": zod.object({
+              "name": zod.string().min(1),
+              "category": zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]),
+            }).strip(),
+            "project": zod.string().min(1).nullable(),
+            "updatedAt": zod.string().min(1),
+          }).strip(),
+          "readAt": zod.string().min(1),
+        }).strict(), zod.object({
+          "kind": zod.literal("not-read"),
+          "reason": zod.string().min(1),
+        }).strict()]),
+        "otherLinksNotRead": zod.string().min(1).optional(),
+      }).strict()]),
+      "readAt": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("not-read"),
+      "reason": zod.string().min(1),
+    }).strict()]),
+  }).strict(), zod.object({
+    "kind": zod.literal("changed"),
+    "firstCommit": zod.string().min(1),
+    "lastCommit": zod.string().min(1),
+    "firstBranch": zod.string().min(1),
+    "lastBranch": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("not-read"),
+    "reason": zod.string().min(1),
+  }).strict()]),
+}).strip();
 export const trackedWorkRegisterSchema = zod.object({
   "type": zod.literal("tracked-work.register"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -2841,7 +3010,7 @@ export const errorSchema = zod.object({
     "unread": zod.literal(true).optional(),
   }).strip().optional(),
   "operationId": zod.string().regex(new RegExp("^[A-Za-z0-9._:-]{8,128}$", "u")).optional(),
-  "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
+  "code": zod.enum(["validation-failed", "unauthorized", "forbidden-origin", "not-found", "machine-not-connected", "already-owned", "stale-owner", "no-lease", "input-overloaded", "question-stale", "answer-conflict", "feed-unavailable", "spawn-failed", "ticket-waits", "agent-name-taken", "target-not-found", "target-has-no-session", "kill-refused-by-daemon", "kill-not-sent", "resync-required", "delivery-unconfirmed", "session-command-menu-open", "version-mismatch", "unknown-message-type", "access-assertion-invalid", "not-implemented", "path-outside-root", "machine-not-local", "corpus-unavailable", "no-corpus", "corpus-write-refused", "knowledge-record-upgrade-required", "operation-conflict", "operation-capacity-exhausted", "not-canonical-machine", "canonical-unreachable", "corpus-inbox-refused", "operator-session-required", "too-soon", "reply-over-cap", "transcript-refused", "file-refused", "not-configured", "not-sent", "internal"]),
   "message": zod.string().min(1),
   "fieldPath": zod.string().min(1).optional(),
   "configKey": zod.string().min(1).optional(),
@@ -4764,6 +4933,8 @@ export const wireMessageSchemas = {
   "tracked-work.slice.snapshot": trackedWorkSliceSnapshotSchema,
   "tracked-work.may-start.get": trackedWorkMayStartGetSchema,
   "tracked-work.may-start.result": trackedWorkMayStartResultSchema,
+  "tracked-work.pull-request.get": trackedWorkPullRequestGetSchema,
+  "tracked-work.pull-request.result": trackedWorkPullRequestResultSchema,
   "tracked-work.register": trackedWorkRegisterSchema,
   "tracked-work.registered": trackedWorkRegisteredSchema,
   "tracked-work.remove": trackedWorkRemoveSchema,
@@ -4939,6 +5110,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkSummaryGetSchema,
   trackedWorkSliceGetSchema,
   trackedWorkMayStartGetSchema,
+  trackedWorkPullRequestGetSchema,
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
@@ -5032,6 +5204,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkSummarySnapshotSchema,
   trackedWorkSliceSnapshotSchema,
   trackedWorkMayStartResultSchema,
+  trackedWorkPullRequestResultSchema,
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
@@ -5141,6 +5314,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkSummaryGetSchema,
   trackedWorkSliceGetSchema,
   trackedWorkMayStartGetSchema,
+  trackedWorkPullRequestGetSchema,
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
@@ -5232,6 +5406,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkSummarySnapshotSchema,
   trackedWorkSliceSnapshotSchema,
   trackedWorkMayStartResultSchema,
+  trackedWorkPullRequestResultSchema,
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
@@ -5431,6 +5606,10 @@ type TrackedWorkMayStartGetMessageConformance = AssertMutuallyAssignable<Tracked
 void (true satisfies TrackedWorkMayStartGetMessageConformance);
 type TrackedWorkMayStartResultMessageConformance = AssertMutuallyAssignable<TrackedWorkMayStartResultMessage, zod.infer<typeof trackedWorkMayStartResultSchema>>;
 void (true satisfies TrackedWorkMayStartResultMessageConformance);
+type TrackedWorkPullRequestGetMessageConformance = AssertMutuallyAssignable<TrackedWorkPullRequestGetMessage, zod.infer<typeof trackedWorkPullRequestGetSchema>>;
+void (true satisfies TrackedWorkPullRequestGetMessageConformance);
+type TrackedWorkPullRequestResultMessageConformance = AssertMutuallyAssignable<TrackedWorkPullRequestResultMessage, zod.infer<typeof trackedWorkPullRequestResultSchema>>;
+void (true satisfies TrackedWorkPullRequestResultMessageConformance);
 type TrackedWorkRegisterMessageConformance = AssertMutuallyAssignable<TrackedWorkRegisterMessage, zod.infer<typeof trackedWorkRegisterSchema>>;
 void (true satisfies TrackedWorkRegisterMessageConformance);
 type TrackedWorkRegisteredMessageConformance = AssertMutuallyAssignable<TrackedWorkRegisteredMessage, zod.infer<typeof trackedWorkRegisteredSchema>>;

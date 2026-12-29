@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test, { before } from "node:test";
-import { Children, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
+import { Children, createElement, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
 import type { Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
+import type { Stops } from "../src/features/lifted-stops/index.tsx";
+import type { liftKeys as LiftKeys } from "../src/features/lifted-stops/requests.ts";
 import type { AgentRow, FleetSnapshot } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 import { closeDashboardPage, openDashboardPage, storyFleet, workingLanesFleet, laneOrchestrator } from "./support/fleet-dashboard-page.mts";
@@ -14,11 +17,20 @@ import { createOperatorAskTransport } from "../src/features/transport/operator-a
 
 let renderReply: typeof AskReply;
 let renderDirector: typeof DirectorRow;
+let renderStops: typeof Stops;
+let stopQueryKeys: typeof LiftKeys;
 let pollMilliseconds: number;
 before(async () => {
-  const [page, asks] = await loadWebSsrModules(["/src/app/pages/OperatorAsksPage.tsx", "/src/app/operator-asks.tsx"]);
+  const [page, asks, stops, stopRequests] = await loadWebSsrModules([
+    "/src/app/pages/OperatorAsksPage.tsx",
+    "/src/app/operator-asks.tsx",
+    "/src/features/lifted-stops/index.tsx",
+    "/src/features/lifted-stops/requests.ts",
+  ]);
   pollMilliseconds = (asks as { ASK_POLL_MILLISECONDS: number }).ASK_POLL_MILLISECONDS;
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
+  ({ Stops: renderStops } = stops as { Stops: typeof Stops });
+  ({ liftKeys: stopQueryKeys } = stopRequests as { liftKeys: typeof LiftKeys });
 });
 
 function draft(reply = "", options = ["Proceed", "Hold"], decision?: string) {
@@ -745,4 +757,17 @@ void test("the director panel shows who added a crew and takes it off, and offer
   assert.match(markup, /aria-label="Take off new-orch"/);
   assert.match(markup, /trig-point\/cairn/);
   assert.match(markup, />Add all</);
+});
+
+void test("Stops shows an alert when lifted stops cannot be read instead of an empty list", () => {
+  const renderFor = (liftsState: "read" | "not-read") => {
+    const client = new QueryClient();
+    client.setQueryData(stopQueryKeys.all(), {
+      starts: "read", liftsState, startStops: { state: "off", by: null, at: null }, waiting: [], lifts: [],
+    });
+    try { return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(renderStops))); }
+    finally { client.clear(); }
+  };
+  assert.match(renderFor("not-read"), /<p role="alert">Lifted stops can(&#x27;|')t be read<\/p>/u);
+  assert.doesNotMatch(renderFor("read"), /Lifted stops can/u);
 });

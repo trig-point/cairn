@@ -111,7 +111,7 @@ export function selectPlatforms(paths: string[] | null, touchedNightly: readonly
   return {
     windows: touchedNightly.length > 0 || paths.some((path) => /^packages\/(?:host-service|sidecar|review-store)\//u.test(path)
       || /^packages\/(?:cli|connector|herdr-client|knowledge-model|mcp|movement)\/(?:src|test)\//u.test(path)
-      || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/test-process-guard.mts", "test-support/home-variables.mts", "test-support/remove-scratch.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
+      || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/test-file-junit.mts", "scripts/test-process-guard.mts", "test-support/home-variables.mts", "test-support/remove-scratch.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
     macos: paths.some((path) => /^packages\/(?!journeys\/)[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*(?:macos|darwin|launchd)[^/]*$/u.test(path)
       || /^packages\/(?!journeys\/)[^/]+\/.*\.plist$/u.test(path) || [".github/workflows/ci.yml", "packages/critic-harness/test/seat-launcher.test.mts", "packages/critic-harness/test/judge-subscription-seat.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"].includes(path)),
   };

@@ -146,7 +146,12 @@ export async function connectEvalHost(corpusRoot: string, environment: Readonly<
 const HIT_HEADER = /^(\d+) hit\(s\):$/;
 const HIT_LINE = /^(\S.*?\.md)(?:: .*)? \[[^\]]+, matched [a-z+]*\]$/;
 const SEARCH_MODE_LINE = /^search mode: (\S+)$/m;
+const KEYWORD_ONLY_REASON_LINE = /^Keyword-only: (.+)$/m;
 const READ_ROOT_LINE = /^read root: (.+)$/m;
+
+export function parseKeywordOnlyReason(text: string): string | null {
+	return KEYWORD_ONLY_REASON_LINE.exec(text)?.[1] ?? null;
+}
 
 export interface ParsedSearch {
 	readonly paths: readonly string[];
@@ -160,8 +165,9 @@ export function parseSearchAnswer(text: string): ParsedSearch {
 	if (mode === null) throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no "search mode:" line: ${text.slice(0, 200)}`);
 	const readRoot = READ_ROOT_LINE.exec(text);
 	if (readRoot === null) throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no "read root:" line: ${text.slice(0, 200)}`);
-	if (text.startsWith("No matches for ")) return {paths: [], searchMode: mode[1], readRoot: readRoot[1]};
-	const lines = text.split("\n");
+	const body = text.replace(/^Keyword-only: [^\n]+\n+/u, "");
+	if (body.startsWith("No matches for ")) return {paths: [], searchMode: mode[1], readRoot: readRoot[1]};
+	const lines = body.split("\n");
 	const header = HIT_HEADER.exec(lines[0] ?? "");
 	if (header === null) throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no hit count: ${text.slice(0, 200)}`);
 	const paths = lines.flatMap((line) => {
@@ -217,7 +223,12 @@ export interface LatencyMeasurement {
 export async function measureSearchLatency(
 	client: SearchClient,
 	queries: readonly {readonly id: string; readonly query: string}[],
-	options: {readonly now: () => number; readonly repeats: number; readonly warmupTimeoutMs: number},
+	options: {
+		readonly now: () => number;
+		readonly repeats: number;
+		readonly warmupTimeoutMs: number;
+		readonly expectedSearchMode: "hybrid" | "keyword-only";
+	},
 ): Promise<LatencyMeasurement> {
 	if (queries.length === 0) throw new EvalError("EMPTY_QUERY_SET", "no queries to time");
 	const timed = async (queryId: string, query: string, timeoutMs: number): Promise<TimedAnswer> => {
@@ -226,6 +237,17 @@ export async function measureSearchLatency(
 		const elapsedMs = options.now() - started;
 		if (answer.isError) {
 			throw new EvalError("MCP_SEARCH_FAILED", `aidb_search failed for ${queryId}: ${answer.text}\n${client.stderrTail()}`);
+		}
+		const mode = SEARCH_MODE_LINE.exec(answer.text);
+		if (mode === null) {
+			throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no "search mode:" line: ${answer.text.slice(0, 200)}`);
+		}
+		if (mode[1] !== options.expectedSearchMode) {
+			const reason = parseKeywordOnlyReason(answer.text);
+			throw new EvalError(
+				"SEARCH_MODE_MISMATCH",
+				`aidb_search for ${queryId} answered in ${mode[1]} mode; expected ${options.expectedSearchMode}${reason === null ? "" : ` (${reason})`}`,
+			);
 		}
 		return {queryId, elapsedMs, answer};
 	};
