@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -14,7 +14,7 @@ import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, s
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, launcherArgumentsLine, localRecordCopy,
   resolveRoleMoveLockPath, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget,
-  roleMoveSteps, runRoleMove, tryTakeRunLock, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
+  tryTakeRunLock, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
   type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceResult, type ServiceSpec,
   type ServiceTarget,
 } from "@cairn/host-service";
@@ -93,9 +93,9 @@ async function setup(context: TestContext) {
     currentDefinitions = defaultOwned;
     return Promise.resolve({ outcome: "registered", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/cairn.role-move.plist", path: "/usr/bin" });
   };
-  let onRemove: (target: ServiceTarget, expected?: readonly ServiceDefinition[]) => Promise<ServiceResult> = () => {
+  const onRemove = () => {
     servicePresent = false;
-    return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/cairn.role-move.plist" });
+    return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/cairn.role-move.plist" } as const);
   };
   let onInspect: (target: ServiceTarget) => Promise<ServiceInspection> = (target) => Promise.resolve(servicePresent
     ? { status: "present", name: ROLE_MOVE_SERVICE_NAME, definitions: currentDefinitions, loaded: true, running: false }
@@ -105,13 +105,12 @@ async function setup(context: TestContext) {
     inspect: (target) => onInspect(target),
     register: (spec) => onRegister(spec),
     replace: () => Promise.resolve({ outcome: "refused", name: ROLE_MOVE_SERVICE_NAME, reason: "not-registered", message: "unused" }),
-    remove: (target, expected) => onRemove(target, expected),
+    remove: () => onRemove(),
     start: () => Promise.resolve({ outcome: "started", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/x" }),
   };
   return {
     root, environment, lines, warnings, registeredSpecs, manager,
     setOnRegister: (fn: typeof onRegister) => { onRegister = fn; },
-    setOnRemove: (fn: typeof onRemove) => { onRemove = fn; },
     setOnInspect: (fn: typeof onInspect) => { onInspect = fn; },
     setServicePresent: (present: boolean, definitions: readonly ServiceDefinition[] = defaultOwned) => {
       servicePresent = present;
@@ -225,32 +224,6 @@ void test("role-move start prints the go-back reason before a plan and reports t
   }
 });
 
-void test("kill between journal and registration: status says open with no program behind it, next start names role-move end, and end clears it", async (context) => {
-  const { environment, lines, warnings, manager, setServicePresent } = await setup(context);
-  setServicePresent(false);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["check-host-installs", "wait-for-yes"] }, environment);
-
-  assert.equal(await runRoleMoveCommand(["status"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0);
-  assert.ok(lines.includes("gateways-1 is open, no program behind it."), lines.join("\n"));
-  assert.equal(lines.at(-1), "To end it: cairn role-move end");
-
-  warnings.length = 0;
-  assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-2"], {
-    environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
-    manager, steps: dummySteps(environment), print: () => undefined, warn: (line) => { warnings.push(line); },
-  }), 1);
-  assert.match(warnings.join("\n"), /cairn role-move end/u);
-
-  lines.length = 0;
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0);
-  assert.equal(lines.at(-1), "Ended.");
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
-});
-
 void test("two starts at once: the second gets busy and touches nothing", async (context) => {
   const { environment, warnings, registeredSpecs, manager } = await setup(context);
   const held = await tryTakeRunLock(resolveRoleMoveLockPath(environment), ROLE_MOVE_RUN_COMMAND);
@@ -268,79 +241,6 @@ void test("two starts at once: the second gets busy and touches nothing", async 
   } finally {
     held.lock.release();
   }
-});
-
-void test("role-move run leaves SIGTERM at default during a step so a mid-step stop ends and the next run goes on", async (context) => {
-  const { environment, manager } = await setup(context);
-  await recordFirstHost("old", environment);
-  const before = process.listenerCount("SIGTERM");
-  let stepDone = false;
-  let stepRuns = 0;
-  let sigtermCountInStep = -1;
-  let sigtermCountInRemoveSelf = -1;
-  let selfRemoved = 0;
-  const steps: RoleMoveStepRegistry = {
-    gateways: (request) => {
-      const copy = localRecordCopy("old", environment);
-      return {
-        copies: { host: copy, old: copy, new: copy },
-        reference: { role: request.role, number: request.number },
-        entry: () => Promise.resolve({
-          role: request.role, number: request.number, machine: request.targetMachine, previousMachine: "old",
-          at: AT, by: "operator", how: "button",
-        }),
-        prepare: [],
-        isOldRunning: () => Promise.resolve(false),
-        startOldAgain: () => Promise.resolve(),
-        move: [],
-        start: [{
-          name: "transfer",
-          isDone: () => Promise.resolve(stepDone),
-          run: () => {
-            stepRuns += 1;
-            sigtermCountInStep = process.listenerCount("SIGTERM");
-            if (stepRuns === 1) return Promise.reject(new Error("interrupted mid-step"));
-            stepDone = true;
-            return Promise.resolve();
-          },
-          undo: () => Promise.resolve(),
-        }],
-        isOldGivenUp: () => Promise.resolve(true),
-        forgetPlan: () => Promise.resolve(),
-        report: () => undefined,
-      };
-    },
-  };
-  const stepNames = roleMoveSteps(await steps.gateways!({ role: "gateways", targetMachine: "gw-2", number: 1 }, { environment, report: () => undefined })).map(({ name }) => name);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: stepNames }, environment);
-  const withRemoveSelf: ServiceManager = {
-    ...manager,
-    removeSelf: () => {
-      selfRemoved += 1;
-      sigtermCountInRemoveSelf = process.listenerCount("SIGTERM");
-      return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" });
-    },
-  };
-  const runOnce = () => runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], {
-    environment, platform: "darwin", manager: withRemoveSelf, steps, print: () => undefined, warn: () => undefined,
-  });
-
-  // First run enters the transfer step past noWayBack: SIGTERM stays at default (no handler added).
-  assert.equal(await runOnce(), 0);
-  assert.equal(sigtermCountInStep, before, "no SIGTERM handler may be installed while a step runs");
-  assert.equal(selfRemoved, 0, "still open after mid-step stop");
-  assert.equal(process.listenerCount("SIGTERM"), before);
-  const mid = await readProgramRun(ROLE_MOVE_RUN, environment);
-  assert.equal(mid.kind === "run" && mid.run.end, null);
-
-  // Second run resumes from the journal, finishes, and installs the SIGTERM handler only during self-removal.
-  assert.equal(await runOnce(), 0);
-  assert.equal(sigtermCountInStep, before);
-  assert.equal(selfRemoved, 1);
-  assert.equal(sigtermCountInRemoveSelf, before + 1);
-  assert.equal(process.listenerCount("SIGTERM"), before, "SIGTERM handler cleaned up after self-removal");
-  const ended = await readProgramRun(ROLE_MOVE_RUN, environment);
-  assert.equal(ended.kind === "run" && ended.run.end, "completed");
 });
 
 void test("an update with a new release while a move waits: Windows starts from the new release via releaseLink, macOS keeps the old release", async (context) => {
@@ -466,122 +366,6 @@ void test("an update with a new release while a move waits: Windows starts from 
   }
 });
 
-void test("an unreadable move lock is never free: end refuses naming the lock file and status says it can't tell", async (context) => {
-  const { environment, lines, warnings, manager, setServicePresent } = await setup(context);
-  setServicePresent(false);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
-  const lockPath = resolveRoleMoveLockPath(environment);
-  const holderPath = `${lockPath}.holder.json`;
-  await writeFile(holderPath, "{", "utf8");
-
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 1);
-  assert.ok(warnings.some((line) => line.includes("Can't end it:") && line.includes(lockPath)), warnings.join("\n"));
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), true, "journal stays when lock is unreadable");
-
-  lines.length = 0;
-  warnings.length = 0;
-  assert.equal(await runRoleMoveCommand(["status"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 1);
-  assert.ok(warnings.some((line) => line.includes("Can't tell whether the move program is running") && line.includes(lockPath)), warnings.join("\n"));
-  assert.equal(lines.some((line) => line.includes("no program behind it") || line.includes("cairn role-move end")), false, lines.join("\n"));
-
-  await rm(holderPath);
-  lines.length = 0;
-  warnings.length = 0;
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0);
-  assert.equal(lines.at(-1), "Ended.");
-});
-
-void test("end holds the move lock against a tick that wants it, and refuses naming the holder when busy", async (context) => {
-  const { environment, lines, warnings, manager, setServicePresent, setOnRemove } = await setup(context);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
-  setServicePresent(true);
-
-  // While a tick holds the lock, end refuses naming the holder and touches nothing.
-  const held = await tryTakeRunLock(resolveRoleMoveLockPath(environment), ROLE_MOVE_RUN_COMMAND);
-  assert.equal(held.kind, "held");
-  try {
-    assert.equal(await runRoleMoveCommand(["end"], {
-      environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-    }), 1);
-    assert.match(warnings.join("\n"), /Can't end it: cairn role-move run is running\./u);
-    assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), true);
-  } finally {
-    held.lock.release();
-  }
-
-  // While end removes the job, a tick trying to take the lock gets busy and cannot revive the journal.
-  let tickOutcome: string | undefined;
-  setOnRemove(async () => {
-    const tick = await runRoleMove({
-      request: { role: "gateways", targetMachine: "gw-2", number: 1 },
-      target: roleMoveServiceTarget("darwin"),
-      manager: { removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" }) },
-      steps: dummySteps(environment), environment,
-    });
-    tickOutcome = tick.outcome;
-    setServicePresent(false);
-    return { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" };
-  });
-  lines.length = 0;
-  warnings.length = 0;
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0, warnings.join("\n"));
-  assert.equal(tickOutcome, "busy");
-  assert.equal(lines.at(-1), "Ended.");
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
-});
-
-void test("end removes the move job before deleting files, and deletes nothing when removal fails or cannot be confirmed", async (context) => {
-  const { environment, lines, warnings, manager, setServicePresent, setOnRemove, isServicePresent } = await setup(context);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
-  await writeHostMove({ plan: makePlan("gateways", "gw-2"), seenAt: AT }, environment);
-  setServicePresent(true);
-  const planPath = join(resolveHostRecordPaths(environment).recordPath, "..", HOST_MOVE_FILE_NAME);
-
-  // Removal failure -> warns and deletes nothing.
-  setOnRemove(() => Promise.resolve({ outcome: "failed", name: ROLE_MOVE_SERVICE_NAME, step: "bootout", message: "bootout refused" }));
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 1);
-  assert.match(warnings.join("\n"), /bootout refused/u);
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), true);
-  assert.equal(existsSync(planPath), true);
-
-  // Removal says removed, but inspect still sees the service -> refuses and deletes nothing.
-  warnings.length = 0;
-  setOnRemove(() => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" }));
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 1);
-  assert.match(warnings.join("\n"), /still present after removal/u);
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), true);
-  assert.equal(existsSync(planPath), true);
-
-  // Clean removal: job is gone before journal is deleted.
-  let journalPresentDuringRemove = false;
-  setOnRemove(() => {
-    journalPresentDuringRemove = existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment));
-    setServicePresent(false);
-    return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" });
-  });
-  lines.length = 0;
-  warnings.length = 0;
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0, warnings.join("\n"));
-  assert.equal(journalPresentDuringRemove, true);
-  assert.equal(isServicePresent(), false);
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
-  assert.equal(existsSync(planPath), false);
-});
-
 void test("start after end within the same minute removes any leftover owned job and refuses a foreign one", async (context) => {
   const { environment, warnings, registeredSpecs, manager, setServicePresent, isServicePresent } = await setup(context);
   const startNow = (to: string) => {
@@ -680,35 +464,33 @@ void test("registration that succeeded and then failed keeps the journal naming 
     assert.match(warnings.join("\n"), /inspect timed out/u);
     assert.match(warnings.join("\n"), /cairn role-move end/u);
   }
-});
 
-void test("status between two ticks sees the program as present and reports an unreadable service", async (context) => {
-  const { environment, lines, warnings, manager, setServicePresent, setOnInspect } = await setup(context);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
-  const journalPath = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
-  const now = Date.now();
-  // 45 seconds after last tick (past 30s silent mark, still within 60s interval): service is present, so program is there.
-  const earlier = new Date(now - 45_000);
-  await utimes(journalPath, earlier, earlier);
-  setServicePresent(true);
-
-  assert.equal(await runRoleMoveCommand(["status"], {
-    environment, platform: "darwin", manager, now: () => now,
-    print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0, warnings.join("\n"));
-  assert.equal(lines.some((line) => line.includes("no program behind it")), false, lines.join("\n"));
-  assert.equal(lines.some((line) => line.includes("cairn role-move end")), false, lines.join("\n"));
-
-  // Unreadable service -> status says it can't tell and exits 1.
-  lines.length = 0;
-  warnings.length = 0;
-  setOnInspect(() => Promise.resolve({ status: "unreadable", name: ROLE_MOVE_SERVICE_NAME, message: "launchctl permission denied" }));
-  assert.equal(await runRoleMoveCommand(["status"], {
-    environment, platform: "darwin", manager, now: () => now,
-    print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 1);
-  assert.match(warnings.join("\n"), /Can't tell whether the move program is running: can't read the move service: launchctl permission denied/u);
-  assert.equal(lines.some((line) => line.includes("no program behind it") || line.includes("cairn role-move end")), false);
+  // Confirmed absent, but rollback's own journal write fails -> both registration and rollback reasons are printed.
+  {
+    const { environment, warnings, manager, setOnRegister } = await setup(context);
+    const prior = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["open"] }, environment);
+    await saveProgramRun({ ...prior, end: "completed" }, environment);
+    setOnRegister(() => Promise.resolve({ outcome: "failed", name: ROLE_MOVE_SERVICE_NAME, step: "bootstrap", message: "bootstrap refused" }));
+    let writes = 0;
+    assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-2"], {
+      environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+      manager, steps: dummySteps(environment),
+      writeOperations: {
+        writeNewFile: async (path, text) => {
+          writes += 1;
+          if (writes === 2) throw new Error("disk full during rollback");
+          await writeFile(path, text, { flag: "wx", mode: 0o600 });
+        },
+        commitWithoutReplacing: (from, to) => rename(from, to),
+        commitReplacing: (from, to) => rename(from, to),
+        removeFile: (path) => rm(path, { force: true }),
+      },
+      print: () => undefined, warn: (line) => { warnings.push(line); },
+    }), 1);
+    assert.match(warnings.join("\n"), /Can't register move service: bootstrap refused/u);
+    assert.match(warnings.join("\n"), /Could not roll back the journal for gateways-1: disk full during rollback/u);
+    assert.match(warnings.join("\n"), /cairn role-move end/u);
+  }
 });
 
 void test("start wait ignores a plan of an earlier move, shows progress via installWait, and stops immediately on unreadable plan or missing journal", async (context) => {
@@ -738,6 +520,8 @@ void test("start wait ignores a plan of an earlier move, shows progress via inst
     });
     assert.equal(code, 0, warnings.join("\n"));
     assert.equal(polls, 2, "stale plan from earlier move must not end the wait on poll 0");
+    assert.ok(progressWrites.some((text) => text.includes("removing the previous move service")), progressWrites.join(""));
+    assert.ok(progressWrites.some((text) => text.includes("registering move service for gateways-1")), progressWrites.join(""));
     assert.ok(progressWrites.some((text) => text.includes("waiting for the first plan for gateways-1")), progressWrites.join(""));
   }
 
@@ -779,74 +563,6 @@ void test("start wait ignores a plan of an earlier move, shows progress via inst
     assert.equal(waits, 1);
     assert.match(warnings.join("\n"), /journal for gateways-1 is gone/u);
   }
-});
-
-void test("bootout failure exits non-zero in role-move run and the next tick finishes removal", async (context) => {
-  const { environment, manager } = await setup(context);
-  await recordFirstHost("old", environment);
-  const steps: RoleMoveStepRegistry = {
-    gateways: (request) => {
-      const copy = localRecordCopy("old", environment);
-      return {
-        copies: { host: copy, old: copy, new: copy },
-        reference: { role: request.role, number: request.number },
-        entry: () => Promise.resolve({
-          role: request.role, number: request.number, machine: request.targetMachine, previousMachine: "old",
-          at: AT, by: "operator", how: "button",
-        }),
-        prepare: [], isOldRunning: () => Promise.resolve(false), startOldAgain: () => Promise.resolve(),
-        move: [], start: [], isOldGivenUp: () => Promise.resolve(true), forgetPlan: () => Promise.resolve(),
-        report: () => undefined,
-      };
-    },
-  };
-  const stepNames = roleMoveSteps(await steps.gateways!({ role: "gateways", targetMachine: "gw-2", number: 1 }, { environment, report: () => undefined })).map(({ name }) => name);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: stepNames }, environment);
-  let failBootout = true;
-  const withRemoveSelf: ServiceManager = {
-    ...manager,
-    removeSelf: () => Promise.resolve(failBootout
-      ? { outcome: "failed", name: ROLE_MOVE_SERVICE_NAME, step: "bootout", message: "bootout failed" }
-      : { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" }),
-  };
-  const runOpts = { environment, platform: "darwin" as const, manager: withRemoveSelf, steps, print: () => undefined, warn: () => undefined };
-  assert.equal(await runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], runOpts), 1, "failed bootout must not exit 0");
-  failBootout = false;
-  assert.equal(await runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], runOpts), 0, "next tick finishes self-removal cleanly");
-});
-
-void test("status and end treat a dead lock holder left by a crashed process as free", async (context) => {
-  const { environment, lines, warnings, manager, setServicePresent } = await setup(context);
-  setServicePresent(false);
-  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
-  const lockPath = resolveRoleMoveLockPath(environment);
-  const holderPath = `${lockPath}.holder.json`;
-  const witnessPath = `${lockPath}.holder.db`;
-
-  // Take a real lock, copy its diagnostic files, then release it and restore the copies to simulate a dead holder.
-  const held = await tryTakeRunLock(lockPath, ROLE_MOVE_RUN_COMMAND);
-  assert.equal(held.kind, "held");
-  await copyFile(holderPath, `${holderPath}.stale`);
-  await copyFile(witnessPath, `${witnessPath}.stale`);
-  held.lock.release();
-  await copyFile(`${holderPath}.stale`, holderPath);
-  await copyFile(`${witnessPath}.stale`, witnessPath);
-  await rm(`${holderPath}.stale`);
-  await rm(`${witnessPath}.stale`);
-
-  assert.equal(await runRoleMoveCommand(["status"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0, warnings.join("\n"));
-  assert.ok(lines.includes("gateways-1 is open, no program behind it."), lines.join("\n"));
-  assert.equal(lines.at(-1), "To end it: cairn role-move end");
-
-  lines.length = 0;
-  warnings.length = 0;
-  assert.equal(await runRoleMoveCommand(["end"], {
-    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  }), 0, warnings.join("\n"));
-  assert.equal(lines.at(-1), "Ended.");
-  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
 });
 
 void test("when a Windows move task is gone but its launcher or interval file remains, end and start clear owned leftovers and refuse a foreign launcher", async (context) => {

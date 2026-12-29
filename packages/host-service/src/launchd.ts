@@ -1189,6 +1189,7 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
       return finishRemoval(name, path, guard, existing);
     },
 
+    // The move lock is what makes sure that the job is ours.
     async removeSelf(target: ServiceTarget) {
       const name = serviceName(target);
       const unsupported = targetProblem(target, platform, "remove");

@@ -16,7 +16,7 @@ import {
 import type { AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { definitionRoot, type ReleaseLinkPaths } from "./definition-root.ts";
-import type { InstallProgress } from "./install-progress.ts";
+import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
 import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
 import { removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -44,15 +44,22 @@ type Context = Output & Readonly<{
   waitTimeoutMilliseconds?: number;
   pollIntervalMilliseconds?: number;
   now?: () => number;
+  emitTelemetry?: typeof emitCommandRun;
 }>;
 
 export async function runRoleMoveCommand(args: readonly string[], context: Context): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
+  let telemetrySent = false;
+  const emitTelemetryOnce = async (code: number): Promise<void> => {
+    if (telemetrySent) return;
+    telemetrySent = true;
+    await (context.emitTelemetry ?? emitCommandRun)("role-move-command.ts", started, code, context.environment);
+  };
   try {
     const [action, flag, giveUp] = args;
     if (action === "start") return exitCode = await runStart(args.slice(1), context);
-    if (action === "run") return exitCode = await runWorker(args.slice(1), context);
+    if (action === "run") return exitCode = await runWorker(args.slice(1), context, emitTelemetryOnce);
     const isKnown = args.length === 1 ? action === "status" || action === "end" : args.length === 3 && action === "end" && flag === "--give-up";
     if (!isKnown) {
       context.warn(ROLE_MOVE_USAGE);
@@ -63,7 +70,7 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
     context.warn(error instanceof Error ? error.message : String(error));
     if (error instanceof UnreadableHostFile && args[0] === "status") context.warn(`See ${recordGuide("gateways")}`);
     return exitCode;
-  } finally { await emitCommandRun("role-move-command.ts", started, exitCode, context.environment); }
+  } finally { await emitTelemetryOnce(exitCode); }
 }
 
 function parseRole(value: string | undefined): MoveReference["role"] | undefined {
@@ -162,7 +169,7 @@ async function runStart(args: readonly string[], context: Context): Promise<numb
   );
 }
 
-async function runWorker(args: readonly string[], context: Context): Promise<number> {
+async function runWorker(args: readonly string[], context: Context, emitTelemetryOnce: (code: number) => Promise<void>): Promise<number> {
   let values: Readonly<Record<string, string | undefined>>;
   try {
     ({ values } = parseArgs({
@@ -191,7 +198,9 @@ async function runWorker(args: readonly string[], context: Context): Promise<num
       ...(context.writeOperations === undefined ? {} : { operations: context.writeOperations }),
       ...(context.clock === undefined ? {} : { clock: context.clock }),
       report: context.print,
-      onSelfRemoveStart: () => {
+      onSelfRemoveStart: async () => {
+        // On macOS bootout delivers SIGTERM and exits before finally, so emit telemetry once here.
+        await emitTelemetryOnce(0);
         if (!sigtermInstalled) {
           sigtermInstalled = true;
           process.on("SIGTERM", onSigterm);
@@ -378,11 +387,6 @@ async function whyNotEndUnderLock(run: ProgramRun | undefined, entries: Entries,
 }
 
 async function acquireEndLock(environment: ConfigEnvironment, warn: (line: string) => void) {
-  const lockState = await readLockActivity(environment);
-  if (lockState.kind === "unreadable") {
-    warn(`Can't end it: can't read the move lock ${lockState.path}: ${lockState.cause}`);
-    return undefined;
-  }
   const lockPath = resolveRoleMoveLockPath(environment);
   const attempt = await tryTakeRunLock(lockPath, ROLE_MOVE_END_COMMAND);
   if (attempt.kind === "busy") {
@@ -396,6 +400,27 @@ async function acquireEndLock(environment: ConfigEnvironment, warn: (line: strin
     return undefined;
   }
   return { lock: attempt.lock, lockPath };
+}
+
+async function removeMoveServiceForEnd(context: Context): Promise<Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false }>> {
+  if (!hasServiceManager(context)) return { ok: true, removed: false };
+  const target = moveTarget(context);
+  const launchersDir = target.kind === "windows-task"
+    ? (context.launchersDirectory ?? join(resolveHostInstallPaths(context.environment, "").cairnState, "launchers"))
+    : undefined;
+  const waitContext = { ...(context.progress === undefined ? {} : { progress: context.progress }), print: context.print, elapsed: true, heartbeat: true };
+  const removal = await installWait(
+    waitContext,
+    "removing the move service",
+    context.progressClock ?? installProgressClock,
+    () => removeOwnedMoveJob(serviceManagerFor(context), target, launchersDir),
+    (result) => result.ok,
+  );
+  if (!removal.ok) {
+    context.warn(`Can't end it: ${removal.message}`);
+    return { ok: false };
+  }
+  return { ok: true, removed: removal.removed };
 }
 
 /** Throws away what nobody goes on with, under the move lock after removing and confirming the OS job absent. */
@@ -413,19 +438,9 @@ async function endMove(context: Context, giveUp?: string): Promise<number> {
       for (const line of refusal) warn(line);
       return 1;
     }
-    let removedJob = false;
-    if (hasServiceManager(context)) {
-      const target = moveTarget(context);
-      const launchersDir = target.kind === "windows-task"
-        ? (context.launchersDirectory ?? join(resolveHostInstallPaths(environment, "").cairnState, "launchers"))
-        : undefined;
-      const removal = await removeOwnedMoveJob(serviceManagerFor(context), target, launchersDir);
-      if (!removal.ok) {
-        warn(`Can't end it: ${removal.message}`);
-        return 1;
-      }
-      removedJob = removal.removed;
-    }
+    const serviceRemoval = await removeMoveServiceForEnd(context);
+    if (!serviceRemoval.ok) return 1;
+    const removedJob = serviceRemoval.removed;
     const own = run === undefined ? undefined : ownEntry(run, entries);
     if (own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
     if (run !== undefined) for (const line of describe(run)) print(line);

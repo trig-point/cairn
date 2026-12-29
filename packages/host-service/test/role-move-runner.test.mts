@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
   DEFAULT_ROLE_MOVE_STEPS, localRecordCopy, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME,
   ROLE_MOVE_START_COMMAND, roleMoveId, roleMoveServiceTarget, roleMoveSteps, runRoleMove, tryTakeRunLock,
@@ -223,7 +223,7 @@ void test("runRoleMove records thrown factory and step-runner errors as the jour
     },
   };
 
-  // Factory throws -> saved as reason in the journal, job left alone.
+  // Factory throws -> saved on the current step (not journal.reason), job left alone.
   await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["open", "copy-state"] }, environment);
   const factoryFailed = await runRoleMove({
     request, target, manager, environment, clock: fastClock, report,
@@ -233,10 +233,11 @@ void test("runRoleMove records thrown factory and step-runner errors as the jour
   assert.equal(removeCalls, 0);
   const afterFactory = await readProgramRun(ROLE_MOVE_RUN, environment);
   assert.equal(afterFactory.kind, "run");
-  assert.equal(afterFactory.run.reason, "fleet config unreadable");
+  assert.equal(afterFactory.run.reason, null, "step failure must not be copied onto journal.reason");
   assert.equal(afterFactory.run.steps[0]!.reason, "fleet config unreadable");
+  assert.equal(programRunProgress(afterFactory.run).reason, "fleet config unreadable");
 
-  // Step mismatch thrown by continueRoleMove (e.g. after an update) -> saved as reason too.
+  // Step mismatch thrown by continueRoleMove (e.g. after an update) -> saved on the current step too.
   const mismatch = await runRoleMove({
     request, target, manager, environment, clock: fastClock, report,
     steps: { gateways: (req) => fakeParts(req, environment) },
@@ -245,7 +246,8 @@ void test("runRoleMove records thrown factory and step-runner errors as the jour
   assert.equal(removeCalls, 0);
   const afterMismatch = await readProgramRun(ROLE_MOVE_RUN, environment);
   assert.equal(afterMismatch.kind, "run");
-  assert.match(afterMismatch.run.reason ?? "", /was started with other steps/u);
+  assert.equal(afterMismatch.run.reason, null);
+  assert.match(afterMismatch.run.steps[0]!.reason ?? "", /was started with other steps/u);
 });
 
 void test("bootout failure returns removed false on completed and absent journals, and the next tick finishes after confirming on disk", async (context) => {

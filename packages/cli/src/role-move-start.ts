@@ -223,7 +223,15 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
 
     const paths = resolveHostInstallPaths(environment, "");
     const launchersDir = platform === "win32" ? (context.launchersDirectory ?? join(paths.cairnState, "launchers")) : undefined;
-    const cleared = await removeOwnedMoveJob(manager, target, launchersDir);
+    const waitContext = { ...(progress === undefined ? {} : { progress }), print, elapsed: true, heartbeat: true };
+    const waitClock = progressClock ?? installProgressClock;
+    const cleared = await installWait(
+      waitContext,
+      "removing the previous move service",
+      waitClock,
+      () => removeOwnedMoveJob(manager, target, launchersDir),
+      (result) => result.ok,
+    );
     if (!cleared.ok) {
       warn(`Can't start move: ${cleared.message}`);
       return 1;
@@ -244,15 +252,22 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
       ...(environment.XDG_STATE_HOME === undefined ? {} : { stateHome: environment.XDG_STATE_HOME }),
     }), releaseLink);
 
-    let registerFailure: string | undefined;
-    try {
-      const registered = await manager.register(spec);
-      if (registered.outcome !== "registered") registerFailure = serviceError(registered);
-    } catch (error) {
-      registerFailure = error instanceof Error ? error.message : String(error);
-    }
-    if (registerFailure !== undefined) {
-      warn(`Can't register move service: ${registerFailure}`);
+    const registration = await installWait(
+      waitContext,
+      `registering move service for ${id}`,
+      waitClock,
+      async (): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; message: string }>> => {
+        try {
+          const registered = await manager.register(spec);
+          return registered.outcome === "registered" ? { ok: true } : { ok: false, message: serviceError(registered) };
+        } catch (error) {
+          return { ok: false, message: error instanceof Error ? error.message : String(error) };
+        }
+      },
+      (result) => result.ok,
+    );
+    if (!registration.ok) {
+      warn(`Can't register move service: ${registration.message}`);
       await rollbackAfterFailedRegister(manager, target, id, existing.previousEnded, environment, writeOperations, warn);
       return 1;
     }

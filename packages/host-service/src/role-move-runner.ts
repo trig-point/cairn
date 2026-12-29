@@ -53,8 +53,8 @@ export type RoleMoveRunOptions = Readonly<{
   operations?: ConfigWriteOperations;
   clock?: RetryClock;
   report?: (line: string) => void;
-  /** Called right before `removeSelf` starts so the CLI can treat the resulting SIGTERM as a clean exit. */
-  onSelfRemoveStart?: () => void;
+  /** Called right before `removeSelf` starts so the CLI can flush telemetry and treat SIGTERM as a clean exit. */
+  onSelfRemoveStart?: () => Promise<void> | void;
 }>;
 
 async function takeRunnerLock(lockPath: string, clock: RetryClock): Promise<LockAttempt> {
@@ -75,7 +75,7 @@ async function removeOwnJob(
   environment: ConfigEnvironment,
   operations: ConfigWriteOperations | undefined,
   report: (line: string) => void,
-  onSelfRemoveStart?: () => void,
+  onSelfRemoveStart?: () => Promise<void> | void,
 ): Promise<boolean> {
   // Re-read under the lock so a newer start that replaced the journal never loses its job.
   const current = await readProgramRun(ROLE_MOVE_RUN, environment);
@@ -97,7 +97,7 @@ async function removeOwnJob(
     report("Self-removal is not supported by this service manager.");
     return false;
   }
-  onSelfRemoveStart?.();
+  await onSelfRemoveStart?.();
   const result: ServiceResult = await manager.removeSelf(target);
   if (result.outcome === "removed" || (result.outcome === "refused" && result.reason === "not-registered")) return true;
   const message = result.outcome === "failed" || result.outcome === "refused" ? result.message : result.outcome;
@@ -116,11 +116,13 @@ async function recordRunnerFailure(
     const current = await readProgramRun(ROLE_MOVE_RUN, environment);
     if (current.kind !== "run" || current.run.id !== expectedId || current.run.end !== null) return;
     const stepName = programRunProgress(current.run).step;
+    if (stepName === null) {
+      await saveProgramRun({ ...current.run, reason: message }, environment, operations);
+      return;
+    }
     const now = new Date().toISOString();
-    const steps = stepName === null
-      ? current.run.steps
-      : current.run.steps.map((step) => step.name === stepName ? { ...step, reason: message, at: step.at ?? now } : step);
-    await saveProgramRun({ ...current.run, reason: message, steps }, environment, operations);
+    const steps = current.run.steps.map((step) => step.name === stepName ? { ...step, reason: message, at: step.at ?? now } : step);
+    await saveProgramRun({ ...current.run, steps }, environment, operations);
   } catch (error) {
     report(`Could not record failure in move journal: ${error instanceof Error ? error.message : String(error)}`);
   }

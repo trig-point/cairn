@@ -1473,3 +1473,56 @@ void test("Windows removeSelf runs disable, unregister, launcher, interval in or
   assert.doesNotMatch(script, /Stop-ScheduledTask|TerminateAndWait|SendStop/u, "removeSelf must not stop its own running job");
   assert.equal(tool.remaining(), 0);
 });
+
+void test("Windows removeSelf re-enables the task when unregister fails and catches unexpected script errors with partial state", async () => {
+  const launcher = `${WORK}\\launchers\\${TASK}.ps1`;
+  const target = { kind: "windows-task", taskName: TASK } as const;
+  const answers = [
+    said("remove-self", { status: "incomplete", step: "unregister", errors: ["unregister: access denied"], taskRemains: true, launcherRemains: true, intervalRemains: true }),
+    said("remove-self", { status: "incomplete", step: "unregister", errors: ["unregister: access denied", "re-enable: task disabled"], taskRemains: true, launcherRemains: true, intervalRemains: true }),
+    said("remove-self", { status: "failed", step: "find", message: "find: scheduler unreachable", errors: ["find: scheduler unreachable"], taskRemains: null, launcherRemains: null, intervalRemains: null }, 1),
+    said("remove-self", { status: "failed", step: "delete-launcher", message: "delete-launcher: file locked; read-back: access denied", errors: ["delete-launcher: file locked", "read-back: access denied"], taskRemains: false, launcherRemains: true, intervalRemains: null }, 1),
+  ];
+  const tool = replay(...answers);
+  const service = manager(tool.runTool);
+
+  const unregisterFailed = await service.removeSelf!(target);
+  assert.equal(unregisterFailed.outcome, "failed");
+  if (unregisterFailed.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(unregisterFailed.step, "unregister");
+  assert.match(unregisterFailed.message, /the scheduled task.*unregister: access denied/u);
+
+  const reenableFailed = await service.removeSelf!(target);
+  assert.equal(reenableFailed.outcome, "failed");
+  if (reenableFailed.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(reenableFailed.step, "unregister");
+  assert.ok(reenableFailed.message.includes("unregister: access denied"), reenableFailed.message);
+  assert.ok(reenableFailed.message.includes("re-enable: task disabled"), reenableFailed.message);
+
+  const earlyCatch = await service.removeSelf!(target);
+  assert.equal(earlyCatch.outcome, "failed");
+  if (earlyCatch.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(earlyCatch.step, "find");
+  assert.ok(earlyCatch.message.includes("find: scheduler unreachable"), earlyCatch.message);
+
+  const lateCatch = await service.removeSelf!(target);
+  assert.equal(lateCatch.outcome, "failed");
+  if (lateCatch.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(lateCatch.step, "delete-launcher");
+  assert.ok(lateCatch.message.includes(launcher), lateCatch.message);
+  assert.ok(lateCatch.message.includes("delete-launcher: file locked"), lateCatch.message);
+  assert.ok(lateCatch.message.includes("read-back: access denied"), lateCatch.message);
+
+  // Verify the generated script re-enables after failed unregister and wraps the body in an outer try/catch.
+  const script = tool.calls[0]!.script;
+  const outerTry = script.indexOf("try {\n  $hadTask = $null -ne (Find-Task $name)");
+  const unregisterAt = script.indexOf("Unregister-ScheduledTask");
+  const reenableAt = script.indexOf("Enable-ScheduledTask -TaskPath '\\' -TaskName $name");
+  const readBackAt = script.indexOf("$step = 'read-back'");
+  const outerCatch = script.lastIndexOf("} catch {");
+  assert.ok(outerTry > 0, "outer try must wrap Find-Task and Test-Path");
+  assert.ok(unregisterAt > outerTry && reenableAt > unregisterAt, "Enable-ScheduledTask must follow failed Unregister-ScheduledTask");
+  assert.ok(outerCatch > readBackAt, "outer catch must wrap read-back too");
+  assert.ok(script.slice(outerCatch).includes("status = 'failed'") && script.slice(outerCatch).includes("taskRemains = $taskRemains"), "outer catch must emit partial state");
+  assert.equal(tool.remaining(), 0);
+});
