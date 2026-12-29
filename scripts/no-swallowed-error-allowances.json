@@ -983,10 +983,6 @@
     "count": 4,
     "reason": "npmCodexBinary: catch without a binding; nativeLaunchTarget: catch without a binding; ownerPid: silent rejection handler; removeLinkAfterExit: caught error not rethrown, returned or recorded."
   },
-  "packages/connector/src/model-gateway/acceptance.ts": {
-    "count": 1,
-    "reason": "geminiVerdict: catch without a binding."
-  },
   "packages/connector/src/model-gateway/balancer-keys.ts": {
     "count": 13,
     "reason": "module scope: silent rejection handler (x5); module scope: catch without a binding (x7); parseJsonFields: catch without a binding."
