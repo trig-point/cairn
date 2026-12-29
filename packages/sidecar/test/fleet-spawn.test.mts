@@ -2301,7 +2301,7 @@ void test("a Gemini model mismatch refuses the start with both models, closes on
     assert.match(response.message, /Gemini 4 Neon \(High\)/u);
     assert.match(response.message, /gemini-3\.1-flash-lite-preview/u);
     assert.equal(harness.dispatcher.actions.includes("pane.close"), agentEnded);
-    if (!agentEnded) assert.match(response.message, /left running/u);
+    if (!agentEnded) assert.match(response.message, /still runs in pane pane-1/u);
   }
 
   // Connector restart between agent.start and its reply recovers the recorded mismatch refusal, never "started".

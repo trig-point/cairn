@@ -5683,26 +5683,31 @@ export class ActionExecutor {
   /** /exit, and Enter only once the box is read holding exactly that. */
   private async askSwitchGeminiToLeave(entry: PendingAction, { home, process: target }: SavedSwitch,
     latestWriteAtMs: number): Promise<"endLate" | undefined> {
-    // Past the time the switch allows for writing, the pane may already be someone else's.
+    return await this.askGeminiToExitOnWindows(entry, home.paneId, target.pid, latestWriteAtMs);
+  }
+
+  /** Types /exit into a proven Windows agy pane and waits for exit; shared by switch and start mismatch. */
+  private async askGeminiToExitOnWindows(entry: PendingAction, paneId: string, pid: number,
+    latestWriteAtMs: number): Promise<"endLate" | undefined> {
     const late = () => this.wallClock().getTime() >= latestWriteAtMs;
     const wait = () => Deadline.after(Math.max(0, Math.min(SWITCH_EXIT_WAIT_MS, entry.deadline.remainingMs() - SWITCH_END_MAX_SCREEN_AGE_MS)), this.clock);
     try {
       if (late()) return "endLate";
-      await this.requestDaemon(entry, "pane.send_text", { pane_id: home.paneId, text: "/exit" }, "ok", undefined, { readOnly: true });
+      await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: "/exit" }, "ok", undefined, { readOnly: true });
       const typed = wait();
       let entered = false;
-      while (this.processAlive(target.pid) && !(entered = await this.holdsExitText(entry, home.paneId, typed)) && !typed.expired()) {
+      while (this.processAlive(pid) && !(entered = await this.holdsExitText(entry, paneId, typed)) && !typed.expired()) {
         await this.waitForLaunchPoll(typed);
       }
-      if (!entered || !this.processAlive(target.pid)) return undefined;
+      if (!entered || !this.processAlive(pid)) return undefined;
       if (late()) return "endLate";
-      await this.requestDaemon(entry, "pane.send_keys", { pane_id: home.paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
+      await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["enter"] }, "ok", undefined, { readOnly: true });
     } catch (error: unknown) {
       this.onDiagnostic("Could not ask agy to leave", safeErrorName(error));
       return undefined;
     }
     const gone = wait();
-    while (this.processAlive(target.pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
+    while (this.processAlive(pid) && !gone.expired()) await this.waitForLaunchPoll(gone);
     return undefined;
   }
 
@@ -5788,15 +5793,21 @@ export class ActionExecutor {
     }
   }
 
-  private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
+  private signalProcessTerm(pid: number, label: string): "sent" | "exited" | "failed" {
     try {
       process.kill(pid, "SIGTERM");
-      return true;
+      return "sent";
     } catch (error: unknown) {
-      this.onDiagnostic("Could not signal Claude", safeErrorName(error));
-      entry.sent = false;
-      return false;
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return "exited";
+      this.onDiagnostic(`Could not signal ${label}`, safeErrorName(error));
+      return "failed";
     }
+  }
+
+  private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
+    if (this.signalProcessTerm(pid, "Claude") === "sent") return true;
+    entry.sent = false;
+    return false;
   }
 
   /** The refusal every comparison shares, with a line naming which one it was. */
@@ -8365,24 +8376,14 @@ export class ActionExecutor {
       return false;
     }
     const proof: ReadyProof = { ...target, sequence: 0, argvDigest: marker.argvDigest };
-    const endDeadline = Deadline.after(Math.min(2_000, Math.max(0, entry.deadline.remainingMs())), this.clock);
     if (this.platform === "win32") {
-      try {
-        await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+c"] }, "ok", endDeadline, { readOnly: true });
-        await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+c"] }, "ok", endDeadline, { readOnly: true });
-      } catch (error: unknown) {
-        this.onDiagnostic("Could not ask Gemini to exit", safeErrorName(error));
-        return false;
-      }
-    } else {
-      try {
-        process.kill(target.pid, "SIGTERM");
-      } catch (error: unknown) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
-        this.onDiagnostic("Could not signal Gemini process", safeErrorName(error));
-        return false;
-      }
+      await this.askGeminiToExitOnWindows(entry, paneId, target.pid, this.wallClock().getTime() + entry.deadline.remainingMs());
+      return await this.provenProcessState(proof) === "exited";
     }
+    const signaled = this.signalProcessTerm(target.pid, "Gemini process");
+    if (signaled === "exited") return true;
+    if (signaled === "failed") return false;
+    const endDeadline = Deadline.after(Math.min(2_000, Math.max(0, entry.deadline.remainingMs())), this.clock);
     while (!endDeadline.expired()) {
       if (await this.provenProcessState(proof) === "exited") return true;
       await this.waitForLaunchPoll(endDeadline);

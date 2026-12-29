@@ -107,12 +107,11 @@ function formatRequestedGeminiModel(requested: Readonly<{ model: string; effort?
 }
 
 function matchesRequestedPair(requested: ModelPair, actual: ModelPair): boolean {
-  if (requested.effort === null) {
-    const requestedBase = parseGeminiModelAndEffort(requested.model).model ?? requested.model;
-    const actualBase = parseGeminiModelAndEffort(actual.model).model ?? actual.model;
-    return requestedBase === actualBase;
-  }
-  return sameGeminiPair(requested, actual);
+  const requestedBase = parseGeminiModelAndEffort(requested.model).model ?? requested.model;
+  const actualBase = parseGeminiModelAndEffort(actual.model).model ?? actual.model;
+  if (requestedBase !== actualBase) return false;
+  if (requested.effort === null || actual.effort === null) return true;
+  return requested.effort === actual.effort;
 }
 
 /** Finds the lowest composer's upper rule index, or the end of rows when none is drawn. */

@@ -61,8 +61,8 @@ export function codexVersionRefusalLine(requiredVersion: string, found: string):
 }
 
 /** The one caller line when agy reports running another model than the one asked for. */
-export function geminiModelMismatchLine(requestedModel: string, actualModel: string, agentEnded: boolean): string {
-  return agentEnded
-    ? `agy ran ${actualModel} instead of ${requestedModel}.`
-    : `agy ran ${actualModel} instead of ${requestedModel}, and the process could not be proved so it was left running.`;
+export function geminiModelMismatchLine(requestedModel: string, actualModel: string, agentEnded: boolean, paneId?: string): string {
+  if (agentEnded) return `agy ran ${actualModel} instead of ${requestedModel}.`;
+  const where = paneId === undefined ? "" : ` in pane ${paneId}`;
+  return `agy ran ${actualModel} instead of ${requestedModel}; the agent still runs${where} because the process could not be proved.`;
 }

@@ -166,6 +166,20 @@ void test("gemini model mismatch flags the captured wrapped warning, ignores har
     requestedModel: "gemini-3.1-flash-lite-preview",
     actualModel: "Gemini 4 Neon · high",
   });
+  // No effort asked: agy's own default effort in the footer is still the requested model.
+  assert.equal(geminiModelMismatch(footerOnlyMismatch, { model: "gemini-4-neon" }), undefined);
+  assert.deepEqual(geminiModelMismatch(footerOnlyMismatch, { model: "gemini-4-neon-medium" }), {
+    requestedModel: "gemini-4-neon-medium",
+    actualModel: "Gemini 4 Neon · high",
+  });
+  // Effort asked, but agy shows no level: a level that is not shown is no refusal.
+  const noLevelWarning = [
+    "⚠ Warning",
+    '  ⎿  model gemini-4-neon-medium is not recognized. Using "Gemini 4 Neon" instead.',
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+  ].join("\n");
+  assert.equal(geminiModelMismatch(noLevelWarning, { model: "gemini-4-neon", effort: "medium" }), undefined);
   assert.equal(geminiModelMismatch(footerOnlyMismatch.replace("Gemini 4 Neon · high", "unrecognized footer text"), {
     model: "gemini-3.1-flash-lite-preview",
   }), undefined);
