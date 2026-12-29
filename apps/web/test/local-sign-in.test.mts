@@ -488,6 +488,29 @@ void test("the first list announces another live sign-in and a failed end stays 
   await notice.getByRole("button", { name: "End it" }).click();
   await tab.getByRole("region", { name: "Local sign-ins" }).getByText(/^Ended /u).waitFor();
   assert.equal(await notice.getByText("Could not confirm sign-in ended").isVisible(), true);
+  const retried = tab.waitForRequest(request => new URL(request.url()).pathname === LOCAL_SIGN_IN_END_OTHER_PATH);
+  await notice.getByRole("button", { name: "Try again" }).click();
+  assert.deepEqual((await retried).postDataJSON(), { ownerId: "other" });
+});
+
+void test("Corpus shows one local sign-in notice within the phone viewport", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const list: LocalSignInRow[] = [
+    { ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 },
+    { ownerId: "other", browser: "Chrome on Windows", createdAt: 2_000, usedAt: 2_000 },
+  ];
+  const played = await browserAtHost(context, { list });
+  const tab = await played.tab();
+  await tab.setViewportSize({ width: 390, height: 844 });
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  await tab.goto(`${ORIGIN}/corpus`);
+  const corpus = tab.locator(".corpus-desktop");
+  await corpus.first().waitFor();
+  const notice = tab.getByRole("complementary", { name: "New local sign-ins" });
+  await notice.getByRole("button", { name: "End it" }).waitFor({ timeout: 5_000 });
+  assert.equal(await notice.count(), 1);
+  const bounds = await corpus.first().boundingBox();
+  assert.ok(bounds !== null && bounds.y > 0 && bounds.y + bounds.height <= tab.viewportSize()!.height + 1);
 });
 
 void test("a signed-out socket close sends the page to sign-in", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {

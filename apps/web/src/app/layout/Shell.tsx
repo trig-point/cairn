@@ -1,4 +1,3 @@
-import { LocalSignInNotice } from "../LocalSignIns.js";
 import { Link, useRouter, type AnyRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
@@ -135,7 +134,7 @@ export function Shell({
     // The frame and both scrollers are positioned, so that they clip hidden absolute text in their rows.
     // Otherwise that text makes the whole page as long as the list.
     <div
-      className={`relative grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
+      className={`relative grid h-[var(--cairn-page-height,100dvh)] w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
     >
       {showsFullScreen ? null : (
@@ -150,7 +149,6 @@ export function Shell({
       )}
 
       <div className="min-w-0">
-        <LocalSignInNotice />
         {hostUpdateBanner}
         {buildRevisionBanner}
         {chrome.topStrip}

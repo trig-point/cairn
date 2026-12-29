@@ -15,6 +15,8 @@ export const LOCAL_SIGN_IN_IDLE_MS = 30 * 24 * 60 * 60 * 1_000;
 export const LOCAL_SIGN_IN_USE_SAVE_MS = 60 * 60 * 1_000;
 export const LOCAL_SIGN_IN_SAVE_RETRY_MS = 30_000;
 
+const SIGN_IN_END_NOT_SAVED = "Signed out here. The host didn't save it.";
+
 type Stored = { ownerId: string; tokenHash: string; createdAt: number; usedAt: number; acceptedAt?: number; browser?: string };
 
 function isStored(value: unknown): value is Stored {
@@ -231,7 +233,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       // A clock that was set back must not stretch the 30 days.
       add({ ...record, browser: knownBrowser(record.browser), usedAt: Math.min(record.usedAt, now()),
         ...(typeof record.acceptedAt === "number" && Number.isFinite(record.acceptedAt)
-          ? { acceptedAt: Math.min(record.acceptedAt, now()) } : { acceptedAt: record.usedAt }) });
+          ? { acceptedAt: Math.min(record.acceptedAt, now()) } : { acceptedAt: Math.min(record.usedAt, now()) }) });
     }
   }
   load(found);
@@ -359,7 +361,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (hash === undefined) return ended.has(body.ownerId) ? replySettings(response, 200, {})
       : replySettings(response, 404, { error: "Sign-in unavailable" });
     return await drop(hash) ? replySettings(response, 200, {})
-      : replySettings(response, 503, { error: "Signed out here. The host didn't save it." });
+      : replySettings(response, 503, { error: SIGN_IN_END_NOT_SAVED });
   };
   const route = async (request: IncomingMessage, response: ServerResponse, path: string): Promise<void> => {
     if (path === LOCAL_SIGN_IN_LIST_PATH || path === LOCAL_SIGN_IN_END_OTHER_PATH) return manage(request, response, path);
@@ -378,7 +380,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       // Also for one that is ended here and not saved yet.
       if (find(header(request)) !== undefined || unsaved.has(tokenHash)) {
         return await drop(tokenHash) ? replySettings(response, 200, {})
-          : replySettings(response, 503, { error: "Signed out here. The host didn't save it." });
+          : replySettings(response, 503, { error: SIGN_IN_END_NOT_SAVED });
       }
     }
     answerHeld(request, response, path);

@@ -381,7 +381,7 @@ void test("a host bound to ::1 signs in too, and one bound elsewhere says why no
   assert.deepEqual(await everywhere.mint(), { status: 409, body: { error: "Sign-in needs the host on 127.0.0.1 or ::1" } });
 });
 
-void test("uses inside an hour write nothing, a later one writes once, and a restart keeps that time", async context => {
+void test("acceptance and page use each save once per hour and survive restart", async context => {
   const world = await host(context, { storage: true });
   const token = await world.signIn();
   const written = world.writes.length;
@@ -625,6 +625,12 @@ void test("a stored time in the future counts as now", async context => {
   file.signIns[0]!.usedAt += 2 * LOCAL_SIGN_IN_IDLE_MS;
   await writeFile(world.path, JSON.stringify(file));
   await world.start(world.handle.address.port);
+  const response = await world.call(LOCAL_SIGN_IN_LIST_PATH, {
+    method: "POST", headers: { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token },
+  });
+  assert.equal(response.status, 200);
+  const list = await response.json() as LocalSignInList;
+  assert.equal(list.signIns.find(row => row.ownerId === list.currentOwnerId)?.usedAt, world.clock.now);
   world.advance(LOCAL_SIGN_IN_IDLE_MS);
   assert.equal((await world.check(token)).status, 401);
 });

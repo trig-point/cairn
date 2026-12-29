@@ -1,3 +1,4 @@
+import { LocalSignInNotice } from "./LocalSignIns.js";
 import {
   createRootRouteWithContext,
   createRoute,
@@ -317,7 +318,12 @@ function AuthenticatedLayout(): React.JSX.Element {
 
   return (
     <CorpusSessionProvider>
-      <Outlet />
+      <div className="grid h-dvh grid-rows-[auto_minmax(0,1fr)]">
+        <LocalSignInNotice />
+        <div className="min-h-0 overflow-auto [--cairn-page-height:100%]">
+          <Outlet />
+        </div>
+      </div>
     </CorpusSessionProvider>
   );
 }
