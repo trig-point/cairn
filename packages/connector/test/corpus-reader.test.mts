@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
 import { parseConnectorFrame, serializeFrame, type CorpusReadResult } from "@cairn/contract/fleet";
-import { createKeptSearchStore, KEPT_SEARCH_WAIT_MS, STILL_SEARCHING_TEXT } from "@cairn/corpus-core";
+import { createKeptSearchStore } from "@cairn/corpus-core";
 import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { edgeShapedPeer, closePeer } from "./support/edge-shaped-peer.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -357,10 +357,10 @@ void test("a replacement during a kept bridge search drops it so the next ask st
         pid: sessions.length, initialize: () => ready.promise, ping: () => Promise.resolve(),
         call: async (tool, arguments_, signal) => {
           const outcome = await kept.call({
-            tool, args: arguments_, signal, checkCorpusId: () => Promise.resolve(1),
+            corpusRoot: "/corpus", tool, args: arguments_, ...(signal === undefined ? {} : { signal }), checkCorpusId: () => Promise.resolve(1),
             run: () => { const scan = deferred<{ value: string; corpusId: number; cacheable: boolean }>(); scans.push(scan); return scan.promise; },
           });
-          const text = outcome.status === "searching" ? STILL_SEARCHING_TEXT : outcome.status === "result" ? outcome.value : "queue-full";
+          const text = outcome.status === "searching" ? "Still searching. Ask again in a few minutes." : outcome.status === "result" ? outcome.value : "queue-full";
           return { isError: false, text, residentBytes: OVER };
         },
         close: () => { closeRequested.resolve(); return closed.promise; }, onExit: () => undefined,
@@ -370,9 +370,9 @@ void test("a replacement during a kept bridge search drops it so the next ask st
   reader.start();
   sessions[0]!.ready.resolve(); await sessions[0]!.ready.promise;
   const firstAsk = reader.call("aidb_suggest_bridges", {});
-  assert.equal(await waitUntil(() => scans.length === 1 && helperTimer.countDelay(KEPT_SEARCH_WAIT_MS) === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
-  now += KEPT_SEARCH_WAIT_MS; helperTimer.runDelay(KEPT_SEARCH_WAIT_MS);
-  assert.deepEqual(await firstAsk, { outcome: "answered", isError: false, text: STILL_SEARCHING_TEXT });
+  assert.equal(await waitUntil(() => scans.length === 1 && helperTimer.countDelay(20_000) === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  now += 20_000; helperTimer.runDelay(20_000);
+  assert.deepEqual(await firstAsk, { outcome: "answered", isError: false, text: "Still searching. Ask again in a few minutes." });
   // First search is still unfinished, yet it holds no read open so the quiet-minute replacement runs.
   assert.equal(readerTimer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 1);
   now += CORPUS_READER_REPLACE_QUIET_MS; readerTimer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);

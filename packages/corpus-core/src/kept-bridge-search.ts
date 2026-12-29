@@ -5,8 +5,8 @@ export const KEPT_SEARCH_RETENTION_MS = 60 * 60_000;
 export const KEPT_SEARCH_MAX_WAITING = 3;
 export const STILL_SEARCHING_TEXT = "Still searching. Ask again in a few minutes.";
 
-export function searchQueueFullText(maxWaiting: number): string {
-	return `Another search is already running and ${maxWaiting} other searches are waiting. Ask again in a few minutes.`;
+export function searchQueueFullText(): string {
+	return "Search queue is full. Ask again in a few minutes.";
 }
 
 export interface KeptSearchTimer {
@@ -25,22 +25,23 @@ export interface KeptSearchOptions {
 
 export interface KeptSearchRunResult<Value> {
 	readonly value: Value;
-	readonly corpusId: number;
+	readonly corpusId: number | undefined;
 	readonly cacheable: boolean;
 }
 
 export interface KeptSearchCall<Value> {
+	readonly corpusRoot: string;
 	readonly tool: string;
 	readonly args: Readonly<Record<string, unknown>>;
-	readonly signal?: AbortSignal;
-	readonly checkCorpusId: () => Promise<number>;
+	readonly signal?: AbortSignal | undefined;
+	readonly checkCorpusId: () => Promise<number | undefined>;
 	readonly run: () => Promise<KeptSearchRunResult<Value>>;
 }
 
 export type KeptSearchOutcome<Value> =
-	| Readonly<{status: "result"; value: Value; madeAt: number; corpusChanged: boolean}>
+	| Readonly<{status: "result"; value: Value; madeAt: number; corpusUnchanged: boolean}>
 	| Readonly<{status: "searching"}>
-	| Readonly<{status: "queue-full"; maxWaiting: number}>;
+	| Readonly<{status: "queue-full"}>;
 
 const systemTimer: KeptSearchTimer = {
 	setTimeout: (callback, delayMs) => setTimeout(callback, delayMs).unref(),
@@ -51,7 +52,9 @@ const systemTimer: KeptSearchTimer = {
 const corpusBodyIds = new WeakMap<Corpus["bodies"], number>();
 let nextCorpusBodyId = 1;
 
-export function corpusBodyIdentity(corpus: Corpus): number {
+export function corpusBodyIdentity(corpus: Corpus): number | undefined {
+	// Non-parse coverage failures mean CorpusCache could not validate the tree against its signature.
+	if (corpus.coverageFailures.some((failure) => failure.operation !== "parse")) return undefined;
 	let existing = corpusBodyIds.get(corpus.bodies);
 	if (existing === undefined) {
 		existing = nextCorpusBodyId++;
@@ -69,8 +72,13 @@ function canonicalJson(value: unknown): string {
 	return `{${entries.map(([entryKey, entryValue]) => `${JSON.stringify(entryKey)}:${canonicalJson(entryValue)}`).join(",")}}`;
 }
 
-export function keptSearchKey(tool: string, args: Readonly<Record<string, unknown>>): string {
-	return `${tool}:${canonicalJson(args)}`;
+export function keptSearchKey(corpusRoot: string, tool: string, args: Readonly<Record<string, unknown>>): string {
+	return `${JSON.stringify(corpusRoot)}:${tool}:${canonicalJson(args)}`;
+}
+
+function toError(reason: unknown): Error {
+	if (reason instanceof Error) return reason;
+	return new Error(typeof reason === "string" ? reason : String(reason));
 }
 
 function abortReason(signal: AbortSignal): Error {
@@ -81,8 +89,8 @@ function abortReason(signal: AbortSignal): Error {
 }
 
 type JobOutcome<Value> =
-	| Readonly<{ok: true; value: Value; corpusId: number; cacheable: boolean; madeAt: number}>
-	| Readonly<{ok: false; error: unknown}>;
+	| Readonly<{ok: true; value: Value; corpusId: number | undefined; cacheable: boolean; madeAt: number}>
+	| Readonly<{ok: false; error: Error; madeAt: number}>;
 
 interface ActiveJob<Value> {
 	readonly key: string;
@@ -90,12 +98,15 @@ interface ActiveJob<Value> {
 	readonly waiters: Set<(outcome: JobOutcome<Value>) => void>;
 }
 
-interface FinishedEntry<Value> {
-	readonly value: Value;
-	readonly corpusId: number;
-	readonly madeAt: number;
-	readonly expiryHandle: unknown;
-}
+type FinishedEntry<Value> =
+	| Readonly<{kind: "result"; value: Value; corpusId: number | undefined; madeAt: number; expiryHandle: unknown}>
+	| Readonly<{kind: "one-shot-result"; value: Value; madeAt: number; expiryHandle: unknown}>
+	| Readonly<{kind: "one-shot-error"; error: Error; madeAt: number; expiryHandle: unknown}>;
+
+type StorableEntry<Value> =
+	| Readonly<{kind: "result"; value: Value; corpusId: number | undefined; madeAt: number}>
+	| Readonly<{kind: "one-shot-result"; value: Value; madeAt: number}>
+	| Readonly<{kind: "one-shot-error"; error: Error; madeAt: number}>;
 
 export class KeptSearchStore<Value> {
 	readonly #now: () => number;
@@ -119,17 +130,39 @@ export class KeptSearchStore<Value> {
 
 	public async call(request: KeptSearchCall<Value>): Promise<KeptSearchOutcome<Value>> {
 		request.signal?.throwIfAborted();
+		const deadline = this.#now() + this.#waitMs;
 		this.#pruneExpired();
-		const key = keptSearchKey(request.tool, request.args);
+		const key = keptSearchKey(request.corpusRoot, request.tool, request.args);
 		const cached = this.#finished.get(key);
 		if (cached !== undefined) {
-			const currentCorpusId = await request.checkCorpusId();
-			request.signal?.throwIfAborted();
-			return {status: "result", value: cached.value, madeAt: cached.madeAt, corpusChanged: currentCorpusId !== cached.corpusId};
+			return this.#serveFinished(key, cached, deadline, request);
 		}
 		const job = this.#findOrEnqueue(key, request.run);
-		if (job === undefined) return {status: "queue-full", maxWaiting: this.#maxWaiting};
-		return this.#waitForJob(job, request.signal, request.checkCorpusId);
+		if (job === undefined) return {status: "queue-full"};
+		return this.#waitForJob(job, deadline, request.signal, request.checkCorpusId);
+	}
+
+	async #serveFinished(
+		key: string,
+		entry: FinishedEntry<Value>,
+		deadline: number,
+		request: KeptSearchCall<Value>,
+	): Promise<KeptSearchOutcome<Value>> {
+		if (entry.kind === "one-shot-error") {
+			this.#deleteFinished(key, entry);
+			throw entry.error;
+		}
+		if (entry.kind === "one-shot-result") {
+			this.#deleteFinished(key, entry);
+			return {status: "result", value: entry.value, madeAt: entry.madeAt, corpusUnchanged: false};
+		}
+		const corpusUnchanged = await this.#isCorpusUnchanged(entry.corpusId, request.checkCorpusId, deadline, request.signal);
+		return {status: "result", value: entry.value, madeAt: entry.madeAt, corpusUnchanged};
+	}
+
+	#deleteFinished(key: string, entry: FinishedEntry<Value>): void {
+		this.#timer.clearTimeout(entry.expiryHandle);
+		if (this.#finished.get(key) === entry) this.#finished.delete(key);
 	}
 
 	#findOrEnqueue(key: string, run: () => Promise<KeptSearchRunResult<Value>>): ActiveJob<Value> | undefined {
@@ -150,13 +183,26 @@ export class KeptSearchStore<Value> {
 	#startJob(job: ActiveJob<Value>): void {
 		void Promise.resolve().then(() => job.run()).then(
 			(result) => this.#finishJob(job, {ok: true, ...result, madeAt: this.#now()}),
-			(error: unknown) => this.#finishJob(job, {ok: false, error}),
+			(error: unknown) => this.#finishJob(job, {ok: false, error: toError(error), madeAt: this.#now()}),
 		);
 	}
 
+	#recordOutcome(job: ActiveJob<Value>, outcome: JobOutcome<Value>): void {
+		if (outcome.ok && outcome.cacheable) {
+			this.#storeFinished(job.key, {kind: "result", value: outcome.value, corpusId: outcome.corpusId, madeAt: outcome.madeAt});
+			return;
+		}
+		if (job.waiters.size > 0) return;
+		if (outcome.ok) {
+			this.#storeFinished(job.key, {kind: "one-shot-result", value: outcome.value, madeAt: outcome.madeAt});
+			return;
+		}
+		this.#onBackgroundError(outcome.error);
+		this.#storeFinished(job.key, {kind: "one-shot-error", error: outcome.error, madeAt: outcome.madeAt});
+	}
+
 	#finishJob(job: ActiveJob<Value>, outcome: JobOutcome<Value>): void {
-		if (outcome.ok && outcome.cacheable) this.#storeFinished(job.key, outcome.value, outcome.corpusId, outcome.madeAt);
-		else if (!outcome.ok && job.waiters.size === 0) this.#onBackgroundError(outcome.error);
+		this.#recordOutcome(job, outcome);
 		const listeners = [...job.waiters];
 		job.waiters.clear();
 		for (const notify of listeners) notify(outcome);
@@ -169,26 +215,68 @@ export class KeptSearchStore<Value> {
 		}
 	}
 
-	#storeFinished(key: string, value: Value, corpusId: number, madeAt: number): void {
+	#storeFinished(key: string, entry: StorableEntry<Value>): void {
 		const previous = this.#finished.get(key);
 		if (previous !== undefined) this.#timer.clearTimeout(previous.expiryHandle);
 		const expiryHandle = this.#timer.setTimeout(() => {
 			if (this.#finished.get(key)?.expiryHandle === expiryHandle) this.#finished.delete(key);
 		}, this.#retentionMs);
-		this.#finished.set(key, {value, corpusId, madeAt, expiryHandle});
+		this.#finished.set(key, {...entry, expiryHandle});
 	}
 
 	#pruneExpired(): void {
 		const now = this.#now();
 		for (const [key, entry] of this.#finished) {
-			if (now - entry.madeAt >= this.#retentionMs) {
-				this.#timer.clearTimeout(entry.expiryHandle);
-				this.#finished.delete(key);
-			}
+			if (now - entry.madeAt >= this.#retentionMs) this.#deleteFinished(key, entry);
 		}
 	}
 
-	#waitForJob(job: ActiveJob<Value>, signal: AbortSignal | undefined, checkCorpusId: () => Promise<number>): Promise<KeptSearchOutcome<Value>> {
+	#isCorpusUnchanged(
+		savedCorpusId: number | undefined,
+		checkCorpusId: () => Promise<number | undefined>,
+		deadline: number,
+		signal: AbortSignal | undefined,
+	): Promise<boolean> {
+		signal?.throwIfAborted();
+		if (savedCorpusId === undefined) return Promise.resolve(false);
+		const remainingMs = deadline - this.#now();
+		if (remainingMs <= 0) return Promise.resolve(false);
+		return new Promise((resolveUnchanged, rejectUnchanged) => {
+			let settled = false;
+			const cleanup = (): void => {
+				this.#timer.clearTimeout(limitHandle);
+				signal?.removeEventListener("abort", onAbort);
+			};
+			const finish = (unchanged: boolean): void => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolveUnchanged(unchanged);
+			};
+			const onAbort = (): void => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				if (signal !== undefined) rejectUnchanged(abortReason(signal));
+			};
+			const limitHandle = this.#timer.setTimeout(() => finish(false), remainingMs);
+			signal?.addEventListener("abort", onAbort, {once: true});
+			void Promise.resolve().then(() => checkCorpusId()).then(
+				(currentCorpusId) => finish(currentCorpusId !== undefined && currentCorpusId === savedCorpusId),
+				(error: unknown) => {
+					this.#onBackgroundError(error);
+					finish(false);
+				},
+			);
+		});
+	}
+
+	#waitForJob(
+		job: ActiveJob<Value>,
+		deadline: number,
+		signal: AbortSignal | undefined,
+		checkCorpusId: () => Promise<number | undefined>,
+	): Promise<KeptSearchOutcome<Value>> {
 		return new Promise((resolveCall, rejectCall) => {
 			const cleanup = (): void => {
 				this.#timer.clearTimeout(waitHandle);
@@ -198,17 +286,17 @@ export class KeptSearchStore<Value> {
 			const onDone = (outcome: JobOutcome<Value>): void => {
 				cleanup();
 				if (!outcome.ok) { rejectCall(outcome.error); return; }
-				if (!outcome.cacheable) { resolveCall({status: "result", value: outcome.value, madeAt: outcome.madeAt, corpusChanged: false}); return; }
-				void checkCorpusId().then((currentCorpusId) => {
-					if (signal?.aborted) { rejectCall(abortReason(signal)); return; }
-					resolveCall({status: "result", value: outcome.value, madeAt: outcome.madeAt, corpusChanged: currentCorpusId !== outcome.corpusId});
-				}, rejectCall);
+				if (!outcome.cacheable) { resolveCall({status: "result", value: outcome.value, madeAt: outcome.madeAt, corpusUnchanged: false}); return; }
+				void this.#isCorpusUnchanged(outcome.corpusId, checkCorpusId, deadline, signal).then(
+					(corpusUnchanged) => resolveCall({status: "result", value: outcome.value, madeAt: outcome.madeAt, corpusUnchanged}),
+					rejectCall,
+				);
 			};
 			const onAbort = (): void => {
 				cleanup();
 				if (signal !== undefined) rejectCall(abortReason(signal));
 			};
-			const waitHandle = this.#timer.setTimeout(() => { cleanup(); resolveCall({status: "searching"}); }, this.#waitMs);
+			const waitHandle = this.#timer.setTimeout(() => { cleanup(); resolveCall({status: "searching"}); }, Math.max(0, deadline - this.#now()));
 			job.waiters.add(onDone);
 			signal?.addEventListener("abort", onAbort, {once: true});
 		});

@@ -17,7 +17,7 @@ import {knowledgeReadConfig, knowledgeReadHandler} from "./knowledge-read.ts";
 import {registerKnowledgeNameTopic, registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
 import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestBridgesFromCorpus, suggestLabels, type SnapshotCommit, type SuggestBridgesResult} from "./read.ts";
-import {corpusBodyIdentity, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchStore} from "./kept-bridge-search.ts";
+import {corpusBodyIdentity, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchStore} from "./kept-bridge-search.ts";
 import {type CorpusOptions, loadCorpus} from "./corpus.ts";
 import {type CorpusSnapshotFreshness, derivePublication} from "./corpus-freshness.ts";
 import {CORPUS_READ_TOOL_NAMES, isCorpusOperationId, typedCorpusDocumentSchema, type CorpusReadToolName, type CorpusPublicationState} from "@cairn/contract";
@@ -990,9 +990,9 @@ function formatBridgeScanReply(result: SuggestBridgesResult, freshnessLine?: str
 	return {content: [{type: "text" as const, text: `${heading}\n\n${lines.join("\n\n")}`}]};
 }
 
-function formatBridgeFreshness(madeAt: number, corpusChanged: boolean): string {
+function formatBridgeFreshness(madeAt: number, corpusUnchanged: boolean): string {
 	const madeIso = new Date(madeAt).toISOString();
-	const corpusNote = corpusChanged ? "corpus has changed since" : "corpus unchanged since";
+	const corpusNote = corpusUnchanged ? "corpus unchanged since" : "corpus may have changed since";
 	return `Made at ${madeIso} (${corpusNote}).`;
 }
 
@@ -1003,6 +1003,7 @@ async function serveKeptBridgeScan(
 	signal: AbortSignal | undefined,
 ): Promise<TextToolResult> {
 	const outcome = await keptStore.call({
+		corpusRoot: corpus.aidbRoot ?? "",
 		tool: "aidb_suggest_bridges",
 		args: limit === undefined ? {} : {limit},
 		signal,
@@ -1017,9 +1018,9 @@ async function serveKeptBridgeScan(
 		return {content: [{type: "text" as const, text: STILL_SEARCHING_TEXT}]};
 	}
 	if (outcome.status === "queue-full") {
-		return {content: [{type: "text" as const, text: searchQueueFullText(outcome.maxWaiting)}]};
+		return {content: [{type: "text" as const, text: searchQueueFullText()}]};
 	}
-	const freshness = outcome.value.available ? formatBridgeFreshness(outcome.madeAt, outcome.corpusChanged) : undefined;
+	const freshness = outcome.value.available ? formatBridgeFreshness(outcome.madeAt, outcome.corpusUnchanged) : undefined;
 	return formatBridgeScanReply(outcome.value, freshness);
 }
 
@@ -1035,14 +1036,15 @@ registerTool(
 			"dense similarity then aggressively drops the obvious + the noise (same domain, already linked, shared " +
 			"ticket, copied boilerplate, handoff/status/inventory dumps), leaving a small judge-ready candidate set " +
 			"(an LLM judge that confirms shared-idea-vs-shared-format and writes the rationale is a later phase). " +
-			"No argument → full-corpus scan (capped, total reported). In the host reading process, a full-corpus " +
-			"scan that is not done after 20 s replies \"Still searching. Ask again in a few minutes.\" while the " +
-			"search keeps running; ask again with the same arguments to read the finished result, which stays in " +
-			"memory for 60 minutes with its timestamp and whether the corpus has changed since. One full-corpus " +
-			"search runs at a time and a small fixed number with other arguments wait in turn. Pass `relative_path` " +
-			"→ bridges for that one doc directly. Each carries a similarity, a tier (`strong` ≥0.85 / `likely` ≥0.80), " +
-			"the two domains, and the two matching excerpts (the evidence). SUGGESTION-ONLY: it never writes an edge. " +
-			"Refuses with the reason when the embedder is unavailable on a cache miss (cosine is the whole signal). Read-only.",
+			`No argument → full-corpus scan (capped, total reported). In the host reading process, a full-corpus ` +
+			`scan that is not done after ${KEPT_SEARCH_WAIT_MS / 1000} s replies "${STILL_SEARCHING_TEXT}" while the ` +
+			`search keeps running; ask again with the same arguments to read the finished result, which stays in ` +
+			`memory for ${KEPT_SEARCH_RETENTION_MS / 60_000} minutes with its timestamp and whether the corpus has ` +
+			"changed since. One full-corpus search runs at a time and a small fixed number with other arguments " +
+			"wait in turn. Pass `relative_path` → bridges for that one doc directly. Each carries a similarity, a " +
+			"tier (`strong` ≥0.85 / `likely` ≥0.80), the two domains, and the two matching excerpts (the evidence). " +
+			"SUGGESTION-ONLY: it never writes an edge. Refuses with the reason when the embedder is unavailable on " +
+			"a cache miss (cosine is the whole signal). Read-only.",
 		inputSchema: {
 			relative_path: z
 				.string()

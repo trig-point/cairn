@@ -6,12 +6,11 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {chunkDoc} from "./chunk.ts";
-import {clearCorpusCache} from "./corpus.ts";
+import {clearCorpusCache, type Corpus} from "./corpus.ts";
 import {
+	corpusBodyIdentity,
 	createKeptSearchStore,
-	KEPT_SEARCH_MAX_WAITING,
-	KEPT_SEARCH_RETENTION_MS,
-	KEPT_SEARCH_WAIT_MS,
+	searchQueueFullText,
 	type KeptSearchRunResult,
 	type KeptSearchStore,
 	type KeptSearchTimer,
@@ -62,9 +61,20 @@ function askBridge(
 	store: KeptSearchStore<string>,
 	args: Readonly<Record<string, unknown>>,
 	run: () => Promise<KeptSearchRunResult<string>>,
-	signal?: AbortSignal,
+	options: {
+		corpusRoot?: string;
+		signal?: AbortSignal;
+		checkCorpusId?: () => Promise<number | undefined>;
+	} = {},
 ) {
-	return store.call({tool: "aidb_suggest_bridges", args, signal, checkCorpusId: () => Promise.resolve(1), run});
+	return store.call({
+		corpusRoot: options.corpusRoot ?? "/corpus-a",
+		tool: "aidb_suggest_bridges",
+		args,
+		signal: options.signal,
+		checkCorpusId: options.checkCorpusId ?? (() => Promise.resolve(1)),
+		run,
+	});
 }
 
 describe("KeptSearchStore", () => {
@@ -76,7 +86,7 @@ describe("KeptSearchStore", () => {
 
 		const firstCall = askBridge(store, {}, () => { starts++; return scan.promise; });
 		await flush();
-		clock.advance(KEPT_SEARCH_WAIT_MS);
+		clock.advance(20_000);
 		expect(await firstCall).toEqual({status: "searching"});
 
 		clock.advance(40_000);
@@ -85,7 +95,7 @@ describe("KeptSearchStore", () => {
 
 		const secondCall = await askBridge(store, {}, () => { starts++; return Promise.resolve({value: "unexpected", corpusId: 1, cacheable: true}); });
 		expect(starts).toBe(1);
-		expect(secondCall).toEqual({status: "result", value: "bridge-result", madeAt: Date.parse("2026-12-29T00:01:00.000Z"), corpusChanged: false});
+		expect(secondCall).toEqual({status: "result", value: "bridge-result", madeAt: Date.parse("2026-12-29T00:01:00.000Z"), corpusUnchanged: true});
 	});
 
 	it("reuses an active search for the same tool and arguments without starting a second run", async () => {
@@ -103,7 +113,7 @@ describe("KeptSearchStore", () => {
 		clock.advance(5_000);
 		scan.resolve({value: "shared-result", corpusId: 1, cacheable: true});
 		const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
-		expect(firstOutcome).toEqual({status: "result", value: "shared-result", madeAt: clock.nowMs, corpusChanged: false});
+		expect(firstOutcome).toEqual({status: "result", value: "shared-result", madeAt: clock.nowMs, corpusUnchanged: true});
 		expect(secondOutcome).toEqual(firstOutcome);
 		expect(starts).toBe(1);
 	});
@@ -115,7 +125,7 @@ describe("KeptSearchStore", () => {
 		const controller = new AbortController();
 		let starts = 0;
 
-		const canceledCall = askBridge(store, {}, () => { starts++; return scan.promise; }, controller.signal);
+		const canceledCall = askBridge(store, {}, () => { starts++; return scan.promise; }, {signal: controller.signal});
 		await flush();
 		controller.abort(new Error("client disconnected"));
 		await expect(canceledCall).rejects.toThrow("client disconnected");
@@ -126,7 +136,7 @@ describe("KeptSearchStore", () => {
 
 		const followUp = await askBridge(store, {}, () => { starts++; return Promise.resolve({value: "second", corpusId: 1, cacheable: true}); });
 		expect(starts).toBe(1);
-		expect(followUp).toEqual({status: "result", value: "finished-after-cancel", madeAt: clock.nowMs, corpusChanged: false});
+		expect(followUp).toEqual({status: "result", value: "finished-after-cancel", madeAt: clock.nowMs, corpusUnchanged: true});
 	});
 
 	it("queues other arguments one at a time up to the wait cap and tells one more", async () => {
@@ -143,13 +153,14 @@ describe("KeptSearchStore", () => {
 
 		const active = askLimit(10);
 		await flush();
-		const queuedCalls = Array.from({length: KEPT_SEARCH_MAX_WAITING}, (_unused, idx) => askLimit(20 + idx));
+		const queuedCalls = Array.from({length: 3}, (_unused, idx) => askLimit(20 + idx));
 		// Asking again for an already-queued key joins it without consuming another slot.
 		const duplicateQueued = askLimit(20);
-		expect(await askLimit(99)).toEqual({status: "queue-full", maxWaiting: KEPT_SEARCH_MAX_WAITING});
+		expect(await askLimit(99)).toEqual({status: "queue-full"});
+		expect(searchQueueFullText()).toBe("Search queue is full. Ask again in a few minutes.");
 		expect(startedLimits).toEqual([10]);
 
-		clock.advance(KEPT_SEARCH_WAIT_MS);
+		clock.advance(20_000);
 		expect(await active).toEqual({status: "searching"});
 		expect(await duplicateQueued).toEqual({status: "searching"});
 		for (const queuedCall of queuedCalls) expect(await queuedCall).toEqual({status: "searching"});
@@ -161,7 +172,7 @@ describe("KeptSearchStore", () => {
 		gates.get(20)?.resolve({value: "done-20", corpusId: 1, cacheable: true});
 		await flush();
 		expect(startedLimits).toEqual([10, 20, 21]);
-		expect(await askLimit(20)).toEqual({status: "result", value: "done-20", madeAt: clock.nowMs, corpusChanged: false});
+		expect(await askLimit(20)).toEqual({status: "result", value: "done-20", madeAt: clock.nowMs, corpusUnchanged: true});
 	});
 
 	it("drops a finished result after 60 minutes so the next ask searches again", async () => {
@@ -170,14 +181,190 @@ describe("KeptSearchStore", () => {
 		let starts = 0;
 		const run = () => { starts++; return Promise.resolve({value: `run-${starts}`, corpusId: 1, cacheable: true}); };
 
-		expect(await askBridge(store, {}, run)).toEqual({status: "result", value: "run-1", madeAt: clock.nowMs, corpusChanged: false});
-		clock.advance(KEPT_SEARCH_RETENTION_MS - 1);
+		expect(await askBridge(store, {}, run)).toEqual({status: "result", value: "run-1", madeAt: clock.nowMs, corpusUnchanged: true});
+		clock.advance(60 * 60_000 - 1);
 		expect(await askBridge(store, {}, run)).toMatchObject({status: "result", value: "run-1"});
 		expect(starts).toBe(1);
 
 		clock.advance(1);
-		expect(await askBridge(store, {}, run)).toEqual({status: "result", value: "run-2", madeAt: clock.nowMs, corpusChanged: false});
+		expect(await askBridge(store, {}, run)).toEqual({status: "result", value: "run-2", madeAt: clock.nowMs, corpusUnchanged: true});
 		expect(starts).toBe(2);
+	});
+
+	it("keeps a late throw for the next ask once, logs it, then searches again", async () => {
+		const clock = new SteppedClock();
+		const logged: unknown[] = [];
+		const store = createKeptSearchStore<string>({now: () => clock.nowMs, timer: clock, onBackgroundError: (error) => logged.push(error)});
+		const firstScan = deferred<KeptSearchRunResult<string>>();
+		let starts = 0;
+
+		const firstCall = askBridge(store, {}, () => { starts++; return firstScan.promise; });
+		await flush();
+		clock.advance(20_000);
+		expect(await firstCall).toEqual({status: "searching"});
+
+		const failure = new Error("index read failed");
+		firstScan.reject(failure);
+		await flush();
+		expect(logged).toEqual([failure]);
+
+		await expect(askBridge(store, {}, () => {
+			starts++;
+			return Promise.resolve({value: "unexpected", corpusId: 1, cacheable: true});
+		})).rejects.toThrow("index read failed");
+		expect(starts).toBe(1);
+
+		const retry = await askBridge(store, {}, () => {
+			starts++;
+			return Promise.resolve({value: "recovered", corpusId: 1, cacheable: true});
+		});
+		expect(starts).toBe(2);
+		expect(retry).toEqual({status: "result", value: "recovered", madeAt: clock.nowMs, corpusUnchanged: true});
+	});
+
+	it("keeps a late unavailable result for the next ask once, then searches again", async () => {
+		const clock = new SteppedClock();
+		const store = createKeptSearchStore<string>({now: () => clock.nowMs, timer: clock});
+		const firstScan = deferred<KeptSearchRunResult<string>>();
+		let starts = 0;
+
+		const firstCall = askBridge(store, {}, () => { starts++; return firstScan.promise; });
+		await flush();
+		clock.advance(20_000);
+		expect(await firstCall).toEqual({status: "searching"});
+
+		firstScan.resolve({value: "unavailable-reason", corpusId: 1, cacheable: false});
+		await flush();
+
+		const delivered = await askBridge(store, {}, () => {
+			starts++;
+			return Promise.resolve({value: "unexpected", corpusId: 1, cacheable: true});
+		});
+		expect(starts).toBe(1);
+		expect(delivered).toEqual({status: "result", value: "unavailable-reason", madeAt: clock.nowMs, corpusUnchanged: false});
+
+		const retry = await askBridge(store, {}, () => {
+			starts++;
+			return Promise.resolve({value: "now-ready", corpusId: 1, cacheable: true});
+		});
+		expect(starts).toBe(2);
+		expect(retry).toEqual({status: "result", value: "now-ready", madeAt: clock.nowMs, corpusUnchanged: true});
+	});
+
+	it("delivers a throw and an unavailable result to a waiting caller without keeping either for the next ask", async () => {
+		const clock = new SteppedClock();
+		const logged: unknown[] = [];
+		const store = createKeptSearchStore<string>({now: () => clock.nowMs, timer: clock, onBackgroundError: (error) => logged.push(error)});
+		let starts = 0;
+
+		await expect(askBridge(store, {}, () => {
+			starts++;
+			return Promise.reject(new Error("boom"));
+		})).rejects.toThrow("boom");
+		expect(logged).toEqual([]);
+
+		const unavailable = await askBridge(store, {}, () => {
+			starts++;
+			return Promise.resolve({value: "embedder-down", corpusId: 1, cacheable: false});
+		});
+		expect(starts).toBe(2);
+		expect(unavailable).toEqual({status: "result", value: "embedder-down", madeAt: clock.nowMs, corpusUnchanged: false});
+
+		const next = await askBridge(store, {}, () => {
+			starts++;
+			return Promise.resolve({value: "fresh", corpusId: 1, cacheable: true});
+		});
+		expect(starts).toBe(3);
+		expect(next).toEqual({status: "result", value: "fresh", madeAt: clock.nowMs, corpusUnchanged: true});
+	});
+
+	it("returns the kept result as may have changed when checkCorpusId returns undefined, throws, or exceeds 20 s", async () => {
+		const clock = new SteppedClock();
+		const logged: unknown[] = [];
+		const store = createKeptSearchStore<string>({now: () => clock.nowMs, timer: clock, onBackgroundError: (error) => logged.push(error)});
+		const incompleteCorpus: Corpus = {
+			root: "/corpus-a",
+			docs: [],
+			bodies: new Map(),
+			topics: [],
+			coverageFailures: [{path: "/corpus-a/doc.md", operation: "readFile", reason: "EACCES"}],
+		};
+		expect(corpusBodyIdentity(incompleteCorpus)).toBeUndefined();
+
+		const initialScan = deferred<KeptSearchRunResult<string>>();
+		const firstCall = askBridge(store, {}, () => initialScan.promise, {checkCorpusId: () => Promise.resolve(1)});
+		await flush();
+		clock.advance(5_000);
+		initialScan.resolve({value: "saved-result", corpusId: 1, cacheable: true});
+		expect(await firstCall).toEqual({status: "result", value: "saved-result", madeAt: clock.nowMs, corpusUnchanged: true});
+
+		const whenUndefined = await askBridge(store, {}, () => Promise.reject(new Error("unused")), {
+			checkCorpusId: () => Promise.resolve(undefined),
+		});
+		expect(whenUndefined).toEqual({status: "result", value: "saved-result", madeAt: clock.nowMs, corpusUnchanged: false});
+
+		const checkFailure = new Error("stat failed");
+		const whenThrows = await askBridge(store, {}, () => Promise.reject(new Error("unused")), {
+			checkCorpusId: () => Promise.reject(checkFailure),
+		});
+		expect(whenThrows).toEqual({status: "result", value: "saved-result", madeAt: clock.nowMs, corpusUnchanged: false});
+		expect(logged).toEqual([checkFailure]);
+
+		// Check timeout uses the remaining 20 s budget from the start of the call.
+		const slowCheck = deferred<number | undefined>();
+		const whenSlow = askBridge(store, {}, () => Promise.reject(new Error("unused")), {checkCorpusId: () => slowCheck.promise});
+		await flush();
+		clock.advance(20_000);
+		expect(await whenSlow).toEqual({status: "result", value: "saved-result", madeAt: Date.parse("2026-12-29T00:00:05.000Z"), corpusUnchanged: false});
+
+		// Combined scan + slow check shares one 20 s budget: 6 s scan leaves 14 s for the check.
+		const secondScan = deferred<KeptSearchRunResult<string>>();
+		const secondCheck = deferred<number | undefined>();
+		const combinedCall = askBridge(store, {limit: 5}, () => secondScan.promise, {checkCorpusId: () => secondCheck.promise});
+		await flush();
+		clock.advance(6_000);
+		secondScan.resolve({value: "limit-5-result", corpusId: 2, cacheable: true});
+		await flush();
+		clock.advance(14_000);
+		expect(await combinedCall).toEqual({
+			status: "result",
+			value: "limit-5-result",
+			madeAt: Date.parse("2026-12-29T00:00:31.000Z"),
+			corpusUnchanged: false,
+		});
+	});
+
+	it("ends only the canceled call when a caller aborts during the corpus change check", async () => {
+		const clock = new SteppedClock();
+		const store = createKeptSearchStore<string>({now: () => clock.nowMs, timer: clock});
+		await askBridge(store, {}, () => Promise.resolve({value: "saved", corpusId: 1, cacheable: true}));
+
+		const pendingCheck = deferred<number | undefined>();
+		const controller = new AbortController();
+		const canceledCall = askBridge(store, {}, () => Promise.reject(new Error("unused")), {
+			signal: controller.signal,
+			checkCorpusId: () => pendingCheck.promise,
+		});
+		await flush();
+		controller.abort(new Error("caller left"));
+		await expect(canceledCall).rejects.toThrow("caller left");
+
+		const nextCall = await askBridge(store, {}, () => Promise.reject(new Error("unused")), {
+			checkCorpusId: () => Promise.resolve(1),
+		});
+		expect(nextCall).toEqual({status: "result", value: "saved", madeAt: clock.nowMs, corpusUnchanged: true});
+	});
+
+	it("separates searches and kept results by corpus folder", async () => {
+		const clock = new SteppedClock();
+		const store = createKeptSearchStore<string>({now: () => clock.nowMs, timer: clock});
+		const first = await askBridge(store, {}, () => Promise.resolve({value: "from-a", corpusId: 1, cacheable: true}), {corpusRoot: "/corpus-a"});
+		const second = await askBridge(store, {}, () => Promise.resolve({value: "from-b", corpusId: 2, cacheable: true}), {
+			corpusRoot: "/corpus-b",
+			checkCorpusId: () => Promise.resolve(2),
+		});
+		expect(first).toMatchObject({status: "result", value: "from-a"});
+		expect(second).toMatchObject({status: "result", value: "from-b"});
 	});
 });
 
@@ -241,6 +428,14 @@ describe("aidb_suggest_bridges kept-search tool wiring", () => {
 		clock.advance(60_000);
 
 		const secondReply = await client.callTool({name: "aidb_suggest_bridges", arguments: {}});
-		expect((secondReply.content as {type: string; text: string}[])[0].text).toContain("Made at 2026-12-29T01:00:00.000Z (corpus has changed since).");
+		expect((secondReply.content as {type: string; text: string}[])[0].text).toContain("Made at 2026-12-29T01:00:00.000Z (corpus may have changed since).");
+
+		// Removing the directory makes the corpus check fail so the cached reply still returns as may have changed.
+		await rm(root, {recursive: true, force: true});
+		clock.advance(60_000);
+		const thirdReply = await client.callTool({name: "aidb_suggest_bridges", arguments: {}});
+		expect((thirdReply.content as {type: string; text: string}[])[0].text).toContain(
+			"Made at 2026-12-29T01:00:00.000Z (corpus may have changed since).",
+		);
 	});
 });
