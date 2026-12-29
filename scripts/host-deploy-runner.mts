@@ -2347,56 +2347,55 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   };
   let settled: { outcome: ReceiptOutcome; reason?: string } | undefined;
   try {
-    const go = parsedGo ?? parseGo(bytes, started);
-    Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-    const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
-    const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
-      let current = ready;
-      while (await waitForJudges(run, current, waits, clock)) { step("preflight"); current = await steps.preflight(run, current.archiveBytes); }
-      return current;
-    };
-    requireNoUnfinishedRestores(paths);
-    step("preflight");
-    checked = await steps.preflight(run);
-    if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
-    step("unpack");
-    const { releaseDir, bin, staging } = await steps.unpack(run, checked);
-    unpacked = staging ?? releaseDir;
-    if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return await finish("DRY"); }
-    let backup: StoreBackup | undefined;
-    for (;;) {
-      before = await lastReadBeforeLine(run, checked);
-      requireTimeToSwitch(run);
-      step("crossing");
-      await activeJournal?.flush();
-      crossed = true;
-      backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
-        if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
-        throw error;
-      });
-      if (backup !== undefined) break;
-      crossed = false;
-      activeJournal?.setPastStop(false);
-      checked = await onceNoJudgeRuns(checked);
+    try {
+      const go = parsedGo ?? parseGo(bytes, started);
+      Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+      const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
+      const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
+        let current = ready;
+        while (await waitForJudges(run, current, waits, clock)) { step("preflight"); current = await steps.preflight(run, current.archiveBytes); }
+        return current;
+      };
+      requireNoUnfinishedRestores(paths);
+      step("preflight");
+      checked = await steps.preflight(run);
+      if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
+      step("unpack");
+      const { releaseDir, bin, staging } = await steps.unpack(run, checked);
+      unpacked = staging ?? releaseDir;
+      if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return await finish("DRY"); }
+      let backup: StoreBackup | undefined;
+      for (;;) {
+        before = await lastReadBeforeLine(run, checked);
+        requireTimeToSwitch(run);
+        step("crossing");
+        await activeJournal?.flush();
+        crossed = true;
+        backup = await steps.saveStores(run, checked, bin, releaseDir).catch((error: unknown) => {
+          if (error instanceof Refused) { crossed = false; activeJournal?.setPastStop(false); }
+          throw error;
+        });
+        if (backup !== undefined) break;
+        crossed = false;
+        activeJournal?.setPastStop(false);
+        checked = await onceNoJudgeRuns(checked);
+      }
+      const saving = checked, { folder } = backup;
+      rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
+      recoverRefusal = backup.recoverRefusal;
+      const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
+      if (checked.readReviewHistory !== undefined) { step("review-history-read"); requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir)); }
+      await steps.canary(run, checked, bin, releaseDir);
+      if (trackPlan(go).driftCheck) { await requireHerdrUnchanged(receipt, before, checked.readHerdr, step); activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter }); }
+      else {
+        const problems = await checkResumes(run, checked, before);
+        receipt.herdrResumeProblems = problems;
+        if (problems.length > 0) settled = { outcome: "RESUME-UNCONFIRMED", reason: problems.join("; ") };
+      }
+      settled ??= resumeWarning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: resumeWarning };
+    } catch (error) {
+      return await finishFailure(error);
     }
-    const saving = checked, { folder } = backup;
-    rollBack = () => steps.rollBack(run, saving, bin, releaseDir, folder);
-    recoverRefusal = backup.recoverRefusal;
-    const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
-    if (checked.readReviewHistory !== undefined) { step("review-history-read"); requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir)); }
-    await steps.canary(run, checked, bin, releaseDir);
-    if (trackPlan(go).driftCheck) { await requireHerdrUnchanged(receipt, before, checked.readHerdr, step); activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter }); }
-    else {
-      const problems = await checkResumes(run, checked, before);
-      receipt.herdrResumeProblems = problems;
-      if (problems.length > 0) settled = { outcome: "RESUME-UNCONFIRMED", reason: problems.join("; ") };
-    }
-    settled ??= resumeWarning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: resumeWarning };
-  } catch (error) {
-    activeJournal?.stopHeartbeat();
-    return await finishFailure(error);
-  }
-  try {
     const done = await finish(settled.outcome, settled.reason);
     if (settled.outcome === "DONE") await dropOlderSets(paths, digest, receipt, () => finish("DONE", undefined, true));
     return done;

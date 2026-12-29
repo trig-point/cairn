@@ -2631,22 +2631,39 @@ void test("whileHeld retries with the five escalating pauses, runGo holds the lo
   assert.equal(await runGo(paths, steps), 3, "runGo returns 3 while another process holds run.lock");
   await worker.terminate();
 
+  const waitForHeartbeat = (jPath: string, beforeMs: number): Promise<number> => new Promise((resolve, reject) => {
+    const signal = AbortSignal.timeout(2_000);
+    const watcher = watch(jPath, { signal }, () => {
+      const nowMs = lstatSync(jPath).mtimeMs;
+      if (nowMs > beforeMs) { watcher.close(); resolve(nowMs); }
+    });
+    signal.addEventListener("abort", () => { watcher.close(); reject(new Error(`heartbeat did not update ${jPath} within 2 s`)); }, { once: true });
+  });
+
   const digest = sha256(readFileSync(paths.go));
   let mtimeBefore = 0, mtimeAfter = 0;
   const origUnpack = steps.unpack;
   steps.unpack = async (run, checked) => {
     const jPath = runner.runJournalPath(paths, digest);
     mtimeBefore = lstatSync(jPath).mtimeMs;
-    await new Promise<void>((resolve) => {
-      const watcher = watch(jPath, () => {
-        if (lstatSync(jPath).mtimeMs > mtimeBefore) { watcher.close(); resolve(); }
-      });
-    });
-    mtimeAfter = lstatSync(jPath).mtimeMs;
+    mtimeAfter = await waitForHeartbeat(jPath, mtimeBefore);
     return origUnpack(run, checked);
   };
   assert.equal(await runGo(paths, steps, undefined, { heartbeatMs: 15 }), 0);
   assert.ok(mtimeAfter > mtimeBefore, "heartbeat advances journal mtime during a long step");
+
+  // Heartbeat stays alive during rollBack inside finishFailure.
+  const { paths: rbPaths, steps: rbSteps } = harness(context, trackGo("cairn"), {
+    deploy: () => Promise.reject(new Error("deploy failed")),
+    rollBack: async (run) => {
+      const jPath = runner.runJournalPath(rbPaths, run.digest);
+      const beforeRb = lstatSync(jPath).mtimeMs;
+      const afterRb = await waitForHeartbeat(jPath, beforeRb);
+      assert.ok(afterRb > beforeRb, "heartbeat advances journal mtime during rollBack");
+    },
+  });
+  assert.equal(await runGo(rbPaths, rbSteps, undefined, { heartbeatMs: 15 }), 1);
+  assert.equal(receiptOf(rbPaths).outcome, "ROLLED-BACK");
 
   // Way-back step is named by its own step name (rollback-restore), and resumeRestore replaces an earlier `stayed`.
   const { paths: rPaths, resume } = await cutOff(context, "files", false);
