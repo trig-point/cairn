@@ -11,7 +11,7 @@ import {
   type BuildRevisionNoticeState,
 } from "./buildRevision.ts";
 import { keepComposerDrafts } from "../features/agent/index.ts";
-import { reloadForBuild } from "./updateReload.ts";
+import { noteChangedField, noteFieldFocus, reloadForBuild } from "./updateReload.ts";
 
 declare const __CAIRN_BUILD_REVISION__: string;
 
@@ -23,6 +23,7 @@ interface BuildRevisionContextValue {
 interface BuildRevisionProviderProps {
   readonly children: ReactNode;
   readonly connectionStatus: AgentSocketStatus;
+  readonly hasUncarriedWork?: () => boolean;
 }
 
 const BuildRevisionContext = createContext<BuildRevisionContextValue | null>(null);
@@ -33,14 +34,20 @@ const currentBuildRevision = typeof __CAIRN_BUILD_REVISION__ === "undefined"
 export function BuildRevisionProvider({
   children,
   connectionStatus,
+  hasUncarriedWork = () => false,
 }: BuildRevisionProviderProps): React.JSX.Element {
   const [notice, setNotice] = useState<BuildRevisionNoticeState>(null);
+  const uncarriedRef = useRef(hasUncarriedWork);
+  useEffect(() => {
+    uncarriedRef.current = hasUncarriedWork;
+  }, [hasUncarriedWork]);
   const runner = useRef<((reconnected?: boolean) => Promise<void>) | null>(null);
   runner.current ??= createBuildRevisionRunner({
     check: () => checkServedBuildRevision(currentBuildRevision, webConfig.buildRevisionUrlPath),
     // An old page may not be able to read a newer host, so after a reconnect it loads the new one.
     onReconnectUpdate: (revision) => reloadForBuild(revision, {
       storage: window.sessionStorage,
+      hasUncarriedWork: () => uncarriedRef.current(),
       keepDrafts: keepComposerDrafts,
       reload: () => window.location.reload(),
     }),
@@ -58,6 +65,19 @@ export function BuildRevisionProvider({
   reconnectCheck.current ??= createReconnectBuildCheck(() => {
     checkForNewerBuild(true);
   });
+
+  useEffect(() => {
+    const focus = (event: Event): void => noteFieldFocus(event.target);
+    const change = (event: Event): void => noteChangedField(event.target);
+    document.addEventListener("focusin", focus, true);
+    document.addEventListener("input", change, true);
+    document.addEventListener("change", change, true);
+    return () => {
+      document.removeEventListener("focusin", focus, true);
+      document.removeEventListener("input", change, true);
+      document.removeEventListener("change", change, true);
+    };
+  }, []);
 
   useEffect(() => {
     if (currentBuildRevision.length === 0) {

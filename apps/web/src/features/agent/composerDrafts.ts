@@ -14,11 +14,10 @@ import type { InputLineRows } from "@cairn/contract";
 
 import { clearPhotoNote, refusePhoto, takePhotoNote, type PhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
-import { keepDraftTexts, takeDraftTexts } from "./keptDrafts.ts";
+import { keepDrafts, takeDrafts, takeDroppedPrompt, type KeptComposerDraft } from "../../shared/keptDrafts.ts";
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
-import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.js";
-import { useFleetSource } from "../../shared/fleet/source.js";
-import { registerUnsentWork } from "../../shared/unsentWork.ts";
+import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.ts";
+import { useFleetSource } from "../../shared/fleet/source.ts";
 
 /** A sent message, kept until the machine says whether it refused it. */
 export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }> & {
@@ -48,7 +47,7 @@ export interface ComposerDraft {
 }
 
 type PaneIdentity = Readonly<Pick<AgentRow, "machine" | "paneId">>;
-export type PaneOccupant = PaneIdentity & Readonly<{ id: string; occurrenceId?: string | undefined }>;
+export type PaneOccupant = PaneIdentity & Readonly<{ id: string; occurrenceId?: string | undefined; sessionId?: string | null | undefined }>;
 
 /**
  * The occupant a pane's draft was written for: its terminal, and every launch the feed named it
@@ -83,7 +82,7 @@ function successorExpected(snapshot: FleetSnapshot, machine: string, owner: Draf
 }
 
 /** Unsent drafts by pane, held in memory for the life of the page. */
-class ComposerDrafts {
+export class ComposerDrafts {
   readonly #drafts = new Map<string, ComposerDraft>();
   readonly #owners = new Map<string, DraftOwner>();
   readonly #handledDepartures = new Set<string>();
@@ -91,24 +90,35 @@ class ComposerDrafts {
   readonly #createImages: () => DraftImageList;
   #nextId = 1;
   /** Waits for its owner's box, or for the roster to say the owner is gone. */
-  #lostPhoto: PhotoNote | null = takePhotoNote();
+  #lostPhoto: PhotoNote | null = typeof sessionStorage === "undefined" ? null : takePhotoNote();
 
   public constructor(createImages: () => DraftImageList) {
     this.#createImages = createImages;
   }
 
-  /** True when a reload would lose something that can't be carried over. */
-  public holdsUncarried(): boolean {
-    return [...this.#drafts.values()].some((draft) => draft.photoLost || draft.held.length > 0
-      || draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading);
+  /** True when a reload would lose attached pictures or an in-flight/refused picture send; never for a lost-photo note or settled sends. */
+  public holdsUncarried(sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean {
+    return [...this.#drafts.values()].some((draft) =>
+      draft.images.snapshot.drafts.length > 0
+      || draft.images.snapshot.reading
+      || draft.held.some((sent) => {
+        const status = sendStore?.get(sent.requestId)?.status;
+        return status === "sent" || (sent.drafts.length > 0 && status === "failed");
+      }));
   }
 
   public keep(storage: Pick<Storage, "setItem">): void {
-    keepDraftTexts(storage, this.#drafts.values(), this.#owners);
+    const composers: KeptComposerDraft[] = [...this.#drafts.values()]
+      .filter((draft) => draft.text !== "")
+      .map(({ paneKey, text, route }) => {
+        const owner = this.#owners.get(paneKey);
+        return { paneKey, text, route, ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }) };
+      });
+    keepDrafts(storage, composers);
   }
 
   public restore(storage: Pick<Storage, "getItem" | "removeItem">): void {
-    for (const { paneKey, text, route, terminalId, occurrenceIds } of takeDraftTexts(storage)) {
+    for (const { paneKey, text, route, terminalId, occurrenceIds } of takeDrafts(storage).composers) {
       this.#drafts.set(paneKey, { id: this.#nextId, paneKey, photoLost: false, text, route, images: this.#createImages(), held: [] });
       this.#nextId += 1;
       if (terminalId !== undefined) this.#owners.set(paneKey, { terminalId, occurrenceIds: new Set(occurrenceIds) });
@@ -129,11 +139,21 @@ class ComposerDrafts {
     const existing = this.#drafts.get(paneKey);
     // An unclaimed draft was opened under another agent, so the returning owner's text replaces it.
     if (existing !== undefined && (lost === null || this.#owners.has(paneKey))) {
+      if (existing.text === "" && typeof occupant.sessionId === "string") {
+        const dropped = takeDroppedPrompt(occupant.machine, occupant.sessionId);
+        if (dropped !== undefined) {
+          existing.text = dropped;
+          existing.route = "prompt";
+        }
+      }
       return existing;
     }
+    const dropped = lost === null && typeof occupant.sessionId === "string"
+      ? takeDroppedPrompt(occupant.machine, occupant.sessionId)
+      : undefined;
     const created: ComposerDraft = {
       id: this.#nextId, paneKey, photoLost: lost !== null,
-      text: lost?.text ?? "", route: lost?.route ?? null, images: this.#createImages(), held: [],
+      text: lost?.text ?? dropped ?? "", route: lost?.route ?? (dropped === undefined ? null : "prompt"), images: this.#createImages(), held: [],
     };
     this.#nextId += 1;
     this.#drafts.set(paneKey, created);
@@ -251,6 +271,12 @@ try {
   console.warn("kept drafts not read", error);
 }
 
+export function composerDraftsHoldUncarried(
+  sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>,
+): boolean {
+  return pageComposerDrafts.holdsUncarried(sendStore);
+}
+
 export function keepComposerDrafts(storage: Pick<Storage, "setItem">): void {
   pageComposerDrafts.keep(storage);
 }
@@ -290,6 +316,5 @@ export function ComposerDraftReleaser(): null {
     release();
     return source.subscribe(release);
   }, [source]);
-  useEffect(() => registerUnsentWork(() => pageComposerDrafts.holdsUncarried()), []);
   return null;
 }

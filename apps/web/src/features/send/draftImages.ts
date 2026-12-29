@@ -21,6 +21,13 @@ type ReadDraft = (
   createPreviewUrl: (file: Blob) => string,
 ) => Promise<DraftAttachment | string>;
 
+const activeImageLists = new Set<DraftImageList>();
+
+/** True while any live DraftImageList holds attached or reading pictures that a reload would lose. */
+export function hasDraftImages(): boolean {
+  return activeImageLists.size > 0;
+}
+
 /**
  * The composer's images. Reads run sequentially and each appends to the list state at completion
  * time, preserving concurrent removals or additions. Every preview URL is revoked once its image
@@ -94,7 +101,9 @@ export class DraftImageList {
   }
 
   public dispose(): void {
+    this.#pendingReads = 0;
     this.discard(this.release());
+    activeImageLists.delete(this);
   }
 
   async #readEach(files: readonly ImageFile[], generation: number): Promise<string | null> {
@@ -123,6 +132,8 @@ export class DraftImageList {
 
   #publish(drafts: readonly DraftAttachment[]): void {
     this.#snapshot = { drafts, reading: this.#pendingReads > 0 };
+    if (drafts.length > 0 || this.#snapshot.reading) activeImageLists.add(this);
+    else activeImageLists.delete(this);
     for (const listener of this.#listeners) {
       listener();
     }

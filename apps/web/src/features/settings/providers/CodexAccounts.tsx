@@ -6,7 +6,6 @@ import {
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
-import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { fileOnMain } from "../../../shared/repositoryFiles.ts";
 import { AccountRow, ProviderAccounts } from "../../usage/index.tsx";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
@@ -243,7 +242,6 @@ export function CodexAccounts({ snapshot, listLabel, operator }: {
     sending.current = true;
     start.mutate({ request, name });
   };
-  useUnsentWork(open?.op === "rename" || flow !== undefined || write.isPending || start.isPending);
   const op = flow?.op;
   const end = useCallback((result: ProviderAccountsResult) => {
     if (op === undefined) return;

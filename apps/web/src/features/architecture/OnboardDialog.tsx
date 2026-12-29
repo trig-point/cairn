@@ -3,7 +3,6 @@ import { useMutation } from "@tanstack/react-query";
 import { repositoryOnboardingStartSchema, startRepositoryOnboarding, type RepositoryOnboardingStart } from "@cairn/contract";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../shared/ui/dialog.tsx";
-import { useUnsentWork } from "../../shared/unsentWork.ts";
 import { useFleetSnapshot } from "../fleet/index.ts";
 import {
   availableAgentKinds, bypassAvailability, BypassConfirmation, BypassField, DIRECTORY_PANEL_LABEL, effortOptionsForKind, emptySpawnDraft, listSpawnMachineOptions,
@@ -61,7 +60,6 @@ export function OnboardDialog({ repository, accessToken, opener, focusList, onSe
   // Dropped for good, so that a question about another request cannot come back.
   if (asked !== null && !asksFirst) setAsked(null);
   const locked = start.isPending || asksFirst;
-  useUnsentWork(draft.machine !== "" || draft.workingDirectory.trim() !== "" || draft.model.trim() !== "" || asked !== null || start.isPending);
 
   const update = (field: SpawnDraftField, value: string): void => {
     // The spawn form resets this choice when the machine changes; here it applies to every machine that allows it.

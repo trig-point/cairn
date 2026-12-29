@@ -12,6 +12,7 @@ import type {
   TranscriptPageMessage,
 } from "@cairn/contract";
 import { isSlashPrompt } from "@cairn/contract";
+import { setDroppedPrompt } from "../../shared/keptDrafts.ts";
 
 export type SendKind = "input" | "prompt";
 /**
@@ -121,9 +122,9 @@ export class SendStateStore {
     return this.records.get(requestId);
   }
 
-  /** True while a sent prompt has no reply, including one whose connection dropped. */
-  public hasUnanswered(): boolean {
-    return [...this.records.values()].some((record) => record.kind === "prompt" && (record.status === "sent" || record.status === "delivered" || record.status === "unknown"));
+  /** True while a sent prompt can still receive its reply. */
+  public hasPending(): boolean {
+    return [...this.records.values()].some((record) => record.kind === "prompt" && record.status === "sent");
   }
 
   public attachmentsFor(requestId: string): readonly EncodedPromptAttachment[] | undefined {
@@ -309,6 +310,9 @@ export class SendStateStore {
     for (const [requestId, record] of this.records) {
       if (record.status !== "sent" && record.status !== "delivered") {
         continue;
+      }
+      if (record.kind === "prompt" && record.status === "sent") {
+        setDroppedPrompt(record.nodeId, record.sessionId, record.text);
       }
       this.records.set(requestId, {
         ...record,

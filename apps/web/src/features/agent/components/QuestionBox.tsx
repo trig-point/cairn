@@ -5,7 +5,6 @@ import type { AnswerRecord } from "../../answer/index.ts";
 import { NOT_SENT_NOTICE } from "../../keyboard/index.ts";
 import type { LeaseState } from "../../lease/index.ts";
 import type { FeedState } from "../../../shared/fleet/model.js";
-import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { Button, Textarea } from "../../../shared/ui/index.ts";
 import { answerComposerState, type AgentQuestion } from "../surfaceState.js";
 
@@ -47,7 +46,6 @@ export function useAnswerForm({
   const [answer, setAnswer] = useState(initialAnswer);
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null);
   const [notSent, setNotSent] = useState(false);
-  useUnsentWork(answer.trim().length > 0 || pendingRequestId !== null);
   useEffect(() => {
     if (
       pendingRequestId !== null

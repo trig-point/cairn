@@ -6,7 +6,6 @@ import {
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
-import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { EditorButtons, RowActions } from "../github-access/credentialSection.tsx";
 
 const queryKey = ["settings", "provider-endpoints"];
@@ -93,7 +92,6 @@ export function GatewayEndpoints({ operator }: { readonly operator: boolean }): 
     sending.current = true;
     write.mutate(request);
   };
-  useUnsentWork(open?.op === "rename" || write.isPending);
   const live = useQuery({
     queryKey,
     queryFn: ({ signal }) => requestProviderEndpoints({ balancer: "endpoints", op: "list" }, signal),

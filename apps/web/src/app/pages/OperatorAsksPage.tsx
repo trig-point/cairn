@@ -10,7 +10,7 @@ import { PromptContent } from "@cairn/chat-view/sentImages";
 import { Button } from "../../shared/ui/button.tsx";
 import { Shell } from "../layout/Shell.tsx";
 import { easternTime } from "../../shared/easternTime.ts";
-import { useUnsentWork } from "../../shared/unsentWork.ts";
+import { getOperatorAskDraft, setOperatorAskDraft } from "../../shared/keptDrafts.ts";
 import { ASK_POLL_MILLISECONDS, askQueryKey, useAskList, useAskSession } from "../operator-asks.tsx";
 import { OperatorText } from "./OperatorText.tsx";
 import { LiveAgents } from "../LiveAgents.tsx";
@@ -399,8 +399,8 @@ function useAskWrite() {
 
 function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   const { connection } = useAskSession();
-  const [reply, setReply] = useState("");
-  const [selectedOption, setSelectedOption] = useState<AskOptionSelection>();
+  const [reply, setReply] = useState(() => getOperatorAskDraft(askId)?.reply ?? "");
+  const [selectedOption, setSelectedOption] = useState<AskOptionSelection | undefined>(() => getOperatorAskDraft(askId)?.option);
   const [reviewed, setReviewed] = useState<string>();
   const [lastAsk, setLastAsk] = useState<OperatorAsk>();
   const [images] = useState(() => new DraftImageList({ create: file => URL.createObjectURL(file), revoke: url => URL.revokeObjectURL(url) }));
@@ -430,9 +430,13 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
   if (ask !== undefined && reviewed === undefined) setReviewed(ask.updatedAt);
   const changed = ask !== undefined && reviewed !== ask.updatedAt;
   const disabled = connection === 0 || ask === undefined || answer.isPending || changed;
-  const replyOpen = draftAsk?.status === "open" && draftAsk.startup === undefined;
-  const hasPickedOption = selectedOption !== undefined && selectedOption.updatedAt === draftAsk?.updatedAt;
-  useUnsentWork(replyOpen && (reply.trim().length > 0 || hasPickedOption || imageDraft.drafts.length > 0 || imageDraft.reading || answer.isPending));
+  const replyOpen = draftAsk === undefined || (draftAsk.status === "open" && draftAsk.startup === undefined);
+  useEffect(() => {
+    setOperatorAskDraft(
+      askId,
+      replyOpen ? { reply, ...(selectedOption === undefined ? {} : { option: selectedOption }) } : undefined,
+    );
+  }, [askId, reply, replyOpen, selectedOption]);
   return <AskPage back={OPERATOR_ASKS_PATH} title={ask?.title ?? "Operator ask"}>
     {connection === 0 ? <p role="status">Operator asks unavailable</p> : ask === undefined ? detail.isError ? <p role="alert">{detail.error.message}</p> : <p role="status">Loading ask</p> : <>
         <AskMetadata ask={ask} />
@@ -500,7 +504,7 @@ export function AskReply({ ask, prepared, reply, setReply, selectedOption, setSe
   const tooLong = [...answer].length > 20_000;
   const canSend = !disabled && !images?.reading && answer.length > 0 && !tooLong;
   const input = images === undefined ? undefined : imageInputHandlers(!disabled, images.add, refusePhoto);
-  return <form className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
+  return <form data-carried-draft="" className="flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); if (canSend) submit(answer, option); }}
     onDragOver={input?.onDragOver} onDrop={input?.onDrop}>
     <div className="flex flex-wrap gap-2">
       {choices.map(choice => <Button key={choice} type="button"

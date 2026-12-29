@@ -4,7 +4,7 @@ import { RailGroupsContext } from "../features/fleet/state/useRailGroups.ts";
 import { RailGroupsStore } from "../features/fleet/state/railGroupsStore.ts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { ParentContext, ParentStateStore, type ParentTransport } from "../features/parent/index.ts";
 import { transportReporter, useLiveFleetSource, type FleetHealthReader, type OperatorAskClient, type PublishApprovalControl, type TrackedWorkReader, type UsageReader } from "../features/transport/index.ts";
@@ -23,6 +23,7 @@ import {
 import {
   SendProvider,
   SendStateStore,
+  hasDraftImages,
   type SendTransportContextValue,
 } from "../features/send/index.ts";
 import { KeyboardStateStore } from "../features/keyboard/index.ts";
@@ -82,8 +83,7 @@ import { GlossaryProvider } from "@cairn/chat-view/GlossaryPopover";
 import { SentImagesProvider } from "@cairn/chat-view/sentImages";
 import { TicketFactsProvider } from "@cairn/chat-view/TicketLink";
 import { FleetSourceProvider } from "../shared/fleet/source.js";
-import { registerUnsentWork } from "../shared/unsentWork.ts";
-import { ComposerDraftReleaser } from "../features/agent/index.ts";
+import { ComposerDraftReleaser, composerDraftsHoldUncarried } from "../features/agent/index.ts";
 import type { FleetSource } from "../shared/fleet/source.js";
 import { BuildRevisionProvider } from "./BuildRevisionProvider.tsx";
 import { ChatTranscriptPrefetch } from "./components/ChatTranscriptPrefetch.tsx";
@@ -253,7 +253,11 @@ function LiveApp({ auth }: { auth: AuthContext }): React.JSX.Element {
     discard: discardInbox,
   }), [discardInbox, inboxStore, promoteInbox, requestInbox, status]);
   return (
-    <BuildRevisionProvider connectionStatus={status}>
+    <BuildRevisionProvider
+      connectionStatus={status}
+      hasUncarriedWork={() => sendStore.hasPending() || answerStore.hasPending() || spawnStore.hasPending()
+        || hasDraftImages() || composerDraftsHoldUncarried(sendStore)}
+    >
       <JoinDialog source={source} answerJoin={answerJoin} />
       <ChatTranscriptProvider value={chatTranscript}>
       <GlossaryProvider source={glossary}>
@@ -482,10 +486,6 @@ function AppContent({
   const activeAnswerStore = answerStore ?? fallbackAnswerStore;
   const activeSpawnStore = spawnStore ?? fallbackSpawnStore;
   const activeKillStore = killStore ?? fallbackKillStore;
-  useEffect(
-    () => registerUnsentWork(() => activeSendStore.hasUnanswered() || activeAnswerStore.hasUnanswered() || activeSpawnStore.hasUnanswered()),
-    [activeAnswerStore, activeSendStore, activeSpawnStore],
-  );
   const fallbackForgetStore = useMemo(() => new ForgetStateStore(), []);
   const activeForgetStore = forgetStore ?? fallbackForgetStore;
   const fallbackParentStore = useMemo(() => new ParentStateStore(), []);

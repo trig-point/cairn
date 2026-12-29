@@ -3,7 +3,6 @@ import { useEffect, useState, type FormEvent } from "react";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
 import { Panel } from "../../shared/index.ts";
-import { useUnsentWork } from "../../shared/unsentWork.ts";
 import {
   clearAccessRefusal,
   prepareLoginSubmission,
@@ -104,7 +103,6 @@ export function LoginPage({
   const [credential, setCredential] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isProbing, setIsProbing] = useState(false);
-  useUnsentWork(credential !== "" || isProbing);
   const [hasAccessRefusal] = useState(() => readAccessRefusal() === "present");
 
   useEffect(() => {

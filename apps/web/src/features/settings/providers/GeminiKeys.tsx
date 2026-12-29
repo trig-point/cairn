@@ -6,7 +6,6 @@ import {
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
-import { useFormUnsentWork, useUnsentWork } from "../../../shared/unsentWork.ts";
 import { DocsLink } from "./CodexAccounts.tsx";
 
 type Balancer = ProviderKeysRequest["balancer"];
@@ -93,10 +92,8 @@ function HeldKeys({ balancer, list, offerKey, onRemove }: {
 }
 
 function KeyForm({ balancer, onSubmit }: Readonly<{ balancer: Balancer; onSubmit: (event: FormEvent<HTMLFormElement>) => void }>): React.JSX.Element {
-  const form = useRef<HTMLFormElement>(null);
-  useFormUnsentWork(form);
   return (
-    <form ref={form} className="flex flex-wrap gap-2" onSubmit={onSubmit}>
+    <form className="flex flex-wrap gap-2" onSubmit={onSubmit}>
       {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
       <Input type="password" name="key" aria-label={views[balancer].field} autoComplete="new-password" required />
       <Button type="submit" variant="outline">{views[balancer].add}</Button>
@@ -118,7 +115,6 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
   const queryKey = providerKeysQueryKey(balancer);
   const [told, setTold] = useState<string | null>(null);
   const [pending, setPending] = useState<"add" | "remove">();
-  useUnsentWork(pending !== undefined);
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
   const client = useQueryClient();

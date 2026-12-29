@@ -3,7 +3,6 @@ import { Camera, Image as ImageIcon } from "lucide-react";
 import { isSlashPrompt, type InputLineRows } from "@cairn/contract";
 
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
-import { registerUnsentWork } from "../../../shared/unsentWork.ts";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
 import { NO_MACHINE_IMAGES_NOTICE, heldSendOutcome, type HeldSendOutcome } from "../surfaceState.ts";
 import { claimFreeComposerDraft, composerDraftHolds, type ComposerDraft, type HeldDraft, type PaneOccupant } from "../composerDrafts.ts";
@@ -355,11 +354,6 @@ export function AttachImageButton({
     };
   });
   const trip = useRef<typeof onFiles | null>(null);
-  const releasePicker = useRef<(() => void) | null>(null);
-  const closePickerHold = (): void => {
-    releasePicker.current?.();
-    releasePicker.current = null;
-  };
   // Set on the element, not through React, so it still fires after React has removed the input.
   const listen = (kept: RefObject<HTMLInputElement | null>) => (element: HTMLInputElement | null): void => {
     kept.current = element;
@@ -371,7 +365,6 @@ export function AttachImageButton({
       element.value = "";
       const take = trip.current ?? receiver.current;
       trip.current = null;
-      closePickerHold();
       clearPhotoNote();
       if (files.length === 0) {
         return;
@@ -384,7 +377,6 @@ export function AttachImageButton({
     };
     element.oncancel = () => {
       trip.current = null;
-      closePickerHold();
       clearPhotoNote();
     };
   };
@@ -392,11 +384,7 @@ export function AttachImageButton({
   const open = (input: RefObject<HTMLInputElement | null>): void => {
     setChoosing(false);
     trip.current = onOpen?.() ?? null;
-    if (input.current !== null) {
-      releasePicker.current?.();
-      releasePicker.current = registerUnsentWork(() => true);
-      input.current.click();
-    }
+    input.current?.click();
   };
   const buttonProps = {
     className: `${sizeClass} shrink-0 border-border-strong bg-bg text-ink disabled:pointer-events-auto disabled:cursor-not-allowed`,

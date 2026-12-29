@@ -6,7 +6,6 @@ import {
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { Input } from "../../../shared/ui/input.tsx";
-import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { useListAfterChange, writeNotice, type Open } from "./CodexAccounts.tsx";
 
 export type Flow = Readonly<{ attemptId: string; url: string; title: string; handle?: string }>;
@@ -45,7 +44,6 @@ export function usePastedSignIn({ balancer, queryKey, words, operator, readBefor
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState(false);
   const [open, setOpen] = useState<Open>();
-  useUnsentWork(open?.op === "rename" || flow !== undefined || pending);
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
   const live = useQuery({

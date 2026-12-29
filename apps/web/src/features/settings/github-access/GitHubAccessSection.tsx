@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "@cairn/contract";
 import { ChangeNotice, CredentialSection, EditorButtons, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges } from "./credentialSection.tsx";
-import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import { githubAccessKeys } from "./queries/queryKeys.ts";
 
 const saveOutcomes = { refused: "GitHub access not saved", unconfirmed: "GitHub access save unconfirmed" };
@@ -50,7 +49,6 @@ function GitHubAccessEditor({ accessToken }: { readonly accessToken?: string | u
   const { editor, setEditor, removing, setRemoving, pending, locked, notice: saveNotice, save: saveChange, reloadListing } = useCredentialChanges<
     GitHubAccessView, { owner?: string; revision: string }, { owner: string; revision: string }
   >({ queryKey, known: settingsErrors, fallback: "Could not save GitHub access", reload: "Reload GitHub access", outcomes: saveOutcomes });
-  useUnsentWork(editor !== undefined || pending);
   const notice = saveNotice ?? (access.isError
     ? access.error.message === "Operator sign-in required" ? access.error.message : "Could not load GitHub access"
     : undefined);

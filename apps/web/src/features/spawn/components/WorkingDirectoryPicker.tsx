@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { DirectoryListingMessage } from "@cairn/contract";
-import { useUnsentWork } from "../../../shared/unsentWork.ts";
 import {
   asyncDataLoaderFeature,
   hotkeysCoreFeature,
@@ -66,7 +65,6 @@ export function WorkingDirectoryPicker({
 }): React.JSX.Element {
   const directoryTransport = useDirectoryTransport();
   const [pickerState, dispatchPicker] = useReducer(directoryPickerReducer, initialDirectoryPickerState);
-  useUnsentWork(pickerState.isOpen);
   const [resolveRequest, setResolveRequest] = useState<{ id: string; path: string } | null>(null);
   const resolveRequestId = resolveRequest?.id ?? null;
   const [resolveIntent, setResolveIntent] = useState<ResolveIntent>("validate");
