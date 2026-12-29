@@ -75,6 +75,7 @@ import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
+import { apiErrorRetries, type ApiErrorRetries } from "./api-error-retries.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -178,7 +179,7 @@ import {
   MachineAuthorityRegistry,
   type AuthorityDispatcherPort,
 } from "./connector-uplink/machine-authority.ts";
-import { SessionInputHandler, type DaemonInputPort, type PaneObserver } from "./input/index.ts";
+import { SessionInputHandler, type DaemonInputPort, type InputAdmissionValidator, type PaneObserver } from "./input/index.ts";
 import { createNodeRoutedPaneObserver } from "./input/node-routed-observer.ts";
 import { occupiedLineReason } from "./input/occupied-line.ts";
 import { feedSessionActivity } from "./input/session-activity.ts";
@@ -1727,6 +1728,8 @@ async function composeStartedSidecar(
       targetSessionId: message.sessionId,
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
+  // Built after the input handler, which the port under it must be able to tell of a write.
+  const retries: { current?: ApiErrorRetries } = {};
   const inputHandler = new SessionInputHandler({
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
@@ -1748,6 +1751,7 @@ async function composeStartedSidecar(
       config,
       uplink,
       machineAuthority,
+      onWrite: (write, keys) => retries.current?.onWrite(write, keys),
     })),
     observer: composedInputObserver({
       config,
@@ -1857,7 +1861,7 @@ async function composeStartedSidecar(
     gatewayStartRefusal,
     paidKeyRefusalFor,
     storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
-    ...composeRestartLaunches(reservations, launchTarget),
+    ...composeRestartLaunches(reservations, launchTarget, launchRecords),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
       inputHandler.runInAgentOrder(nodeId, sessionId, occurrenceId, operation),
@@ -2521,6 +2525,14 @@ async function composeStartedSidecar(
     sendLimitMs: config.input.deliveryTimeoutMilliseconds,
     timer: options.fenceReadinessTimer, diagnostics,
   });
+  retries.current = apiErrorRetries({
+    enabled: config.sidecar.continueAfterApiError === true,
+    path: `${statePath}.api-error-retries.json`,
+    feed: consumer, authority: machineAuthority, leases, input: inputHandler,
+    isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
+    holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
+    log: line => diagnostics(line),
+  });
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2551,6 +2563,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        retries.current?.close();
         agentMessages?.close();
         startupAsks.current?.close();
         reportPrompts.close();
@@ -2758,8 +2771,10 @@ function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
+  onWrite: (write: InputAdmissionValidator, keys?: readonly string[]) => void;
 }>): DaemonInputPort {
   return createRemoteInputPort({
+    onWrite: options.onWrite,
     authority: options.machineAuthority,
     capabilitiesFor: (nodeId) => options.uplink?.actionCapabilitiesFor(nodeId),
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
@@ -3038,9 +3053,13 @@ function composeLaunchRecords(reservations: LaneReservations | undefined, hostNo
   return { launchGeneration, launchRecords, launchTarget, reconcileRegistryLaunches };
 }
 
-function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined):
-  Pick<RestartHandlerOptions, "requireLaunchSlot"> {
+function composeRestartLaunches(reservations: LaneReservations | undefined, targetFor: (nodeId: string) => LaunchTarget | null | undefined,
+  records: LaunchRecordStore): Pick<RestartHandlerOptions, "requireLaunchSlot" | "forgetLaunchModel"> {
   return {
+    forgetLaunchModel: (nodeId, paneId) => {
+      records.forgetModel(nodeId, paneId);
+      reservations?.forgetLaunchModel(nodeId, paneId);
+    },
     requireLaunchSlot: nodeId => {
       const target = targetFor(nodeId);
       if (target === null || (reservations === undefined && target?.management)) throw new ReservationRefused("Launch storage unavailable");

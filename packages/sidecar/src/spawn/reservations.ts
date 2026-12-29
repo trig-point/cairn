@@ -390,6 +390,10 @@ export class LaneReservations {
     this.withLaunchStore(false, launches => launches.describe(nodeId, paneId, record));
   }
 
+  public forgetLaunchModel(nodeId: string, paneId: string): void {
+    this.withLaunchStore(false, launches => launches.forgetModel(nodeId, paneId));
+  }
+
   public requireLaunchSlot(target: LaunchTarget): void {
     this.withLaunchStore(target.management, launches => launches.requireSlot(target));
   }
