@@ -319,9 +319,10 @@ void test("CAI-7813: finishing the last task preserves the map viewport with fin
     await page.getByRole("button", { name: /^zoom out$/iu }).click();
     await page.waitForFunction((before) => document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== before, beforeZoom);
     const zoomed = await transform();
-    await page.evaluate((next) => window.refreshTrackedWork!(next), {
+    const finished: ProjectDetail = {
       ...detail, keel: { ...keel, tasks: keel.tasks.map((task) => ({ ...task, state: "done" })) },
-    });
+    };
+    await page.evaluate((next) => window.refreshTrackedWork!(next), finished);
     await page.getByText("All 5 tasks done").waitFor();
     await page.getByRole("button", { name: "Fold 5 done" }).waitFor();
     await page.locator(".react-flow__node .diagram-chip").getByText("4 of 4 done", { exact: true }).waitFor();
