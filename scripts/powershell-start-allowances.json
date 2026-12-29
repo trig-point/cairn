@@ -11,29 +11,25 @@
     "count": 6,
     "reason": "measured when this guard was added; not reduced yet"
   },
-  "packages/cli/test/backup-init.test.mts": {
-    "count": 12,
-    "reason": "measured when this guard was added; not reduced yet"
-  },
   "packages/cli/test/backup-windows-channel.test.mts": {
     "count": 2,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/backup-windows-key.test.mts": {
-    "count": 27,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 10,
+    "reason": "nine starts measured in Windows CI plus the isolated System32 lookup test"
   },
   "packages/cli/test/backup-windows-run.test.mts": {
     "count": 5,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/corpus-init-windows.test.mts": {
-    "count": 28,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 9,
+    "reason": "measured on Windows with shared private file checks"
   },
   "packages/cli/test/corpus-restore.test.mts": {
-    "count": 63,
-    "reason": "four cases run the real corpus init, which reads the Windows file rights of its config and record each time; two of them also use the native move, and every restore protects the corpus folder"
+    "count": 28,
+    "reason": "measured on Windows with shared private file checks"
   },
   "packages/cli/test/corpus-windows.test.mts": {
     "count": 2,
@@ -44,8 +40,8 @@
     "reason": "measured with private file checks using the shared session"
   },
   "packages/cli/test/model-gateway-install.test.mts": {
-    "count": 11,
-    "reason": "one case runs cairn setup twice and the real host check against a CLIProxyAPI that cannot start, which checks real Windows file rights, and its second run reads the answers once more because the first wrote a host record; one puts a made-up key on the real clipboard, fails a second copy and looks at what is left"
+    "count": 5,
+    "reason": "measured on Windows with shared private file checks"
   },
   "packages/cli/test/host-admission-completion.test.mts": {
     "count": 50,
@@ -56,12 +52,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install-herdr-consent.test.mts": {
-    "count": 21,
-    "reason": "14 measured when this guard was added; the CAI-6477 cases add a real spawn relay and a named-session install; the member case of an interrupted Herdr restore adds one"
-  },
-  "packages/cli/test/install-host-release-link.test.mts": {
-    "count": 7,
-    "reason": "measured when this guard was added; not reduced yet"
+    "count": 11,
+    "reason": "measured on Windows with shared private file checks"
   },
   "packages/cli/test/install-host-windows.test.mts": {
     "count": 16,
@@ -73,10 +65,6 @@
   },
   "packages/cli/test/install-member-config-copy.test.mts": {
     "count": 4,
-    "reason": "measured when this guard was added; not reduced yet"
-  },
-  "packages/cli/test/install-member.test.mts": {
-    "count": 5,
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/install.test.mts": {
@@ -132,8 +120,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/setup-command-flows.test.mts": {
-    "count": 51,
-    "reason": "43 measured when this guard was added; the CAI-6477 case runs one whole setup command; the four commands of the stopped-host case each read the answers once"
+    "count": 48,
+    "reason": "measured on Windows with shared private file checks"
   },
   "packages/cli/test/setup-command-tools.test.mts": {
     "count": 13,
@@ -151,17 +139,9 @@
     "count": 104,
     "reason": "measured when this guard was added; not reduced yet; CAI-4986 runs five whole check commands; CAI-7660 adds the case: setup on a machine the record closes"
   },
-  "packages/cli/test/setup-questions.test.mts": {
-    "count": 150,
-    "reason": "measured when this guard was added; not reduced yet"
-  },
   "packages/cli/test/setup-reviews.test.mts": {
     "count": 2,
     "reason": "the cases share one session for the Windows rights of the review folder; activating reviews also reads the Windows boot identity once, in a process of its own"
-  },
-  "packages/cli/test/setup-selection.test.mts": {
-    "count": 6,
-    "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/cli/test/setup-tool-windows-job-native.test.mts": {
     "count": 5,

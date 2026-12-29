@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import filesystem from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { runScript, serviceCommandPolicy, withSharedPowerShell, createWindowsConfigWriteOperations } from "@cairn/host-service";
+import { readWindowsFileDescriptor, runScript, serviceCommandPolicy, withSharedPowerShell, createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { LOCAL_TOOL_HANG_CEILING_MS, OutsideCommandFailure, outsideCommandDeadlineFailure, runOutsideCommand, setupCommandLog, withOutsideCommands, withOutsideCommandStep } from "../src/outside-command.ts";
 import { captureReadinessProgram, createSetupReadinessRuntime } from "../src/setup-readiness-runtime.ts";
 import { captureLoggedToolProcess } from "../src/setup-tool-process.ts";
@@ -194,6 +194,7 @@ void test("injected Windows service commands share their helper and log named sc
     const lookup = await createSetupCliResolver(tool)("herdr");
     assert.equal(lookup.found, false);
     if (!lookup.found) assert.match(lookup.detail, /Access denied/u);
+    assert.equal((await readWindowsFileDescriptor(join(local.environment.HOME, "descriptor-fixture"))).kind, "unreadable");
     return outcomes;
   }, { platform: "win32", startProcess: () => {
     starts += 1;
@@ -210,6 +211,8 @@ void test("injected Windows service commands share their helper and log named sc
   const rows = (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
   assert.deepEqual([rows[2]!.arguments, rows[2]!.stderrTail], [["inspect", "cairn-wsl-holder"], "Access denied"]);
   assert.equal(rows[3]!.stderrTail, "Private ACL refused");
+  assert.deepEqual(rows.at(-1)?.arguments, ["key-acl"]);
+  assert.deepEqual(rows.at(-1)?.limit, { kind: "local", milliseconds: 120_000 });
   assert.deepEqual(rows.slice(0, 2).map(row => [row.arguments, row.exitCode, row.stderrTail, row.limit]), ["inspect", "remove"].map(operation =>
     [[operation, "cairn-sidecar"], 1, "Access denied", { kind: "local", milliseconds: 300_000 }]));
 });

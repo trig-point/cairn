@@ -2247,16 +2247,6 @@
       "arguments": "launch",
       "reason": "taskProgramProcessId: a parameter reaches runsProgram"
     },
-    "packages/host-service/src/windows-key-acl.ts#keyDescriptorInvocation": {
-      "value": [
-        ""
-      ],
-      "result": [
-        ""
-      ],
-      "arguments": "launch",
-      "reason": "keyDescriptorInvocation: hands out a PowerShell value; a parameter reaches scriptInvocation"
-    },
     "packages/host-service/src/windows-key-acl.ts#readWindowsFileDescriptor": {
       "value": [
         ""
@@ -3146,7 +3136,6 @@
     "packages/host-service/src/index.ts#durableReplaceFile": "packages/host-service/src/native-file.ts#durableReplaceFile",
     "packages/host-service/src/index.ts#durableReplaceInvocation": "packages/host-service/src/native-file.ts#durableReplaceInvocation",
     "packages/host-service/src/index.ts#inspectNativeFile": "packages/host-service/src/native-file.ts#inspectNativeFile",
-    "packages/host-service/src/index.ts#keyDescriptorInvocation": "packages/host-service/src/windows-key-acl.ts#keyDescriptorInvocation",
     "packages/host-service/src/index.ts#legacyWindowsTaskDefinitions": "packages/host-service/src/windows-task-action.ts#legacyWindowsTaskDefinitions",
     "packages/host-service/src/index.ts#nativeFileInvocation": "packages/host-service/src/native-file.ts#nativeFileInvocation",
     "packages/host-service/src/index.ts#nativeUserPathsInvocation": "packages/host-service/src/native-file.ts#nativeUserPathsInvocation",
@@ -3872,8 +3861,8 @@
       "reason": "a PowerShell string in isLauncher; a PowerShell string in samePathOrdinalIgnoreCase (2); hasArguments in runsProgram; isLauncher in taskProgramProcessId; runScript in readTaskJobProcesses; runScript in stopTaskJob; runsProgram in taskProgramProcessId; runToolProcess in readTaskJobProcesses (2); runToolProcess in stopTaskJob (2); samePathOrdinalIgnoreCase in isLauncher (2); samePathOrdinalIgnoreCase in runsProgram; samePathOrdinalIgnoreCase in throughLink; samePathOrdinalIgnoreCase in underLink; throughLink in hasArguments; underLink in hasArguments"
     },
     "packages/host-service/src/windows-key-acl.ts": {
-      "count": 2,
-      "reason": "runScript in readWindowsFileDescriptor; scriptInvocation in keyDescriptorInvocation"
+      "count": 1,
+      "reason": "runScript in readWindowsFileDescriptor"
     },
     "packages/host-service/src/windows-private-publication.ts": {
       "count": 90,

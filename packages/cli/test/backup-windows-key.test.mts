@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { runBackupInit, type InitDependencies } from "../src/backup/init.ts";
-import { readWindowsFileDescriptor } from "@cairn/host-service";
+import { readWindowsFileDescriptor, withIsolatedPowerShell } from "@cairn/host-service";
 import { withEmptyPath } from "../../../test-support/empty-path.mts";
 import { makeSandbox, NODE_ID, REPOSITORY, type Sandbox } from "./support/backup-sandbox.mts";
 
@@ -216,6 +216,6 @@ void test("the key descriptor is read through the System32 Windows PowerShell ev
   const sandbox = await makeSandbox();
   const key = makeKey(join(sandbox.root, "keys"), "empty-path");
   await withEmptyPath(context);
-  const reading = await readWindowsFileDescriptor(key);
+  const reading = await withIsolatedPowerShell(() => readWindowsFileDescriptor(key));
   assert.equal(reading.kind, "read", JSON.stringify(reading));
 });
