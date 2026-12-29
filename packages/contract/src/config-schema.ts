@@ -1077,9 +1077,16 @@ export const configSchema = configSchemaForHome();
 
 function validateLocalHostMode(config: CairnConfig, context: zod.RefinementCtx): void {
   if (config.sidecar.hostMode !== "local") return;
-  if (!isLoopbackBind(config.sidecar.bindHost)) {
-    const rule = `sidecar.hostMode "local" requires a loopback sidecar.bindHost (${config.sidecar.bindHost})`;
-    context.addIssue({ code: "custom", path: ["sidecar", "bindHost"], message: rule, params: { rule } });
+  const bindHosts = [
+    [["sidecar", "bindHost"], config.sidecar.bindHost],
+    [["sidecar", "fleet", "uplink", "bindHost"], config.sidecar.fleet?.uplink?.bindHost],
+    [["connector", "uplink", "bindHost"], config.connector?.uplink.bindHost],
+  ] as const;
+  for (const [path, value] of bindHosts) {
+    if (value === undefined || isLoopbackBind(value)) continue;
+    const field = path.join(".");
+    const rule = `sidecar.hostMode "local" requires a loopback ${field} (${value})`;
+    context.addIssue({ code: "custom", path: [...path], message: rule, params: { rule } });
   }
   const hostnames = [
     ["tunnel", "browserHostname", config.tunnel.browserHostname],

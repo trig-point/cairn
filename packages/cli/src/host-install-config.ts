@@ -285,7 +285,7 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
   }
   const mode: HostInstallMode = request.local === true ? "local" : existingMode ?? "web-address";
   if (mode === "local" && hasTunnelRecord) {
-    problems.push("Cannot use --local with an existing tunnel service; uninstall first.");
+    problems.push("Cannot use --local with an existing tunnel service; run cairn uninstall first.");
     return undefined;
   }
   const sharedInputs = {

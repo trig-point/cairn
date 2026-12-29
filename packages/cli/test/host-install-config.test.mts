@@ -503,5 +503,5 @@ void test("fresh --local install refuses when an existing install record still h
   }));
   const result = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
   assert.equal(result.planned, undefined);
-  assert.deepEqual(result.problems, ["Cannot use --local with an existing tunnel service; uninstall first."]);
+  assert.deepEqual(result.problems, ["Cannot use --local with an existing tunnel service; run cairn uninstall first."]);
 });
