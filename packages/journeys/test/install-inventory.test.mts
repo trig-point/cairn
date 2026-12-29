@@ -1,22 +1,51 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import test from "node:test";
 import { cairnKeyPaths, cairnProcesses, changedOwnedFiles, keychainInventory, launchdInventory, macRunning, plantOwnedFiles, scheduledTaskInventory, unnamedKeys, windowsRunning } from "../support/install-inventory.mts";
 
 void test("nothing-running names a Cairn task, service and process and passes the harness's own processes", async () => {
   const listing = (tasks: unknown[], processes: unknown[], services = ["Spooler"]) => JSON.stringify({ tasks, services, processes });
   const cairnTool = { pid: 40, ppid: 4, command: "D:\\Profiles\\replica\\AppData\\Local\\Cairn\\tools\\herdr.exe" }, cleaner = { pid: 41, ppid: 4, command: "C:\\Windows\\System32\\cmd.exe /d /c cairn-uninstall-1234.cmd" };
-  assert.deepEqual(windowsRunning(listing([{ path: "\\", name: "cairn-connector" }, { path: "\\", name: "unrelated" }], [{ pid: 4, ppid: 0, command: "System" }, cairnTool, cleaner], ["Spooler", "CairnRelay"]), "D:\\Profiles\\replica\\AppData\\Local", [9]),
+  assert.deepEqual(await windowsRunning(listing([{ path: "\\", name: "cairn-connector" }, { path: "\\", name: "unrelated" }], [{ pid: 4, ppid: 0, command: "System" }, cairnTool, cleaner], ["Spooler", "CairnRelay"]), "D:\\Profiles\\replica\\AppData\\Local", [9]),
     ["Cairn task still registered: \\cairn-connector", "Cairn Windows service still present: CairnRelay", `Cairn process still running: 40 ${cairnTool.command}`, `Cairn process still running: 41 ${cleaner.command}`]);
-  assert.deepEqual(windowsRunning(listing([{ path: "\\", name: "unrelated" }], [{ pid: 9, ppid: 4, command: "node.exe stand-in" }, { ...cairnTool, ppid: 9 }]), "D:\\Profiles\\replica\\AppData\\Local\\", [9]), []);
-  for (const output of ["", "null", "{}", '{"tasks":[{"name":"cairn"}],"services":[],"processes":[{"pid":1,"ppid":0,"command":"x"}]}', '{"tasks":[],"services":[],"processes":[]}']) assert.throws(() => windowsRunning(output, "C:\\Local"));
+  assert.deepEqual(await windowsRunning(listing([{ path: "\\", name: "unrelated" }], [{ pid: 9, ppid: 4, command: "node.exe stand-in" }, { ...cairnTool, ppid: 9 }]), "D:\\Profiles\\replica\\AppData\\Local\\", [9]), []);
+  for (const output of ["", "null", "{}", '{"tasks":[{"name":"cairn"}],"services":[],"processes":[{"pid":1,"ppid":0,"command":"x"}]}', '{"tasks":[],"services":[],"processes":[]}']) await assert.rejects(() => windowsRunning(output, "C:\\Local"));
   const mac = (services: string, processes: string) => (program: string) => Promise.resolve(program.endsWith("launchctl") ? `PID\tStatus\tLabel\n-\t0\tcom.apple.example\n${services}` : processes);
   assert.deepEqual(await macRunning("/srv/replica", mac("-\t0\tcairn.herdr\n", "  1 0 /sbin/launchd\n  7 1 /srv/replica/.local/share/cairn/tools/herdr-0.9.1/herdr server\n")),
     ["Cairn service still loaded: cairn.herdr", "Cairn process still running: 7 /srv/replica/.local/share/cairn/tools/herdr-0.9.1/herdr server"]);
   assert.deepEqual(cairnProcesses([{ pid: 7, ppid: 3, command: "/srv/replica/.local/bin/cairn status" }, { pid: 3, ppid: 1, command: "node install-macos.mts verify" }], ["/srv/replica/.local/bin/cairn"], [3]), []);
+});
+
+void test("Windows leftovers report the neutral WSL task unless its kept folder is valid", async context => {
+  const home = await mkdtemp(join(tmpdir(), "kept-gateways-inventory-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const name = "kept-model-gateways-wsl", folder = join(home, ".kept-model-gateways");
+  const manifestPath = join(folder, "kept.json"), launcherName = `${name}.ps1`;
+  const listing = JSON.stringify({ tasks: [{ path: "\\", name }], services: [], processes: [{ pid: 4, ppid: 0, command: "System" }] });
+  const check = () => windowsRunning(listing, join(home, "Local"), undefined, home);
+  const leftover = [`Gateway WSL task has no valid kept folder: \\${name}`];
+  assert.deepEqual(await check(), leftover);
+  await mkdir(folder);
+  await writeFile(manifestPath, "not JSON");
+  assert.deepEqual(await check(), leftover);
+  const ca = "test CA", launcher = "test launcher";
+  const manifest = { version: 1, containers: [], volumes: [], receiptImages: [], kinds: [],
+    files: [{ name: "teamclaude-ca.pem", sha256: createHash("sha256").update(ca).digest("hex") }],
+    wslHolder: { name, distribution: "Ubuntu", definitions: [
+      { path: `windows-task:\\${name}`, text: "task definition" },
+      { path: win32.join(folder, launcherName), text: launcher },
+    ] } };
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await writeFile(join(folder, launcherName), `\uFEFF${launcher}`);
+  assert.deepEqual(await check(), leftover);
+  await writeFile(join(folder, "teamclaude-ca.pem"), ca);
+  assert.deepEqual(await check(), []);
+  await writeFile(join(folder, launcherName), "changed launcher");
+  assert.deepEqual(await check(), leftover);
 });
 
 void test("keys-removed names a key Cairn made that uninstall neither removed nor named", () => {
@@ -46,12 +75,12 @@ void test("a leftover under a later name is found and named, and a name inside a
     const Later = `${later[0]!.toUpperCase()}${later.slice(1)}`;
     const listing = (task: string, service: string, command: string) => JSON.stringify({ tasks: [{ path: "\\", name: task }], services: [service], processes: [{ pid: 40, ppid: 4, command }] });
     const tool = `C:\\Local\\${Later}\\tools\\herdr.exe`, cleaner = `cmd.exe /d /c ${later}-uninstall-1234.cmd`;
-    assert.deepEqual(windowsRunning(listing(`${later}-connector`, `${Later}Relay`, tool), "C:\\Local", [9]),
+    assert.deepEqual(await windowsRunning(listing(`${later}-connector`, `${Later}Relay`, tool), "C:\\Local", [9]),
       [`${Later} task still registered: \\${later}-connector`, `${Later} Windows service still present: ${Later}Relay`, `${Later} process still running: 40 ${tool}`]);
-    assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", cleaner), "C:\\Local", [9]), [`${Later} process still running: 40 ${cleaner}`]);
-    for (const name of ["cairn", later]) assert.deepEqual(windowsRunning(listing(`my${name}er`, `my${name}er`, `C:\\Local\\my${name}er\\app.exe`), "C:\\Local", [9]), []);
+    assert.deepEqual(await windowsRunning(listing("unrelated", "Spooler", cleaner), "C:\\Local", [9]), [`${Later} process still running: 40 ${cleaner}`]);
+    for (const name of ["cairn", later]) assert.deepEqual(await windowsRunning(listing(`my${name}er`, `my${name}er`, `C:\\Local\\my${name}er\\app.exe`), "C:\\Local", [9]), []);
 
-    for (const name of ["cairn", later]) assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", `cmd.exe /d /c my${name}-uninstall-1.cmd`), "C:\\Local", [9]), []);
+    for (const name of ["cairn", later]) assert.deepEqual(await windowsRunning(listing("unrelated", "Spooler", `cmd.exe /d /c my${name}-uninstall-1.cmd`), "C:\\Local", [9]), []);
 
     const mac = (program: string) => Promise.resolve(program.endsWith("launchctl") ? `PID\tStatus\tLabel\n-\t0\t${later}.herdr\n-\t0\tcom.example.my${later}er\n`
       : `  7 1 /srv/replica/.local/share/${later}/tools/herdr server\n  8 1 /srv/replica/.local/bin/${later} status\n  9 1 /srv/replica/.local/bin/${later}d\n  10 1 /srv/replica/.local/bin/cairnfield\n`);

@@ -173,7 +173,7 @@ async function requireDesktopSession(input: WindowsMemberInputs): Promise<void> 
   verifyWindowsSession(probe, input);
 }
 
-const running = async () => windowsRunning(await checked("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_RUNNING_SOURCE]), required("LOCALAPPDATA"));
+const running = async () => windowsRunning(await checked("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_RUNNING_SOURCE]), required("LOCALAPPDATA"), undefined, home);
 export function memberKeyPaths(node: string, environment = process.env, profileHome = home): string[] {
   return [...cairnKeyPaths(join(profileHome, ".local/state"), profileHome, node), resolveMemberInstallPaths({ ...environment, HOME: profileHome }, node).credentialPath];
 }

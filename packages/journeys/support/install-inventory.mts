@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { appendFile, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 
 import { HERDR_SIGNING_IDENTITY_NAME, PRODUCT_NAMES } from "@cairn/contract/config-values";
 
@@ -42,10 +42,10 @@ function scheduledTaskRows(records: unknown): string[] {
       throw new Error("Malformed scheduled-task inventory row");
     }
     return `${record.path}${record.name}`;
-  }).filter(name => TASK_NAME.test(name)).sort();
+  }).sort();
 }
 
-export const scheduledTaskInventory = (output: string): string[] => scheduledTaskRows(JSON.parse(output));
+export const scheduledTaskInventory = (output: string): string[] => scheduledTaskRows(JSON.parse(output)).filter(name => TASK_NAME.test(name));
 
 export async function windowsScheduledTasks(command: InventoryCommand, runningOnly = false): Promise<string[]> {
   const filter = runningOnly ? " | Where-Object State -eq 'Running'" : "";
@@ -133,12 +133,55 @@ export async function macRunning(home: string, command: InventoryCommand): Promi
 export const WINDOWS_RUNNING_SOURCE = "$ErrorActionPreference='Stop'; @{tasks=@(Get-ScheduledTask | ForEach-Object { @{path=$_.TaskPath;name=$_.TaskName} }); services=@(Get-Service | ForEach-Object { $_.Name }); "
   + "processes=@(Get-CimInstance Win32_Process | ForEach-Object { @{pid=[int]$_.ProcessId;ppid=[int]$_.ParentProcessId;command=(@($_.ExecutablePath,$_.CommandLine) -join ' ')} })} | ConvertTo-Json -Depth 4 -Compress";
 
-export function windowsRunning(output: string, localAppData: string, harness?: number[]): string[] {
+// The CLI's kept-gateways manifest owns the folder and task definition used by this black-box check.
+const KEPT_WSL_TASK = "\\kept-model-gateways-wsl";
+type KeptDefinitionReading = { path?: unknown; text?: unknown } | null;
+type KeptManifestReading = {
+  version?: unknown; containers?: unknown; volumes?: unknown; receiptImages?: unknown; kinds?: unknown;
+  files?: readonly ({ name?: unknown; sha256?: unknown } | null)[];
+  wslHolder?: { name?: unknown; distribution?: unknown; definitions?: readonly KeptDefinitionReading[] };
+};
+
+async function validKeptWslFolder(home: string): Promise<boolean> {
+  const folder = join(home, ".kept-model-gateways");
+  const manifestPath = join(folder, "kept.json");
+  try {
+    if (!(await lstat(folder)).isDirectory() || !(await lstat(manifestPath)).isFile()) return false;
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as KeptManifestReading | null;
+    if (manifest?.version !== 1 || ![manifest.containers, manifest.volumes, manifest.receiptImages, manifest.files, manifest.kinds].every(Array.isArray)) return false;
+    const holder = manifest.wslHolder;
+    const definitions = holder?.definitions;
+    if (!Array.isArray(definitions) || definitions.length !== 2) return false;
+    const [task, launcher] = definitions as readonly KeptDefinitionReading[];
+    const launcherName = `${KEPT_WSL_TASK.slice(1)}.ps1`;
+    if (holder?.name !== KEPT_WSL_TASK.slice(1) || typeof holder.distribution !== "string" || holder.distribution.trim() !== holder.distribution
+      || holder.distribution === "" || /["\p{Cc}]/u.test(holder.distribution)
+      || task?.path !== `windows-task:${KEPT_WSL_TASK}` || typeof task.text !== "string" || task.text === ""
+      || launcher?.path !== win32.join(folder, launcherName) || typeof launcher.text !== "string" || launcher.text === "") return false;
+    const launcherPath = join(folder, launcherName);
+    if (!(await lstat(launcherPath)).isFile() || (await readFile(launcherPath, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) return false;
+    for (const file of manifest.files!) {
+      const name = file?.name;
+      if (typeof name !== "string" || name === "" || name === "." || name === ".." || win32.basename(name) !== name || name.includes(":")) return false;
+      const path = join(folder, name);
+      if (!(await lstat(path)).isFile() || sha256(await readFile(path)) !== file.sha256) return false;
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return false;
+    throw error;
+  }
+}
+
+export async function windowsRunning(output: string, localAppData: string, harness?: number[], home?: string): Promise<string[]> {
   const listing = JSON.parse(output) as { tasks?: unknown; services?: unknown; processes?: unknown } | null;
   const rows = listing?.processes, services = listing?.services;
   if (!Array.isArray(services) || !services.every(name => typeof name === "string") || !Array.isArray(rows)
     || !rows.every((row: Partial<ProcessRow> | null) => Number.isInteger(row?.pid) && Number.isInteger(row?.ppid) && typeof row?.command === "string")) throw new Error("Unreadable Windows process listing");
-  return [...scheduledTaskRows(listing!.tasks).map(task => `${product(task)} task still registered: ${task}`),
+  const tasks = scheduledTaskRows(listing!.tasks);
+  const keptWsl = tasks.find(task => task.toLowerCase() === KEPT_WSL_TASK);
+  const orphan = keptWsl !== undefined && (home === undefined || !await validKeptWslFolder(home)) ? [`Gateway WSL task has no valid kept folder: ${keptWsl}`] : [];
+  return [...tasks.filter(task => TASK_NAME.test(task)).map(task => `${product(task)} task still registered: ${task}`), ...orphan,
     ...services.filter(name => NAMED_WORD.test(name)).map(name => `${product(name)} Windows service still present: ${name}`),
     // Uninstall's after-exit cleaner runs from the temporary folder as cmd /c cairn-uninstall-<id>.cmd.
     ...cairnProcesses(rows as ProcessRow[], NAMES.flatMap(name => [`${localAppData.replace(/[\\/]+$/u, "")}\\${name}\\`, `${name}-uninstall-`]), harness)];

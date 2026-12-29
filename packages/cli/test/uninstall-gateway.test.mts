@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
-import { keptGatewaysRefusal } from "../src/kept-gateways.ts";
+import { decideKeeping, keptGatewaysRefusal } from "../src/kept-gateways.ts";
+import type { KeptWslRuntime } from "../src/uninstall-wsl-holder.ts";
+import { loadReceipt, removeRecordedWindowsHolder, type ReplayContext } from "../src/uninstall-receipt.ts";
+import { wslHolderSpec } from "../src/setup-readiness-runtime.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
@@ -627,6 +630,116 @@ async function keptHost(fixture: Fixture) {
   return { ...gateway, docker: keepingDocker(gateway), keys, logins };
 }
 
+async function wslKeepFixture(fixture: Fixture, failure?: "create" | "start" | "confirm" | "distribution") {
+  const gateway = await keptHost(fixture);
+  const name = "kept-model-gateways-wsl", oldName = "cairn-wsl-holder", distro = "Ubuntu Gateway";
+  const folder = keptFolder(fixture);
+  const events: string[] = [];
+  const environment = { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local"), SystemRoot: "C:\\Windows", USERPROFILE: "C:\\fixture" };
+  const spec = wslHolderSpec({ platform: "win32", architecture: "x64", environment });
+  const launcherPath = win32.join(folder, `${name}.ps1`);
+  const encode = (value: string) => Buffer.from(value).toString("base64");
+  const fields = [
+    `Task/Actions/Exec/Command=${encode(win32.join(win32.dirname(launcherPath), `cairn-task-host-${"a".repeat(64)}.exe`))}`,
+    `Task/Actions/Exec/Arguments=${encode(`"${launcherPath}"`)}`,
+  ];
+  const definitions = [{ path: `windows-task:\\${name}`, text: fields.join("\n") }, { path: launcherPath, text: "launcher definition" }];
+  const oldDefinitions = [{ path: `windows-task:\\${oldName}`, text: "old task definition" }];
+  const docker = { ...gateway.docker, commandPrefix: "wsl.exe --exec docker" };
+  let exists = false, oldExists = true, now = 0;
+  const runtime: KeptWslRuntime = {
+    program: () => spec.program,
+    run: (program, args) => {
+      if (program.endsWith("tasklist.exe")) {
+        events.push("read child");
+        return Promise.resolve({ exitCode: 0, stdout: `"wsl.exe","${failure === "confirm" ? 77 : 42}","Console","1","1 K"\r\n`, stderr: "" });
+      }
+      assert.equal(program, spec.program);
+      if (args[0] === "--exec") {
+        assert.deepEqual(args, ["--exec", "printenv", "WSL_DISTRO_NAME"]);
+        return Promise.resolve({ exitCode: 0, stdout: `${distro}\n`, stderr: "" });
+      }
+      assert.deepEqual(args.slice(0, 8), ["--distribution", distro, "--exec", "docker", "container", "inspect", "--format", "{{.Id}}"]);
+      return Promise.resolve({ exitCode: 0, stdout: failure === "distribution" ? "different-container\n" : args.slice(8).map(fakeContainerId).join("\n"), stderr: "" });
+    },
+    manager: (directory) => {
+      assert.equal(directory, folder);
+      return {
+        render: (neutral) => {
+          assert.deepEqual(neutral, { ...spec, target: { kind: "windows-task", taskName: name }, workingDirectory: folder,
+            arguments: ["--distribution", distro, "--exec", "sleep", "infinity"] });
+          return Promise.resolve({ status: "rendered", name, definitions });
+        },
+        register: () => {
+          events.push("register");
+          if (failure === "create" || failure === "start") return Promise.resolve({ outcome: "failed", name, step: failure, message: `could not ${failure} task` });
+          exists = true;
+          events.push("start");
+          return Promise.resolve({ outcome: "registered", name, path: launcherPath, definitionPath: launcherPath });
+        },
+        inspect: (_target, detail) => Promise.resolve(exists
+          ? { status: "present", name, definitions, loaded: true, running: true, assetHealth: { host: "ok" }, ...(detail?.processIds ? { processIds: [42] } : {}) }
+          : { status: "absent", name }),
+        start: () => Promise.reject(new Error("registration already starts the task")),
+      };
+    },
+    clock: { now: () => now, wait: (milliseconds) => { now += milliseconds; return Promise.resolve(); } },
+  };
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const keep = () => decideKeeping({ requested: true, home: fixture.paths.home, cairnState: fixture.paths.cairnState, configPath: fixture.paths.configPath,
+    platform: "darwin", record, receipt: [], docker, address: undefined, environment, wsl: runtime });
+  await recordReceipt(environment, "win32", "setup", { kind: "windows-task", taskName: oldName }, "created");
+  const receipt = await loadReceipt(environment, "win32", undefined);
+  const replay = async () => {
+    const decision = await keep();
+    assert.ok("keeping" in decision && decision.keeping);
+    const context: ReplayContext = { ...uninstallContext(fixture), platform: "win32", keeping: decision.keeping, docker, launchd: undefined, github: undefined, ask: undefined, removeAgentClis: false,
+      windowsHolder: () => ({ spec, manager: {
+        inspect: () => Promise.resolve(oldExists ? { status: "present", name: oldName, definitions: oldDefinitions, running: true, loaded: true } : { status: "absent", name: oldName }),
+        render: () => Promise.resolve({ status: "rendered", name: oldName, definitions: oldDefinitions }),
+        remove: async () => {
+          events.push("remove old");
+          assert.ok(await entryAt(join(folder, "kept.json")));
+          oldExists = false;
+          return { outcome: "removed", name: oldName, definitionPath: "old launcher" };
+        },
+      } }),
+    };
+    await removeRecordedWindowsHolder(receipt, context, undefined);
+    return decision.keeping;
+  };
+  return { definitions, distro, events, folder, name, replay, oldExists: () => oldExists };
+}
+
+void test("WSL uninstall confirms the new holder before removing the old task and saves its definition and removal commands", async () => sandbox(async (fixture) => {
+  const wsl = await wslKeepFixture(fixture);
+  const keeping = await wsl.replay();
+  assert.deepEqual(wsl.events, ["register", "start", "read child", "remove old"]);
+  assert.equal(wsl.oldExists(), false);
+  const manifest = JSON.parse(await readFile(join(wsl.folder, "kept.json"), "utf8")) as { wslHolder?: unknown };
+  assert.deepEqual(manifest.wslHolder, { name: wsl.name, distribution: wsl.distro, definitions: wsl.definitions });
+  const notes = await readFile(join(wsl.folder, "remove.txt"), "utf8");
+  const end = "schtasks.exe /End /TN '\\kept-model-gateways-wsl'", remove = "schtasks.exe /Delete /TN '\\kept-model-gateways-wsl' /F";
+  assert.ok(notes.includes(`${end}\n${remove}\n`), notes);
+  assert.ok(keeping.closing().includes(`  ${remove}`));
+  assert.ok(notes.includes("wsl.exe --distribution 'Ubuntu Gateway' --exec docker container rm"), notes);
+  assert.equal((await wsl.replay()).earlier, true);
+  assert.deepEqual(wsl.events, ["register", "start", "read child", "remove old"]);
+}));
+
+void test("WSL uninstall leaves the old task and prints the failed handover step when the new holder is unconfirmed", async () => {
+  const cases = [["create", "could not create task"], ["start", "could not start task"],
+    ["confirm", "did not start its WSL process in Ubuntu Gateway"], ["distribution", "does not hold the recorded gateway containers"]] as const;
+  for (const [failure, detail] of cases) await sandbox(async (fixture) => {
+    const wsl = await wslKeepFixture(fixture, failure);
+    await assert.rejects(wsl.replay(), (error: unknown) => error instanceof Error
+      && error.message.startsWith("Kept service cairn-wsl-holder. Could not hand over the WSL holder:") && error.message.includes(detail));
+    assert.equal(wsl.oldExists(), true);
+    assert.equal(wsl.events.includes("remove old"), false);
+    assert.equal(await entryAt(join(wsl.folder, "kept.json")), undefined);
+  });
+});
+
 void test("uninstall --keep-gateways leaves every gateway object and copies their files, and later runs leave them too", async () => sandbox(async (fixture) => {
   const gateway = await keptHost(fixture), folder = keptFolder(fixture);
   const keys = await readFile(gateway.keys, "utf8");
@@ -728,7 +841,7 @@ for (const [name, arrange, line] of [
 }));
 
 for (const [name, prefix, line] of [
-  ["Docker in WSL", "wsl.exe --exec docker", "--keep-gateways doesn't work with Docker in WSL yet."],
+  ["Docker in WSL without Windows Task Scheduler", "wsl.exe --exec docker", "Windows Task Scheduler is required to keep gateways in WSL."],
   ["Docker down", undefined, "Docker did not answer. Start it, then run: cairn uninstall --keep-gateways. If Docker is gone for good, run: cairn uninstall"],
 ] as const) void test(`--keep-gateways with ${name} changes nothing`, async () => sandbox(async (fixture) => {
   const gateway = await keptHost(fixture);
