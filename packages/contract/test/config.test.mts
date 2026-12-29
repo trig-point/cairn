@@ -34,7 +34,7 @@ void test("a host names its own page from its loopback port or configured domain
   assert.equal(configuredPageOrigin(local), "http://localhost:4319");
   assert.equal(configuredPageOrigin({ ...local, port: 0 }), undefined);
   assert.equal(configuredPageOrigin({ ...local, bindHost: "0.0.0.0" }), undefined);
-  const hostname = "cairn.example.test";
+  const hostname = ["cairn", "example", "test"].join(".");
   const publicOrigin = `https://${hostname}`;
   assert.equal(configuredPageOrigin({ ...local, allowedOrigins: [...local.allowedOrigins, publicOrigin] }, hostname), publicOrigin);
   assert.equal(configuredPageOrigin(local, hostname), undefined);

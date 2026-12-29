@@ -28,7 +28,7 @@ import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, openWebSocket, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
 import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
 import { ManualSourceTimer } from "./support/manual-source-timer.mts";
@@ -63,7 +63,7 @@ function laneConfig(socketPath: string, statePath: string, laneCredential: strin
   return configSchema.parse({
     ...(usage ? { modelRelay: { bindHost: "127.0.0.1", port: 8795, gatewayNodeId: OTHER_NODE_ID, balancers: ["claude"] } } : {}),
     sidecar: {
-      bindHost: "127.0.0.1", port: 0, helloTimeoutMilliseconds: 2_000, allowedOrigins: ["https://127.0.0.1"], authToken: null,
+      bindHost: "127.0.0.1", port: 0, helloTimeoutMilliseconds: 2_000, allowedOrigins: ["https://127.0.0.1"], authToken: PROFILE_TOKEN,
       uplink: { initialTransitAllowanceMs: 0, maximumTransitAllowanceMs: 1, minimumActionBudgetMs: 1, lateReplyGraceMs: 1, maxPendingActions: 16 },
       fleet: {
         machines: [{ nodeId: LANE_NODE_ID, credentialPath: laneCredential }, { nodeId: OTHER_NODE_ID, credentialPath: otherCredential }],
@@ -222,7 +222,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
   if (report?.release !== undefined) {
-    // The host is the machine with the live connector, and its operator signs in with the passphrase, which needs no PowerShell.
+    // The host is the machine with the live connector.
     config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
     config.sidecar = { ...config.sidecar, authToken: new SecretValue(PROFILE_TOKEN), allowedOrigins: [ALLOWED_ORIGIN] };
   }
@@ -374,8 +374,9 @@ async function openLane(world: World, resumeToken?: string, secret = LANE_SECRET
   return { socket: dial.socket, messages, hello };
 }
 
-async function openBrowser(world: World, accessAssertion?: string, protocols = [SIDECAR_AUTH_SUBPROTOCOL], extraCapabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
-  const socket = accessAssertion === undefined ? await openWebSocket(world.sidecar, protocols)
+async function openBrowser(world: World, accessAssertion?: string, programProtocols?: string[], extraCapabilities: readonly string[] = []): Promise<Readonly<{ socket: WebSocket; messages: ServerMessage[]; hello: HelloResult }>> {
+  const socket = accessAssertion === undefined ? (programProtocols === undefined
+    ? await openLocalPage(world.sidecar.address.port, PROFILE_TOKEN) : await openWebSocket(world.sidecar, programProtocols))
     : new WebSocket(`ws://127.0.0.1:${world.sidecar.address.port}/ws`, [SIDECAR_AUTH_SUBPROTOCOL], {
       origin: ALLOWED_ORIGIN, headers: { "cf-access-jwt-assertion": accessAssertion },
     });
@@ -1887,7 +1888,7 @@ void test("an unsupported close is final for the lane", async (context) => {
 
 void test("held reports keep the browser epoch and deliver in FIFO order after release", async (context) => {
   const world = await startWorld(context);
-  const browser = await openBrowser(world);
+  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
   const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
   browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "browser-feed" }));
   await waitFor(() => browser.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the browser sees the agent");
@@ -2054,7 +2055,7 @@ void test("report queue caps count and UTF-8 bytes and reclaims expired or disco
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
     } } });
-  const browser = await openBrowser(world);
+  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
   browser.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
   await waitFor(() => replyTo(browser.messages, "hold", "lease.granted") !== undefined, "browser hold");
   const lane = await openLane(world, undefined, OTHER_SECRET);
@@ -2218,7 +2219,7 @@ void test("a managed lane submits a private draft and lacks operator authority",
     const refusal = await call(action, proposal.digest);
     assert.equal((await profileReply(refusal)).error, "Profile storage isolation is unverified.");
   }
-  assert.equal((await fetch(base + "/proposal?digest=" + proposal.digest)).status, 403);
+  assert.equal((await fetch(base + "/review/proposal?digest=" + proposal.digest)).status, 403);
 }));
 
 async function profileReview(world: World) {
@@ -2230,21 +2231,20 @@ async function profileReview(world: World) {
     assert.equal(response.status, 200);
     const { id, notice } = await profileReply(response);
     assert.equal(notice, ACCEPTED_GAP_NOTICE, action);
-    const url = base + "/" + String(id);
+    const url = base + "/review/" + String(id);
     const review = await fetch(url, { headers });
     assert.equal(review.status, 200);
-    assert.equal(review.headers.get("referrer-policy"), "same-origin");
-    assert.match(review.headers.get("content-security-policy") ?? "", /script-src 'none'/u);
-    const html = await review.text();
-    const confirmation = html.match(/name="confirmation" value="([^"]+)"/u)?.[1];
+    assert.equal(review.headers.get("content-type"), "application/json");
+    assert.equal(review.headers.get("x-content-type-options"), "nosniff");
+    const { preview, confirmation } = await review.json() as { preview: unknown; confirmation: string };
     assert.ok(confirmation);
     assert.equal((await fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
-      authorization: `Bearer ${LANE_SECRET}` }, body: new URLSearchParams({ confirmation }) })).status, 403);
-    return { url, confirmation, html };
+      authorization: `Bearer ${LANE_SECRET}`, "content-type": "application/json" }, body: JSON.stringify({ confirmation }) })).status, 403);
+    return { url, confirmation, preview };
   };
   const confirm = ({ url, confirmation }: { url: string; confirmation: string }, claims = assertion, extra = {}) =>
-    fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN, "cf-access-jwt-assertion": claims },
-      body: new URLSearchParams({ confirmation, ...extra }) });
+    fetch(url, { method: "POST", headers: { origin: ALLOWED_ORIGIN, "cf-access-jwt-assertion": claims, "content-type": "application/json" },
+      body: JSON.stringify({ confirmation, ...extra }) });
   const propose = async (content: string): Promise<string> => {
     const { head } = await profileReply(await call("history"));
     const response = await call("propose", "", draftProfile(head, content));
@@ -2273,7 +2273,7 @@ void test("operator confirmation binds action, head and backup bytes", (context)
   assert.notEqual((await call("review", "unknown")).status, 200);
   assert.notEqual((await call("rollback", "unknown")).status, 200);
   const denied = await stage("publish", firstDraft);
-  assert.match(denied.html, /&lt;script&gt;draft&lt;\/script&gt;/u);
+  assert.match(JSON.stringify(denied.preview), /<script>draft<\/script>/u);
   separated = false;
   assert.equal((await profileReply(await confirm(denied))).error, "Profile storage isolation is unverified.");
   separated = true;
@@ -2282,14 +2282,14 @@ void test("operator confirmation binds action, head and backup bytes", (context)
   assert.notEqual(abandoned.url, publish.url);
   assert.equal((await call("cancel", new URL(abandoned.url).pathname.split("/").at(-1))).status, 200);
   const otherHeaders = { "cf-access-jwt-assertion": other };
-  const proposalUrl = base + "/proposal?digest=" + firstDraft;
+  const proposalUrl = base + "/review/proposal?digest=" + firstDraft;
   assert.equal((await fetch(proposalUrl, { headers })).status, 200);
   assert.equal((await fetch(proposalUrl, { headers: otherHeaders })).status, 403);
   assert.equal((await fetch(publish.url, { headers: otherHeaders })).status, 403);
   assert.equal((await confirm(publish, other)).status, 403);
   assert.equal((await confirm(publish, service)).status, 403);
   assert.equal((await fetch(publish.url, { method: "POST", headers: { origin: ALLOWED_ORIGIN,
-    authorization: `Bearer ${PROFILE_TOKEN}` }, body: new URLSearchParams({ confirmation: publish.confirmation }) })).status, 403);
+    authorization: `Bearer ${PROFILE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ confirmation: publish.confirmation }) })).status, 403);
   assert.equal((await confirm(publish, assertion, { action: "restore" })).status, 409);
   const first = await profileReply(await confirm(publish));
   assert.equal(typeof first.head.revision, "string");
@@ -2470,7 +2470,7 @@ void test("the operator's status of an out-of-date machine carries its update co
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
   const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
-  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const operator = await openBrowser(world);
   const lane = await openLane(world);
   const statusFor = ({ messages }: { messages: ServerMessage[] }, node = OTHER_NODE_ID) => messages
     .filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === node).at(-1);
@@ -2512,7 +2512,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
   const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
-  const operator = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const operator = await openBrowser(world);
   const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];

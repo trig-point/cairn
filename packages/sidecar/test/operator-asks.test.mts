@@ -26,7 +26,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/router.ts";
 import { serveBrowserSocket, startSidecar, type SidecarConnection } from "../src/sidecar.ts";
-import { recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
+import { openLocalPage, recordingAuthority, sidecarConfig, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
 import { agentList, rawAgent as agentSnapshot, ScriptedFeedSource, ScriptedPaneReader, RecordingQuestionObserver, CLAUDE_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
 
 const rawAgent = (name: string, overrides?: Parameters<typeof agentSnapshot>[1]) =>
@@ -133,7 +133,9 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const sockets: WebSocket[] = [];
   const token = "synthetic-browser-token";
   const attach = (connection: SidecarConnection) => router.onConnection(connection);
-  const browser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [`${origin}/`] }, { nodeId: "host", onConnection: attach });
+  const browser = await startSidecar(sidecarConfig({ authToken: token }), {
+    nodeId: "host", onConnection: attach, localSignIns: { path: join(directory, "sign-ins.json") },
+  });
   const accessBrowser = await startSidecar({ ...sidecarConfig({ authToken: token }), allowedOrigins: [origin] }, {
     nodeId: "host", onConnection: connection => attach({ ...connection,
       // No assertion, as a local sign-in has none.
@@ -158,15 +160,18 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     asks.close();
     await Promise.all([browser.close(), accessBrowser.close(), automationBrowser.close(), uplink.close()]);
   });
-  async function connect(port: number, path: string, protocols: readonly string[], wireVersion = PROTOCOL_VERSION_MAX) {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, [...protocols], { origin });
+  async function hello(socket: WebSocket, wireVersion: number) {
     sockets.push(socket);
-    await once(socket, "open");
     await runClientHello(socket, { requestId: "hello", protocolVersions: { min: wireVersion, max: wireVersion }, capabilities: [], timeoutMilliseconds: ceiling });
     return socket;
   }
+  async function connect(port: number, path: string, protocols: readonly string[], wireVersion = PROTOCOL_VERSION_MAX) {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, [...protocols], { origin });
+    await once(socket, "open");
+    return hello(socket, wireVersion);
+  }
   const operatorProtocols = [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(token).toString("base64url")];
-  const operator = await connect(browser.address.port, "/ws", operatorProtocols, version);
+  const operator = await hello(await openLocalPage(browser.address.port, token), version);
   const access = await connect(accessBrowser.address.port, "/ws", operatorProtocols);
   const automation = await connect(automationBrowser.address.port, "/ws", operatorProtocols);
   const member = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret), version);
@@ -313,8 +318,9 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       assert.equal((await refusal(socket, operation))[0], "unauthorized");
       assert.equal((await refusal(socket, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     }
-    assert.equal((await refusal(operator, operation))[0], "unauthorized");
-    assert.equal((await refusal(operator, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
+    const legacyOperator = await connect(browser.address.port, "/ws", operatorProtocols, version);
+    assert.equal((await refusal(legacyOperator, operation))[0], "unauthorized");
+    assert.equal((await refusal(legacyOperator, { action: "set-directed", crew: "intruder", directed: true }))[0], "unauthorized");
     assert.equal((await designation()).designation, null);
     assert.deepEqual((await designation()).directed, listedCrews);
     const push = once(watcher, "message");
@@ -512,7 +518,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   await context.test("a designated agent without a pane reports pane unavailable", async () => {
     directorSource.emit(agentList([{ ...designated, agent_session: null }]));
     try {
-      const modern = await connect(browser.address.port, "/ws", operatorProtocols, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN);
+      const modern = await hello(await openLocalPage(browser.address.port, token), DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN);
       assert.equal((await result(modern, getDirector, "director")).state, "Pane unavailable");
     } finally {
       directorSource.emit(agentList([designated]));
@@ -522,7 +528,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   await context.test("an older browser receives Live for a designated agent without a pane", async () => {
     directorSource.emit(agentList([{ ...designated, agent_session: null }]));
     try {
-      const legacy = await connect(browser.address.port, "/ws", operatorProtocols, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN - 1);
+      const legacy = await hello(await openLocalPage(browser.address.port, token), DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN - 1);
       assert.equal((await result(legacy, getDirector, "director")).state, "Live");
     } finally {
       directorSource.emit(agentList([designated]));
@@ -1123,7 +1129,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   });
   const lane = await connect(uplink.address().port, "/lane", machineSubprotocols(originalSecret), version), answerId = randomUUID();
   await context.test("an operator answer reads back, stays unread until opened, and a second answer to its question keeps both, newest first", async () => {
-    const desk = await connect(browser.address.port, "/ws", operatorProtocols, version);
+    const desk = await hello(await openLocalPage(browser.address.port, token), version);
     const unread = async () => (await result(desk, { action: "list", offset: 0 }, "list")).unreadAnswers;
     const question = "Where is the test diet?";
     const status = { action: "post-answer", crew: "build", title: "Test diet status", question } as const;

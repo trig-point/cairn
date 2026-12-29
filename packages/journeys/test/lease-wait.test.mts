@@ -63,12 +63,13 @@ async function startInputSession(harness: JourneyHarness): Promise<string> {
   return sessionId;
 }
 
-async function openTerminal(page: Page, agent: AgentPage, url: string, sessionId: string): Promise<void> {
-  await page.goto(url);
-  await page.getByLabel("Passphrase", { exact: true }).fill(passphrase);
+async function openTerminal(page: Page, agent: AgentPage, harness: JourneyHarness, sessionId: string): Promise<void> {
+  const { origin, code } = await harness.localCode();
+  await page.goto(origin);
+  await page.getByLabel("Code", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL((location) => location.pathname === "/");
-  await page.goto(`${url}/agents/${encodeURIComponent(sessionId)}`);
+  await page.goto(`${origin}/agents/${encodeURIComponent(sessionId)}`);
   await agent.showTerminal();
   await agent.waitForTerminalText("ready");
 }
@@ -81,7 +82,7 @@ async function typeInTerminal(page: Page, marker: string): Promise<void> {
 }
 
 void test("journey 12: the first browser renews its input and a second browser takes over by typing @smoke", async ({ harness, journeyBrowser }) => {
-  const { page, agent, url } = journeyBrowser;
+  const { page, agent } = journeyBrowser;
   const grantWhere = leaseGrants(page, harness.signal);
   const sent: ClientMessage[] = [];
   page.on("websocket", (socket) => socket.on("framesent", ({ payload }) => {
@@ -98,8 +99,8 @@ void test("journey 12: the first browser renews its input and a second browser t
     const siblingGrant = leaseGrants(sibling, harness.signal);
     const siblingAgent = new AgentPage(sibling);
     await page.clock.install();
-    await openTerminal(page, agent, url, sessionId);
-    await openTerminal(sibling, siblingAgent, url, sessionId);
+    await openTerminal(page, agent, harness, sessionId);
+    await openTerminal(sibling, siblingAgent, harness, sessionId);
     await typeInTerminal(page, "journey-first-browser");
     await agent.waitForTerminalText("journey-first-browser");
     const first = await grantWhere((grant) => grant.sessionId === sessionId);

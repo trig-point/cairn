@@ -1064,8 +1064,12 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Page, health, settings, tickets, GitHub, maps, images, moves",
+      "label": "Page, health, settings, moves and profile review",
       "pointers": [
+        {
+          "path": "apps/web/src/app/pages/ProfileReviewPage.tsx",
+          "symbol": "void fetch(path, { signal: request.signal"
+        },
         {
           "path": "apps/web/src/features/move/moveRequests.ts",
           "symbol": "const response = await fetch(path"

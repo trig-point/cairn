@@ -3,9 +3,10 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  clientMessageSchema, isLoopbackBind, isUsageMessageType, USAGE_REQUEST_DEADLINE_MS, usageRequestId, type ServerMessage,
+  clientMessageSchema, isLoopbackBind, isUsageMessageType, PROFILE_CONTROL_PATH, PROFILE_PAGE_PATH, PROFILE_REVIEW_API_PATH,
+  USAGE_REQUEST_DEADLINE_MS, usageRequestId, type ServerMessage,
 } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
+import { configuredPageOrigin, type CairnConfig } from "@cairn/contract/config";
 import { decodeSocketText, MAX_PROFILE_FRAME_BYTES } from "@cairn/contract/fleet";
 import type { AgentProfileStore, AgentProfileDraft, AgentProfileHead } from "@cairn/corpus-core/agent-profile";
 import { inspectNativeFile, ProfileConfirmations, type NativeFileReading } from "@cairn/host-service";
@@ -13,7 +14,6 @@ import type { RawData } from "ws";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
 import type { UplinkLane } from "./connector-uplink/server.ts";
 
-const PROFILE_PATH = "/cairn/profile";
 const MAX_DRAFT_BYTES = MAX_PROFILE_FRAME_BYTES;
 const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 4096;
@@ -59,25 +59,8 @@ function publicError(error: unknown): string {
 }
 
 function json(response: ServerResponse, status: number, content: unknown): void {
-  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   response.end(JSON.stringify(content));
-}
-
-function escapeHtml(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-}
-
-function preview(response: ServerResponse, data: unknown, confirmation?: string): void {
-  const button = confirmation === undefined ? "" :
-    `<form method="post"><input type="hidden" name="confirmation" value="${escapeHtml(confirmation)}"><button>Confirm</button></form>`;
-  response.writeHead(200, {
-    "content-type": "text/html; charset=utf-8",
-    "content-security-policy": "default-src 'none'; script-src 'none'; form-action 'self'; frame-ancestors 'none'",
-    "cache-control": "no-store",
-    "referrer-policy": "same-origin",
-    "x-content-type-options": "nosniff",
-  });
-  response.end(`<!doctype html><title>Agent profile</title><h1>Review agent profile</h1><pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre>${button}`);
 }
 
 async function readBytes(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -102,14 +85,6 @@ function controlTokenVerified(request: IncomingMessage, token: string): boolean 
   return timingSafeEqual(digest(authorization), digest(`Bearer ${token}`));
 }
 
-function approvedOrigin(config: CairnConfig): string | undefined {
-  const hostname = config.tunnel.browserHostname;
-  return config.sidecar.allowedOrigins.find((origin) => {
-    const url = URL.parse(origin);
-    return url?.protocol === "https:" && url.origin === origin && url.hostname === hostname;
-  });
-}
-
 function frameBytes(data: RawData): number {
   return Array.isArray(data) ? data.reduce((total, part) => total + part.byteLength, 0) : data.byteLength;
 }
@@ -125,7 +100,7 @@ export class AgentProfileRoutes {
   constructor(config: CairnConfig, store: AgentProfileStore, separation?: ProfileSeparationCheck) {
     this.#store = store;
     this.#confirmations = new ProfileConfirmations(separation);
-    this.#origin = approvedOrigin(config);
+    this.#origin = configuredPageOrigin(config.sidecar, config.tunnel.browserHostname);
     this.#config = config;
   }
 
@@ -246,7 +221,7 @@ export class AgentProfileRoutes {
 
   handleHttp(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): boolean {
     const url = URL.parse(request.url ?? "", "http://127.0.0.1");
-    if (url === null || (url.pathname !== PROFILE_PATH && !url.pathname.startsWith(PROFILE_PATH + "/"))) return false;
+    if (url === null || (url.pathname !== PROFILE_CONTROL_PATH && !url.pathname.startsWith(PROFILE_REVIEW_API_PATH + "/"))) return false;
     void this.#handle(request, response, url, verifier).catch((error: unknown) => {
       if (!response.destroyed) json(response, 409, { error: publicError(error) });
     });
@@ -254,8 +229,7 @@ export class AgentProfileRoutes {
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse, url: URL, verifier: AccessAssertionVerifier | undefined): Promise<void> {
-    const slug = url.pathname.slice(PROFILE_PATH.length + 1);
-    if (slug === "control") {
+    if (url.pathname === PROFILE_CONTROL_PATH) {
       if (request.method !== "POST" || !controlTokenVerified(request, this.#config.sidecar.authToken.reveal())) {
         json(response, 403, { error: "Profile host credential required." });
         return;
@@ -271,7 +245,7 @@ export class AgentProfileRoutes {
       json(response, 403, { error: "Operator sign-in required." });
       return;
     }
-    await this.#handleOperator(request, response, url, slug, operator);
+    await this.#handleOperator(request, response, url, url.pathname.slice(PROFILE_REVIEW_API_PATH.length + 1), operator);
   }
 
   async #handleOperator(
@@ -283,11 +257,12 @@ export class AgentProfileRoutes {
         ? { preview: await this.#store.readProposal(url.searchParams.get("digest") ?? "") }
         : await this.#confirmations.inspect(slug, operatorAccess.email);
       if (!isLive()) json(response, 403, { error: "Operator sign-in required." });
-      else preview(response, review.preview, review.confirmation);
+      else json(response, 200, review);
     } else if (request.method === "POST" && this.#origin !== undefined && request.headers.origin === this.#origin) {
-      const form = new URLSearchParams((await readBytes(request, MAX_REQUEST_BYTES)).toString("utf8"));
-      if (form.size !== 1 || !form.has("confirmation")) throw new Error("Profile confirmation refused.");
-      const head = await this.#confirmations.confirm(slug, { email: operatorAccess.email, isLive }, form.get("confirmation") ?? "");
+      if (request.headers["content-type"] !== "application/json") throw new Error("Profile confirmation refused.");
+      const document = JSON.parse((await readBytes(request, MAX_REQUEST_BYTES)).toString("utf8")) as { confirmation?: unknown } | null;
+      if (typeof document?.confirmation !== "string" || Object.keys(document).length !== 1) throw new Error("Profile confirmation refused.");
+      const head = await this.#confirmations.confirm(slug, { email: operatorAccess.email, isLive }, document.confirmation);
       json(response, 200, { head });
     } else {
       json(response, 403, { error: "Profile confirmation refused." });
@@ -318,7 +293,7 @@ export class AgentProfileRoutes {
     if (action === "review") {
       const origin = this.#operatorOrigin(accessConfigured, "review");
       await this.#store.readProposal(value);
-      return { url: `${origin}${PROFILE_PATH}/proposal?digest=${encodeURIComponent(value)}` };
+      return { url: `${origin}${PROFILE_PAGE_PATH}/proposal?digest=${encodeURIComponent(value)}` };
     }
     if (action === "verify-backup") {
       const release = this.#reserve(MAX_BACKUP_BYTES);
@@ -332,7 +307,7 @@ export class AgentProfileRoutes {
     const acceptedGap = await this.#confirmations.requireSeparation();
     const origin = this.#operatorOrigin(accessConfigured, "confirmation");
     const id = await this.#stage(request, action, value);
-    return { id, url: `${origin}${PROFILE_PATH}/${id}`, ...(acceptedGap ? { notice: ACCEPTED_GAP_NOTICE } : {}) };
+    return { id, url: `${origin}${PROFILE_PAGE_PATH}/${id}`, ...(acceptedGap ? { notice: ACCEPTED_GAP_NOTICE } : {}) };
   }
 
   #operatorOrigin(accessConfigured: boolean, action: "review" | "confirmation"): string {
