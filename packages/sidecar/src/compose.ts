@@ -2222,12 +2222,13 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),
   });
+  const geminiUsageAction = "balancer.accounts";
   const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
     const gatewayNodeId = config.modelRelay!.gatewayNodeId;
     const outcome = machineAuthority.dispatch(
       gatewayNodeId,
       { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
-      "balancer.accounts",
+      geminiUsageAction,
       request,
       // No reply waits for this; a slow read lands in the cache.
       { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
@@ -2252,7 +2253,7 @@ async function composeStartedSidecar(
     accounts: async () => {
       const relay = config.modelRelay;
       const hasGemini = relay?.balancers.includes("gemini") === true;
-      const gemini = hasGemini && uplink?.actionCapabilitiesFor(relay.gatewayNodeId).includes("balancer.accounts") === true
+      const gemini = hasGemini && uplink?.actionCapabilitiesFor(relay.gatewayNodeId).includes(geminiUsageAction) === true
         ? await dispatchGeminiUsage({ balancer: "gemini", op: "usage" }).catch((error: unknown) => {
           diagnostics(error);
           return undefined;
