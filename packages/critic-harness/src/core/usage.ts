@@ -1,5 +1,5 @@
 import type { CriticProviderRoute } from "./provider-route.ts";
-import type { RateLimitLedger } from "./rate-limit-retry.ts";
+import type { ProviderRetryLedger } from "./rate-limit-retry.ts";
 import type { UsageOutcome } from "./terminal.ts";
 
 const SERVED_MODEL_OMITTED = "(model omitted by provider)";
@@ -107,7 +107,7 @@ export interface UsageRecord {
   reasoningEffortRequested: string;
   /** Present only when the request carried `thinking.budget_tokens`, so `reasoningEffort: default` is not read as uncapped. */
   reasoningBudgetTokens?: number;
-  /** Present only when a 429, 408 or 5xx was retried, so a slow seat is explained by its waiting. */
+  /** Present only when an HTTP answer or broken connection was retried, so a slow seat is explained by its waiting. */
   rateLimitRetries?: number;
   rateLimitWaitMs?: number;
   reasoningTokens: number | null;
@@ -130,7 +130,7 @@ export interface UsageRecorderOptions {
   /** Where the per-call {@link ProgressRecord} goes. Undefined writes none. */
   progressFile?: string | undefined;
   provider: string;
-  rateLimitLedger?: RateLimitLedger | undefined;
+  rateLimitLedger?: ProviderRetryLedger | undefined;
   reasoningBudgetTokens?: number | undefined;
   reasoningEffort: string;
   usageFile: string | undefined;

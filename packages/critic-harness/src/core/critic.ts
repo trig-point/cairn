@@ -9,7 +9,7 @@ import {
   PROMPT_MODE_FINAL_ROUND_INSTRUCTION,
   readFocus,
 } from "./prompts.ts";
-import { RateLimitLedger, realSleeper, type Sleeper } from "./rate-limit-retry.ts";
+import { ProviderRetryLedger, realSleeper, type Sleeper } from "./rate-limit-retry.ts";
 import { errorMessage } from "./tool-text.ts";
 import { runReviewLoop } from "./review-loop.ts";
 import { HarnessExit, type TerminalResult } from "./terminal.ts";
@@ -49,6 +49,9 @@ export interface CriticCoreDependencies {
   providerUrls: CriticProviderUrls;
   /** Test seam for the retry wait; production uses real timers. */
   rateLimitSleeper?: Sleeper;
+  providerRetryDeadlineAt?: number;
+  providerRetrySignal?: AbortSignal;
+  providerRetryActivity?: () => void;
   /** `baseRef` is the fully resolved ref (`origin/main`, `personal/main`), including its remote.
    * The implementation diffs against that ref verbatim. */
   readDiff(repoRoot: string, baseRef: string): CriticDiff | Promise<CriticDiff>;
@@ -165,7 +168,7 @@ async function runToolLoop(
   const route = resolveProviderRoute(
     options.baseUrl, options.reasoningEffort, dependencies.providerUrls,
   );
-  const rateLimitLedger = new RateLimitLedger();
+  const rateLimitLedger = new ProviderRetryLedger();
   const usageRecorder = new UsageRecorder({
     route,
     evalMode: options.evalMode,
@@ -196,6 +199,9 @@ async function runToolLoop(
       provider: options.provider,
       requiredServedModel: promptMode?.requiredServedModel,
       rateLimitRetry: {
+        deadlineAt: dependencies.providerRetryDeadlineAt,
+        signal: dependencies.providerRetrySignal,
+        activity: dependencies.providerRetryActivity,
         ledger: rateLimitLedger,
         now: () => Date.now(),
         sleeper: dependencies.rateLimitSleeper ?? realSleeper,
