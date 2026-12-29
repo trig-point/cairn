@@ -172,15 +172,16 @@ export class ReadinessStartStore {
     this.#schedule();
   }
 
-  /** Whether an earlier recorded start on these tickets got an agent working. One still open isn't up yet; one unconfirmed can't tell. */
+  /** Earlier work on these tickets. Rows started by this host that end at or after `beforeMs` read "no" (reservations' live time
+   * still says "yes" when up sooner); earlier-run and unconfirmed rows stay "unread". */
   public workedOn({ startId, keys, beforeMs }: EarlierStart): Worked {
     const database = this.#closed ? undefined : this.#openDatabase();
     if (database === undefined) return "unread";
-    const rows = database.prepare(`SELECT outcome, ended_ms FROM readiness_starts
+    const rows = database.prepare(`SELECT outcome, started_ms, ended_ms FROM readiness_starts
       WHERE ticket IN (SELECT value FROM json_each(?)) AND started_ms < ? AND start_id <> ?`).all(JSON.stringify(keys), beforeMs, startId);
-    // Up only after this start was accepted is not earlier work, and nothing says when it came up.
     if (rows.some(({ outcome, ended_ms: ended }) => outcome === "started" && ended !== null && Number(ended) < beforeMs)) return "yes";
-    return rows.some(({ outcome }) => outcome === "unconfirmed" || outcome === "started") ? "unread" : "no";
+    return rows.some(({ outcome, started_ms: started, ended_ms: ended }) =>
+      outcome === "unconfirmed" || outcome === "started" && (ended === null || Number(started) < this.#hostStartedMs)) ? "unread" : "no";
   }
 
   public accepted(facts: StartFacts): RecordedStart {

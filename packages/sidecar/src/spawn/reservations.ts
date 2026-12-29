@@ -872,19 +872,53 @@ export class LaneReservations {
     return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
   }
 
-  /** Whether an attempt got an agent working on these tickets before a start. One never confirmed can't tell. */
+  #rowWorked(row: Row, beforeMs: number): Worked {
+    if (row.liveAt !== undefined) return Date.parse(row.liveAt) < beforeMs ? "yes" : "no";
+    if (this.#active.has(keyOf(row))) return "no";
+    // A reply without a time it went live, or an unanswered start not active here, may have been up by then.
+    const uncertain = row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row);
+    return uncertain && Date.parse(row.createdAt ?? "") < beforeMs ? "unread" : "no";
+  }
+
+  #sessionRowWorked(row: Row, keys: readonly string[], beforeMs: number): Worked | "skip" {
+    const ticket = row.namedTicket ?? row.ticket;
+    const worked = typeof ticket === "string" && keys.includes(ticket) ? this.#rowWorked(row, beforeMs) : "no";
+    if (!answeredOrSeen(row)) return worked === "unread" ? "unread" : "skip";
+    if (worked === "yes") return "yes";
+    if (Date.parse(row.createdAt ?? "") >= beforeMs) return "skip";
+    // Only a fresh start without a ticket proves there is none; a resume without one says nothing.
+    if (typeof ticket !== "string" && row.start?.resumeSessionId !== undefined) return "skip";
+    if (worked === "unread" || typeof ticket !== "string" && row.namedTicket !== null) return "unread";
+    return "no";
+  }
+
+  /** Whether an earlier attempt for this conversation worked on these tickets. Undefined when no other attempt knows it. */
+  public sessionWorkedOn(sessionId: string, { keys, beforeMs, attemptId }: EarlierStart): Worked | undefined {
+    this.requireStorage();
+    let known = false;
+    let unread = false;
+    for (const row of this.#rows.values()) {
+      if (row.id === attemptId || ![row.start?.resumeSessionId, row.live?.sessionId, row.reply?.sessionId].includes(sessionId)) continue;
+      const answer = this.#sessionRowWorked(row, keys, beforeMs);
+      if (answer === "skip") continue;
+      if (answer === "yes") return "yes";
+      known = true;
+      unread ||= answer === "unread";
+    }
+    if (unread) return "unread";
+    return known ? "no" : undefined;
+  }
+
+  /** Whether an attempt got an agent working on these tickets before a start. One still active here isn't up yet. */
   public workedOn({ keys, beforeMs, attemptId }: EarlierStart): Worked {
     this.requireStorage();
     let unread = false;
     for (const row of this.#rows.values()) {
       const ticket = row.namedTicket ?? row.ticket;
       if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
-      if (row.liveAt !== undefined) {
-        if (Date.parse(row.liveAt) < beforeMs) return "yes";
-        continue;
-      }
-      // A reply without a time it went live, or a start never answered, may or may not have been up by then.
-      unread ||= (row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row)) && Date.parse(row.createdAt ?? "") < beforeMs;
+      const answer = this.#rowWorked(row, beforeMs);
+      if (answer === "yes") return "yes";
+      unread ||= answer === "unread";
     }
     return unread ? "unread" : "no";
   }

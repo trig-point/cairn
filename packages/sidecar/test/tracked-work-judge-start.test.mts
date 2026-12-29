@@ -79,7 +79,7 @@ async function judgeOne(world: World, earlier: JudgeEarlier = {}): Promise<Judgm
   createStartJudge({ reasons: () => reasonsOf(world), schedule: () => () => undefined, now: () => 1_000, diagnostics: () => undefined,
     save: (_start, judgment) => { saved.resolve(judgment); },
     earlier: {
-      attempts: { ...none, newestTicketOfSession: () => undefined, ...earlier.attempts },
+      attempts: { ...none, sessionWorkedOn: () => undefined, ...earlier.attempts },
       sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }), ...earlier.sessions },
       starts: earlier.starts ?? none,
       pulls: earlier.pulls ?? (() => Promise.resolve("no")),
@@ -117,13 +117,13 @@ void test("the facts of a ticket decide its start, and one failed read hides no 
     ["resumed on a held ticket in Todo that the conversation worked on", { blockers, resumeSessionId: "conv-1" },
       { sessions: { forSession: () => ({ kind: "read", rows: [{ reading: { kind: "ticket", key: "CAI-1" }, firstSeenMs: 500 }] }) } }, "waits", false, [open], []],
     ["resumed on a held ticket in Todo that the conversation worked on via an attempt", { blockers, resumeSessionId: "conv-1" },
-      { attempts: { newestTicketOfSession: () => "CAI-1" } }, "waits", false, [open], []],
+      { attempts: { sessionWorkedOn: () => "yes" } }, "waits", false, [open], []],
     ["resumed on a held ticket in Todo that the conversation never worked on", { blockers, resumeSessionId: "conv-1" },
       { sessions: { forSession: () => ({ kind: "read", rows: [{ reading: { kind: "ticket", key: "CAI-2" }, firstSeenMs: 500 }] }) } }, "waits", true, [open], []],
     ["resumed on a held ticket in Todo whose history cannot be read", { blockers, resumeSessionId: "conv-1" },
       { sessions: { forSession: () => ({ kind: "unavailable" }) } }, "not-read", null, [open], ["earlier-work"]],
     ["resumed on a held ticket in Todo with a silent attempt", { blockers, resumeSessionId: "conv-1" },
-      { attempts: { newestTicketOfSession: () => "silent" } }, "not-read", null, [open], ["earlier-work"]],
+      { attempts: { sessionWorkedOn: () => "unread" } }, "not-read", null, [open], ["earlier-work"]],
     ["resumed on a held ticket in Todo that nobody ever saw", { blockers, resumeSessionId: "conv-1" },
       {}, "not-read", null, [open], ["earlier-work"]],
     ["resumed on a held ticket in Todo that the conversation worked on under a former key", { key: "NEW-1", earlierKeys: ["OLD-1"], blockers, resumeSessionId: "conv-1" },
@@ -184,7 +184,7 @@ void test("a start whose time is over reads nothing, and the host's own records 
   // The ticket's read used up the time; an earlier start the host recorded still counts.
   let expire = () => {};
   const judged = Promise.withResolvers<Judgment>();
-  const none = { workedOn: () => "no" as const, newestTicketOfSession: () => undefined };
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
   createStartJudge({ reasons: () => () => { expire(); return Promise.resolve({ issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "started", factsAt: 0, unread: [], reasons: [HOLD] }); },
     earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts: { workedOn: () => "yes" }, pulls: () => Promise.resolve("no") },
     schedule: (_delay, callback) => { expire = callback; return () => undefined; }, now: () => 0, diagnostics: () => undefined,

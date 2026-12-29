@@ -8,11 +8,13 @@ import fc from "fast-check";
 import { SPAWN_RELAY_TIMEOUT_MS, type ManagedRoute } from "@cairn/contract/fleet";
 import { PROTOCOL_VERSION_MAX, type AgentSpawnedMessage, type AgentSpawnReleaseMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { type ManagedStartSettlement } from "@cairn/contract/fleet";
+import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEventListener, type FeedSourceLifecycle } from "../src/feed/index.ts";
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "../src/readiness-start-store.ts";
+import { createStartJudge, type Judgment } from "../src/tracked-work-judge-start.ts";
 import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartDispatched, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
@@ -2111,8 +2113,9 @@ void test("an attempt counts as earlier work only once it went live before the s
     hold.bind(binding);
     hold.beforeStart({ cairnAgentId: agent.cairnAgentId });
     const ask = (attemptId: string | undefined, beforeMs = Number.MAX_SAFE_INTEGER, keys = ["CAI-1"]) => pool.workedOn({ startId: "s", attemptId, keys, beforeMs });
-    assert.equal(ask(undefined), "unread");
+    assert.equal(ask(undefined), "no");
     hold.finish();
+    assert.equal(ask(undefined), "unread");
     observe(pool, 1, true);
     assert.deepEqual([ask(undefined), ask(hold.id), ask(undefined, 0), ask(undefined, undefined, ["CAI-2"])], ["yes", "no", "no", "no"]);
   } finally { pool.close(); }
@@ -2131,4 +2134,185 @@ void test("a replied attempt that never read as live can't say when it came up",
       paneId: binding.paneId, sessionId: "session", occurrenceId: "occurrence", parentAgentId: null });
     assert.equal(pool.workedOn({ startId: "s", attemptId: undefined, keys: ["CAI-1"], beforeMs: Number.MAX_SAFE_INTEGER }), "unread");
   } finally { pool.close(); }
+});
+
+async function startJudgeRig(context: test.TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-judge-real-"));
+  const attemptsPath = join(directory, "attempts.sqlite");
+  const startsPath = join(directory, "starts.sqlite");
+  const opened = new Set<{ close(): void }>();
+  context.after(async () => { for (const store of opened) store.close(); await rm(directory, { recursive: true, force: true }); });
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const openPool = () => {
+    const pool = LaneReservations.open(attemptsPath, { ceilings: { [nodeId]: 10 }, loadAllowsStart: () => true }, () => reading(pool, 0));
+    opened.add(pool);
+    return pool;
+  };
+  const closeStore = (store: { close(): void }) => {
+    if (opened.delete(store)) store.close();
+  };
+  const openStarts = (pool: LaneReservations) => {
+    const store = new ReadinessStartStore({ path: startsPath,
+      lookup: resumeTicketLookup({ forSession: () => ({ kind: "read", rows: [] }) }, pool), schedule: () => undefined });
+    opened.add(store);
+    return store;
+  };
+  const reserveOn = (pool: LaneReservations, requestId: string, ticket: string, resumeSessionId?: string) => {
+    const claimed = pool.claim({ ...request, requestId }, { ...caller, ticket });
+    assert.ok(claimed !== undefined && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind({ paneId: `pane-${requestId}`, terminalId: `term-${requestId}`, workspaceId: "workspace" });
+    hold.beforeStart(resumeSessionId === undefined ? { cairnAgentId: `id-${requestId}` } : { resumeSessionId });
+    return hold;
+  };
+  let sequence = 0;
+  const finishAndObserve = (pool: LaneReservations, hold: LaneReservation, requestId: string, sessionId: string) => {
+    const paneId = `pane-${requestId}`;
+    const terminalId = `term-${requestId}`;
+    const occurrenceId = `occ-${requestId}`;
+    hold.finish({ type: "agent.spawned", requestId, nodeId, name: "lane", agentId: terminalId,
+      paneId, sessionId, occurrenceId, parentAgentId: null });
+    const live: AgentStateMessage = { ...agent, paneId, agentId: terminalId, occurrenceId, cairnAgentId: `id-${requestId}`, sessionId };
+    pool.observe(nodeId, { position: { sessionId: "feed", sequence: ++sequence }, agents: [live], panes: new Set([paneId]), deferred: undefined });
+  };
+  const judgeWith = (pool: LaneReservations, starts: ReadinessStartStore, status: WorkflowCategory,
+    onSaved: (startId: string, judgment: Judgment) => void) => {
+    starts.judgeWith(createStartJudge({
+      reasons: () => (ticket) => Promise.resolve({
+        issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], status, factsAt: Date.now(), unread: [],
+        reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-9", ticket: "CAI-9", holds: true }],
+      }),
+      earlier: {
+        attempts: pool,
+        sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) },
+        starts,
+        pulls: () => Promise.resolve("no"),
+      },
+      save: (judgedStart, judgment) => { onSaved(judgedStart.startId, judgment); },
+      schedule: () => () => undefined,
+      diagnostics: () => undefined,
+    }));
+  };
+  const baseFacts = {
+    requestId: "req", via: "command" as const, requesterNode: "source", requesterName: "orch",
+    nodeId, agentName: "lane", agentKind: "codex",
+  };
+  return { openPool, openStarts, closeStore, reserveOn, finishAndObserve, judgeWith, baseFacts, setTime: (ms: number) => context.mock.timers.setTime(ms) };
+}
+
+void test("a resumed start on a held ticket in Todo does not count its own already-live attempt as earlier work", async (context) => {
+  const rig = await startJudgeRig(context);
+  const pool = rig.openPool();
+  const starts = rig.openStarts(pool);
+  const other = rig.reserveOn(pool, "other", "CAI-2");
+  rig.finishAndObserve(pool, other, "other", "conv-1");
+  rig.setTime(1_000_100);
+  const own = rig.reserveOn(pool, "own", "CAI-1", "conv-1");
+  rig.setTime(1_000_150);
+  rig.finishAndObserve(pool, own, "own", "conv-1");
+  rig.setTime(1_000_200);
+  const judged = Promise.withResolvers<Judgment>();
+  rig.judgeWith(pool, starts, "unstarted", (_id, judgment) => judged.resolve(judgment));
+  starts.accepted({ ...rig.baseFacts, startId: "own", attemptId: own.id, ticket: "CAI-1", resumeSessionId: "conv-1" });
+  starts.drain();
+  const result = await judged.promise;
+  assert.deepEqual([result.answer, result.wouldRefuse], ["waits", true]);
+});
+
+void test("a conversation that worked on A then B counts as earlier work when resumed on A without session history, and not on C", async (context) => {
+  const rig = await startJudgeRig(context);
+  const pool = rig.openPool();
+  const starts = rig.openStarts(pool);
+  const onA = rig.reserveOn(pool, "work-a", "CAI-1");
+  rig.finishAndObserve(pool, onA, "work-a", "conv-1");
+  rig.setTime(1_000_100);
+  const onB = rig.reserveOn(pool, "work-b", "CAI-2");
+  rig.finishAndObserve(pool, onB, "work-b", "conv-1");
+  rig.setTime(1_000_200);
+  const results = new Map<string, Judgment>();
+  const done = Promise.withResolvers<void>();
+  rig.judgeWith(pool, starts, "unstarted", (startId, judgment) => {
+    results.set(startId, judgment);
+    if (results.size === 2) done.resolve();
+  });
+  starts.accepted({ ...rig.baseFacts, startId: "back-to-a", attemptId: "att-a", ticket: "CAI-1", resumeSessionId: "conv-1" });
+  starts.accepted({ ...rig.baseFacts, startId: "onto-c", attemptId: "att-c", ticket: "CAI-3", resumeSessionId: "conv-1" });
+  starts.drain();
+  await done.promise;
+  assert.deepEqual([results.get("back-to-a")!.answer, results.get("back-to-a")!.wouldRefuse], ["waits", false]);
+  assert.deepEqual([results.get("onto-c")!.answer, results.get("onto-c")!.wouldRefuse], ["waits", true]);
+});
+
+void test("two starts at once on a held ticket in progress are both refused while the first attempt is still in phase start", async (context) => {
+  const rig = await startJudgeRig(context);
+  const pool = rig.openPool();
+  const starts = rig.openStarts(pool);
+  const firstHold = rig.reserveOn(pool, "first", "CAI-1");
+  starts.accepted({ ...rig.baseFacts, startId: "first", attemptId: firstHold.id, ticket: "CAI-1", resumeSessionId: undefined });
+  rig.setTime(1_000_050);
+  const secondHold = rig.reserveOn(pool, "second", "CAI-1");
+  starts.accepted({ ...rig.baseFacts, startId: "second", attemptId: secondHold.id, ticket: "CAI-1", resumeSessionId: undefined });
+  const results = new Map<string, Judgment>();
+  const done = Promise.withResolvers<void>();
+  rig.judgeWith(pool, starts, "started", (startId, judgment) => {
+    results.set(startId, judgment);
+    if (results.size === 2) done.resolve();
+  });
+  starts.drain();
+  await done.promise;
+  assert.deepEqual([results.get("first")!.answer, results.get("first")!.wouldRefuse], ["waits", true]);
+  assert.deepEqual([results.get("second")!.answer, results.get("second")!.wouldRefuse], ["waits", true]);
+});
+
+void test("a concurrent start that comes up after the second was accepted still refuses the second, unless it was live before", async (context) => {
+  const rig = await startJudgeRig(context);
+  const pool = rig.openPool();
+  const starts = rig.openStarts(pool);
+  const firstHold = rig.reserveOn(pool, "first", "CAI-1");
+  const firstRec = starts.accepted({ ...rig.baseFacts, startId: "first", attemptId: firstHold.id, ticket: "CAI-1", resumeSessionId: undefined });
+  rig.setTime(1_000_050);
+  const secondHold = rig.reserveOn(pool, "second", "CAI-1");
+  starts.accepted({ ...rig.baseFacts, startId: "second", attemptId: secondHold.id, ticket: "CAI-1", resumeSessionId: undefined });
+  rig.setTime(1_000_100);
+  rig.finishAndObserve(pool, firstHold, "first", "sess-1");
+  firstRec.ended("started");
+
+  rig.setTime(1_000_200);
+  const thirdHold = rig.reserveOn(pool, "third", "CAI-2");
+  const thirdRec = starts.accepted({ ...rig.baseFacts, startId: "third", attemptId: thirdHold.id, ticket: "CAI-2", resumeSessionId: undefined });
+  rig.setTime(1_000_220);
+  rig.finishAndObserve(pool, thirdHold, "third", "sess-2");
+  rig.setTime(1_000_250);
+  const fourthHold = rig.reserveOn(pool, "fourth", "CAI-2");
+  starts.accepted({ ...rig.baseFacts, startId: "fourth", attemptId: fourthHold.id, ticket: "CAI-2", resumeSessionId: undefined });
+  rig.setTime(1_000_300);
+  thirdRec.ended("started");
+
+  const results = new Map<string, Judgment>();
+  const done = Promise.withResolvers<void>();
+  rig.judgeWith(pool, starts, "started", (startId, judgment) => {
+    results.set(startId, judgment);
+    if (results.size === 4) done.resolve();
+  });
+  starts.drain();
+  await done.promise;
+  assert.deepEqual([results.get("second")!.answer, results.get("second")!.wouldRefuse], ["waits", true]);
+  assert.deepEqual([results.get("fourth")!.answer, results.get("fourth")!.wouldRefuse], ["waits", false]);
+});
+
+void test("an attempt left in phase start by an earlier host run still reads not-read when judged", async (context) => {
+  const rig = await startJudgeRig(context);
+  const firstPool = rig.openPool();
+  rig.reserveOn(firstPool, "stale", "CAI-1");
+  rig.closeStore(firstPool);
+  rig.setTime(1_000_100);
+  const reopened = rig.openPool();
+  const starts = rig.openStarts(reopened);
+  const judged = Promise.withResolvers<Judgment>();
+  rig.judgeWith(reopened, starts, "started", (_id, judgment) => judged.resolve(judgment));
+  starts.accepted({ ...rig.baseFacts, startId: "fresh", attemptId: "fresh-att", ticket: "CAI-1", resumeSessionId: undefined });
+  starts.drain();
+  const result = await judged.promise;
+  assert.deepEqual([result.answer, result.wouldRefuse, result.unread.map(({ kind }) => kind)], ["not-read", null, ["earlier-work"]]);
 });

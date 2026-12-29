@@ -245,7 +245,7 @@ void test("a start still coming up when another was accepted is not earlier work
   const ask = (beforeMs: number) => store.workedOn({ startId: "second", attemptId: undefined, keys: ["CAI-1"], beforeMs });
   second.ended("failed");
   // The clock steps once per read: the first was accepted at 1002, the second at 1003, the first came up at 1004.
-  assert.deepEqual([ask(1_003), ask(1_005)], ["unread", "yes"]);
+  assert.deepEqual([ask(1_003), ask(1_005)], ["no", "yes"]);
   store.close();
 });
 
@@ -265,7 +265,7 @@ void test("two starts at once on a held ticket in progress are both refused, whi
   const store = open();
   const judged: [string, string, boolean | null][] = [];
   const done = Promise.withResolvers<void>();
-  const none = { workedOn: () => "no" as const, newestTicketOfSession: () => undefined };
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
   store.judgeWith(createStartJudge({
     reasons: () => () => Promise.resolve({
       issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "started", factsAt: 1, unread: [],
