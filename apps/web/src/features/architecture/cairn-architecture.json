@@ -1112,6 +1112,10 @@
           "symbol": "export async function readHostSignIn("
         },
         {
+          "path": "apps/web/src/app/startSignIn.ts",
+          "symbol": "export function signedInAs("
+        },
+        {
           "path": "apps/web/src/features/transport/localSignIn.ts",
           "symbol": "export async function redeemSignInCode("
         },
