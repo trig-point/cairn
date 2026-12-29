@@ -1032,16 +1032,17 @@ void test("web role menu sends one orchestrator guide notice to the right agent,
   assert.equal(sentNotices[1]?.text, roleGuideLine("orchestrator", { name: "build-orch", nodeId: "worker-a" }));
 
   // Nameless agent gets the nameless line; not-written and possibly-written log diagnostics and retry on explicit re-pick.
+  const diagnosticCount = () => diagnostics.length;
   nextOutcome = "not-written";
   await setRole(cairnRef(namelessCairn), "orchestrator");
   assert.equal(sentNotices.length, 3);
   assert.equal(sentNotices[2]?.text, roleGuideLine("orchestrator", { name: undefined, nodeId: "worker-a" }));
   assert.equal(store.roleForRef(cairnRef(namelessCairn)), "orchestrator");
-  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnosticCount(), 1);
   nextOutcome = "possibly-written";
   await setRole(cairnRef(namelessCairn), "orchestrator");
   assert.equal(sentNotices.length, 4);
-  assert.equal(diagnostics.length, 2);
+  assert.equal(diagnosticCount(), 2);
   nextOutcome = "written";
   await setRole(cairnRef(namelessCairn), "orchestrator");
   assert.equal(sentNotices.length, 5);
@@ -1049,11 +1050,11 @@ void test("web role menu sends one orchestrator guide notice to the right agent,
   assert.equal(sentNotices.length, 5);
 
   // Sessionless and offline agents keep the saved role and log one diagnostic line each.
-  const diagnosticsBefore = diagnostics.length;
+  const diagnosticsBefore = diagnosticCount();
   await setRole(cairnRef(noSessionCairn), "orchestrator");
   await setRole(cairnRef(offlineCairn), "orchestrator");
   assert.equal(sentNotices.length, 5);
   assert.equal(store.roleForRef(cairnRef(noSessionCairn)), "orchestrator");
   assert.equal(store.roleForRef(cairnRef(offlineCairn)), "orchestrator");
-  assert.equal(diagnostics.length, diagnosticsBefore + 2);
+  assert.equal(diagnosticCount(), diagnosticsBefore + 2);
 });

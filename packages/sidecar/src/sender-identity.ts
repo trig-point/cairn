@@ -994,9 +994,11 @@ export function createRoleGuideNotifier(options: Readonly<{
           options.diagnostics(`Role guide notice for ${targetRole} on ${resolved.nodeId} not sent: agent has no session yet.`);
           return;
         }
-        const text = roleGuideLine(targetRole, { name: realAgentName(resolved.message), nodeId: resolved.nodeId });
+        const { agentName, name, paneId } = resolved.message;
+        const resolvedName = realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId });
+        const text = roleGuideLine(targetRole, { name: resolvedName, nodeId: resolved.nodeId });
         if (text === undefined) return;
-        const agentLabel = realAgentName(resolved.message) ?? resolved.message.paneId;
+        const agentLabel = resolvedName ?? paneId;
         const stillHasRole = (): boolean => {
           try {
             return options.identities.effectiveStoredRole(event.refs) === targetRole;
