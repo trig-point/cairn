@@ -35,7 +35,7 @@ export interface AuthContext {
   signInExpired?: boolean;
   setToken?: (token: string) => void;
   forgetToken?: (notice?: string) => void;
-  endLocalSession?: () => void;
+  endLocalSession?: () => boolean;
 }
 
 /** The browser holds a person's sign-in, not only the passphrase. */

@@ -6,6 +6,7 @@ export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
 const PENDING_SIGN_OUT_KEY = "cairn.pending-sign-outs";
 export const SIGNED_OUT = `Signed out. Run ${LOCAL_SIGN_IN_COMMAND}.`;
 export const SIGN_OUT_PENDING = "Host unavailable. Sign-out finishes when it’s back.";
+export const SIGN_OUT_FAILED = "Could not end or save the sign-out.";
 export const SIGN_IN_RETRY_MS = 3_000;
 /** A use is reported this often at most; the host writes it down no more often either. */
 export const USE_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
@@ -83,6 +84,11 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
 /** Only "ended" says that this sign-in is over. */
 export type HostSignIn = SignInReading | "ended" | "unreadable" | "no-answer";
 
+function isEndedReply(status: number, reply: unknown): boolean {
+  return status === 401 && reply !== null && typeof reply === "object"
+    && Object.keys(reply).length === 1 && "error" in reply && reply.error === LOCAL_SIGN_IN_ENDED_ERROR;
+}
+
 /** Asks the host how it signs people in and whether this sign-in still counts. */
 export async function readHostSignIn(signIn: string | undefined, send: typeof fetch = fetch): Promise<HostSignIn> {
   try {
@@ -91,9 +97,9 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
     });
     // A proxy's own error pages are HTML; only the host answers in JSON.
     if (response.headers.get("content-type")?.includes("json") !== true) return "no-answer";
-    if (response.status === 401 && signIn !== undefined) return "ended";
     if (response.status === 503) return "unreadable";
     const reading = await response.json() as Partial<SignInReading> | null;
+    if (signIn !== undefined && isEndedReply(response.status, reading)) return "ended";
     if (response.ok && (reading?.mode === "access" || reading?.mode === "local" || reading?.mode === "passphrase")) return { mode: reading.mode, person: reading.person === true };
   } catch (error) {
     console.warn("The host did not say how it signs people in", error);
@@ -104,13 +110,11 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
 async function confirmSignOut(signIn: string, send: typeof fetch): Promise<boolean> {
   try {
     const response = await send(LOCAL_SIGN_IN_END_PATH, { method: "POST", redirect: "error", headers: { [LOCAL_SIGN_IN_HEADER]: signIn }, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) });
+    if (response.status === 404) return true;
     if ((response.status !== 200 && response.status !== 401) || response.headers.get("content-type")?.includes("json") !== true) return false;
     const reply: unknown = await response.json();
     if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return false;
-    const keys = Object.keys(reply);
-    return response.status === 200
-      ? keys.length === 0
-      : keys.length === 1 && "error" in reply && reply.error === LOCAL_SIGN_IN_ENDED_ERROR;
+    return response.status === 200 ? Object.keys(reply).length === 0 : isEndedReply(response.status, reply);
   } catch (error) {
     console.error("The host did not answer the sign-out", error);
   }
@@ -131,7 +135,15 @@ async function finishSignOut(signIn: string, send: typeof fetch, storage: SignIn
 
 /** Keeps a sign-out available across reloads before removing it from active use. */
 export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<string> {
-  savePendingSignOuts(storage, [...new Set([...pendingSignOuts(storage), signIn])]);
+  try {
+    if (storage === undefined) throw new Error("Sign-out storage unavailable");
+    savePendingSignOuts(storage, [...new Set([...pendingSignOuts(storage), signIn])]);
+  } catch (error) {
+    console.warn("Could not save the pending sign-out", error);
+    const confirmed = await confirmSignOut(signIn, send);
+    clearLocalSignIn(signIn, storage);
+    return confirmed ? SIGNED_OUT : SIGN_OUT_FAILED;
+  }
   clearLocalSignIn(signIn, storage);
   return await finishSignOut(signIn, send, storage) ? SIGNED_OUT : SIGN_OUT_PENDING;
 }

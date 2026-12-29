@@ -38,16 +38,12 @@ export function signOut(
   navigate: (destination: SignOutDestination) => void = navigateToDestination,
   agentsViewStorage?: AgentsViewStorage,
 ): void {
-  if (auth.localSignIn !== undefined) {
-    forgetRememberedAgent(agentsViewStorage);
-    auth.endLocalSession?.();
-    return;
-  }
+  forgetRememberedAgent(agentsViewStorage);
+  if (auth.endLocalSession?.() === true && auth.accessSession !== true) return;
   const destination = resolveSignOutDestination(auth, servedLocation);
   if (destination === LOCAL_SIGN_OUT_PATH) {
     clearStoredAuthToken();
   }
-  forgetRememberedAgent(agentsViewStorage);
   auth.forgetToken?.();
   navigate(destination);
 }

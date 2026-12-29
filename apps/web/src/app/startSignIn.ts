@@ -50,6 +50,11 @@ export async function startSignIn(start: Start): Promise<AuthContext> {
   for (;;) {
     const localSignIn = readLocalSignIn(storage);
     const host = await readHostSignIn(localSignIn, send);
+    const current = readLocalSignIn(storage);
+    if (current !== localSignIn) {
+      if (current === undefined) signInNotice ??= SIGNED_OUT;
+      continue;
+    }
     const next = signedInAs(host, start.tunnelServed, localSignIn, signInNotice);
     if (next !== undefined) {
       if (next.discard && localSignIn !== undefined) clearLocalSignIn(localSignIn, storage);

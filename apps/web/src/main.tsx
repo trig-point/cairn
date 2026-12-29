@@ -42,10 +42,10 @@ async function start(): Promise<void> {
     onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
   });
   let signRequests = signIn.signInMode === "local";
-  if (signRequests) window.fetch = signedFetch(window.fetch.bind(window), window.location.origin, () => signRequests ? readLocalSignIn() : undefined);
+  window.fetch = signedFetch(window.fetch.bind(window), window.location.origin, () => signRequests ? readLocalSignIn() : undefined);
   root.render(
     <StrictMode>
-      <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} stopSigningRequests={() => { signRequests = false; }} />
+      <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} setSigningRequests={(enabled) => { signRequests = enabled; }} />
     </StrictMode>,
   );
 }

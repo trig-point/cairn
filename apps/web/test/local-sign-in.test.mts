@@ -6,8 +6,9 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { chromium, type Page } from "playwright";
+import { signOut } from "../src/app/signOut.ts";
 import { signedInAs, startSignIn } from "../src/app/startSignIn.ts";
-import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
+import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
 import { WEB_TEST_HANG_CEILING_MS, closeStaticServer, listeningPort } from "./support/smoke-runtime.mts";
 
 const ORIGIN = "http://localhost:4319";
@@ -173,6 +174,66 @@ void test("an unreadable response at a public address leaves startup on the Acce
   const auth = await startSignIn({ code: undefined, tunnelServed: true, developing: false, onWaiting: () => undefined, send: host(json({ error: "Sign-in unavailable" }, 503)).send, storage });
   assert.deepEqual(auth, { accessSession: true });
   assert.equal(readLocalSignIn(storage), SIGN_IN);
+});
+
+void test("sign-out ends the browser credential in every page state", async () => {
+  const states = [
+    { signInMode: "local", localSignIn: SIGN_IN },
+    { signInMode: "local" },
+    { signInMode: "local-unavailable", token: "passphrase" },
+    { signInMode: "local-unavailable" },
+    { signInMode: "passphrase", token: "passphrase" },
+    { signInMode: "access", accessSession: true },
+    { accessSession: true },
+    {},
+  ] as const;
+  for (const state of states) {
+    const storage = memory(SIGN_IN);
+    const { asked, send } = host(json({}));
+    const ending = Promise.withResolvers<string>();
+    signOut({ ...state, endLocalSession: () => {
+      void endLocalSignIn(SIGN_IN, send, storage).then(ending.resolve, ending.reject);
+      return true;
+    } }, undefined, () => undefined);
+    assert.deepEqual(asked, [[`POST ${LOCAL_SIGN_IN_END_PATH}`, SIGN_IN]], JSON.stringify(state));
+    assert.equal(await ending.promise, "Signed out. Run cairn open.");
+    const fresh = await startSignIn({ code: undefined, tunnelServed: false, developing: false, onWaiting: () => undefined, send: host(json({ mode: "local", person: false })).send, storage });
+    assert.equal(fresh.localSignIn, undefined);
+  }
+});
+
+void test("only the host's exact refusal ends a sign-in reading", async () => {
+  const { send } = host(json({ error: "Other refusal" }, 401), json({ error: "Signed out", extra: true }, 401), json({ error: "Signed out" }, 401));
+  assert.deepEqual([await readHostSignIn(SIGN_IN, send), await readHostSignIn(SIGN_IN, send), await readHostSignIn(SIGN_IN, send)], ["no-answer", "no-answer", "ended"]);
+});
+
+void test("startup rechecks a browser sign-out that happened during the host reading", async () => {
+  const storage = memory(SIGN_IN);
+  const { asked, send } = host(() => {
+    storage.removeItem("cairn.sign-in");
+    return Response.json({ mode: "local", person: true });
+  }, json({ mode: "local", person: false }));
+  const auth = await startSignIn({ code: undefined, tunnelServed: false, developing: false, onWaiting: () => undefined, send, storage });
+  assert.equal(auth.localSignIn, undefined);
+  assert.deepEqual(asked.map(([, credential]) => credential), [SIGN_IN, null]);
+});
+
+void test("sign-out still asks the host when the pending sign-out cannot be saved", async () => {
+  const storage = { ...memory(SIGN_IN), setItem: () => { throw new DOMException("full", "QuotaExceededError"); } };
+  const { asked, send } = host(gone, json({}));
+  assert.equal(await endLocalSignIn(SIGN_IN, send, storage), "Could not end or save the sign-out.");
+  assert.equal(readLocalSignIn(storage), undefined);
+  assert.equal(await endLocalSignIn(SIGN_IN, send, storage), "Signed out. Run cairn open.");
+  assert.deepEqual(asked, Array.from({ length: 2 }, () => [`POST ${LOCAL_SIGN_IN_END_PATH}`, SIGN_IN]));
+});
+
+void test("a removed sign-out endpoint stops pending retries", async () => {
+  const storage = memory(SIGN_IN);
+  const { asked, send } = host(gone, json({}, 404));
+  assert.match(await endLocalSignIn(SIGN_IN, send, storage), /Host unavailable/u);
+  assert.equal(await retryPendingSignOuts(send, storage), true);
+  assert.equal(await retryPendingSignOuts(send, storage), true);
+  assert.equal(asked.length, 2);
 });
 
 void test("the page shows a status while it waits for the first answer at a public address", async () => {
@@ -368,6 +429,40 @@ void test("an open page offers the passphrase when the host cannot read its sign
   const passphrase = tab.getByLabel("Passphrase");
   await advanceUntil(tab, async () => await passphrase.isVisible() || played.sent(`GET ${LOCAL_SIGN_IN_PATH}`) > previouslyRead + 1, "the page never rechecked the host");
   assert.equal(await passphrase.isVisible(), true);
+  assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), SIGN_IN);
+});
+
+void test("a passphrase user can sign out the local sign-in the host cannot read", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const played = await browserAtHost(context);
+  const tab = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  await tab.evaluate(() => sessionStorage.setItem("cairn.auth.token", "passphrase"));
+  played.setMode("unreadable");
+  await tab.reload();
+  await menu(tab).click();
+  const ended = tab.waitForResponse(`**${LOCAL_SIGN_IN_END_PATH}`);
+  await tab.getByRole("menuitem", { name: "Sign out" }).click();
+  await ended;
+  await tab.getByLabel("Passphrase").waitFor();
+  assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
+  played.setMode("local");
+  await tab.reload();
+  await tab.getByLabel("Code").waitFor();
+  assert.equal(await menu(tab).isVisible(), false);
+});
+
+void test("an unreadable local sign-in recovers in the open page", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const played = await browserAtHost(context);
+  const tab = await played.tab();
+  await tab.clock.install();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  played.setMode("unreadable");
+  await tab.reload();
+  await tab.getByLabel("Passphrase").waitFor();
+  played.setMode("local");
+  await advanceUntil(tab, () => menu(tab).isVisible(), "the open page never recovered its sign-in");
   assert.equal(await tab.evaluate(() => localStorage.getItem("cairn.sign-in")), SIGN_IN);
 });
 
