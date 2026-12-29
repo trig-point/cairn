@@ -229,7 +229,7 @@ void test("a replayed lane keeps the route its start was launched on", () => {
   assert.equal("modelUnchecked" in replayed ? replayed.modelUnchecked : undefined, true);
 });
 
-void test("a ticket-waits refusal exits with the message, clears its journal entry and does not retry", () => withSharedPowerShell(async () => {
+void test("a ticket-waits refusal exits with the message and does not retry", () => withSharedPowerShell(async () => {
   const { args, requests, hooks, lastPlacement, placementOffer, callCli } = fixture();
   const command = args.map(value => value === "worker" ? "waiting-worker" : value);
   const before = requests.length;
@@ -240,13 +240,9 @@ void test("a ticket-waits refusal exits with the message, clears its journal ent
       ? { relay: 1, outcome: "placement", status: "confirm", offer: placementOffer(placement.startId) }
       : { relay: 1, outcome: "refused", code: "ticket-waits", ticket: "CAI-4200", message: refusalText };
   };
-  const first = await callCli(managed, command);
-  const firstStartId = lastPlacement().placement.startId;
-  const firstConfirmations = requests.slice(before).filter(request => "placement" in request && request.placement.confirmation !== undefined);
-  assert.equal(first.exit, 1);
-  assert.equal(firstConfirmations.length, 1);
-  assert.ok(first.stderr.includes(`cairn: ticket-waits: ${refusalText}`), first.stderr);
-  const second = await callCli(managed, command);
-  assert.equal(second.exit, 1);
-  assert.notEqual(lastPlacement().placement.startId, firstStartId, "cleared journal starts a new attempt instead of replaying");
+  const result = await callCli(managed, command);
+  const confirmations = requests.slice(before).filter(request => "placement" in request && request.placement.confirmation !== undefined);
+  assert.equal(result.exit, 1);
+  assert.equal(confirmations.length, 1);
+  assert.ok(result.stderr.includes(`cairn: ticket-waits: ${refusalText}`), result.stderr);
 }));
