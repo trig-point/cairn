@@ -23,7 +23,7 @@ Moving agents between machines, and agents that report their own state, wait for
 - [x] 7.5 CAI-7681 The watchdog also runs on jetragon and the UM870, as a Windows task (depends on: 7.4)
 - [x] 7.6 CAI-7700 Cairn knows how each agent's last turn ended, an API error included
 - [x] 7.7 CAI-7701 A prompt can be sent on condition: it is typed only if the agent still stands at the same failed turn with an empty input line (depends on: 7.6)
-- [ ] 7.7a CAI-7733 The host lets an agent that stopped on an API error go on, with saved tries, when the setting is on (depends on: 7.7)
+- [x] 7.7a CAI-7733 The host lets an agent that stopped on an API error go on, with saved tries, when the setting is on (depends on: 7.7)
 - [ ] 7.7b CAI-7734 One notice says that an agent stands still after an API error, to its orchestrator, its director or the operator (depends on: 7.7a)
 - [ ] 7.8 CAI-7702 The agent's page says that it continued after an API error, or why it stands still (depends on: 7.7b)
 - [ ] 7.9 CAI-7703 The watchdog in agent-config loses its part for API errors (depends on: 7.7b)
