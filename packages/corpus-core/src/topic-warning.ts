@@ -1,25 +1,50 @@
 /*
  * Provides topic guidance for successful, topicless staged writes and updates.
  *
- * The staging result is authoritative; this module reads it only after staging,
- * and any corpus or embedding failure triggers an explicit warning.
+ * The staging result is authoritative; this module reads only the staged file and
+ * `_topics/` manifests so the writer never loads the corpus or the search model.
  */
 import {readFile} from "node:fs/promises";
 import {isValidSlug, splitFrontmatter, type ParsedTopic} from "@cairn/core";
+import {z} from "zod";
 import {resolveAidbRoot} from "./aidb-root.ts";
-import {isCorpusLoadFailure, isTopicCoverageFailure, loadCorpus, loadTopics, type Corpus, type CorpusCoverageFailure} from "./corpus.ts";
+import {isCorpusLoadFailure, loadTopics, type CorpusCoverageFailure} from "./corpus.ts";
 import {formatCorpusCoverageFailures, sanitizeFilesystemRefusalMessage} from "./errors.ts";
-import {withTimeout} from "./embed.ts";
-import {getVecIndex} from "./hybrid.ts";
-import {suggestLabelsForContent, type SuggestedLabel} from "./labels.ts";
 import type {StageResult} from "./stage.ts";
 
-const TOPIC_WARNING_TIMEOUT_MS = 5_000;
+/** Maximum time the agent server waits for post-write topic suggestions from the warm reader. */
+export const TOPIC_WARNING_TIMEOUT_MS = 5_000;
+
+/** Fixed line emitted by the writer; the agent server replaces only this exact line when the reader answers. */
+export const PENDING_TOPIC_SUGGESTIONS_LINE = "Ranked topic suggestions: not available for this write.";
 
 export interface TopicWarningOptions {
 	stage: Pick<StageResult, "absolutePath" | "stagedRelativePath" | "promotesTo">;
 	aidbRoot?: string;
 }
+
+const readerTopicSuggestionSchema = z.strictObject({
+	slug: z.string().min(1),
+	title: z.string(),
+	confidence: z.number().finite(),
+	support: z.number().int().nonnegative(),
+	exemplars: z.array(z.string()),
+});
+
+const readerTopicSuggestionsReplySchema = z.discriminatedUnion("status", [
+	z.strictObject({
+		status: z.literal("ok"),
+		suggestions: z.array(readerTopicSuggestionSchema),
+	}),
+	z.strictObject({
+		status: z.literal("loading"),
+		reason: z.string(),
+	}),
+	z.strictObject({
+		status: z.literal("unavailable"),
+		reason: z.string(),
+	}),
+]);
 
 function describeError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
@@ -90,26 +115,6 @@ function formatRoster(topics: ParsedTopic[] | null, failure: string | null): str
 	return `${header}\n${lines.join("\n")}`;
 }
 
-function formatRankedSuggestions(
-	suggestions: SuggestedLabel[] | null,
-	assignable: ReadonlySet<string>,
-	titles: ReadonlyMap<string, string>,
-	failure: string | null,
-): string {
-	if (failure !== null) return `Ranked topic suggestions: unavailable. ${failure}`;
-	if (suggestions === null) return "Ranked topic suggestions: unavailable. The suggestion result was empty, so no ranking was claimed.";
-	const topicSuggestions = suggestions.filter(
-		(suggestion) => suggestion.kind === "topic" && assignable.has(suggestion.value),
-	);
-	if (topicSuggestions.length === 0) return "Ranked topic suggestions: none met the support and confidence gates.";
-	const lines = topicSuggestions.map((suggestion) => {
-		const exemplars = suggestion.exemplars.slice(0, 2).map((path) => `\`${path}\``).join(", ") || "(none recorded)";
-		const title = titles.get(suggestion.value) ?? "untitled";
-		return `- \`${suggestion.value}\` | ${title} | confidence ${suggestion.confidence.toFixed(3)} | support ${suggestion.support} | exemplars: ${exemplars}`;
-	});
-	return `Ranked topic suggestions:\n${lines.join("\n")}`;
-}
-
 function formatFollowUp(stagedRelativePath: string): string {
 	return [
 		"Exact follow-up call:",
@@ -129,162 +134,103 @@ function formatWarning(
 	stagedRelativePath: string,
 	topics: ParsedTopic[] | null,
 	rosterFailure: string | null,
-	suggestions: SuggestedLabel[] | null,
-	suggestionFailure: string | null,
+	suggestionsBlock: string,
 ): string {
-	const assignable = new Set((topics ?? []).map((topic) => topic.slug));
-	const titles = new Map((topics ?? []).map((topic) => [topic.slug, topic.title]));
 	return [
 		"WARNING: This document was staged with NO topics. Topiclessness is a gap, not a default.",
-		formatRankedSuggestions(suggestions, assignable, titles, suggestionFailure),
+		suggestionsBlock,
 		formatRoster(topics, rosterFailure),
 		"Membership is many-to-many. Assign EVERY topic this document belongs to, not only the single best one. If none of the existing topics fit, mint a new one with `create: true` on the write, or call `aidb_propose_topic` with a title and description.",
 		formatFollowUp(stagedRelativePath),
 	].join("\n\n");
 }
 
-async function loadRosterFallback(aidbRoot: string | undefined): Promise<{topics: ParsedTopic[] | null; failure: string | null}> {
+async function loadTopicRoster(aidbRoot: string | undefined): Promise<{topics: ParsedTopic[] | null; failure: string | null}> {
 	try {
-		const corpus = await loadCorpus(aidbRoot === undefined ? {} : {aidbRoot});
-		const corpusLoadFailures = corpus.coverageFailures.filter((failure) => isCorpusLoadFailure(failure, corpus.root));
+		const listed = await loadTopics(aidbRoot);
+		const corpusLoadFailures = listed.coverageFailures.filter((failure) => isCorpusLoadFailure(failure, listed.root));
 		if (corpusLoadFailures.length > 0) {
-			return {topics: null, failure: describeCorpusLoadFailure(corpusLoadFailures, corpus.root)};
+			return {topics: null, failure: describeCorpusLoadFailure(corpusLoadFailures, listed.root)};
 		}
-		const rosterFailure = corpus.coverageFailures.length > 0 ? describeCoverageFailures(corpus.coverageFailures, corpus.root) : null;
-		return {topics: assignableTopics(corpus.topics), failure: rosterFailure};
+		const rosterFailure = listed.coverageFailures.length > 0
+			? describeCoverageFailures(listed.coverageFailures, listed.root)
+			: null;
+		return {topics: assignableTopics(listed.topics), failure: rosterFailure};
 	} catch (error) {
 		return {topics: null, failure: describeError(error)};
 	}
 }
 
-function formatFailureWarning(stagedRelativePath: string, error: unknown): string {
-	const description = describeError(error);
-	const timedOut = description.includes("topic warning timed out");
-	const period = description.endsWith(".") ? "" : ".";
-	return [
-		timedOut
-			? "WARNING: This document was staged with NO topics, but topic guidance timed out."
-			: "WARNING: This document was staged with NO topics, but topic guidance could not be completed.",
-		`Staged document: \`${stagedRelativePath}\`.`,
-		`Topic suggestions and the roster are unavailable because ${description}${period} Use the staged path with aidb_update to assign topics after staging completes.`,
-	].join("\n\n");
-}
-
-interface TopicSuggestionResult {
-	suggestions: SuggestedLabel[] | null;
-	failure: string | null;
-}
-
-async function computeTopicSuggestions(corpus: Corpus, content: string): Promise<TopicSuggestionResult> {
-	const suggestionCoverageFailures = corpus.coverageFailures.filter(
-		(failure) => !isTopicCoverageFailure(failure, corpus.root),
-	);
-	if (suggestionCoverageFailures.length > 0) {
-		return {
-			suggestions: null,
-			failure: `Topic suggestions are unavailable because ${describeCoverageFailures(suggestionCoverageFailures, corpus.root)}`,
-		};
-	}
-
-	const index = await withTimeout(getVecIndex(corpus), TOPIC_WARNING_TIMEOUT_MS, "topic suggestion index");
-	if (index === null) {
-		return {
-			suggestions: null,
-			failure: "Topic suggestions are unavailable because the embedder or dense index did not load.",
-		};
-	}
-
-	const computed = await withTimeout(
-		suggestLabelsForContent(corpus, index, content),
-		TOPIC_WARNING_TIMEOUT_MS,
-		"topic suggestion computation",
-	);
-	if (computed === null) {
-		return {
-			suggestions: null,
-			failure: "Topic suggestions are unavailable because the embedder did not produce a passage vector.",
-		};
-	}
-	return {suggestions: computed, failure: null};
-}
-
-type Roster = Readonly<{topics: ParsedTopic[]; failure: string | null}>;
-
-/** Returns null if the staged result already has topic assignments. */
-async function computeTopicWarningForStage(options: TopicWarningOptions, onRoster: (roster: Roster) => void): Promise<string | null> {
+/** Returns null if the staged result already has topic assignments or manifest membership. */
+export async function topicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
 	let stagedContent: string;
 	try {
 		stagedContent = await readFile(options.stage.absolutePath, "utf8");
 	} catch (error) {
-		const fallback = await loadRosterFallback(options.aidbRoot);
+		const fallback = await loadTopicRoster(options.aidbRoot);
 		return formatWarning(
 			options.stage.stagedRelativePath,
 			fallback.topics,
 			fallback.failure,
-			null,
-			`Topic suggestions are unavailable because the staged document could not be inspected: ${formatStagedReadFailure(options, error)}`,
+			`Ranked topic suggestions: unavailable. Topic suggestions are unavailable because the staged document could not be inspected: ${formatStagedReadFailure(options, error)}`,
 		);
 	}
 
 	if (readAssignedTopics(stagedContent).length > 0) return null;
 
-	let topics: ParsedTopic[] | null = null;
-	let rosterFailure: string | null = null;
-	let suggestions: SuggestedLabel[] | null = null;
-	let suggestionFailure: string | null;
-	try {
-		// Read apart from the corpus, so the list is at hand if the index or model outlasts the limit.
-		const listed = await loadTopics(options.aidbRoot);
-		if (manifestTopicsForDocument(listed.topics, options.stage.promotesTo).length > 0) return null;
-		if (listed.topics.length > 0) {
-			onRoster({topics: assignableTopics(listed.topics),
-				failure: listed.coverageFailures.length > 0 ? describeCoverageFailures(listed.coverageFailures, listed.root) : null});
-		}
-		const corpus = await loadCorpus(options.aidbRoot === undefined ? {} : {aidbRoot: options.aidbRoot});
-		if (manifestTopicsForDocument(corpus.topics, options.stage.promotesTo).length > 0) return null;
-		const corpusLoadFailures = corpus.coverageFailures.filter((failure) => isCorpusLoadFailure(failure, corpus.root));
-		if (corpusLoadFailures.length > 0) {
-			rosterFailure = describeCorpusLoadFailure(corpusLoadFailures, corpus.root);
-			suggestionFailure = `Topic suggestions are unavailable because ${rosterFailure}`;
-		} else {
-			topics = assignableTopics(corpus.topics);
-			if (corpus.coverageFailures.length > 0) {
-				rosterFailure = describeCoverageFailures(corpus.coverageFailures, corpus.root);
-			}
-			const suggestionResult = await computeTopicSuggestions(corpus, stagedContent);
-			suggestions = suggestionResult.suggestions;
-			suggestionFailure = suggestionResult.failure;
-		}
-	} catch (error) {
-		const description = describeError(error);
-		const period = description.endsWith(".") ? "" : ".";
-		suggestionFailure = `Topic suggestions are unavailable because ${description}${period}`;
-		if (topics === null) {
-			const fallback = await loadRosterFallback(options.aidbRoot);
-			topics = fallback.topics;
-			rosterFailure = fallback.failure;
-		}
+	const roster = await loadTopicRoster(options.aidbRoot);
+	if (roster.topics !== null && manifestTopicsForDocument(roster.topics, options.stage.promotesTo).length > 0) {
+		return null;
 	}
 
-	return formatWarning(options.stage.stagedRelativePath, topics, rosterFailure, suggestions, suggestionFailure);
+	return formatWarning(
+		options.stage.stagedRelativePath,
+		roster.topics,
+		roster.failure,
+		PENDING_TOPIC_SUGGESTIONS_LINE,
+	);
 }
 
-/** Ensures post-stage guidance never strands a successful write behind a stalled read. */
-export async function topicWarningForStage(options: TopicWarningOptions): Promise<string | null> {
-	let roster: Roster | undefined;
+/** True only when the warning carries the exact placeholder line awaiting reader suggestions. */
+export function hasPendingTopicSuggestions(warning: string | undefined): boolean {
+	return warning !== undefined && warning.split("\n").includes(PENDING_TOPIC_SUGGESTIONS_LINE);
+}
+
+/** Replaces the placeholder line with parsed reader suggestions, or leaves the warning unchanged. */
+export function applyReaderTopicSuggestions(warning: string, replyText: string): string {
+	let parsedJson: unknown;
 	try {
-		return await withTimeout(
-			computeTopicWarningForStage(options, (listed) => { roster = listed; }),
-			TOPIC_WARNING_TIMEOUT_MS,
-			"topic warning",
-		);
+		parsedJson = JSON.parse(replyText);
 	} catch (error) {
-		if (roster !== undefined) {
-			return formatWarning(options.stage.stagedRelativePath, roster.topics, roster.failure, null,
-				`Topic suggestions were not ready in time (${describeError(error)}).`);
-		}
-		return formatFailureWarning(options.stage.stagedRelativePath, error);
+		console.error(`[cairn-mcp] unreadable topic suggestions reply: ${error instanceof Error ? error.name : "invalid JSON"}`);
+		return warning;
 	}
+	const parsed = readerTopicSuggestionsReplySchema.safeParse(parsedJson);
+	if (!parsed.success) return warning;
+
+	let replacement: string;
+	if (parsed.data.status === "loading") {
+		replacement = "Ranked topic suggestions: unavailable (still loading).";
+	} else if (parsed.data.status === "unavailable") {
+		const safeReason = sanitizeFilesystemRefusalMessage(parsed.data.reason.replace(/\s+/g, " ").trim());
+		replacement = safeReason.length > 0
+			? `Ranked topic suggestions: unavailable. ${safeReason}`
+			: "Ranked topic suggestions: unavailable.";
+	} else if (parsed.data.suggestions.length === 0) {
+		replacement = "Ranked topic suggestions: none met the support and confidence gates.";
+	} else {
+		const lines = parsed.data.suggestions.map((suggestion) => {
+			const exemplars = suggestion.exemplars.slice(0, 2).map((path) => `\`${path}\``).join(", ") || "(none recorded)";
+			const title = suggestion.title.length > 0 ? suggestion.title : "untitled";
+			return `- \`${suggestion.slug}\` | ${title} | confidence ${suggestion.confidence.toFixed(3)} | support ${suggestion.support} | exemplars: ${exemplars}`;
+		});
+		replacement = `Ranked topic suggestions:\n${lines.join("\n")}`;
+	}
+
+	return warning
+		.split("\n")
+		.map((line) => (line === PENDING_TOPIC_SUGGESTIONS_LINE ? replacement : line))
+		.join("\n");
 }
 
 export function prependTopicWarning(warning: string | undefined, successText: string): string {

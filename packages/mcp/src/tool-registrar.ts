@@ -2,7 +2,7 @@
  * Every Cairn tool that is not a corpus tool is registered here, with the roles it is for. This only
  * decides what a session lists; the host still checks each call.
  */
-import {CORPUS_READER_MCP_CLIENT_NAME, type AgentRole} from "@cairn/contract";
+import {CORPUS_INTERNAL_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, type AgentRole} from "@cairn/contract";
 import type {McpServer, RegisteredTool, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {AnySchema} from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type {ToolAnnotations} from "@modelcontextprotocol/sdk/types.js";
@@ -34,7 +34,7 @@ export function createToolRegistrar(server: McpServer, environment: NodeJS.Proce
 
 	const register: McpServer["registerTool"] = server.registerTool.bind(server);
 	server.registerTool = (name, config, callback) => {
-		registered.push(name);
+		if (!(CORPUS_INTERNAL_READ_TOOL_NAMES as readonly string[]).includes(name)) registered.push(name);
 		return register(name, config, callback);
 	};
 	server.server.oninitialized = () => {

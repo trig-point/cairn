@@ -4,7 +4,7 @@
  * is never sent again under a new request ID.
  */
 import { randomUUID } from "node:crypto";
-import { wantsTypedCorpusRead, corpusHostSilentMessage, corpusOwnLinkLostMessage, corpusLinkNotReadyMessage } from "@cairn/contract";
+import { SUGGEST_TOPICS_INTERNAL_READ, wantsTypedCorpusRead, corpusHostSilentMessage, corpusOwnLinkLostMessage, corpusLinkNotReadyMessage } from "@cairn/contract";
 import {
   CORPUS_RELAY_LOCAL_VERSION,
   KNOWLEDGE_READ_UPGRADE_REQUIRED,
@@ -215,7 +215,8 @@ export class CorpusRelayRequester {
     const budget = new Budget(this.#options.timer, this.#options.readinessWaitMs, signal);
     try {
       signal?.throwIfAborted();
-      const link = await this.#readyLink(budget);
+      // Best-effort post-write suggestions never wait out the 15 s link-readiness window.
+      const link = request.tool === SUGGEST_TOPICS_INTERNAL_READ ? this.#options.readyLink() : await this.#readyLink(budget);
       signal?.throwIfAborted();
       if (link === undefined) return { relay: CORPUS_RELAY_LOCAL_VERSION,
         type: "connector.corpus.read.reply", requestId: request.requestId,

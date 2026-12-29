@@ -1,9 +1,10 @@
 /* The corpus tool registration and the shared pieces the host and the other two MCP packages need. */
 export {registerCorpusTools, searchHealthcheck} from "./register-tools.ts";
-export type {CorpusToolDeps, PublicationReader, ReadRootResolver, ReadRootSelection} from "./register-tools.ts";
+export type {CorpusReadForwardOptions, CorpusToolDeps, PublicationReader, ReadRootResolver, ReadRootSelection} from "./register-tools.ts";
 export {resolveCurrent} from "./snapshot/current-pointer.mts";
 export {aidbWrite, SERVER_VERSION} from "./write.ts";
 export {aidbUpdate} from "./update.ts";
+export {PENDING_TOPIC_SUGGESTIONS_LINE} from "./topic-warning.ts";
 export {isKnowledgePath} from "./inbox/knowledge-path.ts";
 export type {CorpusWriteToolName, ForwardOutcome, ForwardWrite, ForwardedWrite} from "./write-forwarding.ts";
 export { createBootstrapTemplate, assertBootstrapFiles, type BootstrapFile, type BootstrapTemplate } from "./bootstrap-template.ts";

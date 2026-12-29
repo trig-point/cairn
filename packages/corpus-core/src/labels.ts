@@ -238,6 +238,19 @@ export function suggestLabelsForDoc(corpus: Corpus, index: VecIndex, relativePat
 	return suggestForVector(idx, corpus, queryVector, idx.docLabels.get(docIdx) ?? new Set<LabelKey>(), docIdx);
 }
 
+/** Embeds a passage already prepared by docEmbedText without re-titling or re-slicing. */
+export async function suggestLabelsForEmbedText(
+	corpus: Corpus,
+	index: VecIndex,
+	embedText: string,
+	carriedLabels: ReadonlySet<LabelKey> = new Set(),
+): Promise<SuggestedLabel[] | null> {
+	const embedded = await embedPassages([embedText]);
+	const queryVector = embedded?.[0];
+	if (!queryVector) return null;
+	return suggestLabelsForVector(corpus, index, queryVector, carriedLabels);
+}
+
 /** Suggests content not yet in the corpus. Passages use the same
  * normalization and embedding path as indexed documents. */
 export async function suggestLabelsForContent(
@@ -246,10 +259,7 @@ export async function suggestLabelsForContent(
 	content: string,
 	carriedLabels: ReadonlySet<LabelKey> = new Set(extractTags(content).map((tag) => key("tag", tag))),
 ): Promise<SuggestedLabel[] | null> {
-	const embedded = await embedPassages([docEmbedText(content)]);
-	const queryVector = embedded?.[0];
-	if (!queryVector) return null;
-	return suggestLabelsForVector(corpus, index, queryVector, carriedLabels);
+	return suggestLabelsForEmbedText(corpus, index, docEmbedText(content), carriedLabels);
 }
 
 /** Full-corpus scan: every doc's gap suggestions, flattened and sorted by

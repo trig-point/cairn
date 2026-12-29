@@ -8,7 +8,9 @@ import {fileURLToPath} from "node:url";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 
-import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
+import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, SUGGEST_TOPICS_INTERNAL_READ} from "@cairn/contract";
+import {aidbWrite, PENDING_TOPIC_SUGGESTIONS_LINE} from "@cairn/corpus-core";
+import {createHostReadRelay} from "../scripts/smoke-support.mts";
 import {
 	CORPUS_MEMBER_READ_DEADLINE_MS,
 	CORPUS_READER_WAIT_MS,
@@ -287,12 +289,15 @@ void test("each host outage answers its named status without loading an index, w
 			await callTool("aidb_search", hostEnvironment, {query: "outage-local-secret-marker"}),
 			/^\[connector-relay-down\] The connector on canonical-node is not running\. Nothing was sent\.$/u,
 		);
+		const outageWriteStart = performance.now();
 		const writeDuringOutage = await callTool("aidb_write", hostEnvironment, {
 			relative_path: "_global/personal/fixture/2026-12-29-outage-write-notes.md",
 			content: "---\ntitle: \"Outage write\"\ntopics: [fixture]\n---\n# Outage write\nWritten while connector is stopped.\n",
 			source: "read-root-test",
 		});
 		assert.equal(writeDuringOutage.isError, false, writeDuringOutage.text);
+		assert.ok(writeDuringOutage.text.includes(PENDING_TOPIC_SUGGESTIONS_LINE), writeDuringOutage.text);
+		assert.ok(performance.now() - outageWriteStart < 4_500, "write during connector outage did not retry for 15 s");
 		assert.ok((await readdir(join(authoringRoot, "_inbox", "_global", "personal", "fixture"))).includes("2026-12-29-outage-write-notes.md"));
 	} finally { await relay.close(); }
 });
@@ -498,4 +503,102 @@ void test("the read relay timeout floor covers the longer readiness or reader-st
 	const route = await resolveReadRoute({HOME: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME});
 	assert.equal(route.route, "forward");
 	assert.equal(route.target.replyTimeoutMilliseconds, READ_RELAY_MIN_TIMEOUT_MILLISECONDS);
+});
+
+void test("a member write asks the warm reading process end to end through createHostReadRelay", async () => {
+	const corpusHome = await snapshotCorpusHome("member-e2e-snapshot");
+	const authoringRoot = await mkdtemp(join(tmpdir(), "member-e2e-authoring-"));
+	await mkdir(join(authoringRoot, "_topics"), {recursive: true});
+	await writeFile(join(authoringRoot, "_topics", "home.md"), "---\ntitle: Home\ndocs: []\ntickets: []\n---\n", "utf8");
+	const home = await emptyHome();
+	const publisherConfig = join(home, "publisher.json");
+	await writeFile(publisherConfig, JSON.stringify({
+		corpusHome,
+		remoteUrl: "file:///unused-member-remote",
+		fetchIntervalMinutes: 5,
+		freshnessWindowMinutes: 15,
+		canonical: {host: hostname().split(".")[0], authoringRoot},
+	}), "utf8");
+	const relay = await createHostReadRelay(async (writeRequest) => {
+		if (writeRequest.payload.kind !== "write") throw new Error("expected write payload");
+		const previousConfig = process.env.AIDB_CORPUS_CONFIG;
+		const previousLock = process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+		process.env.AIDB_CORPUS_CONFIG = publisherConfig;
+		process.env.CAIRN_CORPUS_WRITE_LOCK_DB = join(home, "lock.db");
+		try {
+			const staged = await aidbWrite({
+				relativePath: writeRequest.payload.relativePath,
+				content: writeRequest.payload.content,
+				source: "member-node",
+				aidbRoot: authoringRoot,
+			});
+			return {
+				relay: 1,
+				operationId: writeRequest.operationId,
+				sent: true,
+				result: {
+					outcome: "written",
+					written: {
+						kind: "write",
+						stagedRelativePath: staged.stagedRelativePath,
+						promotesTo: staged.promotesTo,
+						bytesWritten: staged.bytesWritten,
+						contentSha256: staged.contentSha256,
+						writeResult: staged.topicWarning === undefined ? {} : {topicWarning: staged.topicWarning},
+						updateResult: null,
+						handoffResult: null,
+					},
+				},
+			};
+		} finally {
+			if (previousConfig === undefined) delete process.env.AIDB_CORPUS_CONFIG;
+			else process.env.AIDB_CORPUS_CONFIG = previousConfig;
+			if (previousLock === undefined) delete process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+			else process.env.CAIRN_CORPUS_WRITE_LOCK_DB = previousLock;
+		}
+	});
+	try {
+		const hostConfig = await configHome(cairnConfig({
+			nodeId: "canonical-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			authoringRoot,
+			connectorStateRoot: relay.stateRoot,
+			corpusPublisher: relay.corpusPublisher,
+		}));
+		await relay.startReader({
+			PATH: process.env.PATH ?? "",
+			HOME: home,
+			USERPROFILE: home,
+			XDG_CONFIG_HOME: hostConfig.XDG_CONFIG_HOME,
+			AIDB_ROOT: authoringRoot,
+			CAIRN_DISABLE_DENSE: "1",
+		});
+		const memberConfig = await configHome(cairnConfig({
+			nodeId: "member-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			connectorStateRoot: relay.stateRoot,
+		}));
+		const result = await callTool("aidb_write", {
+			HOME: home,
+			USERPROFILE: home,
+			XDG_CONFIG_HOME: memberConfig.XDG_CONFIG_HOME,
+		}, {
+			relative_path: "_global/personal/fixture/2026-12-29-member-e2e-notes.md",
+			content: "# Member E2E\n\nBody written from member.\n",
+			source: "mcp:member",
+		});
+		assert.equal(result.isError, false, result.text);
+		assert.match(result.text, /Staged to _inbox\/_global\/personal\/fixture\/2026-12-29-member-e2e-notes\.md/u);
+		// Real reader answered (with CAIRN_DISABLE_DENSE=1 it reports embedder/index unavailable), replacing the placeholder.
+		assert.doesNotMatch(result.text, new RegExp(PENDING_TOPIC_SUGGESTIONS_LINE.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
+		assert.match(result.text, /Ranked topic suggestions: unavailable\. Topic suggestions are unavailable because the embedder or dense index did not load\./u);
+		assert.ok(result.text.includes("`home` | Home"), result.text);
+		assert.equal(SUGGEST_TOPICS_INTERNAL_READ, "aidb_suggest_topics_for_content");
+	} finally {
+		await relay.close();
+	}
 });

@@ -10,6 +10,7 @@ import {
   MEASURE_CLIENT_NAME,
   evaluateMeasurement,
   measureCorpusServer,
+  measureCorpusServerMixedScratch,
   parsePsRssBytes,
   parseTasklistMemoryBytes,
 } from "./measure-corpus-server.mts";
@@ -137,6 +138,10 @@ void test("measureCorpusServer uses an ordinary client name, calls index_status 
       for (const socket of waitingSockets.splice(0)) socket.destroy();
       await new Promise<void>((resolveClose) => { gateServer.close(() => resolveClose()); });
     }
+    await assert.rejects(
+      measureCorpusServerMixedScratch("/unused/bundle.mjs", { clientName: CORPUS_READER_MCP_CLIENT_NAME }),
+      /reading process client name/u,
+    );
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

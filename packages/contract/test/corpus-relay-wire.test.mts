@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CORPUS_MCP_TOOL_NAMES,
+  CORPUS_READ_TOOL_NAMES,
+  SUGGEST_TOPICS_INTERNAL_READ,
+} from "../src/corpus-mcp-tools.ts";
+import {
   UplinkWireError,
   parseConnectorFrame,
   parseSidecarFrame,
@@ -233,6 +238,8 @@ const CROSSED_FRAMES: ReadonlyArray<readonly [string, string, (text: string) => 
   ["a refusal reason outside the five", JSON.stringify({ ...answeredReplyOf(200), result: { outcome: "refused", refusal: "disk-full", message: "x" } }), parseSidecarFrame],
   ["a write reply offered as a read reply", JSON.stringify({ type: "connector.corpus.read.reply", requestId: "read-1", operationId: OPERATION_ID, result: { outcome: "written", written: WRITTEN } }), parseSidecarFrame],
   ["a read reply offered as a write reply", JSON.stringify({ ...answeredReplyOf(200), type: "connector.corpus.write.reply" }), parseSidecarFrame],
+  ["an unknown internal read tool", JSON.stringify({ ...READ, tool: "aidb_unknown_internal_read" }), parseConnectorFrame],
+  ["an unknown internal serve tool", JSON.stringify({ type: "connector.corpus.serve", requestId: "host-1", tool: "aidb_unknown_internal_read", arguments: {} }), parseSidecarFrame],
 ];
 
 for (const [name, text, parse] of CROSSED_FRAMES) {
@@ -241,3 +248,23 @@ for (const [name, text, parse] of CROSSED_FRAMES) {
     assert.throws(() => parse(text), UplinkWireError);
   });
 }
+
+void test("the internal topic-suggestion read round-trips on read and serve frames without joining agent tool lists", () => {
+  assert.equal((CORPUS_MCP_TOOL_NAMES as readonly string[]).includes(SUGGEST_TOPICS_INTERNAL_READ), false);
+  assert.equal((CORPUS_READ_TOOL_NAMES as readonly string[]).includes(SUGGEST_TOPICS_INTERNAL_READ), false);
+  const internalRead: ConnectorCorpusReadFrame = {
+    type: "connector.corpus.read",
+    requestId: "suggest-1",
+    canonicalNodeId: "jetliner",
+    tool: SUGGEST_TOPICS_INTERNAL_READ,
+    arguments: { embed_text: "# Notes\n" },
+  };
+  assert.deepEqual(parseConnectorFrame(serializeFrame(internalRead)), internalRead);
+  const internalServe: ConnectorCorpusServeFrame = {
+    type: "connector.corpus.serve",
+    requestId: "serve-suggest-1",
+    tool: SUGGEST_TOPICS_INTERNAL_READ,
+    arguments: { embed_text: "# Notes\n" },
+  };
+  assert.deepEqual(parseSidecarFrame(serializeFrame(internalServe)), internalServe);
+});
