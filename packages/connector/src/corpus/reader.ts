@@ -53,6 +53,7 @@ const systemTimer: UplinkTimer = {
 export class CorpusReader implements CorpusReaderPort {
   #generation: Generation | undefined;
   #running = false;
+  #stopped = false;
   #stop: Promise<void> | undefined;
   #restart: unknown;
   #exits: number[] = [];
@@ -132,6 +133,7 @@ export class CorpusReader implements CorpusReaderPort {
   public stop(): Promise<void> {
     if (this.#stop !== undefined) return this.#stop;
     this.#running = false;
+    this.#stopped = true;
     if (this.#restart !== undefined) this.#timer.clearTimeout(this.#restart);
     this.#restart = undefined;
     this.#cancelQuiet();
@@ -211,9 +213,10 @@ export class CorpusReader implements CorpusReaderPort {
     generation.pending.clear();
   }
 
-  /** False at once for a failing reader, and when the wait ends without a ready one. */
+  /** False at once for a stopped or failing reader, and when the wait ends without a ready one. */
   #readyInTime(signal: AbortSignal | undefined): Promise<boolean> {
-    if (!this.#running || this.current().state === "failing") return Promise.resolve(false);
+    // Allow waiting before start() so reads arriving while the connector boots wait instead of failing at once.
+    if (this.#stopped || this.current().state === "failing") return Promise.resolve(false);
     return new Promise((resolveReady, rejectReady) => {
       const done = (): void => {
         this.#timer.clearTimeout(limit);
@@ -221,8 +224,8 @@ export class CorpusReader implements CorpusReaderPort {
         signal?.removeEventListener("abort", abort);
       };
       const woken = (): void => {
-        const ready = this.#generation?.ready === true;
-        if (!ready && this.#running && this.current().state !== "failing") return;
+        const ready = this.#running && this.#generation?.ready === true;
+        if (!ready && !this.#stopped && this.current().state !== "failing") return;
         done();
         resolveReady(ready);
       };

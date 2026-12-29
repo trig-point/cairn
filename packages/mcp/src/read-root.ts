@@ -1,4 +1,4 @@
-import {lstat, realpath} from "node:fs/promises";
+import {lstat, readFile, realpath} from "node:fs/promises";
 import {isAbsolute, relative, resolve, sep} from "node:path";
 
 import {noCorpusMessageFor} from "@cairn/contract";
@@ -7,8 +7,14 @@ import {
 	type ConfigEnvironment,
 	type ConfigFailure,
 	ConfigResolutionError,
-	loadConfig,
+	parseExistingConfig,
+	resolveConfigFilePath,
 } from "@cairn/contract/config";
+import {
+	CORPUS_MEMBER_READ_DEADLINE_MS,
+	CORPUS_RELAY_READINESS_WAIT_MS,
+	CORPUS_RELAY_REPLY_MARGIN_MS,
+} from "@cairn/contract/fleet";
 import {type ReadRootSelection} from "@cairn/corpus-core";
 import {resolveAidbRoot} from "@cairn/corpus-core/aidb-root";
 import {type CorpusReadRefusalCode, CorpusReadRefusedError, NoCorpusConfiguredError} from "@cairn/corpus-core/errors";
@@ -24,7 +30,11 @@ const CONFIG_FAILURE_REFUSALS: Readonly<Record<ConfigFailure, CorpusReadRefusalC
 };
 
 
-/** Selects the canonical host folder; member reads must use the connector relay. */
+// Outwaits the host reader's startup wait plus its call deadline, so the reader's refusal wins over this timer.
+const READ_RELAY_MIN_TIMEOUT_MILLISECONDS =
+	CORPUS_MEMBER_READ_DEADLINE_MS + CORPUS_RELAY_READINESS_WAIT_MS + CORPUS_RELAY_REPLY_MARGIN_MS + 10_000;
+
+/** Selects the canonical host folder for the host reader and publisher; agent reads use the connector relay. */
 export async function resolveReadRoot(
 	environment: ConfigEnvironment & {readonly AIDB_ROOT?: string} = process.env,
 ): Promise<ReadRootSelection> {
@@ -36,25 +46,66 @@ export async function resolveReadRoot(
 	throw new CorpusReadRefusedError("AUTHORING_ROOT_INVALID");
 }
 
-export async function resolveReadRoute(environment: ConfigEnvironment = process.env): Promise<WriteRoute> {
+export async function resolveReadRoute(
+	environment: ConfigEnvironment = process.env,
+	allowLocalCanonical = false,
+): Promise<WriteRoute> {
 	const config = await loadReadConfig(environment);
 	const canonicalNodeId = config.corpus.canonicalNodeId;
 	if (canonicalNodeId === undefined) throw new NoCorpusConfiguredError(noCorpusMessageFor(config));
-	if (canonicalNodeId === config.daemon.nodeId) return {route: "local", reason: "canonical corpus node"};
+	const isCanonical = canonicalNodeId === config.daemon.nodeId;
+	if (isCanonical && allowLocalCanonical) return {route: "local", reason: "canonical corpus node"};
+	if (isCanonical && config.connector?.corpusPublisher === undefined) {
+		return {route: "refuse", code: "config-invalid", message: "The host connector has no corpus reader configured"};
+	}
 	const route = relayRouteFor(config);
-	return route.route === "refuse" ? {...route, message: "The member has no usable connector relay for corpus reads"} : route;
+	if (route.route === "refuse") {
+		return {
+			...route,
+			message: isCanonical
+				? "The host has no usable connector relay for corpus reads"
+				: "The member has no usable connector relay for corpus reads",
+		};
+	}
+	return route.route === "forward"
+		? {
+			route: "forward",
+			target: {
+				...route.target,
+				replyTimeoutMilliseconds: Math.max(route.target.replyTimeoutMilliseconds, READ_RELAY_MIN_TIMEOUT_MILLISECONDS),
+			},
+		}
+		: route;
 }
+
+let cachedReadConfig:
+	| {readonly configPath: string; readonly home: string | undefined; readonly contents: string; readonly config: CairnConfig}
+	| undefined;
 
 // Only key paths cross into the refusal: the loader's own message carries the config path.
 async function loadReadConfig(environment: ConfigEnvironment): Promise<CairnConfig> {
 	try {
-		return await loadConfig({environment, onWarning: warnOncePerProcess});
-	} catch (error) {
-		if (!(error instanceof ConfigResolutionError) || error.failure === undefined) {
-			throw new CorpusReadRefusedError("CONFIG_UNREADABLE");
+		const configPath = resolveConfigFilePath(environment);
+		const contents = await readFile(configPath, "utf8");
+		if (
+			cachedReadConfig !== undefined
+			&& cachedReadConfig.configPath === configPath
+			&& cachedReadConfig.home === environment.HOME
+			&& cachedReadConfig.contents === contents
+		) {
+			return cachedReadConfig.config;
 		}
-		const keyPaths = error.failure === "invalid" ? [...new Set(error.issues.map((issue) => issue.path))] : [];
-		throw new CorpusReadRefusedError(CONFIG_FAILURE_REFUSALS[error.failure], keyPaths);
+		// Reuse the parsed config while its bytes stay identical so repeated reads do not rebuild Zod schemas.
+		const config = parseExistingConfig(contents, configPath, {environment, onWarning: warnOncePerProcess});
+		cachedReadConfig = {configPath, home: environment.HOME, contents, config};
+		return config;
+	} catch (error) {
+		if (error instanceof ConfigResolutionError && error.failure !== undefined) {
+			const keyPaths = error.failure === "invalid" ? [...new Set(error.issues.map((issue) => issue.path))] : [];
+			throw new CorpusReadRefusedError(CONFIG_FAILURE_REFUSALS[error.failure], keyPaths);
+		}
+		const failure: ConfigFailure = (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
+		throw new CorpusReadRefusedError(CONFIG_FAILURE_REFUSALS[failure]);
 	}
 }
 

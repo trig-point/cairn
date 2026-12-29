@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {mkdir, mkdtemp, readdir, symlink, writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
+import {hostname, tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath} from "node:url";
@@ -8,7 +8,7 @@ import {fileURLToPath} from "node:url";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 
-import {CORPUS_READ_TOOL_NAMES} from "@cairn/contract";
+import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import type {CorpusReadLocalRequest, CorpusReadLocalReply} from "@cairn/contract/fleet";
 import {cairnConfig, configHome, fakeRelay} from "./support.mts";
 
@@ -55,7 +55,8 @@ async function callTool(
 	name: string,
 	environment: Record<string, string>,
 	toolArguments: Record<string, unknown> = name === "aidb_get" ? {relative_path: DOC_PATH} : {},
-): Promise<{isError: boolean; text: string}> {
+	clientName = "read-root-test",
+): Promise<{isError: boolean; text: string; stderr: string}> {
 	const scratch = await mkdtemp(join(tmpdir(), "cairn-mcp-host-cache-"));
 	const transport = new StdioClientTransport({
 		command: process.execPath,
@@ -67,20 +68,23 @@ async function callTool(
 			CAIRN_FASTEMBED_CACHE: join(scratch, "fastembed"),
 			...environment,
 		},
-		stderr: "ignore",
+		stderr: "pipe",
 	});
-	const client = new Client({name: "read-root-test", version: "0"});
+	let stderr = "";
+	transport.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+	const client = new Client({name: clientName, version: "0"});
 	await client.connect(transport);
 	try {
 		const result = await client.callTool({name, arguments: toolArguments});
 		const content = result.content as {type: string; text?: string}[];
-		return {isError: result.isError === true, text: content.map((part) => part.text ?? "").join("\n")};
+		return {isError: result.isError === true, text: content.map((part) => part.text ?? "").join("\n"), stderr};
 	} finally {
 		await client.close();
 	}
 }
 
-const callAidbGet = (environment: Record<string, string>) => callTool("aidb_get", environment);
+const callAidbGet = (environment: Record<string, string>, clientName?: string) =>
+	callTool("aidb_get", environment, {relative_path: DOC_PATH}, clientName);
 
 async function emptyHome(): Promise<string> {
 	return mkdtemp(join(tmpdir(), `cairn-mcp-home-${SENTINEL}-`));
@@ -129,7 +133,8 @@ void test("the member reads preserve host answers and errors without reading a s
 		const config = await configHome(cairnConfig({nodeId: "member-node", canonicalNodeId: "canonical-node", sidecarPort: 8420, corpusRoot: corpusHome, connectorStateRoot: relay.stateRoot}));
 		for (const name of hostReads) {
 			for (fail of [false, true]) {
-				assert.deepEqual(await callTool(name, {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME}, READ_ARGUMENTS.get(name) ?? {}),
+				const answer = await callTool(name, {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME}, READ_ARGUMENTS.get(name) ?? {});
+				assert.deepEqual({isError: answer.isError, text: answer.text},
 					{isError: fail, text: `host:${name}\nread root: canonical-authoring`});
 			}
 		}
@@ -138,14 +143,136 @@ void test("the member reads preserve host answers and errors without reading a s
 		assert.equal(kinds.isError, false, kinds.text);
 		assert.match(kinds.text, /orchestration-report/u);
 		assert.deepEqual(relay.requests.map((request) => request.tool), hostReads.flatMap((name) => [name, name]));
-		const authoringRoot = await mkdtemp(join(tmpdir(), "member-read-host-"));
-		await writeDoc(authoringRoot, "canonical-local-marker");
-		const localConfig = await configHome(cairnConfig({nodeId: "canonical-node", canonicalNodeId: "canonical-node", sidecarPort: 8420, corpusRoot: corpusHome, authoringRoot}));
-		for (const name of CORPUS_READ_TOOL_NAMES) {
-			const result = await callTool(name, {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: localConfig.XDG_CONFIG_HOME}, READ_ARGUMENTS.get(name) ?? {});
-			assert.doesNotMatch(result.text, /host:|snapshot-marker|connector-relay/u);
-			if (name === "aidb_get") assert.match(result.text, /canonical-local-marker/u);
+	} finally { await relay.close(); }
+});
+
+void test("ordinary host clients forward reads through the connector relay while the reader and publisher read locally", async () => {
+	const hostReads = CORPUS_READ_TOOL_NAMES.filter((name) => name !== "aidb_conventions");
+	const corpusHome = await snapshotCorpusHome("snapshot-marker-host-relay");
+	const authoringRoot = await mkdtemp(join(tmpdir(), "canonical-host-relay-"));
+	await writeDoc(authoringRoot, "canonical-local-marker");
+	const home = await mkdtemp(join(tmpdir(), "cairn-mcp-home-"));
+	const relay = await fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>((request) => ({
+		relay: 1,
+		type: "connector.corpus.read.reply",
+		requestId: request.requestId,
+		result: {outcome: "answered", isError: false, text: `relayed:${request.tool}\nread root: canonical-authoring`},
+	}));
+	try {
+		const config = await configHome(cairnConfig({
+			nodeId: "canonical-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			authoringRoot,
+			connectorStateRoot: relay.stateRoot,
+			corpusPublisher: {nodePath: process.execPath, serverPath: SERVER_PATH},
+		}));
+		const baseEnvironment = {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME};
+		for (const name of hostReads) {
+			const answer = await callTool(name, baseEnvironment, READ_ARGUMENTS.get(name) ?? {});
+			assert.equal(answer.isError, false, answer.text);
+			assert.equal(answer.text, `relayed:${name}\nread root: canonical-authoring`);
+			assert.doesNotMatch(answer.stderr, /\[cairn-mcp search\]|\[cairn-mcp\] search:/u);
 		}
+		const conventions = await callTool("aidb_conventions", baseEnvironment, {});
+		assert.equal(conventions.isError, false, conventions.text);
+		assert.match(conventions.text, /orchestration-report/u);
+		assert.deepEqual(relay.requests.map((request) => request.tool), hostReads);
+		assert.ok(relay.requests.every((request) => request.canonicalNodeId === "canonical-node"));
+
+		// The connector's reader and publisher keep reading locally and never forward through the relay.
+		const beforeLocalCount = relay.requests.length;
+		for (const [clientName, extraEnvironment] of [
+			[CORPUS_READER_MCP_CLIENT_NAME, {}],
+			["cairn-connector", {CAIRN_PUBLISHER_LIFETIME_FD: "3"}],
+		] as const) {
+			const localRead = await callAidbGet({...baseEnvironment, ...extraEnvironment}, clientName);
+			assert.equal(localRead.isError, false, localRead.text);
+			assert.match(localRead.text, /canonical-local-marker/u);
+			assert.doesNotMatch(localRead.text, /relayed:/u);
+		}
+		assert.equal(relay.requests.length, beforeLocalCount);
+	} finally { await relay.close(); }
+});
+
+void test("each host outage answers its named status without loading an index, while local writes still work", async () => {
+	const corpusHome = await snapshotCorpusHome("snapshot-marker-outage");
+	const authoringRoot = await mkdtemp(join(tmpdir(), "canonical-host-outage-"));
+	await writeDoc(authoringRoot, "outage-local-secret-marker");
+	const home = await mkdtemp(join(tmpdir(), "cairn-mcp-home-"));
+	const publisherConfig = join(home, "publisher.json");
+	await writeFile(publisherConfig, JSON.stringify({
+		corpusHome,
+		remoteUrl: "file:///unused-outage-remote",
+		fetchIntervalMinutes: 5,
+		freshnessWindowMinutes: 15,
+		canonical: {host: hostname().split(".")[0], authoringRoot},
+	}), "utf8");
+
+	const assertNoLocalIndex = (result: {isError: boolean; text: string; stderr: string}, expectedCode: RegExp) => {
+		assert.equal(result.isError, true, result.text);
+		assert.match(result.text, expectedCode);
+		assert.doesNotMatch(result.text, /outage-local-secret-marker|Read root fixture/u);
+		assert.doesNotMatch(result.stderr, /\[cairn-mcp search\]|\[cairn-mcp\] search:/u);
+	};
+
+	// 1. Host without a reader in its connector's configuration refuses by name without reading locally.
+	const relay = await fakeRelay<CorpusReadLocalRequest, CorpusReadLocalReply>((request) => ({
+		relay: 1,
+		type: "connector.corpus.read.reply",
+		requestId: request.requestId,
+		result: {outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on canonical-node is restarting"},
+	}));
+	try {
+		const noReaderConfig = await configHome(cairnConfig({
+			nodeId: "canonical-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			authoringRoot,
+			connectorStateRoot: relay.stateRoot,
+		}));
+		assertNoLocalIndex(
+			await callTool("aidb_search", {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: noReaderConfig.XDG_CONFIG_HOME}, {query: "outage-local-secret-marker"}),
+			/^\[config-invalid\] .*no corpus reader configured/u,
+		);
+		assert.equal(relay.requests.length, 0);
+
+		// 2. Reading process restarting returns host-corpus-restarting without reading locally.
+		const hostConfig = await configHome(cairnConfig({
+			nodeId: "canonical-node",
+			canonicalNodeId: "canonical-node",
+			sidecarPort: 8420,
+			corpusRoot: corpusHome,
+			authoringRoot,
+			connectorStateRoot: relay.stateRoot,
+			corpusPublisher: {nodePath: process.execPath, serverPath: SERVER_PATH},
+		}));
+		const hostEnvironment = {
+			HOME: home,
+			USERPROFILE: home,
+			XDG_CONFIG_HOME: hostConfig.XDG_CONFIG_HOME,
+			AIDB_CORPUS_CONFIG: publisherConfig,
+		};
+		assertNoLocalIndex(
+			await callTool("aidb_search", hostEnvironment, {query: "outage-local-secret-marker"}),
+			/^\[host-corpus-restarting\] Corpus reader on canonical-node is restarting$/u,
+		);
+
+		// 3. Connector stopped returns connector-relay-down without reading locally, while local writes still work.
+		await relay.stop();
+		assertNoLocalIndex(
+			await callTool("aidb_search", hostEnvironment, {query: "outage-local-secret-marker"}),
+			/^\[connector-relay-down\] The connector on canonical-node is not running\. Nothing was sent\.$/u,
+		);
+		const writeDuringOutage = await callTool("aidb_write", hostEnvironment, {
+			relative_path: "_global/personal/fixture/2026-12-29-outage-write-notes.md",
+			content: "---\ntitle: \"Outage write\"\ntopics: [fixture]\n---\n# Outage write\nWritten while connector is stopped.\n",
+			source: "read-root-test",
+		});
+		assert.equal(writeDuringOutage.isError, false, writeDuringOutage.text);
+		assert.ok((await readdir(join(authoringRoot, "_inbox", "_global", "personal", "fixture"))).includes("2026-12-29-outage-write-notes.md"));
 	} finally { await relay.close(); }
 });
 
@@ -257,7 +384,7 @@ void test("AIDB_ROOT into the snapshot store, at a missing path, or at a regular
 	const linkIntoSnapshots = join(scratch, "link-into-snapshots");
 	await symlink(join(corpusHome, "snapshots"), linkIntoSnapshots, process.platform === "win32" ? "junction" : "dir");
 	for (const aidbRoot of [corpusHome, join(corpusHome, "current"), linkIntoSnapshots, join(scratch, "missing"), regularFile]) {
-		const result = await callAidbGet({HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configRoot, AIDB_ROOT: aidbRoot});
+		const result = await callAidbGet({HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configRoot, AIDB_ROOT: aidbRoot}, CORPUS_READER_MCP_CLIENT_NAME);
 		assertRefusal(result, "AUTHORING_ROOT_INVALID");
 		assert.doesNotMatch(result.text, /snapshot-marker-should-not-appear/u);
 	}

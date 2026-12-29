@@ -72,9 +72,14 @@ const server = new McpServer({
 const registrar = createToolRegistrar(server, process.env);
 const checkBundleStaleness = createBundleStalenessCheck(BUILD_HASH);
 
+function isLocalCanonicalClient(): boolean {
+	return process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined
+		|| server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME;
+}
+
 async function resolveDocumentUrl(relativePath: string): Promise<string | undefined> {
 	// Connector helpers require a single text block. The MCP that answers the agent adds the URL.
-	if (process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) return undefined;
+	if (isLocalCanonicalClient()) return undefined;
 	try {
 		const config = await loadConfig({onWarning: warnOncePerProcess});
 		const memberOrigin = config.sidecar.fleet === undefined ? config.connector?.uplink.browserOrigin : undefined;
@@ -100,7 +105,7 @@ registerCorpusTools(server, {
 	forwardWrite: createForwardWrite(undefined, checkBundleStaleness),
 	admitDirectPublish: async (refused) => process.env.CAIRN_PUBLISHER_LIFETIME_FD === undefined || process.env.CAIRN_PUBLISHER_DIRECT_RECEIPTS === "1"
 		? readDirectPublishAdmission(undefined, process.platform === "win32" ? windowsPublishPrivacy() : undefined, refused) : undefined,
-	forwardRead: createForwardRead(),
+	forwardRead: createForwardRead(() => resolveReadRoute(process.env, isLocalCanonicalClient())),
 	readPublication: createPublicationReader(),
 	// The connector's reader answers members, who may read what they wrote a moment ago.
 	resolveReadRoot: async () => ({...await resolveReadRoot(), forceFresh: server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME}),
@@ -116,10 +121,10 @@ registerGuideTool(registrar);
 const registrarInitialized = server.server.oninitialized;
 server.server.oninitialized = () => {
 	registrarInitialized?.();
-	// Only the connector's reader checks search at its start; an agent's server loads the index at its first search.
+	// Only the connector's reader checks search at its start; other servers forward reads to it.
 	if (server.server.getClientVersion()?.name !== CORPUS_READER_MCP_CLIENT_NAME) return;
 	// Not awaited, so the reader's first answer is not delayed.
-	void resolveReadRoute().then((route) => {
+	void resolveReadRoute(process.env, true).then((route) => {
 		if (route.route === "local") return searchHealthcheck(() => resolveReadRoot());
 		return undefined;
 	}).catch((error: unknown) => console.error("[cairn-mcp] search healthcheck unavailable:", error));
