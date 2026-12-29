@@ -32,15 +32,6 @@ function listed(agent: AgentStateMessage): Listed | undefined {
 
 type ListedTerminal = Readonly<{ terminalId: string; kind: string; message: AgentStateMessage | undefined }>;
 
-function terminalHoldsConversation(stored: Readonly<{ kind: string; cairnAgentId: string | undefined }>, terminal: ListedTerminal | undefined): boolean {
-  if (!terminal?.kind) return false;
-  const agent = terminal.message;
-  if (agent === undefined) return true;
-  if (stored.kind === supportedAgentKindFor(terminal.kind) && !agent.sessionId) return true;
-  return stored.cairnAgentId !== undefined
-    && (agent.cairnAgentIdStatus === "unproven" || agent.cairnAgentIdStatus === "store-unreadable");
-}
-
 export function decideSeenDeparture(
   stored: Readonly<{ kind: string; cairnAgentId: string | undefined }>,
   terminal: ListedTerminal | undefined,
@@ -49,7 +40,12 @@ export function decideSeenDeparture(
 ): { kind: "present" | "replaced" } | { kind: "waiting" | "ended"; first: number } {
   if (sameAgent?.sessionId) return { kind: "replaced" };
   const sameKind = sameAgent !== undefined && supportedAgentKindFor(sameAgent.agentKind) === stored.kind;
-  if (sameKind || terminalHoldsConversation(stored, terminal)) return { kind: "present" };
+  const agent = terminal?.message;
+  const identityPending = agent?.cairnAgentIdStatus === "unproven" || agent?.cairnAgentIdStatus === "store-unreadable";
+  const listed = terminal !== undefined && terminal.kind !== "";
+  const sessionPending = stored.kind === supportedAgentKindFor(terminal?.kind) && !agent?.sessionId;
+  const heldByTerminal = listed && (agent === undefined || sessionPending || (stored.cairnAgentId !== undefined && identityPending));
+  if (sameKind || heldByTerminal) return { kind: "present" };
   const { now, last, first } = timing;
   if (first === undefined || last === undefined || now - last > SEEN_ABSENCE_MS) return { kind: "waiting", first: now };
   return { kind: now - first >= SEEN_ABSENCE_MS ? "ended" : "waiting", first };
