@@ -105,7 +105,7 @@ export async function writeRunJournalAtomically(path: string, text: string, repl
     await replace(temporary, path);
   } catch (error) {
     try { await unlink(temporary); } catch (cleanupError) {
-      if (errorCode(cleanupError) !== "ENOENT") throw new AggregateError([error, cleanupError], `Could not save or clean up ${path}`, { cause: error });
+      if (errorCode(cleanupError) !== "ENOENT") throw new AggregateError([error, cleanupError], `Could not save or clean up ${path}`, { cause: cleanupError });
     }
     throw error;
   }
