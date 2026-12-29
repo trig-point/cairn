@@ -2142,6 +2142,7 @@ async function startJudgeRig(context: test.TestContext) {
   const startsPath = join(directory, "starts.sqlite");
   const opened = new Set<{ close(): void }>();
   context.after(async () => { for (const store of opened) store.close(); await rm(directory, { recursive: true, force: true }); });
+  context.mock.timers.reset();
   context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const openPool = () => {
     const pool = LaneReservations.open(attemptsPath, { ceilings: { [nodeId]: 10 }, loadAllowsStart: () => true }, () => reading(pool, 0));
@@ -2167,14 +2168,20 @@ async function startJudgeRig(context: test.TestContext) {
     return hold;
   };
   let sequence = 0;
+  const observeLive = (pool: LaneReservations, requestId: string, sessionId: string) => {
+    const paneId = `pane-${requestId}`;
+    const terminalId = `term-${requestId}`;
+    const occurrenceId = `occ-${requestId}`;
+    const live: AgentStateMessage = { ...agent, paneId, agentId: terminalId, occurrenceId, cairnAgentId: `id-${requestId}`, sessionId };
+    pool.observe(nodeId, { position: { sessionId: "feed", sequence: ++sequence }, agents: [live], panes: new Set([paneId]), deferred: undefined });
+  };
   const finishAndObserve = (pool: LaneReservations, hold: LaneReservation, requestId: string, sessionId: string) => {
     const paneId = `pane-${requestId}`;
     const terminalId = `term-${requestId}`;
     const occurrenceId = `occ-${requestId}`;
     hold.finish({ type: "agent.spawned", requestId, nodeId, name: "lane", agentId: terminalId,
       paneId, sessionId, occurrenceId, parentAgentId: null });
-    const live: AgentStateMessage = { ...agent, paneId, agentId: terminalId, occurrenceId, cairnAgentId: `id-${requestId}`, sessionId };
-    pool.observe(nodeId, { position: { sessionId: "feed", sequence: ++sequence }, agents: [live], panes: new Set([paneId]), deferred: undefined });
+    observeLive(pool, requestId, sessionId);
   };
   const judgeWith = (pool: LaneReservations, starts: ReadinessStartStore, status: WorkflowCategory,
     onSaved: (startId: string, judgment: Judgment) => void) => {
@@ -2198,7 +2205,7 @@ async function startJudgeRig(context: test.TestContext) {
     requestId: "req", via: "command" as const, requesterNode: "source", requesterName: "orch",
     nodeId, agentName: "lane", agentKind: "codex",
   };
-  return { openPool, openStarts, closeStore, reserveOn, finishAndObserve, judgeWith, baseFacts, setTime: (ms: number) => context.mock.timers.setTime(ms) };
+  return { openPool, openStarts, closeStore, reserveOn, observeLive, finishAndObserve, judgeWith, baseFacts, setTime: (ms: number) => context.mock.timers.setTime(ms) };
 }
 
 void test("a resumed start on a held ticket in Todo does not count its own already-live attempt as earlier work", async (context) => {
@@ -2301,18 +2308,118 @@ void test("a concurrent start that comes up after the second was accepted still 
   assert.deepEqual([results.get("fourth")!.answer, results.get("fourth")!.wouldRefuse], ["waits", false]);
 });
 
-void test("an attempt left in phase start by an earlier host run still reads not-read when judged", async (context) => {
+void test("each attempt state gives one answer for workedOn and sessionWorkedOn", async (context) => {
+  const beforeMs = 1_000_200;
+  const managedRoute = { label: "Own login", revision: "a".repeat(64) };
+  const paneOf = (requestId: string) => ({ paneId: `pane-${requestId}`, terminalId: `term-${requestId}`, workspaceId: "workspace" });
+  const replyOf = (requestId: string): AgentSpawnedMessage => ({
+    type: "agent.spawned", requestId, nodeId, name: "lane", agentId: `term-${requestId}`,
+    paneId: `pane-${requestId}`, sessionId: "conv-1", occurrenceId: `occ-${requestId}`, parentAgentId: null,
+  });
+  type Setup = (rig: Awaited<ReturnType<typeof startJudgeRig>>, pool: LaneReservations) => Promise<LaneReservations | void> | LaneReservations | void;
+  const cases: readonly (readonly [string, Setup, "yes" | "no" | "unread", "yes" | "no" | "unread" | undefined])[] = [
+    ["seen before acceptance, its answer still out", (rig, pool) => {
+      rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      rig.setTime(1_000_050);
+      rig.observeLive(pool, "req", "conv-1");
+    }, "yes", "yes"],
+    ["seen and answered before acceptance", (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      rig.setTime(1_000_050);
+      rig.finishAndObserve(pool, hold, "req", "conv-1");
+    }, "yes", "yes"],
+    ["seen after acceptance, answered", (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      rig.setTime(1_000_250);
+      rig.finishAndObserve(pool, hold, "req", "conv-1");
+    }, "no", "no"],
+    ["closed while its pane was being created", (_rig, pool) => {
+      const claimed = pool.claim({ ...request, requestId: "req" }, { ...caller, ticket: "CAI-1" });
+      assert.ok(claimed !== undefined && "reserve" in claimed);
+      const hold = claimed.reserve();
+      hold.beforeCreate();
+      hold.finish(undefined, "pane create closed");
+    }, "no", undefined],
+    ["sent, then proved exited, not managed", (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      hold.closed({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed",
+        settlement: { kind: "ready", attemptId: hold.id, process: "exited" } }, isCurrent: () => true });
+      hold.finish();
+    }, "no", undefined],
+    ["sent, then proved exited, managed", (_rig, pool) => {
+      const claimed = pool.claim({ ...request, requestId: "0d64dda8-17ab-4b62-85d7-726fb7ad7261" }, { ...caller, ticket: "CAI-1" }, true);
+      assert.ok(claimed !== undefined && "reserve" in claimed);
+      const hold = claimed.reserve(nodeId, managedRoute);
+      hold.beforeCreate({ name: request.name, parentAgentId: null });
+      hold.bind(paneOf("req"));
+      hold.beforeStart({ resumeSessionId: "conv-1" });
+      hold.closed({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed",
+        settlement: { kind: "ready", attemptId: hold.id, process: "exited" } }, isCurrent: () => true });
+      hold.finish();
+    }, "no", undefined],
+    ["being started by this host", (rig, pool) => {
+      rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+    }, "no", undefined],
+    ["made after acceptance and left without an answer", (rig, pool) => {
+      rig.setTime(1_000_250);
+      rig.reserveOn(pool, "req", "CAI-1", "conv-1").finish();
+    }, "no", undefined],
+    ["released by the operator after it was sent", (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      hold.finish();
+      assert.equal(pool.releaseStart(nodeId, hold.id, "operator"), true);
+    }, "unread", "unread"],
+    ["fenced", async (rig, pool) => {
+      const hold = rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      hold.finish();
+      await pool.recover(() => Promise.resolve({ outcome: { kind: "bound", pane: paneOf("req"), start: "consumed",
+        settlement: { kind: "fenced", attemptId: hold.id } }, isCurrent: () => true }));
+    }, "unread", "unread"],
+    ["answered, never seen", (rig, pool) => {
+      rig.reserveOn(pool, "req", "CAI-1", "conv-1").finish(replyOf("req"));
+    }, "unread", "unread"],
+    ["left in phase start by an earlier run", (rig, pool) => {
+      rig.reserveOn(pool, "req", "CAI-1", "conv-1");
+      rig.closeStore(pool);
+      return rig.openPool();
+    }, "unread", "unread"],
+  ];
+  for (const [name, setup, expectedWorked, expectedSession] of cases) {
+    const rig = await startJudgeRig(context);
+    const pool = rig.openPool();
+    const target = (await setup(rig, pool)) ?? pool;
+    const ask = { startId: "other", attemptId: "other-att", keys: ["CAI-1"], beforeMs };
+    assert.deepEqual([target.workedOn(ask), target.sessionWorkedOn("conv-1", ask)], [expectedWorked, expectedSession], name);
+    rig.closeStore(target);
+  }
+});
+
+void test("a resumed agent seen before its earlier start was answered is not refused on its own held ticket in Todo", async (context) => {
   const rig = await startJudgeRig(context);
-  const firstPool = rig.openPool();
-  rig.reserveOn(firstPool, "stale", "CAI-1");
-  rig.closeStore(firstPool);
-  rig.setTime(1_000_100);
-  const reopened = rig.openPool();
-  const starts = rig.openStarts(reopened);
+  const pool = rig.openPool();
+  const starts = rig.openStarts(pool);
+  rig.reserveOn(pool, "earlier", "CAI-1", "conv-1");
+  rig.setTime(1_000_050);
+  rig.observeLive(pool, "earlier", "conv-1");
+  rig.setTime(1_000_200);
   const judged = Promise.withResolvers<Judgment>();
-  rig.judgeWith(reopened, starts, "started", (_id, judgment) => judged.resolve(judgment));
-  starts.accepted({ ...rig.baseFacts, startId: "fresh", attemptId: "fresh-att", ticket: "CAI-1", resumeSessionId: undefined });
+  rig.judgeWith(pool, starts, "unstarted", (_id, judgment) => judged.resolve(judgment));
+  starts.accepted({ ...rig.baseFacts, startId: "next", attemptId: "next-att", ticket: "CAI-1", resumeSessionId: "conv-1" });
   starts.drain();
   const result = await judged.promise;
-  assert.deepEqual([result.answer, result.wouldRefuse, result.unread.map(({ kind }) => kind)], ["not-read", null, ["earlier-work"]]);
+  assert.deepEqual([result.answer, result.wouldRefuse], ["waits", false]);
+});
+
+void test("sessionWorkedOn returns undefined when only an answered resume without a ticket knows the conversation", async (context) => {
+  const rig = await startJudgeRig(context);
+  const pool = rig.openPool();
+  const claimed = pool.claim({ ...request, requestId: "bare-resume" }, caller);
+  assert.ok(claimed !== undefined && "reserve" in claimed);
+  const hold = claimed.reserve();
+  hold.beforeCreate();
+  hold.bind({ paneId: "pane-bare", terminalId: "term-bare", workspaceId: "workspace" });
+  hold.beforeStart({ resumeSessionId: "conv-1" });
+  hold.finish({ type: "agent.spawned", requestId: "bare-resume", nodeId, name: "lane", agentId: "term-bare",
+    paneId: "pane-bare", sessionId: "conv-1", occurrenceId: "occ-bare", parentAgentId: null });
+  assert.equal(pool.sessionWorkedOn("conv-1", { startId: "other", attemptId: "other-att", keys: ["CAI-1"], beforeMs: 1_000_200 }), undefined);
 });

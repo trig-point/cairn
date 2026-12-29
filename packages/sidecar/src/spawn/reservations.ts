@@ -129,6 +129,12 @@ function isOnboardingClaim(value: unknown): value is OnboardingClaim {
 const answeredOrSeen = (row: Pick<Row, "reply" | "live">) =>
   row.reply !== undefined || (row.live?.confirmed === true && row.live.answerOutstanding !== true);
 
+/** True when the row holds proof that no agent ever ran: never sent, or closed on proof without release or fence. */
+function neverRan(row: Pick<Row, "phase" | "reply" | "live" | "start" | "operatorRelease" | "fenced">): boolean {
+  if (row.reply !== undefined || row.live !== undefined) return false;
+  return row.start === undefined || (row.phase === "done" && row.operatorRelease === undefined && row.fenced !== true);
+}
+
 export type AttemptProof = "started" | "failed" | "not-sent";
 /** "no-write" proves the agent start never reached the pane. */
 const proofOfFailure = ({ kind }: { kind: string }): AttemptProof => kind === "no-write" ? "not-sent" : "failed";
@@ -872,24 +878,25 @@ export class LaneReservations {
     return newest?.ticket ?? (silent ? "silent" : none ? null : undefined);
   }
 
-  #rowWorked(row: Row, beforeMs: number): Worked {
+  #attemptWorked(row: Row, beforeMs: number): Worked {
     if (row.liveAt !== undefined) return Date.parse(row.liveAt) < beforeMs ? "yes" : "no";
+    if (neverRan(row)) return "no";
     if (this.#active.has(keyOf(row))) return "no";
-    // A reply without a time it went live, or an unanswered start not active here, may have been up by then.
-    const uncertain = row.reply !== undefined || row.phase === "start" && !answeredOrSeen(row);
-    return uncertain && Date.parse(row.createdAt ?? "") < beforeMs ? "unread" : "no";
+    if (Date.parse(row.createdAt ?? "") >= beforeMs) return "no";
+    return "unread";
   }
 
   #sessionRowWorked(row: Row, keys: readonly string[], beforeMs: number): Worked | "skip" {
     const ticket = row.namedTicket ?? row.ticket;
-    const worked = typeof ticket === "string" && keys.includes(ticket) ? this.#rowWorked(row, beforeMs) : "no";
-    if (!answeredOrSeen(row)) return worked === "unread" ? "unread" : "skip";
-    if (worked === "yes") return "yes";
+    if (typeof ticket === "string" && keys.includes(ticket)) {
+      const worked = this.#attemptWorked(row, beforeMs);
+      if (worked === "yes" || worked === "unread") return worked;
+    }
+    if (!answeredOrSeen(row)) return "skip";
     if (Date.parse(row.createdAt ?? "") >= beforeMs) return "skip";
     // Only a fresh start without a ticket proves there is none; a resume without one says nothing.
     if (typeof ticket !== "string" && row.start?.resumeSessionId !== undefined) return "skip";
-    if (worked === "unread" || typeof ticket !== "string" && row.namedTicket !== null) return "unread";
-    return "no";
+    return typeof ticket !== "string" && row.namedTicket !== null ? "unread" : "no";
   }
 
   /** Whether an earlier attempt for this conversation worked on these tickets. Undefined when no other attempt knows it. */
@@ -916,7 +923,7 @@ export class LaneReservations {
     for (const row of this.#rows.values()) {
       const ticket = row.namedTicket ?? row.ticket;
       if (row.id === attemptId || typeof ticket !== "string" || !keys.includes(ticket)) continue;
-      const answer = this.#rowWorked(row, beforeMs);
+      const answer = this.#attemptWorked(row, beforeMs);
       if (answer === "yes") return "yes";
       unread ||= answer === "unread";
     }

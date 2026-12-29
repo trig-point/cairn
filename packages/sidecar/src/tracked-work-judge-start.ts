@@ -252,24 +252,25 @@ export type EarlierWork = Readonly<{
 /** Whether a resumed conversation worked on any of these keys before the start. */
 function sessionWorked(sources: EarlierWork, sessionId: string, start: EarlierStart,
   diagnostics: (message: unknown) => void): Worked {
-  let history: SessionHistory;
+  let history: SessionHistory = { kind: "unavailable" };
   try {
     history = sources.sessions.forSession(sessionId);
   } catch (error: unknown) {
     diagnostics(error);
-    return "unread";
   }
-  if (history.kind !== "read") return "unread";
-  const seen = history.rows.filter(({ firstSeenMs }) => firstSeenMs < start.beforeMs);
-  if (seen.some(({ reading }) => reading.kind === "ticket" && start.keys.includes(reading.key))) return "yes";
+  const seen = history.kind === "read" ? history.rows.filter(({ firstSeenMs }) => firstSeenMs < start.beforeMs) : undefined;
+  if (seen?.some(({ reading }) => reading.kind === "ticket" && start.keys.includes(reading.key))) return "yes";
+  let fromAttempts: Worked | undefined;
   try {
-    const fromAttempts = sources.attempts.sessionWorkedOn(sessionId, start);
-    if (fromAttempts !== undefined) return fromAttempts;
-    return seen.some(({ reading }) => reading.kind !== "unknown") ? "no" : "unread";
+    fromAttempts = sources.attempts.sessionWorkedOn(sessionId, start);
   } catch (error: unknown) {
     diagnostics(error);
-    return "unread";
+    fromAttempts = "unread";
   }
+  if (fromAttempts === "yes") return "yes";
+  if (seen === undefined) return "unread";
+  if (fromAttempts !== undefined) return fromAttempts;
+  return seen.some(({ reading }) => reading.kind !== "unknown") ? "no" : "unread";
 }
 
 async function earlierWorkFor(sources: EarlierWork, start: StartToJudge, facts: StartReasons, signal: AbortSignal,

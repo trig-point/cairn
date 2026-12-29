@@ -296,6 +296,20 @@ void test("two starts at once on a held ticket in progress are both refused, whi
   store.close();
 });
 
+void test("a start left open by an earlier host run and proved started after another start was accepted still cannot tell", async context => {
+  const { open } = await world(context);
+  const first = open();
+  first.accepted({ ...FACTS, startId: "old", attemptId: "old-att", ticket: "CAI-1" });
+  first.drain();
+  const next = open();
+  next.accepted({ ...FACTS, startId: "second", attemptId: "second-att", ticket: "CAI-1" });
+  next.settled("old-att", "started");
+  next.drain();
+  assert.equal(next.workedOn({ startId: "second", attemptId: undefined, keys: ["CAI-1"], beforeMs: 1_004 }), "unread");
+  next.close();
+  first.close();
+});
+
 void test("a ticket waits by its newest judged start, which retains its holds and lifts", async context => {
   const { open } = await world(context);
   const store = open();
