@@ -71,6 +71,8 @@ import type {
   TrackedWorkRemovedMessage,
   TrackedWorkOrchestratorSetMessage,
   TrackedWorkOrchestratorSavedMessage,
+  TrackedWorkLiftedStopsGetMessage,
+  TrackedWorkLiftedStopsResultMessage,
   DirectorStartupAsksRequestMessage,
   DirectorStartupAsksResultMessage,
   DirectorGatewayRequestMessage,
@@ -1536,6 +1538,10 @@ export const trackedWorkMayStartResultSchema = zod.object({
       "ticket": zod.string().min(1),
       "title": zod.string().min(1),
     }).strip().optional(),
+    "lifted": zod.object({
+      "id": zod.string().min(1),
+      "by": zod.string().min(1),
+    }).strip().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("already-started"),
   }).strict(), zod.object({
@@ -1604,6 +1610,22 @@ export const trackedWorkOrchestratorSavedSchema = zod.object({
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "itemId": zod.string().min(1),
 }).strip();
+export const trackedWorkLiftedStopsGetSchema = zod.object({
+  "type": zod.literal("tracked-work.lifted-stops.get"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "paneId": zod.string().min(1),
+}).strict();
+export const trackedWorkLiftedStopsResultSchema = zod.object({
+  "type": zod.literal("tracked-work.lifted-stops.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("list"),
+    "json": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["not-allowed", "unavailable"]),
+  }).strict()]),
+}).strict();
 export const directorStartupAsksRequestSchema = zod.object({
   "type": zod.literal("director.startup-asks.request"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -4504,6 +4526,8 @@ export const wireMessageSchemas = {
   "tracked-work.removed": trackedWorkRemovedSchema,
   "tracked-work.orchestrator.set": trackedWorkOrchestratorSetSchema,
   "tracked-work.orchestrator.saved": trackedWorkOrchestratorSavedSchema,
+  "tracked-work.lifted-stops.get": trackedWorkLiftedStopsGetSchema,
+  "tracked-work.lifted-stops.result": trackedWorkLiftedStopsResultSchema,
   "director.startup-asks.request": directorStartupAsksRequestSchema,
   "director.startup-asks.result": directorStartupAsksResultSchema,
   "director.gateway.request": directorGatewayRequestSchema,
@@ -4669,6 +4693,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
+  trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
@@ -4759,6 +4784,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
+  trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
@@ -4864,6 +4890,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
   trackedWorkOrchestratorSetSchema,
+  trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
@@ -4952,6 +4979,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
   trackedWorkOrchestratorSavedSchema,
+  trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
@@ -5156,6 +5184,10 @@ type TrackedWorkOrchestratorSetMessageConformance = AssertMutuallyAssignable<Tra
 void (true satisfies TrackedWorkOrchestratorSetMessageConformance);
 type TrackedWorkOrchestratorSavedMessageConformance = AssertMutuallyAssignable<TrackedWorkOrchestratorSavedMessage, zod.infer<typeof trackedWorkOrchestratorSavedSchema>>;
 void (true satisfies TrackedWorkOrchestratorSavedMessageConformance);
+type TrackedWorkLiftedStopsGetMessageConformance = AssertMutuallyAssignable<TrackedWorkLiftedStopsGetMessage, zod.infer<typeof trackedWorkLiftedStopsGetSchema>>;
+void (true satisfies TrackedWorkLiftedStopsGetMessageConformance);
+type TrackedWorkLiftedStopsResultMessageConformance = AssertMutuallyAssignable<TrackedWorkLiftedStopsResultMessage, zod.infer<typeof trackedWorkLiftedStopsResultSchema>>;
+void (true satisfies TrackedWorkLiftedStopsResultMessageConformance);
 type DirectorStartupAsksRequestMessageConformance = AssertMutuallyAssignable<DirectorStartupAsksRequestMessage, zod.infer<typeof directorStartupAsksRequestSchema>>;
 void (true satisfies DirectorStartupAsksRequestMessageConformance);
 type DirectorStartupAsksResultMessageConformance = AssertMutuallyAssignable<DirectorStartupAsksResultMessage, zod.infer<typeof directorStartupAsksResultSchema>>;
