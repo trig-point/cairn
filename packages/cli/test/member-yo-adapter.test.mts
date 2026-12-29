@@ -133,6 +133,8 @@ void test("member install keeps the running yo adapter when the port it is moved
   await input.provide();
   await input.install();
   const calls = input.jobCalls(label).length;
+  // Holding the adapter's own port keeps the system from handing it out again as the occupied one.
+  const own = await listen(input.port);
   const holder = await listen();
   const moved = (holder.address() as AddressInfo).port;
   try {
@@ -142,7 +144,10 @@ void test("member install keeps the running yo adapter when the port it is moved
     assert.equal(input.jobCalls(label).length, calls);
     assert.equal(input.launchctl.loaded.has(label), true);
     assert.equal(input.adapterLines().at(-1), `yo adapter: port ${moved} is in use; not changed`);
-  } finally { await close(holder); }
+  } finally {
+    await close(holder);
+    await close(own);
+  }
 }));
 
 void test("member install replaces the yo adapter when the release changes", macOnly, () => sandbox(async (input) => {

@@ -2593,7 +2593,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
       const live = docker.containers.get(name);
       if (live === undefined || live.containerId !== args.at(-1)) return Promise.resolve({ exitCode: 1, stdout: "" });
       const stdout = format.includes("cairn.created")
-        ? `${live.containerId}|/${name}|${Number(state.owned)}|["ALL"]|["no-new-privileges"]|volume:cliproxyapi-data:/data:true|${live.running}`
+        ? `${live.containerId}|/${name}|${Number(state.owned)}|["ALL"]|["no-new-privileges"]|volume:cliproxyapi-data:/data:true|${live.running}|2026-12-28T10:00:00.000000001Z`
         : `${live.containerId}|${fixtureImageId(GEMINI_IMAGE)}|true|bridge|/${name}`;
       return Promise.resolve({ exitCode: 0, stdout });
     }

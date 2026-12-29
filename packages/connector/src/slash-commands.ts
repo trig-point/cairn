@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
+import { ATTACHMENT_LINE_PREFIX, CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { containsPath, LinkResolver, pathKey, refused, unlinkedPath, type Resolution } from "./slash-command-paths.ts";
+import { codexSessionFile } from "./sessions/tokens.ts";
 
 type ScopeKind = "user" | "project" | "plugin";
 /** One problem found by a scan, named by its root and root-relative path, never the resolved target. */
@@ -22,6 +23,27 @@ type DiscoveryOptions = Readonly<{
   onDiagnostic: (message: string, diagnostic?: SlashDiagnostic) => void;
 }>;
 type Metadata = Readonly<{ name?: string; description: string; invocable: boolean }>;
+
+const CODEX_COMMANDS = new Set<string>(CODEX_SLASH_COMMANDS);
+
+const commandName = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
+const ATTACHED_IMAGE_TAIL = new RegExp(`(?:\\r?\\n){2}${ATTACHMENT_LINE_PREFIX} [^\\r\\n]*(?:\\r?\\n${ATTACHMENT_LINE_PREFIX} [^\\r\\n]*)*$`, "u");
+
+export function codexSkillPrompt(text: string, skills: readonly string[], direction: "send" | "display"): string {
+  const from = direction === "send" ? "/" : "$";
+  const to = direction === "send" ? "$" : "/";
+  if (!text.startsWith(from)) return text;
+  const typed = direction === "display" ? text.replace(ATTACHED_IMAGE_TAIL, "") : text;
+  if (/[\r\n]/u.test(typed)) return text;
+  const [token] = typed.split(/\s/u, 1);
+  if (token === undefined) return text;
+  const slashName = `/${token.slice(1)}`;
+  if (!commandName.test(slashName) || CODEX_COMMANDS.has(slashName) || !skills.includes(slashName)) return text;
+  // A trailing space closes Codex's `$` skill popup so Enter submits instead of picking from the list.
+  const suffix = direction === "send" && token.length === text.length ? " " : "";
+  return `${to}${text.slice(1)}${suffix}`;
+}
+
 type Scan = Readonly<{
   options: DiscoveryOptions;
   resolver: LinkResolver;
@@ -41,7 +63,57 @@ const MAX_SCAN_DEPTH = 16;
 const HEADER_BYTES = 16_384;
 const MAX_VISITED_ENTRIES = 5_000;
 const MAX_LOGGED_PROBLEMS = 1_000;
+const MAX_SESSION_META_BYTES = 1_048_576;
 const REFRESH_MS = 60_000;
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+async function archivedCodexSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
+  if (!UUID_SHAPE.test(sessionId)) return undefined;
+  const folder = join(codexHome, "archived_sessions");
+  const names = await readdir(folder).catch((error: unknown) => {
+    if (missing(error)) return [];
+    throw error;
+  });
+  const name = names.find((candidate) => candidate.startsWith("rollout-") && candidate.endsWith(`-${sessionId}.jsonl`));
+  return name === undefined ? undefined : join(folder, name);
+}
+
+async function readFirstLine(filePath: string): Promise<string | undefined> {
+  const handle = await open(filePath, "r");
+  try {
+    const chunk = Buffer.alloc(64 * 1024);
+    let line = Buffer.alloc(0);
+    while (line.length < MAX_SESSION_META_BYTES) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, line.length);
+      if (bytesRead > 0) line = Buffer.concat([line, chunk.subarray(0, bytesRead)]);
+      const end = line.indexOf("\n");
+      if (end >= 0 || bytesRead === 0) {
+        return line.length === 0 ? undefined : (end < 0 ? line : line.subarray(0, end)).toString("utf8");
+      }
+    }
+    return undefined;
+  } finally { await handle.close(); }
+}
+
+async function readCodexSessionCwd(
+  codexHome: string,
+  sessionId: string,
+  onDiagnostic: (message: string) => void,
+): Promise<string | undefined> {
+  try {
+    const filePath = await codexSessionFile(codexHome, sessionId) ?? await archivedCodexSessionFile(codexHome, sessionId);
+    if (filePath === undefined || !(await lstat(filePath)).isFile()) return undefined;
+    const text = await readFirstLine(filePath);
+    const first = text === undefined ? undefined : object(JSON.parse(text));
+    const cwd = first?.type === "session_meta" ? object(first.payload)?.cwd : undefined;
+    return typeof cwd === "string" && cwd.length > 0 ? cwd : undefined;
+  } catch (error: unknown) {
+    if (!missing(error)) {
+      onDiagnostic(`Slash commands: cannot read Codex session folder (${error instanceof Error ? error.name : typeof error})`);
+    }
+    return undefined;
+  }
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -132,7 +204,7 @@ async function directory(path: string, root: RootScan, label: string): Promise<s
 
 function addCommand(found: Map<string, SlashCommand>, name: string, info: Metadata | undefined, root: RootScan, label: string): void {
   if (info === undefined || !info.invocable) return;
-  if (!new RegExp(SLASH_COMMAND_NAME_PATTERN, "u").test(name)) {
+  if (!commandName.test(name)) {
     rootProblem(root, label, "invalid name");
     return;
   }
@@ -343,6 +415,43 @@ async function startScan(options: DiscoveryOptions): Promise<Scan> {
   return { options, resolver: new LinkResolver(), home: { logical: logicalHome, real: realHome }, project, previousRoots: options.previousRoots ?? new Map<string, RootRecord>(), limits: new Set(), touched: new Set() };
 }
 
+async function codexProjectFolders(cwd: string, scan: Scan): Promise<string[]> {
+  const folders = [cwd];
+  for (let folder = cwd; ; folder = dirname(folder)) {
+    try {
+      await lstat(join(folder, ".git"));
+      return folders;
+    } catch (error) {
+      if (!missing(error)) {
+        scan.options.onDiagnostic(`Slash commands: cannot check Codex project root (${error instanceof Error ? error.name : typeof error})`);
+        return [cwd];
+      }
+    }
+    const parent = dirname(folder);
+    if (parent === folder) return [cwd];
+    folders.push(parent);
+  }
+}
+
+async function codexCommands(entries: Map<string, SlashCommand>, scan: Scan): Promise<void> {
+  const { options } = scan;
+  if (!options.projectOnly) {
+    const roots = [[".agents/skills", join(scan.home.logical, ".agents", "skills")],
+      ["codex/skills", join(options.codexHome, "skills")], ["codex/skills/.system", join(options.codexHome, "skills", ".system")]] as const;
+    for (const [source, path] of roots) await scanRoot(entries, scan, "user", source, path, (root, found) => skills(root, "", found));
+  } else if (scan.project?.real !== undefined) {
+    for (const [index, project] of (await codexProjectFolders(scan.project.real, scan)).reverse().entries()) {
+      const projectScan = { ...scan, project: { real: project, failed: false } };
+      for (const [folder, userRoot] of [[".agents", join(scan.home.logical, ".agents")], [".codex", options.codexHome]] as const) {
+        if (!(await aliased(projectScan, folder, folder, userRoot))) {
+          await scanRoot(entries, projectScan, "project", `${index}/${folder}/skills`, join(project, folder, "skills"), (root, found) => skills(root, "", found));
+        }
+      }
+    }
+  }
+  for (const name of CODEX_COMMANDS) entries.delete(name);
+}
+
 export async function discoverSlashCommands(options: DiscoveryOptions): Promise<SlashCommand[]> {
   const entries = new Map<string, SlashCommand>();
   const scan = await startScan(options);
@@ -357,6 +466,8 @@ export async function discoverSlashCommands(options: DiscoveryOptions): Promise<
       await scanRoot(entries, scan, "project", ".claude/skills", join(project, ".claude", "skills"), (root, found) => skills(root, "", found));
     }
     await scanRoot(entries, scan, "plugin", "plugins/installed_plugins.json", join(options.claudeHome, "plugins", "installed_plugins.json"), plugins);
+  } else if (options.agentKind === "codex") {
+    await codexCommands(entries, scan);
   } else if (options.agentKind === "gemini") {
     const home = scan.home.logical;
     if (!options.projectOnly) {
@@ -401,12 +512,12 @@ class ProblemLog {
   }
 }
 
-type ProjectCommandKind = "claude" | "gemini";
+type ProjectCommandKind = "claude" | "codex" | "gemini";
 
 // Herdr reports a Gemini lane as `agy`; resolve aliases to the contract kind first.
 function projectCommandKind(agent: string | undefined): ProjectCommandKind | undefined {
   const kind = supportedAgentKindFor(agent);
-  return kind === "claude" || kind === "gemini" ? kind : undefined;
+  return kind === "claude" || kind === "codex" || kind === "gemini" ? kind : undefined;
 }
 
 function projectKey(agentKind: ProjectCommandKind, cwd: string): string {
@@ -414,7 +525,6 @@ function projectKey(agentKind: ProjectCommandKind, cwd: string): string {
 }
 
 const MACHINE_OWNER = "";
-
 export class SlashCommandReader {
   readonly #options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">;
   readonly #problems: ProblemLog;
@@ -436,6 +546,35 @@ export class SlashCommandReader {
     return () => { this.#listeners.delete(listener); };
   }
   public current(): MachineSlashCommands | undefined { return this.#current; }
+
+  public codexSkillNames(cwd: string | undefined): readonly string[] {
+    return this.#codexCommands(cwd).map(({ name }) => name);
+  }
+
+  public async readCodexSkillNames(cwd: string | undefined): Promise<readonly string[]> {
+    if (cwd === undefined || this.#projects.has(projectKey("codex", cwd))) return this.codexSkillNames(cwd);
+    const project = await discoverSlashCommands({ ...this.#options, agentKind: "codex", cwd, projectOnly: true });
+    const entries = new Map([...this.#current?.codex ?? [], ...project].map((command) => [command.name, command]));
+    return [...entries.values()].slice(0, MAX_SLASH_COMMANDS).map(({ name }) => name);
+  }
+
+  public async codexSkillNamesForThread(threadId: string): Promise<readonly string[]> {
+    const wanted = threadId.toLowerCase();
+    const match = this.#lastListing?.agents.find((agent) =>
+      projectCommandKind(agent.agent) === "codex"
+      && agent.agent_session?.kind === "id"
+      && agent.agent_session.value.trim().toLowerCase() === wanted);
+    const cwd = match?.cwd ?? await readCodexSessionCwd(this.#options.codexHome, wanted, (message) => {
+      this.#options.onDiagnostic(message);
+    });
+    return await this.readCodexSkillNames(cwd);
+  }
+
+  #codexCommands(cwd: string | undefined): readonly SlashCommand[] {
+    const project = cwd === undefined ? undefined : this.#projects.get(projectKey("codex", cwd));
+    const entries = new Map([...this.#current?.codex ?? [], ...project ?? []].map((command) => [command.name, command]));
+    return [...entries.values()].slice(0, MAX_SLASH_COMMANDS);
+  }
   public start(): void {
     this.#timer = setInterval(() => { void this.refresh(); }, REFRESH_MS);
     this.#timer.unref();
@@ -497,6 +636,7 @@ export class SlashCommandReader {
     }
     return { ...event, agents: event.agents.map((agent) => {
       const agentKind = projectCommandKind(agent.agent);
+      if (agentKind === "codex") return { ...agent, slash_commands: this.#codexCommands(agent.cwd ?? undefined) };
       const entries = agentKind !== undefined && agent.cwd ? this.#projects.get(projectKey(agentKind, agent.cwd)) : undefined;
       return entries === undefined || entries.length === 0 ? agent : { ...agent, slash_commands: entries };
     }) };
