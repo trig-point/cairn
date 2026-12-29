@@ -409,6 +409,7 @@ export class FeedLeaseRouterController {
       "receipt-check.request": { kind: "unsupported" },
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
+      "agent.message.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
       "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
