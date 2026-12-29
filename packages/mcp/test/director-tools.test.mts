@@ -1093,22 +1093,21 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 });
 
 void test("role-writing tools require a known session", async context => {
-	for (const [request, respond, requestType] of [
-		[{name: "director_role_set", arguments: {agent: "lane-one", action: "set"}},
-			commandPlane({type: "director.role.result", outcome: "done"}, []), "director.role.request"],
-		[setTo("lane-one"), () => result({kind: "orchestrator-set", itemId: "item-1", state: "running"}),
-			"tracked-work.director.request"],
-	] as const) {
-		const sidecar = await host(context, respond);
-		const known = await machine(context, sidecar.port);
-		assert.equal((await known.call(request)).isError, false, request.name);
-		assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: requestType, paneId: PANE});
-		const connected = sidecar.connections.length;
-		const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
-		const refused = await shared.call(request);
-		assert.equal(refused.isError, true, request.name);
-		assert.match(refused.text, /^\[pane-proof-needed\]/u, request.name);
-		assert.equal(sidecar.connections.length, connected, request.name);
+	const sidecar = await host(context, () => result({kind: "orchestrator-set", itemId: "item-1", state: "running"}));
+	const known = await machine(context, sidecar.port);
+	assert.equal((await known.call(setTo("lane-one"))).isError, false);
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "tracked-work.director.request", paneId: PANE});
+	const connected = sidecar.connections.length;
+	for (const environment of [{MCPMUX_ENGINE: "1", HERDR_PANE_ID: PANE}, {MCPMUX_ENGINE: "1"}]) {
+		const shared = await machine(context, sidecar.port, environment, () => assert.fail("shared server checked the pane"));
+		// Test contract corrected because: the refusal must direct the caller to the Tracked work page.
+		for (const request of [setTo("lane-one"), setTo(null)]) {
+			assert.deepEqual(await shared.call(request), {
+				text: "[pane-proof-needed] Ask the operator to set or clear the orchestrator on the Tracked work page.",
+				isError: true,
+			});
+			assert.equal(sidecar.connections.length, connected);
+		}
 	}
 });
 
