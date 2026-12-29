@@ -39,20 +39,14 @@ export function RecentlyClosedLanes({ lanes, isLoading, isError, disabled = fals
         <ul className="m-0 grid list-none gap-2 p-0">
           {lanes.map((lane) => (
             <li key={`${lane.machine}:${lane.kind}:${lane.sessionId ?? lane.name}:${lane.endedAt ?? ""}`}>
-              {lane.kind === "muse" ? (
-                <div className="grid w-full gap-1 border border-border bg-bg-sunk px-3 py-2 text-left">
-                  <RecentLaneRowContent lane={lane} now={now} />
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onSelect(lane)}
-                  className="grid w-full gap-1 border border-border bg-bg px-3 py-2 text-left hover:bg-bg-sunk disabled:opacity-50"
-                >
-                  <RecentLaneRowContent lane={lane} now={now} />
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => onSelect(lane)}
+                className="grid w-full gap-1 border border-border bg-bg px-3 py-2 text-left hover:bg-bg-sunk disabled:opacity-50"
+              >
+                <RecentLaneRowContent lane={lane} now={now} />
+              </button>
             </li>
           ))}
         </ul>

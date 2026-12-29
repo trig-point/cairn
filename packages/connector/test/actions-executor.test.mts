@@ -4927,6 +4927,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   const cases = [
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
     { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
+    { label: "unserved Helium level", result: current, payload: { attempt, model: "gemini-helium-max", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
@@ -7822,7 +7823,7 @@ void test("a marked session command shows the rows ahead of a busy agent", async
   client.enqueue("pane.read", { result: { read: { text: boxScreen(["half a draft"]) } } });
   client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent: {} } });
   const diagnostics: string[] = [];
-  const world = actionWorld(client, { diagnostics, commands: { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined) } } });
+  const world = actionWorld(client, { diagnostics, commands: { commandProof: { mark: () => Promise.resolve(0), read: () => Promise.resolve(undefined), compact: () => Promise.resolve({ state: "pending" }) } } });
 
   world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "/model", inputLineCheck: true,
     expectedAgent: { sessionId: "session-a", terminalId: "term-a" },

@@ -305,6 +305,7 @@ const ACTION_AUTHORITY = {
   "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.paid-model.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.command.proof": { mutation: false, scope: "read", evidence: "none" },
+  "agent.compact.proof": { mutation: false, scope: "read", evidence: "none" },
   // Gateway keys touch the balancers and a key file, never the daemon or a pane, so no fence applies.
   "gateway.key.issue": { mutation: false, scope: "read", evidence: "none" },
   "gateway.key.store": { mutation: false, scope: "read", evidence: "none" },

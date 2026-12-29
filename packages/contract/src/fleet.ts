@@ -166,6 +166,8 @@ export {
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
   type AgentCommandProof,
+  type AgentCompactProof,
+  handoffConfirmationLine,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
   MAX_SESSION_TOKENS_SESSIONS,
@@ -411,7 +413,7 @@ export {
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
-export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,

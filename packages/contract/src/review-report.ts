@@ -28,6 +28,9 @@ export const reviewReportFiguresSchema = zod.object({
   day: zod.object({
     rounds: zod.number(),
     seats: zod.array(zod.object({ seat: zod.string(), selected: zod.number(), withoutReview: zod.number() })),
+    // Absent from a data host on an older release.
+    unknownWorker: zod.object({ reasons: zod.array(zod.object({ reason: zod.string(), runs: zod.number() })), noAnswer: zod.number() })
+      .optional(),
     // A data host on an older release has no token counts.
     tokens: zod.object({ total: zod.array(zod.object({ billing: zod.string(), input: count, output: count, lowerBound: zod.boolean() })) })
       .optional(),

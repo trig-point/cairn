@@ -200,3 +200,20 @@
 - 2026-12-28 | 22.1 | dependency | missed | The Linux machine comes after the host move
 - 2026-12-28 | 18.2 | dependency | operator | Its helper 18.1 waits for an event and left the plan
 - 2026-12-28 | 14.11 | dependency | split | The director's guide is CAI-7542 again, split from CAI-7540
+- 2026-12-28 | 6.25 | added | operator | Add CAI-7773 from Setup.
+- 2026-12-28 | 6.26 | added | operator | Add CAI-7743 after CAI-7773.
+- 2026-12-28 | 11.39 | added | operator | Add the shared journal ticket, CAI-7829.
+- 2026-12-28 | 11.40 | added | operator | Add CAI-7830 after the shared journal.
+- 2026-12-28 | 11.12 | dependency | operator | Wait for CAI-7829 and CAI-7830.
+- 2026-12-28 | 11.41 | added | operator | Add CAI-7804 after CAI-7338.
+- 2026-12-28 | 11.13 | dependency | operator | Wait for CAI-7804.
+- 2026-12-28 | 11.21 | dependency | operator | Wait for CAI-7804.
+- 2026-12-28 | 12.21 | dependency | operator | Wait for CAI-7413.
+- 2026-12-28 | 14.14 | dependency | operator | Remove open dependencies absent from Linear.
+- 2026-12-28 | 14.18 | added | operator | Add the Gemini first-start ticket, CAI-7845.
+- 2026-12-28 | 15.10 | added | operator | Add the local sign-ins ticket, CAI-7772.
+- 2026-12-28 | 15.6 | dependency | operator | Wait for CAI-7772.
+- 2026-12-28 | 15.11 | added | operator | Add CAI-7821 after CAI-7586.
+- 2026-12-28 | 15.12 | added | operator | Add the document approval ticket, CAI-7770.
+- 2026-12-28 | 16.6 | added | operator | Add the Windows uninstall check, CAI-7725.
+- 2026-12-28 | 22.1 | dependency | operator | Remove CAI-4221, which no longer blocks CAI-3200 in Linear.

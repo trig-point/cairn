@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
-import type { TestContext } from "node:test";
 import { isAlive, waitFor } from "./processes.mts";
 
 export type ProcessTreeMode = "cleanup" | "ignore" | "ignore-tree" | "early-root" | "escaped-pipe";
@@ -12,7 +11,7 @@ type Message = { event: string; pid: number; eof?: boolean; signals?: string[]; 
  * A process tree that reports its pids over a socket. With `mode`, the root also takes commands from the test
  * and reports stdin EOF and signals, which the cooperative-cancel tests need.
  */
-export async function setupProcessTree(context: TestContext, options: { ignoreSigterm?: boolean; mode?: ProcessTreeMode; inheritOutput?: boolean } = {}) {
+export async function setupProcessTree(context: { after(cleanup: () => Promise<void>): void }, options: { ignoreSigterm?: boolean; mode?: ProcessTreeMode; inheritOutput?: boolean } = {}) {
   const server = createServer();
   const events = new EventEmitter();
   const sockets: Socket[] = [];

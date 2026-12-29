@@ -1,4 +1,5 @@
 import { CLIPROXY_GOOGLE_ACCOUNTS_PATH, CLIPROXY_OAUTH_CONFIG_PATH, CliproxyReadError, cliproxyHttpReadFailure, type CliproxyManagement } from "./cliproxy-management.ts";
+import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 
 type GoogleAccountState = "active" | "sign-in-required" | "refused" | "off" | "unknown";
 export type GooglePause = Readonly<{ until: string | null }>;
@@ -61,7 +62,8 @@ export async function readGoogleAccounts(manage: CliproxyManagement, signal?: Ab
 export const GOOGLE_MODEL_NAMES = [
   ["gemini-4-neon", "gemini-4-neon-high"],
   ["gemini-4-hydrogen", "gemini-4-hydrogen-high"],
-  ["gemini-helium", "gemini-helium-high"],
+  // The bare ID keeps its existing default; each Helium variant is already a native catalog ID.
+  [GEMINI_HELIUM_MODEL, `${GEMINI_HELIUM_MODEL}-high`],
   ["gemini-3.8-flash", "gemini-3.8-flash-tiered"],
 ] as const;
 

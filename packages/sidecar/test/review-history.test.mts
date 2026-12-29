@@ -481,7 +481,7 @@ void test("scorecard verify refuses an unreachable canonical host and reads neit
       corpus: { ...world.config.corpus, authoringRoot: decoy } }, undefined, absentDatabase);
     const executor = await world.openMember();
     const contract = { targetPath, rowLabels: [], blockquoteCount: 0, totals: {}, floor: 1 };
-    const refusal = { code: "STORE_ERROR", message: "[host-unreachable] Corpus host corpus-host is unreachable" };
+    const refusal = { code: "STORE_ERROR", message: "[host-unreachable] Corpus host corpus-host is unreachable: its connector is not connected (stopped, or the machine is off)" };
     assert.deepEqual(await executor.callReviewHistory({ name: "review_scorecard_verify", arguments: { contract } }),
       { outcome: "tool-result", result: { isError: true, content: [{ type: "text", text: JSON.stringify(refusal, null, 2) }] } });
     assert.equal(existsSync(absentDatabase), false);
