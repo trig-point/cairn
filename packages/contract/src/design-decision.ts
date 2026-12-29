@@ -60,7 +60,7 @@ export type DesignDecisionLinks = Readonly<{ replaces?: string | undefined; ques
 export type DesignDecisionSummary = Readonly<
   Pick<StoredDesignDecision, "id" | "words" | "chose" | "proposal" | "saidAt" | "writtenBy" | "node">
   & DesignDecisionLinks
-  & { tickets: string[]; openAsk?: string | undefined; ended?: Readonly<{ at: string; question: string; replacedBy?: string | undefined }> | undefined }
+  & { how?: ReceiptCheck["how"]; tickets: string[]; openAsk?: string | undefined; ended?: Readonly<{ at: string; question: string; replacedBy?: string | undefined }> | undefined }
 >;
 
 export type DesignDecisionView = Omit<StoredDesignDecision, "tickets"> & DesignDecisionLinks & Readonly<{
@@ -217,7 +217,7 @@ export function receiptSourceLines({ question, text, textLength, questionLength 
     ...(text === undefined ? [] : [line(question === undefined ? "Whole message" : "Whole answer", text, textLength)])];
 }
 
-function receiptWords(receipt: DesignDecisionReceipt): string {
+export function receiptWords(receipt: DesignDecisionReceipt): string {
   if (receipt.kind === "message") return `message ${receipt.id} on ${receipt.machine}`;
   if (receipt.kind === "ask") return `ask ${receipt.id}`;
   return `no message ID (${receipt.reason}), conversation ${receipt.conversation}`;

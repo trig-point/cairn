@@ -3,18 +3,19 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   DESIGN_DECISION_CHANGE, DESIGN_DECISION_END, DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, DESIGN_DECISION_PAGE_SIZE,
   DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionTickets, OPERATOR_ASKS_PATH, quoted, readDesignDecisionDraft, readDesignDecisionPivot,
-  receiptCheckWords, type AskOperation, type DesignDecisionPivot, type DesignDecisionReceipt, type ReceiptCheck, type StoredDesignDecision,
+  receiptCheckWords, receiptWords, type AskOperation, type DesignDecisionDraft, type DesignDecisionPivot, type DesignDecisionReceipt,
+  type ReceiptCheck, type StoredDesignDecision,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import { pivotStanding, tiePivot, type PivotStanding } from "./design-decision-pivot-store.ts";
 import {
-  addDesignDecision, addDesignDecisionTickets, checkedWords, replaceReceipt, sameWords, type CheckedDesignDecision,
+  addDesignDecision, addDesignDecisionTickets, checkedWords, replaceReceipt, sameWords, standingOf, type CheckedDesignDecision, type Standing,
 } from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { isCurrentLane, UNNAMED_CREW } from "./operator-asks.ts";
-import { briefSource, checkReceipt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
+import { briefSource, checkReceipt, receiptToldAt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { displayNameOf, holdsKey, type SenderIdentityStore } from "./sender-identity.ts";
 
@@ -68,7 +69,7 @@ function proposalLines({ basis, change }: DesignDecisionPivot, check?: ReceiptCh
   const lines = basis.kind === "evidence"
     ? [`Tried: ${basis.tried}`, `It showed: ${basis.showed}`, `Evidence: ${basis.evidence}`, `Instead: ${basis.instead}`]
     : [`New words, as the agent recorded them, said ${basis.saidAt}: ${quoted(basis.words)}`,
-      `Receipt: ${JSON.stringify(basis.receipt)}${check === undefined ? "" : `: ${receiptCheckWords(check)}`}`];
+      `Receipt: ${receiptWords(basis.receipt)}${check === undefined ? "" : `: ${receiptCheckWords(check)}`}`];
   const next = change === undefined ? ["The decision would end."]
     : [`Would cover: ${change.covers}`, `Proof: ${change.proof}`, ...change.tickets.map((key) => `Ticket: ${key}`)];
   return [...lines, ...next];
@@ -223,6 +224,23 @@ export function designDecisionDisposition(options: Options): Handler {
     return check.result === "not-from-operator" ? refuse("invalid", "The operator did not send that message") : check;
   }
 
+  async function existingResult(db: DatabaseSync, standing: Standing, draft: DesignDecisionDraft, check: ReceiptCheck,
+    readTickets: ReadTickets): Promise<Result> {
+    if (standing.kind === "ended") {
+      return refuse("invalid", `That decision ended on ${standing.at}. To start it again, ask the operator and add their answer.`);
+    }
+    if (standing.kind === "replaced") {
+      return refuse("invalid", `${standing.id} has this source or says this, and was replaced by ${standing.by}. To change that one, use cairn decision pivot ${standing.by}.`);
+    }
+    const repeat = standing.decision;
+    // The same words about another thing are no receipt for this entry.
+    const readable = repeat.check.result !== "found" && check.result === "found" && sameWords(repeat.entry.covers) === sameWords(draft.covers)
+      ? checkReceipt(receipts, draft.receipt, checkedWords(repeat.entry)) : undefined;
+    const kept = readable === undefined || "refused" in readable || readable.result !== "found"
+      ? repeat : replaceReceipt(db, repeat, draft.receipt, readable, now());
+    return { kind: "same", decision: view(kept, await readTickets(kept.entry.tickets)) };
+  }
+
   /** Asks for the receipt before anything is saved. Words that are not the operator's there are refused. */
   async function add(request: DesignDecisionRequestMessage, writer: Parameters<typeof addDesignDecision>[2],
     readChecked: (keys: readonly string[]) => Promise<Refusal | ReadonlyMap<string, Ticket>>, readTickets: ReadTickets): Promise<Result> {
@@ -235,25 +253,19 @@ export function designDecisionDisposition(options: Options): Handler {
     if (keyed !== undefined) return refuse("invalid", keyed);
     const check = checkSaid(draft.receipt, draft.words);
     if ("kind" in check) return check;
+    const different = request.different === true;
+    const toldAt = receiptToldAt(receipts, draft.receipt);
+    const earlyDb = options.database();
+    if (earlyDb === undefined) return UNREADABLE;
+    const existing = standingOf(earlyDb, draft, different, toldAt);
+    if (existing !== undefined) return existingResult(earlyDb, existing, draft, check, readTickets);
     const read = await readChecked(draft.tickets);
     if ("kind" in read) return read;
     const db = options.database();
     if (db === undefined) return UNREADABLE;
-    const added = addDesignDecision(db, draft, writer, request.different === true, check, now());
-    if (added.kind === "ended") {
-      return refuse("invalid", `That decision ended on ${added.at}. Only words said after that are a new decision. For another decision, add it as different.`);
-    }
-    if (added.kind === "replaced") {
-      return refuse("invalid", `${added.id} said this and was replaced by ${added.by}. To change that one, use cairn decision pivot ${added.by}. For another decision, add it as different.`);
-    }
+    const added = addDesignDecision(db, draft, writer, different, check, now(), toldAt);
     if (added.kind === "saved") return { kind: "saved", decision: view(added.decision, read) };
-    const repeat = added.decision;
-    // The same words about another thing are no receipt for this entry.
-    const readable = repeat.check.result !== "found" && check.result === "found" && sameWords(repeat.entry.covers) === sameWords(draft.covers)
-      ? checkReceipt(receipts, draft.receipt, checkedWords(repeat.entry)) : undefined;
-    const kept = readable === undefined || "refused" in readable || readable.result !== "found"
-      ? repeat : replaceReceipt(db, repeat, draft.receipt, readable, now());
-    return { kind: "same", decision: view(kept, await readTickets(kept.entry.tickets)) };
+    return existingResult(db, added, draft, check, readTickets);
   }
 
   async function pivot(request: DesignDecisionRequestMessage, { paneId, ...writer }: Readonly<{ paneId: string; node: string; writtenBy: string | undefined }>,

@@ -1482,6 +1482,7 @@ export const operatorAskResultSchema = zod.object({
       "words": zod.string(),
       "chose": zod.string().min(1).optional(),
       "proposal": zod.string().min(1).optional(),
+      "how": zod.enum(["said", "chosen", "not-known"]).optional(),
       "saidAt": zod.string().min(1),
       "tickets": zod.array(zod.string().min(1)),
       "writtenBy": zod.string().min(1).optional(),

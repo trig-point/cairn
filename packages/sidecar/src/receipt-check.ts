@@ -19,7 +19,7 @@ export type ReceiptCheckOptions = Readonly<{
 }>;
 
 type StoredAnswer = Readonly<{
-  title: string; body: string; status: string; answer?: string; answeredOption?: string | null;
+  title: string; body: string; status: string; answer?: string; answeredOption?: string | null; answeredAt?: string;
 }>;
 
 function wordsProblem(words: string): string | undefined {
@@ -74,6 +74,25 @@ export function checkReceipt(options: ReceiptCheckOptions, receipt: DesignDecisi
   } catch (error) {
     options.onError(error);
     return { result: "not-checked" };
+  }
+}
+
+/** When the host recorded the receipt's message or answer (epoch ms), or undefined when none is known. */
+export function receiptToldAt(options: ReceiptCheckOptions, receipt: DesignDecisionReceipt): number | undefined {
+  if (receipt.kind === "none") return undefined;
+  try {
+    if (receipt.kind === "message") {
+      const time = PROMPT_SENDER_ID_PATTERN.test(receipt.id) ? options.identities.keptWords(receipt.id)?.recordedAt : undefined;
+      return typeof time === "number" && Number.isFinite(time) ? time : undefined;
+    }
+    const row = options.database()?.prepare("SELECT record FROM asks WHERE id = ?").get(receipt.id);
+    if (row === undefined) return undefined;
+    const { status, answeredAt } = JSON.parse(String(row.record)) as StoredAnswer;
+    const time = status === "answered" && typeof answeredAt === "string" ? Date.parse(answeredAt) : Number.NaN;
+    return Number.isNaN(time) ? undefined : time;
+  } catch (error) {
+    options.onError(error);
+    return undefined;
   }
 }
 

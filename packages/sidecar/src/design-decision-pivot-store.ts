@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { DESIGN_DECISION_KEEP, type DesignDecisionPivot, type DesignDecisionSummary, type StoredDesignDecision } from "@cairn/contract";
+import { comparedQuote, DESIGN_DECISION_KEEP, type DesignDecisionPivot, type DesignDecisionSummary, type StoredDesignDecision } from "@cairn/contract";
 import { answeredCheck } from "./answer-words.ts";
 import { allOf, checkedWords, endingOf, entryOf, saveReceiptCheck, type Ending } from "./design-decision-store.ts";
 
@@ -74,7 +74,7 @@ export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readon
   };
   db.prepare("UPDATE design_decision_pivots SET record = ? WHERE ask_id = ?")
     .run(JSON.stringify({ ...record, answer: { ...answer, saved: entry?.id } }), askId);
-  const unsaved = answer.words === "" ? "" : " The typed words are not an entry yet.";
+  const unsaved = comparedQuote(answer.words) === "" ? "" : " The typed words are not an entry yet.";
   if (keep) return `Design decision ${decisionId} stays in force.${unsaved === "" ? " Nothing to add." : unsaved}`;
   if (entry !== undefined) {
     db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
@@ -88,9 +88,9 @@ export function applyPivotAnswer(db: DatabaseSync, askId: string, answer: Readon
 
 /** The entries for the operator's list: in force first, then the ended ones if they are asked for. */
 export function listDesignDecisionSummaries(db: DatabaseSync, ended: boolean): DesignDecisionSummary[] {
-  const summaries = allOf(db).map(({ entry: { id, words, chose, proposal, saidAt, tickets, writtenBy, node }, links }) => {
+  const summaries = allOf(db).map(({ entry: { id, words, chose, proposal, saidAt, tickets, writtenBy, node }, check, links }) => {
     const ending = endingOf(db, id);
-    return { id, words, chose, proposal, saidAt, tickets: [...tickets], writtenBy, node, ...links,
+    return { id, words, chose, proposal, how: check.how, saidAt, tickets: [...tickets], writtenBy, node, ...links,
       openAsk: pivotsOf(db, id).find(({ status }) => status === "open")?.askId,
       ended: ending && { at: ending.at, question: ending.askId, replacedBy: ending.replacedBy } };
   });

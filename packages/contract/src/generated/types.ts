@@ -1327,6 +1327,7 @@ export type OperatorAskResultMessage = {
       words: string;
       chose?: string | undefined;
       proposal?: string | undefined;
+      how?: "said" | "chosen" | "not-known" | undefined;
       saidAt: string;
       tickets: Array<string>;
       writtenBy?: string | undefined;

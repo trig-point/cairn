@@ -1957,7 +1957,8 @@ export const wireMessageTable = {
         decisions: {
           decisions: { kind: "array", items: { kind: "object", fields: {
             id: askIdField, words: { kind: "string" }, chose: { ...nonEmptyStringField, optional: true },
-            proposal: { ...nonEmptyStringField, optional: true }, saidAt: nonEmptyStringField,
+            proposal: { ...nonEmptyStringField, optional: true }, how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
+            saidAt: nonEmptyStringField,
             tickets: { kind: "array", items: nonEmptyStringField }, writtenBy: { ...nonEmptyStringField, optional: true },
             node: nonEmptyStringField, openAsk: { ...askIdField, optional: true },
             replaces: { ...askIdField, optional: true }, question: { ...askIdField, optional: true },

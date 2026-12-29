@@ -41,7 +41,10 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
   const feed = new FeedConsumer([hostFeed], { heartbeatSilenceMs: timeout });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("owner")]));
-  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null });
+  const world = { tickets: new Map<string, LinearTicketResponse>(), teams: ["CAI"], gate: Promise.resolve(), unreadable: false, lookups: [] as string[],
+    silent: false, newTeams: [] as string[], afterTeamRead: new Map<string, LinearTicketResponse>(), asked: Promise.withResolvers<void>(),
+    timeUp: undefined as (() => void) | undefined, clockMs: undefined as number | undefined };
+  const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null, nowMs: () => world.clockMs ?? Date.now() });
   // Web-page words the host never confirmed: the receipt is known and could not be read, so any words are taken.
   identities.recordDelivery({ deliveryId: MUSE.message!, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
   const path = join(directory, "asks");
@@ -70,8 +73,6 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
     imageLimit === undefined ? {} : { limit: imageLimit });
   let asks = open();
   const database = () => asks.openDatabase()!;
-  const world = { tickets: new Map<string, LinearTicketResponse>(), teams: ["CAI"], gate: Promise.resolve(), unreadable: false, lookups: [] as string[],
-    silent: false, newTeams: [] as string[], afterTeamRead: new Map<string, LinearTicketResponse>(), asked: Promise.withResolvers<void>(), timeUp: undefined as (() => void) | undefined };
   const errors: unknown[] = [];
   const start = () => designDecisionDisposition({
     database: () => {
@@ -561,7 +562,9 @@ void test("end ends the entry, keeps the typed words out of the list and takes t
   assert.equal(await answer(askId, "End it", "Drop the gateway"), undefined);
   assert.deepEqual(await listed(), []);
   assert.ok(delivered[0]!.endsWith(`Design decision ${id} ended. The typed words are not an entry yet.`), delivered[0]);
-  for (const sent of [MUSE, { ...MUSE, saidAt: "2030-01-01T00:00:00Z" }]) assert.match((await ask(sent, "error")).detail, /ended on .*Only words said after/u);
+  for (const sent of [MUSE, { ...MUSE, saidAt: "2030-01-01T00:00:00Z" }]) {
+    assert.match((await ask(sent, "error")).detail, /ended on .*ask the operator and add their answer/u);
+  }
   assert.notEqual((await add({ ...NO_RECEIPT, words: "Drop the gateway", ask: askId })).id, id);
   assert.match((await ask({ action: "build", paneId: "pane-owner", id, tickets: ["CAI-1"] }, "error")).detail, /has ended/u);
 });
@@ -697,69 +700,102 @@ void test("a pivot with words that the receipt does not show as the operator's a
   assert.deepEqual(rows(), before);
 });
 
-type EndedRowCase = Readonly<{
-  receipt: "same" | "other";
-  said: "same-day" | "days-later" | "after-end";
-  covers: "same" | "other";
+type ReceiptRowCase = Readonly<{
+  receipt: "entry" | "proposal" | "made" | "kept" | "ended" | "before" | "after" | "none";
+  quote: "whole" | "part";
   different: boolean;
-  wordsKind: "exact" | "no-period";
 }>;
 
-const ENDED_TABLE: readonly EndedRowCase[] = (["same", "other"] as const).flatMap((receipt) =>
-  (["same-day", "days-later", "after-end"] as const).flatMap((said) =>
-    (["same", "other"] as const).flatMap((covers) =>
-      ([false, true] as const).flatMap((different) =>
-        (["exact", "no-period"] as const).map((wordsKind) => ({ receipt, said, covers, different, wordsKind }))))));
+const RECEIPT_TABLE: readonly ReceiptRowCase[] = (["entry", "proposal", "made", "kept", "ended", "before", "after", "none"] as const).flatMap((receipt) =>
+  (["whole", "part"] as const).flatMap((quote) =>
+    ([false, true] as const).map((different) => ({ receipt, quote, different }))));
 
-function expectedEndedOutcome(old: "ended" | "replaced", { receipt, said, covers, different }: EndedRowCase): "saved" | "error" {
-  const otherAll = different && receipt === "other" && covers === "other";
-  if (old === "replaced") return otherAll ? "saved" : "error";
-  return (said === "after-end" && receipt === "other") || otherAll ? "saved" : "error";
+type TableSources = Readonly<{
+  old: "ended" | "replaced";
+  full: string;
+  part: string;
+  msgEntry: string;
+  msgProposal: string;
+  madeAskId: string;
+  keptAskId: string;
+  endedAskId: string;
+  msgBefore: string;
+  msgAfter: string;
+  typedAfterEnd: string;
+}>;
+
+function tableRequest(sources: TableSources, { receipt, quote, different }: ReceiptRowCase): Request {
+  const words = quote === "whole" ? sources.full : sources.part;
+  const base: Request = {
+    ...NO_RECEIPT, words, saidAt: sources.typedAfterEnd, different,
+    covers: different ? "How Muse reviews reach their model" : MUSE.covers,
+  };
+  if (receipt === "entry") return { ...base, message: sources.msgEntry, machine: "m1" };
+  if (receipt === "proposal") return { ...base, message: sources.msgProposal, machine: "m1" };
+  if (receipt === "made") return { ...base, ask: sources.madeAskId };
+  if (receipt === "kept") return { ...base, ask: sources.keptAskId, words: quote === "whole" ? "Keep it" : "Keep" };
+  if (receipt === "ended") {
+    const endWords = sources.old === "ended"
+      ? (quote === "whole" ? "End it" : "End")
+      : (quote === "whole" ? "Use direct instead." : "direct instead");
+    return { ...base, ask: sources.endedAskId, words: endWords };
+  }
+  if (receipt === "before") return { ...base, message: sources.msgBefore, machine: "m1" };
+  if (receipt === "after") return { ...base, message: sources.msgAfter, machine: "m1" };
+  return { ...base, noMessageReason: "typed", conversation: "m1" };
 }
 
-function rowMismatch(label: string, expected: "saved" | "error", expectedPart: string, result: Result): string | undefined {
+function receiptRowProblem(label: string, old: "ended" | "replaced", receipt: ReceiptRowCase["receipt"],
+  replacedBy: string | undefined, result: Result): string | undefined {
+  const expected = receipt === "after" ? "saved" : old === "replaced" && receipt === "ended" ? "same" : "error";
   if (result.kind !== expected) return `${label} (expected ${expected}, got ${result.kind})`;
+  if (result.kind === "same" && result.decision.id !== replacedBy) return `${label} (wrong same id ${result.decision.id})`;
   if (result.kind !== "error") return undefined;
-  const ok = result.detail.includes("For another decision, add it as different.") && result.detail.includes(expectedPart);
-  return ok ? undefined : `${label} (unexpected detail: ${result.detail})`;
+  if (result.detail.includes("add it as different")) return `${label} (unexpected different hint: ${result.detail})`;
+  const expectedPart = old === "replaced" ? replacedBy! : "ask the operator and add their answer";
+  return result.detail.includes(expectedPart) ? undefined : `${label} (unexpected detail: ${result.detail})`;
 }
 
-async function checkEndedTable(context: TestContext, old: "ended" | "replaced"): Promise<void> {
-  const otherMessage = "b".repeat(32);
-  const oldSaidMs = Date.now() - 10 * 86_400_000;
-  const oldSaidAt = new Date(oldSaidMs).toISOString();
-  const baseWords = "Use the gateway.";
-  const otherCovers = "How Muse reviews reach their model";
-  const { add, ask, answer, browser, database, identities } = await fixture(context);
-  identities.recordDelivery({ deliveryId: otherMessage, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
-  const first = await add({ words: baseWords, saidAt: oldSaidAt });
-  const pivotFields: Partial<Request> = old === "ended" ? { covers: undefined, proof: undefined, end: true } : {};
-  const { askId } = await ask(pivotOfId(first.id, pivotFields), "asked");
-  const choice = old === "ended" ? "End it" : "Change it";
-  const typed = old === "ended" ? "" : "Use direct instead.";
-  assert.equal(await answer(askId, choice, typed), undefined);
-  const endedRow = (await summaries(browser)).find((row) => row.id === first.id);
+async function checkEndedByReceipt(context: TestContext, old: "ended" | "replaced"): Promise<void> {
+  const { world, add, ask, answer, browser, database, identities } = await fixture(context);
+  const full = "Use the gateway, the way Gemini does.";
+  const part = "the way Gemini does";
+  const recordMsg = (letter: string, atMs: number) => {
+    const deliveryId = letter.repeat(32);
+    world.clockMs = atMs;
+    identities.recordDelivery({ deliveryId, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: full });
+    return deliveryId;
+  };
+  const nowMs = Date.now();
+  const msgEntry = recordMsg("a", nowMs - 60_000);
+  const msgProposal = recordMsg("b", nowMs - 50_000);
+  const first = await add({ words: full, message: msgEntry, machine: "m1" });
+  const madePivot = await ask(pivotOfId(first.id, {
+    tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: full, saidAt: "2027-01-15T21:13:00-05:00", message: msgProposal, machine: "m1",
+  }), "asked");
+  assert.equal(await answer(madePivot.askId, "Change it", full), undefined);
+  const second = (await summaries(browser)).find((row) => row.ended === undefined)!;
+  const keptPivot = await ask(pivotOfId(second.id, { instead: "Try another way" }), "asked");
+  assert.equal(await answer(keptPivot.askId, "Keep it"), undefined);
+  const endFields: Partial<Request> = old === "ended" ? { covers: undefined, proof: undefined, end: true } : {};
+  const endedPivot = await ask(pivotOfId(second.id, endFields), "asked");
+  assert.equal(await answer(endedPivot.askId, old === "ended" ? "End it" : "Change it", old === "ended" ? "" : "Use direct instead."), undefined);
+  const endedRow = (await summaries(browser)).find((row) => row.id === second.id);
   assert.ok(endedRow?.ended !== undefined);
   const endedMs = Date.parse(endedRow.ended.at);
-  const expectedPart = old === "replaced" ? endedRow.ended.replacedBy! : "ended on ";
-  const dates = {
-    "same-day": new Date(oldSaidMs + 3_600_000).toISOString(),
-    "days-later": new Date(oldSaidMs + 5 * 86_400_000).toISOString(),
-    "after-end": new Date(endedMs + 3_600_000).toISOString(),
-  } as const;
+  const sources: TableSources = {
+    old, full, part, msgEntry, msgProposal,
+    madeAskId: madePivot.askId, keptAskId: keptPivot.askId, endedAskId: endedPivot.askId,
+    msgBefore: recordMsg("c", endedMs - 10_000), msgAfter: recordMsg("d", endedMs + 10_000),
+    typedAfterEnd: new Date(endedMs + 86_400_000).toISOString(),
+  };
 
   const mismatches: string[] = [];
-  for (const row of ENDED_TABLE) {
-    const label = `${old} / receipt:${row.receipt} / said:${row.said} / covers:${row.covers} / different:${String(row.different)} / words:${row.wordsKind}`;
-    const result = await ask({
-      ...MUSE,
-      words: row.wordsKind === "exact" ? baseWords : "Use the gateway",
-      saidAt: dates[row.said],
-      message: row.receipt === "same" ? MUSE.message : otherMessage,
-      covers: row.covers === "same" ? MUSE.covers : otherCovers,
-      different: row.different,
-    });
-    const problem = rowMismatch(label, expectedEndedOutcome(old, row), expectedPart, result);
+  for (const row of RECEIPT_TABLE) {
+    const label = `${old} / receipt:${row.receipt} / quote:${row.quote} / different:${String(row.different)}`;
+    const result = await ask(tableRequest(sources, row));
+    const problem = receiptRowProblem(label, old, row.receipt, endedRow.ended.replacedBy, result);
     if (problem !== undefined) mismatches.push(problem);
     if (result.kind === "saved") {
       database().prepare("DELETE FROM design_decisions WHERE id = ?").run(result.decision.id);
@@ -767,17 +803,82 @@ async function checkEndedTable(context: TestContext, old: "ended" | "replaced"):
     }
   }
   assert.deepEqual(mismatches, []);
-
-  const live = await add({ words: baseWords, saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: true });
-  const repeated = await ask({ ...MUSE, words: "Use the gateway", saidAt: dates["same-day"], message: otherMessage, covers: otherCovers, different: false }, "same");
-  assert.equal(repeated.decision.id, live.id, `${old}: entry in force must go before ended entry`);
-  const unrelated = await ask({ ...MUSE, words: "Keep logs in SQLite", saidAt: dates["same-day"], message: MUSE.message, covers: MUSE.covers, different: false }, "saved");
-  assert.equal(unrelated.decision.words, "Keep logs in SQLite", `${old}: unrelated words must be saved`);
 }
 
-void test("add against ended or replaced entries follows the full rule table across receipt, date, covers, different and wording", { timeout }, async (context) => {
-  await checkEndedTable(context, "ended");
-  await checkEndedTable(context, "replaced");
+void test("add against an ended or replaced entry decides by receipt and host time, ignoring typed saidAt and different", { timeout }, async (context) => {
+  await checkEndedByReceipt(context, "ended");
+  await checkEndedByReceipt(context, "replaced");
+});
+
+void test("a pivot proposal's words give same while the entry is in force", { timeout }, async (context) => {
+  const { add, ask, answer, listed, identities } = await fixture(context);
+  const msgMade = "b".repeat(32);
+  const msgKept = "c".repeat(32);
+  identities.recordDelivery({ deliveryId: msgMade, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: "Call Muse directly" });
+  identities.recordDelivery({ deliveryId: msgKept, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" }, operatorText: "Switch to JSON files" });
+  const first = await add();
+  const made = await ask(pivotOfId(first.id, {
+    tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: "Call Muse directly", saidAt: "2027-02-01T10:00:00Z", message: msgMade, machine: "m1",
+  }), "asked");
+  assert.equal(await answer(made.askId, "Change it"), undefined);
+  const [live] = await listed();
+  assert.equal((await ask({ ...NO_RECEIPT, words: "Muse directly", message: msgMade, machine: "m1" }, "same")).decision.id, live!.id);
+  const kept = await ask(pivotOfId(live!.id, {
+    tried: undefined, showed: undefined, evidence: undefined, instead: undefined,
+    words: "Switch to JSON files", saidAt: "2027-02-02T10:00:00Z", message: msgKept, machine: "m1",
+  }), "asked");
+  assert.equal(await answer(kept.askId, "Keep it"), undefined);
+  assert.equal((await ask({ ...NO_RECEIPT, words: "JSON files", message: msgKept, machine: "m1" }, "same")).decision.id, live!.id);
+});
+
+void test("typed words with End it are saved once, the old passage stays refused, and a thumb is not treated as typed words", { timeout }, async (context) => {
+  const { add, ask, answer, delivered } = await fixture(context);
+  const first = await add({ words: "Use the gateway." });
+  const ended = await ask(pivotOfId(first.id, { covers: undefined, proof: undefined, end: true }), "asked");
+  assert.equal(await answer(ended.askId, "End it", "Drop the gateway"), undefined);
+  const saved = await ask({ ...NO_RECEIPT, words: "Drop the gateway", ask: ended.askId }, "saved");
+  assert.notEqual(saved.decision.id, first.id);
+  assert.equal((await ask({ ...NO_RECEIPT, words: "Drop the gateway", ask: ended.askId }, "same")).decision.id, saved.decision.id);
+
+  const second = await add({ words: "Keep logs local." });
+  const repeated = await ask(pivotOfId(second.id, { covers: undefined, proof: undefined, end: true }), "asked");
+  assert.equal(await answer(repeated.askId, "End it", "Keep logs local."), undefined);
+  assert.match((await ask({ ...NO_RECEIPT, words: "Keep logs local.", saidAt: "2030-01-01T00:00:00Z", ask: repeated.askId }, "error")).detail, /ended on /u);
+
+  const third = await add({ words: "Stay on port 4000." });
+  const keptThumb = await ask(pivotOfId(third.id), "asked");
+  assert.equal(await answer(keptThumb.askId, "Keep it", "👍"), undefined);
+  assert.ok(delivered.at(-1)!.endsWith(`Design decision ${third.id} stays in force. Nothing to add.`), delivered.at(-1));
+  const endedThumb = await ask(pivotOfId(third.id, { covers: undefined, proof: undefined, end: true }), "asked");
+  assert.equal(await answer(endedThumb.askId, "End it", "👍"), undefined);
+  assert.ok(delivered.at(-1)!.endsWith(`Design decision ${third.id} ended.`), delivered.at(-1));
+});
+
+void test("a replaced chain whose last entry ended refuses with the last end and names no dead end", { timeout }, async (context) => {
+  const { add, ask, answer, browser } = await fixture(context);
+  const first = await add({ words: "Use the gateway." });
+  const step1 = await ask(pivotOfId(first.id), "asked");
+  assert.equal(await answer(step1.askId, "Change it", "Use direct."), undefined);
+  const second = (await summaries(browser)).find((row) => row.ended === undefined)!;
+  const step2 = await ask(pivotOfId(second.id, { covers: undefined, proof: undefined, end: true }), "asked");
+  assert.equal(await answer(step2.askId, "End it"), undefined);
+  const lastEnd = (await summaries(browser)).find((row) => row.id === second.id)!.ended!.at;
+  const detail = (await ask({ ...MUSE, words: "Use the gateway." }, "error")).detail;
+  assert.ok(detail.includes(lastEnd) && detail.includes("ask the operator and add their answer") && !detail.includes(second.id), detail);
+});
+
+void test("an answer added again with a deleted ticket returns the saved entry without failing on Linear", { timeout }, async (context) => {
+  const { world, id, askId, answer, ask, listed } = await asked(context, { tickets: ["CAI-1"] });
+  assert.equal(await answer(askId, "Change it", "Call Muse directly"), undefined);
+  const [saved] = await listed();
+  world.tickets.set("CAI-1", refused("not-found"));
+  world.tickets.set("CAI-9", refused("not-found"));
+  const again = await ask({ ...NO_RECEIPT, words: "Call Muse directly", ask: askId, tickets: ["CAI-1"] }, "same");
+  assert.equal(again.decision.id, saved!.id);
+  const old = await ask({ ...MUSE, tickets: ["CAI-9"] }, "error");
+  assert.ok(old.detail.includes(saved!.id) && old.detail.includes("cairn decision pivot") && !old.detail.includes("CAI-9"), old.detail);
+  assert.notEqual(id, saved!.id);
 });
 
 void test("a pivot answer whose typed part holds a key is refused for every option, leaves the question open, and can be answered without the key", { timeout }, async (context) => {
@@ -795,7 +896,7 @@ void test("a pivot answer whose typed part holds a key is refused for every opti
 });
 
 void test("the second form of a pivot marks a clicked option of a normal question as chosen, not said", { timeout }, async (context) => {
-  const { add, postInbox, answer, ask, question } = await fixture(context);
+  const { add, postInbox, answer, ask, question, browser } = await fixture(context);
   const { id } = await add();
   const normalAskId = randomUUID();
   assert.equal(postInbox({ action: "post", id: normalAskId, crew: "crew", title: "How should Muse run?", body: "Pick one",
@@ -806,7 +907,9 @@ void test("the second form of a pivot marks a clicked option of a normal questio
     words: "Call Muse directly", saidAt: "2027-02-01T10:00:00Z", ask: normalAskId,
   }), "asked");
   const { body } = await question(askId);
-  assert.ok(body.includes("found (chosen, not said)"), body);
+  assert.ok(body.includes(`Receipt: ask ${normalAskId}: found (chosen, not said)`), body);
+  const chosenEntry = await add({ ...NO_RECEIPT, words: "Call Muse directly", ask: normalAskId, different: true });
+  assert.equal((await summaries(browser)).find((row) => row.id === chosenEntry.id)?.how, "chosen");
 });
 
 void test("build and replaceReceipt keep Replaces and Question ID on an entry that an answer made", { timeout }, async (context) => {
