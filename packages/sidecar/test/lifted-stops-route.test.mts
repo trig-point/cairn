@@ -33,7 +33,7 @@ before(async () => {
   };
 });
 
-type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; whileReading?: () => Promise<void> | void; blockFile?: true };
+type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean; whileReading?: () => Promise<void> | void; blockFile?: true };
 
 async function host(context: TestContext, world: World) {
   const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
@@ -49,7 +49,7 @@ async function host(context: TestContext, world: World) {
     await world.whileReading?.();
     return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }] };
   };
-  const startsStub = { waitingTickets: () => ({ state: "read" as const, rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started" as const, holding: world.holding, unread: world.judgmentUnread === true, refused: false }] }), liftsStarted: () => new Map<string, true | null>() };
+  const startsStub = { waitingTickets: () => ({ state: "read" as const, rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started" as const, holding: world.holding, unread: world.judgmentUnread === true, refused: false, workBegan: world.workBegan === true }] }), liftsStarted: () => new Map<string, true | null>() };
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
   const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read, starts: startsStub, onDiagnostic: (message) => diagnostics.push(message) });
   const disposition = liftedStopsDisposition({ store, starts: startsStub, mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
@@ -268,4 +268,17 @@ void test("the start switch retries an unreadable file, updates on operator chan
   const brokenMcp = await readViaMcp();
   assert.deepEqual([brokenHttp.liftsState, brokenHttp.lifts, brokenHttp.startStops.state], ["not-read", [], "on"]);
   assert.deepEqual([brokenMcp.liftsState, brokenMcp.lifts, brokenMcp.startStops.state], ["not-read", [], "on"]);
+});
+
+void test("waiting lines carry workBegan over HTTP and MCP", async (context) => {
+  const world: World = { reasons: { "CAI-1": [A] }, holding: [A], workBegan: false };
+  const machine = await host(context, world);
+  for (const workBegan of [false, true]) {
+    world.workBegan = workBegan;
+    assert.deepEqual(
+      [(await machine.waitingLines())[0]?.workBegan, (await machine.readViaMcp()).waiting[0]?.workBegan],
+      [workBegan, workBegan],
+      `workBegan=${String(workBegan)}`,
+    );
+  }
 });

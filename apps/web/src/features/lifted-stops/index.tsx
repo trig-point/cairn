@@ -13,10 +13,21 @@ const POLL_MILLISECONDS = 30_000;
 
 type Lift = LiftedStops["lifts"][number];
 
-/** Nothing refuses a start yet, so a waiting ticket may well have started. */
-function outcomeText(outcome: LiftedStops["waiting"][number]["outcome"]): string {
-  if (outcome === "started") return "Started anyway, nothing is stopped yet";
+type WaitingRow = Pick<LiftedStops["waiting"][number], "outcome" | "refused" | "workBegan">;
+
+/** Each row's text comes from its own record, never from the switch's current state. */
+function outcomeText({ outcome, refused, workBegan }: WaitingRow): string {
+  if (refused) return "Refused";
+  if (outcome === "started") return workBegan ? "Started, work had already begun" : "Started although it had to wait";
   return outcome === "not-sent" || outcome === "failed" ? "Not started" : "Not known whether it started";
+}
+
+function switchStatusText(state: LiftedStops["startStops"]["state"]): string {
+  switch (state) {
+    case "on": return "Starts that have to wait are refused";
+    case "off": return "Starts that have to wait aren't refused";
+    case "not-read": return "Can't tell whether starts are refused";
+  }
 }
 
 function startedText(agentStarted: boolean | null): string {
@@ -85,15 +96,18 @@ export function Stops(): React.JSX.Element {
   const [typed, setTyped] = useState("");
   const [open, setOpen] = useState<string>();
   const list = useQuery({ queryKey: liftKeys.all(), queryFn: ({ signal }) => readLiftedStops(signal), refetchInterval: POLL_MILLISECONDS, retry: false });
-  return <section className="grid gap-3">
+  return <section className="grid min-w-0 gap-3">
     <h2>Stops</h2>
     {list.isError ? <p role="alert">{list.error.message}</p> : list.data === undefined ? <p role="status">Loading stops</p> : <>
+      <p className="m-0 break-words text-ink-2" role={list.data.startStops.state === "not-read" ? "alert" : undefined}>
+        {switchStatusText(list.data.startStops.state)}
+      </p>
       {list.data.starts === "not-read" ? <p role="alert">Recorded starts can't be read</p> : list.data.waiting.length === 0 && <p>No ticket waits</p>}
       {list.data.liftsState === "not-read" && <p role="alert">Lifted stops can't be read</p>}
       <ul className="m-0 grid list-none gap-3 p-0">
         {list.data.waiting.map((line) => <li className="grid min-w-0 gap-1 rounded border border-border p-4" key={line.ticket}>
           <strong>{line.ticket}</strong>
-          <span>{outcomeText(line.outcome)}</span>
+          <span>{outcomeText(line)}</span>
           {line.liftedSince && <span>Lifted, counts from the next start</span>}
           <Lines lines={line.reasons} />
           <Button variant="outline" onClick={() => setOpen(line.ticket)}>Lift</Button>

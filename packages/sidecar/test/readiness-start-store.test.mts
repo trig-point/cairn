@@ -465,3 +465,20 @@ void test("judgment waits end at once when no answer can come and ignore an earl
   assert.equal((await secondWait)?.judgment.answer, "clear");
   store.close();
 });
+
+void test("waitingTickets marks workBegan only when a waiting start would not have refused", async context => {
+  const { open } = await world(context);
+  const store = open();
+  for (const [ticket, wouldRefuse] of [["CAI-10", false], ["CAI-11", true]] as const) {
+    store.accepted({ ...FACTS, startId: ticket, attemptId: ticket, ticket }).ended("started");
+    store.drain();
+    store.judged({ startId: ticket, attemptId: ticket }, {
+      answer: "waits", wouldRefuse, factsAt: 2_000, reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [],
+    });
+  }
+  assert.deepEqual(
+    store.waitingTickets(0).rows.map(({ ticket, workBegan }) => [ticket, workBegan]),
+    [["CAI-11", false], ["CAI-10", true]],
+  );
+  store.close();
+});

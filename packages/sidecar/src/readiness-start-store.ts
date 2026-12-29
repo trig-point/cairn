@@ -41,7 +41,7 @@ export type RecordedStart = Readonly<{
 }>;
 
 type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversation-unseen" | "queue-full" | "host-stopped";
-type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null; refused: boolean }>;
+type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null; refused: boolean; workBegan: boolean }>;
 function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
   const holding = (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
     .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
@@ -51,6 +51,7 @@ function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
     holding,
     unread: (JSON.parse(String(row.unread_causes)) as unknown[]).length > 0,
     refused: row.refused === 1,
+    workBegan: row.would_refuse === 0,
   };
 }
 type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "attempt" | null; answer: "no-ticket" | "not-read"; cause: UnreadCause | null }>;
@@ -285,7 +286,7 @@ export class ReadinessStartStore {
   /** For each ticket whose newest judged start since `sinceMs` waits, returns the holds, their lifts and whether a source was unread. */
   public waitingTickets(sinceMs: number): Readonly<{ state: "read" | "not-read"; rows: readonly WaitingTicket[] }> {
     const rows = this.#query((database) => database.prepare(`WITH judged AS (
-        SELECT rowid, start_id, attempt_id, started_ms, ticket, answer, outcome, reasons, unread_causes,
+        SELECT rowid, start_id, attempt_id, started_ms, ticket, answer, would_refuse, outcome, reasons, unread_causes,
           ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS judged_rank
         FROM readiness_starts
         WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ?1
@@ -295,7 +296,7 @@ export class ReadinessStartStore {
         FROM readiness_starts
         WHERE ticket IS NOT NULL AND started_ms >= ?1
       )
-      SELECT j.ticket, j.answer, j.outcome, j.reasons, j.unread_causes,
+      SELECT j.ticket, j.answer, j.would_refuse, j.outcome, j.reasons, j.unread_causes,
         (j.start_id = a.start_id
           AND coalesce(j.attempt_id, '') = coalesce(a.attempt_id, '')
           AND EXISTS(SELECT 1 FROM refused_starts r WHERE r.start_id = j.start_id AND r.attempt_id = coalesce(j.attempt_id, ''))) AS refused
