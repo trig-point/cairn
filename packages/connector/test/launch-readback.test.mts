@@ -556,6 +556,45 @@ void test("gemini LaunchReadback reads settings before the first answer and upda
   assert.deepEqual(agentsOf(readback.apply(list))[0]?.live_launch, { model: "gemini-4-neon", effort: "high" });
 });
 
+void test("Gemini reads the process start once per terminal and PID", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  let pid = 200;
+  let version = 0;
+  let startedAt: number | undefined;
+  const birthReads: number[] = [];
+  const readback = new LaunchReadback({
+    readProcessInfo: () => Promise.resolve({
+      shell_pid: 1, foreground_process_group_id: pid, foreground_processes: [{ pid, argv: ["agy"] }],
+    }),
+    readGeminiSessionVersion: () => Promise.resolve(String(version)),
+    readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-test-" + version }),
+    readProcessStartedAt: (processId) => {
+      birthReads.push(processId);
+      return Promise.resolve(startedAt);
+    },
+  });
+  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy",
+    agent_session: { source: "herdr:antigravity_cli", agent: "agy", kind: "id", value: "conversation" } })] };
+  const readNext = async () => {
+    version += 1;
+    const model = "gemini-test-" + version;
+    while (agentsOf(readback.apply(list))[0]?.observed_launch?.model !== model) await settle();
+  };
+  await readNext();
+  startedAt = 1_000;
+  await readNext();
+  assert.deepEqual(birthReads, [200, 200]);
+  birthReads.length = 0;
+  await readNext();
+  await readNext();
+  assert.deepEqual(birthReads, []);
+  pid = 201;
+  await readNext();
+  assert.deepEqual(birthReads, [201]);
+  readback.apply({ event: "agent.list", agents: [] });
+  await readNext();
+  assert.deepEqual(birthReads, [201, 201]);
+});
+
 void test("a gemini legacy readback reads the --conversation that follows a --settings file path", () => {
   const sessionId = "6f0c2c1e-5b1a-4c7d-9e2f-3a4b5c6d7e8f";
   const processInfo = { pane_id: "w1:p1", shell_pid: 4242, foreground_process_group_id: 5150,

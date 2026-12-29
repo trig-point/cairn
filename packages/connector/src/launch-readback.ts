@@ -538,6 +538,7 @@ function occupantKey(snapshot: RawAgentSnapshot, agentKind: SupportedAgentKind):
 export class LaunchReadback {
   readonly #options: LaunchReadbackOptions;
   readonly #cache = new Map<string, CacheEntry>();
+  readonly #processStarts = new Map<string, Readonly<{ pid: number; startedAtMs: number }>>();
   /** When Cairn sent an effort key no answer has followed, by terminal, or by pane until a list shows it. */
   readonly #effortKeys = new Map<string, number>();
   /** When a model was picked that no answer has followed, and for which session, kept the same way. */
@@ -607,7 +608,7 @@ export class LaunchReadback {
       return withLiveLaunch(withObservedLaunch(snapshot, entry.launch), entry.live, marks);
     });
     const liveTerminals = new Set(this.#terminals.values());
-    for (const marks of [this.#effortKeys, this.#modelSwitches]) {
+    for (const marks of [this.#effortKeys, this.#modelSwitches, this.#processStarts]) {
       for (const terminalId of marks.keys()) if (!liveTerminals.has(terminalId)) marks.delete(terminalId);
     }
     for (const key of [...this.#cache.keys()]) {
@@ -622,9 +623,10 @@ export class LaunchReadback {
     // Settles only its own entry: an occupant that left and returned has a newer read in flight.
     const pending: CacheEntry = { kind: "pending", shown, live: previous?.live };
     this.#cache.set(key, pending);
-    this.#readUnlessUnchanged(target, previous).then(
+    const isCurrent = () => this.#cache.get(key) === pending;
+    this.#readUnlessUnchanged(target, previous, isCurrent).then(
       (entry) => {
-        if (this.#cache.get(key) === pending) {
+        if (isCurrent()) {
           this.#cache.set(key, entry);
           // Not sooner: a list made while the read goes on still shows the old values.
           const switched = this.#modelSwitches.get(target.terminalId);
@@ -633,7 +635,7 @@ export class LaunchReadback {
       },
       (error: unknown) => {
         // Uncached, so the next list retries; the diagnostic keeps a daemon that never answers visible.
-        if (this.#cache.get(key) === pending) {
+        if (isCurrent()) {
           this.#cache.delete(key);
         }
         this.#options.onDiagnostic?.(`pane.process_info ${target.paneId} failed; launch stays unknown`, error);
@@ -641,7 +643,7 @@ export class LaunchReadback {
     );
   }
 
-  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined): Promise<CacheEntry> {
+  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean): Promise<CacheEntry> {
     if (previous?.recheck !== undefined) {
       const version = await this.#readVersion(previous.recheck);
       if (version !== undefined && version === previous.recheck.version) {
@@ -657,7 +659,7 @@ export class LaunchReadback {
       const recorded = await this.#readAnswer(target, { sessionId, cwd });
       return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
-    const next = await this.#readLaunch(target);
+    const next = await this.#readLaunch(target, isCurrent);
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 
@@ -700,7 +702,7 @@ export class LaunchReadback {
     }
   }
 
-  async #readLaunch(target: ReadTarget): Promise<CacheEntry> {
+  async #readLaunch(target: ReadTarget, isCurrent: () => boolean): Promise<CacheEntry> {
     const processInfo = await this.#options.readProcessInfo(target.paneId);
     const argv = harnessArgv(processInfo);
     const otherFlags = argv === undefined ? undefined
@@ -710,7 +712,7 @@ export class LaunchReadback {
     }
     if (target.agentKind === "gemini") {
       const pid = agentProcessId(processInfo);
-      const sinceMs = pid === undefined ? undefined : await this.#options.readProcessStartedAt?.(pid);
+      const sinceMs = await this.#geminiProcessStart(target.terminalId, pid, isCurrent);
       return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, sinceMs);
     }
     if (target.agentKind === "muse") {
@@ -721,6 +723,16 @@ export class LaunchReadback {
       ...(otherFlags === undefined ? {} : { otherFlags }),
     };
     return { kind: "read", launch, settled: true };
+  }
+
+  async #geminiProcessStart(terminalId: string, pid: number | undefined, isCurrent: () => boolean): Promise<number | undefined> {
+    if (!isCurrent() || pid === undefined) return undefined;
+    const cached = this.#processStarts.get(terminalId);
+    if (cached?.pid === pid) return cached.startedAtMs;
+    this.#processStarts.delete(terminalId);
+    const startedAtMs = await this.#options.readProcessStartedAt?.(pid);
+    if (startedAtMs !== undefined && isCurrent()) this.#processStarts.set(terminalId, { pid, startedAtMs });
+    return startedAtMs;
   }
 
   async #readGeminiLaunch(
