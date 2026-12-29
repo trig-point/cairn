@@ -1370,6 +1370,13 @@ const reviewCredentialReading = {
 } as const satisfies import("./wire-fields.ts").FieldDefinition;
 
 export const wireMessageTable = {
+  "local-sign-ins-changed": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "local-sign-ins-changed" },
+      requestId: { ...requestIdField, optional: true },
+    },
+  },
   "fleet.health.get": {
     direction: "client-to-server",
     fields: {

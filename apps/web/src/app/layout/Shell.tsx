@@ -134,7 +134,7 @@ export function Shell({
     // The frame and both scrollers are positioned, so that they clip hidden absolute text in their rows.
     // Otherwise that text makes the whole page as long as the list.
     <div
-      className={`relative grid h-dvh w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
+      className={`relative grid h-[var(--cairn-page-height,100dvh)] w-full ${layoutRange === "desktop" ? "min-h-[36rem] has-[[data-soft-keyboard=open]]:min-h-0 " : ""}${shellRows} overflow-hidden bg-bg ${SAFE_AREA_PADDING} text-ink`}
       data-layout-range={layoutRange}
     >
       {showsFullScreen ? null : (

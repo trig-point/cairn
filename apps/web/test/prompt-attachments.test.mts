@@ -85,7 +85,7 @@ function bridgeFixture(sidecarCapabilities: readonly string[], sidecarProtocolVe
   assert.equal(hello.type, "hello");
   assert.deepEqual(hello.capabilities, [
     PROMPT_ATTACHMENTS_CAPABILITY, JOIN_REQUESTS_CAPABILITY, "fleet.join.answer", "fleet.join.answer.role",
-    "agent.kind.gemini", "lease.renew", "update.notice", "transport.drop",
+    "agent.kind.gemini", "lease.renew", "update.notice", "local-sign-in-list", "transport.drop",
   ]);
   deliver(fixture, {
     type: "hello.ack",

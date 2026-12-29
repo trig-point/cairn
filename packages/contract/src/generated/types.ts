@@ -6,6 +6,11 @@ import type {
 import type {
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
+export type LocalSignInsChangedMessage = {
+  type: "local-sign-ins-changed";
+  requestId?: string | undefined;
+};
+
 export type FleetHealthGetMessage = {
   type: "fleet.health.get";
   requestId: string;
@@ -4546,6 +4551,7 @@ export type ClientMessage =
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
+  | LocalSignInsChangedMessage
   | FleetHealthSnapshotMessage
   | TerminalKeysAcceptedMessage
   | TerminalOpenedMessage

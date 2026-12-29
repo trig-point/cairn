@@ -6,6 +6,20 @@ export const LOCAL_SIGN_IN_UNAVAILABLE = "Sign-in is unavailable";
 export const LOCAL_SIGN_IN_PAGE_PATH = "/signin";
 export const LOCAL_SIGN_IN_PATH = "/cairn/sign-in";
 export const LOCAL_SIGN_IN_CODE_PATH = "/cairn/sign-in/code";
+export const LOCAL_SIGN_IN_LIST_PATH = "/cairn/sign-in/list";
+export const LOCAL_SIGN_IN_END_OTHER_PATH = "/cairn/sign-in/end-session";
+export const UNKNOWN_LOCAL_BROWSER = "Unknown browser";
+
+export type LocalSignInRow = Readonly<{
+  ownerId: string;
+  browser: string;
+  createdAt: number;
+  usedAt: number;
+  endedAt?: number;
+}>;
+
+export type LocalSignInList = Readonly<{ currentOwnerId: string; signIns: readonly LocalSignInRow[] }>;
+
 export const LOCAL_SIGN_IN_END_PATH = "/cairn/sign-in/end";
 export const LOCAL_SIGN_IN_ENDED_ERROR = "Signed out";
 /** The page reports here that the person did something; nothing else moves a sign-in's end. */
@@ -19,6 +33,7 @@ export const LOCAL_SIGN_IN_HEADER = "x-cairn-sign-in";
 export const LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX = "cairn.sign-in.";
 
 /** In the hello when the host signs browsers in itself. */
+export const LOCAL_SIGN_IN_LIST_CAPABILITY = "local-sign-in-list";
 export const LOCAL_SIGN_IN_CAPABILITY = "local-sign-in";
 
 /** The one name shown for a local sign-in. */

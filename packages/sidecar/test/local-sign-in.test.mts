@@ -10,7 +10,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import {
-  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH,
+  LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, type LocalSignInList, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
   UPDATE_NOTICE_CAPABILITY,
@@ -125,8 +125,8 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
     const response = await call(LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: await response.json() as { code?: string; origin?: string } };
   };
-  const redeem = async (code: string, origin = local) => {
-    const response = await call(LOCAL_SIGN_IN_PATH, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code }) });
+  const redeem = async (code: string, origin = local, userAgent = "test-browser") => {
+    const response = await call(LOCAL_SIGN_IN_PATH, { method: "POST", headers: { origin, "content-type": "application/json", "user-agent": userAgent }, body: JSON.stringify({ code }) });
     return { status: response.status, body: await response.json() as { signIn?: string; error?: string } };
   };
   const signIn = async () => (await redeem((await mint()).body.code!)).body.signIn!;
@@ -153,7 +153,7 @@ async function openPage(handle: SidecarHandle, token: string) {
   await withTestDeadline(new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); }), "the page connects");
   const closed = new Promise<number>(resolve => socket.once("close", code => resolve(code)));
   const hello = await withTestDeadline(runClientHello(socket, {
-    requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY, UPDATE_NOTICE_CAPABILITY], timeoutMilliseconds: 1_000,
+    requestId: "page-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, UPDATE_NOTICE_CAPABILITY], timeoutMilliseconds: 1_000,
   }), "hello");
   return { socket, hello, closed };
 }
@@ -206,6 +206,84 @@ void test("ending a sign-in closes its open page at once and leaves the others",
   beside.socket.close();
 });
 
+void test("only a live local sign-in can list and end another sign-in, and the old file reader sees only the survivor", async context => {
+  const world = await host(context);
+  const operator = await world.signIn();
+  const operatorPage = await openPage(world.handle, operator);
+  context.after(() => { operatorPage.socket.terminate(); });
+  assert.ok(operatorPage.hello.peerCapabilities.includes(LOCAL_SIGN_IN_LIST_CAPABILITY));
+  const nextMessage = new Promise<string>(resolve => operatorPage.socket.once("message", data => resolve(Buffer.isBuffer(data) ? data.toString("utf8") : "")));
+  const target = (await world.redeem((await world.mint()).body.code!, world.local,
+    "Mozilla/5 (Windows NT 10) Chrome/140 Safari/537")).body.signIn!;
+  assert.deepEqual(JSON.parse(await withTestDeadline(nextMessage, "the list changes on the open page")), { type: "local-sign-ins-changed" });
+  const targetPage = await openPage(world.handle, target);
+  context.after(() => { targetPage.socket.terminate(); });
+  const passphrase = { origin: world.local, authorization: `Bearer ${VALID_TOKEN}` };
+  const ownerId = targetPage.hello.ownerId;
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, passphrase), 401);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, passphrase, { ownerId }), 401);
+  const credentials = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: operator };
+  const list = async () => {
+    const response = await world.call(LOCAL_SIGN_IN_LIST_PATH, { method: "POST", headers: credentials });
+    assert.equal(response.status, 200);
+    return await response.json() as LocalSignInList;
+  };
+  assert.equal((await list()).currentOwnerId, operatorPage.hello.ownerId);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, credentials, { ownerId }), 200);
+  assert.equal((await world.check(operator)).status, 200);
+  assert.equal(await withTestDeadline(targetPage.closed, "the targeted page closes"), 1008);
+  assert.equal(operatorPage.socket.readyState, WebSocket.OPEN);
+  const history = (await list()).signIns.find(row => row.ownerId === ownerId);
+  assert.equal(history?.endedAt, world.clock.now);
+  assert.equal(history?.browser, "Chrome on Windows");
+  const stored = JSON.parse(await readFile(world.path, "utf8")) as {
+    signIns: Array<Record<string, unknown>>;
+    ended: Array<Record<string, unknown>>;
+  };
+  const oldReader = stored.signIns.filter(row => typeof row.ownerId === "string" && row.ownerId !== ""
+    && typeof row.tokenHash === "string" && typeof row.createdAt === "number" && typeof row.usedAt === "number");
+  assert.deepEqual(oldReader.map(row => row.ownerId), [operatorPage.hello.ownerId]);
+  assert.deepEqual(stored.ended, [history]);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, credentials, { ownerId }), 200);
+  world.advance(LOCAL_SIGN_IN_IDLE_MS - 1);
+  assert.equal(await world.use(operator), 200);
+  assert.ok((await list()).signIns.some(row => row.ownerId === ownerId));
+  world.advance(1);
+  assert.ok(!(await list()).signIns.some(row => row.ownerId === ownerId));
+  operatorPage.socket.close();
+});
+
+void test("ending a listed sign-in again retries an unsaved end and then succeeds", async context => {
+  const world = await host(context, { storage: true });
+  const [operator, target] = [await world.signIn(), await world.signIn()];
+  const page = await openPage(world.handle, target);
+  context.after(() => { page.socket.terminate(); });
+  const end = () => world.save(LOCAL_SIGN_IN_END_OTHER_PATH,
+    { origin: world.local, [LOCAL_SIGN_IN_HEADER]: operator }, { ownerId: page.hello.ownerId });
+  Object.assign(world.broken, { write: true, remove: true });
+  assert.equal(await end(), 503);
+  world.broken.write = false;
+  assert.equal(await end(), 200);
+  assert.equal(await fileHolds(world.path), 1);
+  assert.equal(await end(), 200);
+});
+
+void test("accepting a sign-in updates last use without extending its idle deadline", async context => {
+  const world = await host(context);
+  const [operator, target] = [await world.signIn(), await world.signIn()];
+  const began = world.clock.now;
+  world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
+  const page = await openPage(world.handle, target);
+  context.after(() => { page.socket.terminate(); });
+  const response = await world.call(LOCAL_SIGN_IN_LIST_PATH, {
+    method: "POST", headers: { origin: world.local, [LOCAL_SIGN_IN_HEADER]: operator },
+  });
+  const list = await response.json() as LocalSignInList;
+  assert.equal(list.signIns.find(row => row.ownerId === page.hello.ownerId)?.usedAt, world.clock.now);
+  world.advance(began + LOCAL_SIGN_IN_IDLE_MS - world.clock.now);
+  assert.equal(await withTestDeadline(page.closed, "idle sign-in ends on its original deadline"), 1008);
+});
+
 void test("a sign-in ends after 30 days without use, and only the page's report is use", async context => {
   const world = await host(context);
   const [used, idle] = [await world.signIn(), await world.signIn()];
@@ -222,6 +300,11 @@ void test("a sign-in ends after 30 days without use, and only the page's report 
   assert.equal(await withTestDeadline(page.closed, "the idle page is closed"), 1008);
   assert.equal((await world.check(idle)).status, 401);
   assert.equal((await world.check(used)).status, 200);
+  const history = await world.call(LOCAL_SIGN_IN_LIST_PATH, {
+    method: "POST", headers: { origin: world.local, [LOCAL_SIGN_IN_HEADER]: used },
+  });
+  const list = await history.json() as LocalSignInList;
+  assert.equal(list.signIns.find(row => row.ownerId === page.hello.ownerId)?.endedAt, world.clock.now);
 });
 
 void test("sign-ins are kept owner-only across a restart, without the token, and an unreadable file signs out by name", async context => {
@@ -298,7 +381,7 @@ void test("a host bound to ::1 signs in too, and one bound elsewhere says why no
   assert.deepEqual(await everywhere.mint(), { status: 409, body: { error: "Sign-in needs the host on 127.0.0.1 or ::1" } });
 });
 
-void test("uses inside an hour write nothing, a later one writes once, and a restart keeps that time", async context => {
+void test("acceptance and page use each save once per hour and survive restart", async context => {
   const world = await host(context, { storage: true });
   const token = await world.signIn();
   const written = world.writes.length;
@@ -308,15 +391,27 @@ void test("uses inside an hour write nothing, a later one writes once, and a res
     await world.use(token);
   }
   assert.equal(world.writes.length, written);
-  world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
+  world.advance(2 * LOCAL_SIGN_IN_USE_SAVE_MS);
+  assert.equal((await world.check(token)).status, 200);
+  const accepted = world.clock.now;
+  await waitForTestCondition(() => world.writes.length === written + 1, "the acceptance is written");
+  world.advance(1_000);
   await world.use(token);
   const used = world.clock.now;
-  await world.use(token);
-  await waitForTestCondition(() => world.writes.length > written, "the use is written");
+  for (let index = 0; index < 5; index += 1) {
+    world.advance(1_000);
+    assert.equal((await world.check(token)).status, 200);
+    await world.use(token);
+  }
   await closeTestSidecar(world.handle);
-  assert.equal(world.writes.length, written + 1);
-  const [stored] = (JSON.parse(await readFile(world.path, "utf8")) as { signIns: Array<{ createdAt: number; usedAt: number }> }).signIns;
-  assert.deepEqual([stored!.createdAt, stored!.usedAt], [began, used]);
+  const [stored] = (JSON.parse(await readFile(world.path, "utf8")) as {
+    signIns: Array<{ createdAt: number; usedAt: number; acceptedAt: number }>;
+  }).signIns;
+  assert.deepEqual([stored!.createdAt, stored!.usedAt, stored!.acceptedAt], [began, used, used]);
+  assert.equal(world.writes.length, written + 2);
+  assert.ok(used > accepted);
+  await world.start(world.handle.address.port);
+  assert.equal((await world.check(token)).status, 200);
 });
 
 void test("a sign-in that already ended closes the socket that still arrives", () => {
@@ -330,6 +425,8 @@ void test("a sign-in that already ended closes the socket that still arrives", (
 void test("with Cloudflare Access there is no local sign-in", async context => {
   const world = await host(context, { access: true });
   assert.equal((await world.mint()).status, 404);
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, { origin: world.local }), 404);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, { origin: world.local }, { ownerId: "local-browser" }), 404);
   const ordinary = await world.call(SIDECAR_HEALTHZ_PATH);
   const health = await ordinary.json() as { accessVerification: string };
   assert.equal(health.accessVerification, "on");
@@ -501,12 +598,16 @@ void test("a file that could not be read at the start is read again before it is
   await world.start(world.handle.address.port);
   assert.ok(world.diagnostics.some(message => message.includes("EACCES")));
   const repair = { status: 503, body: { error: LOCAL_SIGN_IN_REPAIR } };
+  const manageHeaders = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token };
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, manageHeaders), 503);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, manageHeaders, { ownerId: "missing" }), 503);
   assert.deepEqual(await world.check(token), repair);
   assert.deepEqual(await world.mint(), repair);
   const freshPage = await world.call(LOCAL_SIGN_IN_PATH);
   assert.deepEqual([freshPage.status, await freshPage.json()], [repair.status, repair.body]);
   await chmod(world.path, 0o600);
   const file = await stat(world.path, { bigint: true });
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, manageHeaders), 200);
   const unsigned = await world.call(LOCAL_SIGN_IN_PATH);
   assert.deepEqual([unsigned.status, await unsigned.json()], [200, { mode: "local", person: false }]);
   assert.deepEqual(await world.check(token), { status: 200, body: { mode: "local", person: true } });
@@ -524,6 +625,12 @@ void test("a stored time in the future counts as now", async context => {
   file.signIns[0]!.usedAt += 2 * LOCAL_SIGN_IN_IDLE_MS;
   await writeFile(world.path, JSON.stringify(file));
   await world.start(world.handle.address.port);
+  const response = await world.call(LOCAL_SIGN_IN_LIST_PATH, {
+    method: "POST", headers: { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token },
+  });
+  assert.equal(response.status, 200);
+  const list = await response.json() as LocalSignInList;
+  assert.equal(list.signIns.find(row => row.ownerId === list.currentOwnerId)?.usedAt, world.clock.now);
   world.advance(LOCAL_SIGN_IN_IDLE_MS);
   assert.equal((await world.check(token)).status, 401);
 });

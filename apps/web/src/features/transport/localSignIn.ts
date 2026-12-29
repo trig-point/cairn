@@ -10,7 +10,7 @@ export const SIGN_OUT_FAILED = "Could not end or save the sign-out.";
 export const SIGN_IN_RETRY_MS = 3_000;
 /** A use is reported this often at most; the host writes it down no more often either. */
 export const USE_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
-const REQUEST_LIMIT_MS = 5_000;
+export const REQUEST_LIMIT_MS = 5_000;
 
 export type SignInStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -56,7 +56,9 @@ export function takeSignInCode(address: Pick<Location, "hash" | "pathname" | "se
 
 /** Trades the one-time code for a sign-in and keeps it in this browser. */
 export async function redeemSignInCode(code: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<Readonly<{ signIn: string } | { problem: string }>> {
+  let previous: string | undefined;
   try {
+    previous = readLocalSignIn(storage);
     // Tried first, so that a browser that keeps nothing doesn't use up the code. Other tabs follow the real key.
     const trial = `${LOCAL_SIGN_IN_STORAGE_KEY}.trial`;
     storage!.setItem(trial, "1");
@@ -72,6 +74,11 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
     const reply = await response.json() as { signIn?: unknown; error?: unknown } | null;
     if (response.ok && typeof reply?.signIn === "string") {
       storage!.setItem(LOCAL_SIGN_IN_STORAGE_KEY, reply.signIn);
+      if (previous !== undefined && previous !== reply.signIn) {
+        void endLocalSignIn(previous, send, storage).catch((error: unknown) => {
+          console.error("Could not end the previous sign-in", error);
+        });
+      }
       return { signIn: reply.signIn };
     }
     if (typeof reply?.error === "string") return { problem: reply.error };
