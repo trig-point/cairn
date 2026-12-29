@@ -3,7 +3,7 @@ import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { ATTACHMENT_LINE_PREFIX, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
+import { ATTACHMENT_LINE_PREFIX, CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { containsPath, LinkResolver, pathKey, refused, unlinkedPath, type Resolution } from "./slash-command-paths.ts";
 
@@ -23,17 +23,7 @@ type DiscoveryOptions = Readonly<{
 }>;
 type Metadata = Readonly<{ name?: string; description: string; invocable: boolean }>;
 
-// Codex owns these names in codex-rs/tui/src/slash_command.rs (rust-v0.177.3), including aliases.
-const CODEX_COMMANDS = new Set([
-  "/model", "/presets", "/daybreak", "/ide", "/permissions", "/keymap", "/vim", "/setup-default-sandbox",
-  "/experimental", "/approve", "/memories", "/skills", "/import", "/hooks", "/review", "/rename", "/new",
-  "/archive", "/delete", "/resume", "/fork", "/worktree", "/app", "/init", "/compact", "/config", "/recap",
-  "/plan", "/voice", "/goal", "/agents", "/dot", "/side", "/btw", "/copy", "/export", "/raw", "/tui",
-  "/diff", "/mention", "/status", "/daemon", "/rc", "/remote", "/warnings", "/cd", "/pwd", "/cwd", "/usage",
-  "/debug-config", "/title", "/statusline", "/theme", "/pets", "/pet", "/mcp", "/apps", "/plugins", "/logout",
-  "/quit", "/exit", "/feedback", "/rollout", "/ps", "/stop", "/clean", "/clear", "/test-approval", "/subagents",
-  "/debug-m-drop", "/debug-m-update", "/approvals",
-]);
+const CODEX_COMMANDS = new Set<string>(CODEX_SLASH_COMMANDS);
 
 const commandName = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
 const ATTACHED_IMAGE_TAIL = new RegExp(`(?:\\r?\\n){2}${ATTACHMENT_LINE_PREFIX} [^\\r\\n]*(?:\\r?\\n${ATTACHMENT_LINE_PREFIX} [^\\r\\n]*)*$`, "u");
@@ -47,8 +37,10 @@ export function codexSkillPrompt(text: string, skills: readonly string[], direct
   const [token] = typed.split(/\s/u, 1);
   if (token === undefined) return text;
   const slashName = `/${token.slice(1)}`;
-  return commandName.test(slashName) && !CODEX_COMMANDS.has(slashName) && skills.includes(slashName)
-    ? `${to}${text.slice(1)}` : text;
+  if (!commandName.test(slashName) || CODEX_COMMANDS.has(slashName) || !skills.includes(slashName)) return text;
+  // A trailing space closes Codex's `$` skill popup so Enter submits instead of picking from the list.
+  const suffix = direction === "send" && token.length === text.length ? " " : "";
+  return `${to}${text.slice(1)}${suffix}`;
 }
 
 type Scan = Readonly<{
@@ -508,13 +500,24 @@ export class SlashCommandReader {
     return this.#codexCommands(cwd).map(({ name }) => name);
   }
 
-  public codexSkillNamesForThread(threadId: string): readonly string[] {
+  public async readCodexSkillNames(cwd: string | undefined): Promise<readonly string[]> {
+    if (cwd === undefined || this.#projects.has(projectKey("codex", cwd))) return this.codexSkillNames(cwd);
+    const project = await discoverSlashCommands({ ...this.#options, agentKind: "codex", cwd, projectOnly: true });
+    const entries = new Map([...this.#current?.codex ?? [], ...project].map((command) => [command.name, command]));
+    return [...entries.values()].slice(0, MAX_SLASH_COMMANDS).map(({ name }) => name);
+  }
+
+  public async codexSkillNamesForThread(
+    threadId: string,
+    readThreadCwd?: (threadId: string) => Promise<string | undefined>,
+  ): Promise<readonly string[]> {
     const wanted = threadId.toLowerCase();
     const match = this.#lastListing?.agents.find((agent) =>
       projectCommandKind(agent.agent) === "codex"
       && agent.agent_session?.kind === "id"
       && agent.agent_session.value.trim().toLowerCase() === wanted);
-    return this.codexSkillNames(match?.cwd ?? undefined);
+    const cwd = match?.cwd ?? (readThreadCwd === undefined ? undefined : await readThreadCwd(wanted));
+    return await this.readCodexSkillNames(cwd);
   }
 
   #codexCommands(cwd: string | undefined): readonly SlashCommand[] {

@@ -507,3 +507,42 @@ void test("an unreadable claudeHome skips the home pane's project scan with one 
     assert.equal(diagnostics.filter((message) => message.includes("cannot read: claude project .claude")).length, 1, diagnostics.join(" | "));
   } finally { context.mock.restoreAll(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
 });
+
+void test("Codex root lookup reports a .git read error and thread lookup reads live and past project skills", async (context) => {
+  const { root, write, diagnostics, options } = await linkedFixture();
+  const liveCwd = join(root, "live");
+  const nestedCwd = join(liveCwd, "nested");
+  const pastCwd = join(root, "past");
+  try {
+    await write(join(options.codexHome, "skills", "watch", "SKILL.md"), "---\nname: watch\ndescription: Watch\n---");
+    await write(join(liveCwd, ".agents", "skills", "parent-skill", "SKILL.md"), "---\nname: parent-skill\ndescription: Parent\n---");
+    await write(join(nestedCwd, ".agents", "skills", "local-skill", "SKILL.md"), "---\nname: local-skill\ndescription: Local\n---");
+    await write(join(pastCwd, ".agents", "skills", "past-skill", "SKILL.md"), "---\nname: past-skill\ndescription: Past\n---");
+    const blockedGit = join(nestedCwd, ".git");
+    const originalLstat = filesystem.lstat;
+    context.mock.method(filesystem, "lstat", (...arguments_: Parameters<typeof originalLstat>) =>
+      arguments_[0] === blockedGit ? Promise.reject(Object.assign(new Error("fixture access denied"), { code: "EACCES" })) : originalLstat(...arguments_));
+    syncBuiltinESMExports();
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex", cwd: nestedCwd, projectOnly: true }), [
+      { name: "/local-skill", description: "Local" },
+    ]);
+    assert.ok(diagnostics.some((message) => message.includes("cannot check Codex project root (Error)")));
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+    const reader = new SlashCommandReader(options);
+    await reader.refresh();
+    reader.apply({
+      event: "agent.list",
+      agents: [{
+        terminal_id: "term-codex", agent_status: "done", pane_id: "pane-codex", workspace_id: "w1",
+        agent: "codex", cwd: liveCwd, agent_session: { agent: "codex", kind: "id", source: "herdr:codex", value: "THREAD-LIVE" },
+      }],
+    });
+    await reader.refresh();
+    assert.deepEqual(await reader.codexSkillNamesForThread("thread-live"), ["/watch", "/parent-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread("thread-past", () => Promise.resolve(pastCwd)), ["/watch", "/past-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread("thread-unknown"), ["/watch"]);
+    assert.deepEqual(await reader.readCodexSkillNames(pastCwd), ["/watch", "/past-skill"]);
+    reader.stop();
+  } finally { context.mock.restoreAll(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
+});

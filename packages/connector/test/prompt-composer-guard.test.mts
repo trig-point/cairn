@@ -225,11 +225,11 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
 void test("the prompt writer expands only leading Codex skills and preserves arguments", async () => {
   const imageStore: PromptAttachmentPort = { write: () => Promise.resolve([IMAGE_PATH]), remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() };
   for (const [kind, typed, delivered, attachments] of [
-    ["codex", "/watch", "$watch", undefined],
+    ["codex", "/watch", "$watch ", undefined],
     ["codex", "/logbook  with details", "$logbook  with details", undefined],
-    ["codex", "/Watch_1.0:beta", "$Watch_1.0:beta", undefined],
+    ["codex", "/Watch_1.0:beta", "$Watch_1.0:beta ", undefined],
     ["codex", "/watch\nsecond line", "/watch\nsecond line", undefined],
-    ["codex", "/watch", `$watch\n\nAttached image: ${IMAGE_PATH}`, imageStore],
+    ["codex", "/watch", `$watch \n\nAttached image: ${IMAGE_PATH}`, imageStore],
     ["codex", "/status", "/status", undefined],
     ["codex", "/unknown", "/unknown", undefined],
     ["codex", "$watch", "$watch", undefined],
@@ -241,6 +241,16 @@ void test("the prompt writer expands only leading Codex skills and preserves arg
     assert.equal(reply.outcome, "ok");
     assert.equal(daemon.calls.find((call) => call.method === "agent.prompt")?.params.text, delivered, `${kind} ${typed}`);
   }
+  const failingDaemon = new GuardDaemon("codex", IDLE_SCREEN);
+  const failure = new Error("agent lookup failed");
+  failingDaemon.agentFailure = failure;
+  const diagnostics: string[] = [];
+  const causes: unknown[] = [];
+  const reply = await sendPrompt(failingDaemon, false, { sessionCommand: "/watch", codexSkills: () => ["/watch"], diagnostics, causes });
+  assert.equal(reply.outcome, "ok");
+  assert.equal(failingDaemon.calls.find((call) => call.method === "agent.prompt")?.params.text, "/watch");
+  assert.ok(diagnostics.includes("Could not check the agent for a Codex skill send"));
+  assert.equal(causes[0], failure);
 });
 
 void test("a bound prompt refuses a replacement terminal or session before typing", async () => {

@@ -55,7 +55,7 @@ export type CodexTranscriptReaderOptions = Readonly<{
   server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
-  codexSkills?: ((threadId: string) => readonly string[]) | undefined;
+  codexSkills?: ((threadId: string, bound: ListingBound) => Promise<readonly string[]> | readonly string[]) | undefined;
   onDiagnostic: (message: string) => void;
   openMask: OpenMask;
   /** The executor's clip and frame limits, so repeats never push the anchor out of a reply. */
@@ -140,12 +140,16 @@ export class CodexTranscriptReader implements TranscriptReader {
     }
     const threadId = request.sessionId.toLowerCase();
     const cursor = request.cursor === undefined ? undefined : decodeCursor(request.cursor, threadId);
+    const deadline = this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS;
+    const skills = this.#options.codexSkills === undefined
+      ? []
+      : await this.#options.codexSkills(threadId, { signal: request.signal, remainingMs: () => deadline - this.#now() });
     const context: ReadContext = {
       mask: this.#options.openMask(),
       threadId,
-      skills: this.#options.codexSkills?.(threadId) ?? [],
+      skills,
       signal: request.signal,
-      deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
+      deadline,
     };
     try {
       if (cursor === undefined) {
@@ -171,7 +175,7 @@ export class CodexTranscriptReader implements TranscriptReader {
     const context: ReadContext = {
       mask: this.#options.openMask(),
       threadId,
-      skills: this.#options.codexSkills?.(threadId) ?? [],
+      skills: [],
       signal: request.signal,
       deadline: this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS,
     };

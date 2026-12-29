@@ -21,7 +21,7 @@ export type ListCodexSessionsOptions = Readonly<{
   aliases: readonly string[];
   signal: AbortSignal;
   remainingMs: () => number;
-  codexSkills?: ((cwd: string | undefined) => readonly string[]) | undefined;
+  codexSkills?: ((cwd: string | undefined) => Promise<readonly string[]> | readonly string[]) | undefined;
 }>;
 
 type ThreadPage = Readonly<{ threads: readonly unknown[]; nextCursor: string | null }>;
@@ -42,17 +42,16 @@ function threadPage(reply: unknown): ThreadPage {
   return { threads, nextCursor };
 }
 
-function entryOf(thread: unknown, codexSkills?: (cwd: string | undefined) => readonly string[]): SessionListEntry | undefined {
+function entryOf(thread: unknown, skills: readonly string[]): SessionListEntry | undefined {
   const record = asObject(thread);
   const id = record?.id;
   const updatedAt = record?.updatedAt;
   if (typeof id !== "string" || id.length === 0 || typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) {
     return undefined;
   }
-  const cwd = typeof record?.cwd === "string" ? record.cwd : undefined;
   const named = typeof record?.name === "string" ? sessionTitle(record.name) : undefined;
   const preview = typeof record?.preview === "string"
-    ? sessionTitle(codexSkillPrompt(withoutSenderLine(record.preview), codexSkills?.(cwd) ?? [], "display"))
+    ? sessionTitle(codexSkillPrompt(withoutSenderLine(record.preview), skills, "display"))
     : undefined;
   return {
     sessionId: id,
@@ -91,10 +90,20 @@ export async function listCodexSessions(options: ListCodexSessionsOptions): Prom
   };
 
   const first = await listPage(SESSION_LIST_LIMIT, undefined);
+  const skillsByCwd = new Map<string | undefined, readonly string[]>();
+  const readSkills = async (cwd: string | undefined): Promise<readonly string[]> => {
+    if (options.codexSkills === undefined) return [];
+    const cached = skillsByCwd.get(cwd);
+    if (cached !== undefined) return cached;
+    const loaded = await options.codexSkills(cwd);
+    skillsByCwd.set(cwd, loaded);
+    return loaded;
+  };
   let unreadable = 0;
   const entries: SessionListEntry[] = [];
   for (const thread of first.threads) {
-    const entry = entryOf(thread, options.codexSkills);
+    const rawCwd = asObject(thread)?.cwd;
+    const entry = entryOf(thread, await readSkills(typeof rawCwd === "string" ? rawCwd : undefined));
     if (entry === undefined) {
       unreadable += 1;
     } else if (entries.length < SESSION_LIST_LIMIT) {
