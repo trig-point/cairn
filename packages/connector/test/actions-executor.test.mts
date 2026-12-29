@@ -5345,7 +5345,9 @@ async function checkGeminiResumeJournal(context: TestContext, checkCopy = false)
 
 void test("a Gemini resume journals an unconfirmed launch and clears a disarmed or ready one", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
-}, checkGeminiResumeJournal);
+}, async context => {
+  await checkGeminiResumeJournal(context);
+});
 
 void test("a sampled marked launch records use of its copy", {
   skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
