@@ -12,7 +12,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve, win32 } from "node:path";
+import { join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -2018,9 +2018,9 @@ async function register(paths: Paths): Promise<void> {
   mkdirSync(paths.owned, { recursive: true });
   const journal = join(paths.root, RUN_JOURNAL_FILENAME);
   const journalSource = runnerJournalSource();
-  if (resolve(journalSource) !== resolve(journal)) copyFileSync(journalSource, journal);
+  if (win32.resolve(journalSource) !== win32.resolve(journal)) copyFileSync(journalSource, journal);
   const runnerSource = fileURLToPath(import.meta.url);
-  if (resolve(runnerSource) !== resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
+  if (win32.resolve(runnerSource) !== win32.resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
   await makePrivate(paths.owned);
   const result = await powershell(REGISTER_SCRIPT, { CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root, CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME,
     CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES), CAIRN_RUNNER_RESUME_MINUTES: String(RESUME_TASK_MINUTES) }, 60_000);
