@@ -6,7 +6,7 @@ type ReadMergedPullRequests = (repository: string, branches: readonly string[]) 
 
 /** Inside the time the machine waits for its answer. */
 const READ_LIMIT_MS = 8_000;
-const FIELDS = "nodes { number headRefName headRefOid baseRefName createdAt isCrossRepository }";
+const FIELDS = "pageInfo { hasNextPage } nodes { number headRefName headRefOid baseRefName createdAt isCrossRepository }";
 
 const query = (branches: readonly string[]): string => `query MergedPullRequests($owner: String!, $name: String!, ${branches.map((_, index) => `$b${index}: String!`).join(", ")}) {
   rateLimit { cost limit remaining resetAt }
@@ -16,7 +16,7 @@ const query = (branches: readonly string[]): string => `query MergedPullRequests
   }
 }`;
 
-/** The merged pull requests of the repository's own branches, with one call. Anything short of a full answer is `unread`. */
+/** The merged pull requests of the repository's own branches, with one call. Reports which branches have more results. */
 export function createMergedPullRequestsRead(reader: Pick<GitHubMergeReader, "sendCall" | "names"> | undefined): ReadMergedPullRequests {
   const unread = { kind: "unread" } as const;
   return async (asked, branches) => {
@@ -30,9 +30,13 @@ export function createMergedPullRequestsRead(reader: Pick<GitHubMergeReader, "se
     const found = record(reply.data.repository);
     if (found === undefined || String(found.nameWithOwner).toLowerCase() !== present.toLowerCase()) return unread;
     const pulls: MergedPullRequest[] = [];
-    for (const index of branches.keys()) {
-      const nodes = record(found[`b${index}`])?.nodes;
-      if (!Array.isArray(nodes)) return unread;
+    const truncatedBranches: string[] = [];
+    for (const [index, branch] of branches.entries()) {
+      const connection = record(found[`b${index}`]);
+      const nodes = connection?.nodes;
+      const hasNextPage = record(connection?.pageInfo)?.hasNextPage;
+      if (!Array.isArray(nodes) || typeof hasNextPage !== "boolean") return unread;
+      if (hasNextPage) truncatedBranches.push(branch);
       for (const node of nodes) {
         const pull = record(node);
         if (pull?.isCrossRepository === true) continue;
@@ -42,6 +46,6 @@ export function createMergedPullRequestsRead(reader: Pick<GitHubMergeReader, "se
         pulls.push(parsed.data);
       }
     }
-    return { kind: "read", pulls };
+    return { kind: "read", pulls, truncatedBranches };
   };
 }

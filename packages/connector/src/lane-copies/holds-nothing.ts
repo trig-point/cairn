@@ -69,7 +69,10 @@ async function holdsCheckout(folders: readonly string[], signal: AbortSignal | u
   while (waiting.length > 0) {
     signal?.throwIfAborted();
     const found = await Promise.all(waiting.splice(-FOLDERS_AT_ONCE).map(async folder => {
-      for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const entries = await readdir(folder, { withFileTypes: true });
+      const names = new Set(entries.map(entry => entry.name.toLowerCase()));
+      if (names.has("head") && names.has("objects") && names.has("refs")) return true;
+      for (const entry of entries) {
         if (entry.name.toLowerCase() === ".git") return true;
         if (entry.isDirectory()) waiting.push(join(folder, entry.name));
       }
@@ -95,7 +98,7 @@ async function lostFiles(git: CopyGit, root: string, gitDirectory: string, commi
     const pathOf = (entry: string): string => entry.slice(entry.indexOf("\t") + 1);
     const held = foldersOf(tree.map(pathOf));
     const ignored: string[] = [];
-    const found = await git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching"], { env });
+    const found = await git(root, ["-c", "core.safecrlf=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching"], { env, rejectStderr: true });
     for (const entry of found.split("\0").filter(line => line !== "")) {
       // A half-made copy may miss files: its checkout was cut off and nothing was started in it.
       if (look.halfMade && entry.startsWith(" D ")) continue;

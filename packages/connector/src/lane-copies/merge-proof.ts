@@ -6,7 +6,7 @@ export type MergedPulls = (repository: string, branches: readonly string[], sign
 /** Fetches a pull request's head into `ref`, for a head the checkout does not have. */
 export type FetchPull = (mainCheckout: string, repository: string, number: number, ref: string, signal: AbortSignal) => Promise<void>;
 
-type Proof = Readonly<{ number: number; holds: (commit: string) => Promise<boolean> }>;
+type Proof = Readonly<{ holds: (commit: string) => Promise<boolean> }>;
 
 /** Git answers 1 for "no"; anything else is a failed read. */
 const answered = (read: Promise<unknown>): Promise<boolean> => read.then(() => true, (error: unknown) => {
@@ -19,24 +19,29 @@ const answered = (read: Promise<unknown>): Promise<boolean> => read.then(() => t
  * branch, with every needed commit in its head.
  */
 export async function mergedPullHolding(git: CopyGit, dropRef: CopyGit, copy: LaneCopy, pulls: readonly MergedPullRequest[],
-  needed: readonly string[], fetchPull: FetchPull, signal: AbortSignal): Promise<Proof | undefined> {
+  needed: readonly string[], fetchPull: FetchPull, signal: AbortSignal, report?: (line: string, error: unknown) => void): Promise<Proof | undefined> {
+  const ref = `refs/cairn-copies/${copy.id}-pull`;
+  const clear = async () => {
+    try { await dropRef(copy.mainCheckout, ["update-ref", "-d", ref]); }
+    catch (error) { report?.(`A lane copy's fetched pull request ref could not be deleted: ${ref}`, error); }
+  };
+  if (await answered(git(copy.mainCheckout, ["rev-parse", "--verify", "--quiet", ref]))) await clear();
   const made = Date.parse(copy.createdAt);
   for (const pull of pulls.filter(each => each.base === copy.base && Date.parse(each.createdAt) > made)) {
     // Exit 1 of this form means the object is not here.
     if (!await answered(git(copy.mainCheckout, ["rev-parse", "--verify", "--quiet", `${pull.head}^{commit}`]))) {
-      const ref = `refs/cairn-copies/${copy.id}-pull`;
       try {
         await fetchPull(copy.mainCheckout, copy.repository, pull.number, ref, signal);
         // A head that moved since GitHub named it is not the merged one.
         if ((await git(copy.mainCheckout, ["rev-parse", "--verify", ref])).trim() !== pull.head) continue;
       } finally {
-        await dropRef(copy.mainCheckout, ["update-ref", "-d", ref]);
+        await clear();
       }
     }
     const holds = (commit: string) => answered(git(copy.mainCheckout, ["merge-base", "--is-ancestor", commit, pull.head]));
     let all = true;
     for (const commit of needed) all &&= await holds(commit);
-    if (all) return { number: pull.number, holds };
+    if (all) return { holds };
   }
   return undefined;
 }

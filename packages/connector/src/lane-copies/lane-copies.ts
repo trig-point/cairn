@@ -150,7 +150,7 @@ export class LaneCopies {
       }
       const record: LaneCopy = {
         id, attemptId: request.attemptId, phase: "adding", root, startFolder: join(root, subfolder), mainCheckout,
-        repository, branch: `agent/${leaf}`, base, commit, createdAt: new Date().toISOString(), lane: request.lane, ticket: request.ticket,
+        repository, branch: `agent/${leaf}`, base, commit, createdAt: new Date().toISOString(), lane: request.lane, ticket: request.ticket, used: false,
       };
       await this.requireFree(record);
       store.write(record);
@@ -238,7 +238,7 @@ export class LaneCopies {
       const discarded = await this.discard(record, inUse, this.limited(signal));
       if (!discarded.removed) throw new LaneCopyRefusal(`A half-made copy for this start cannot be taken away: ${discarded.kept} ${record.root}`);
     }
-    const next: LaneCopy = { ...record, phase: "adding" };
+    const next: LaneCopy = { ...record, phase: "adding", used: false };
     await this.requireFree(next);
     this.options.store.write(next);
     return await this.add(next, signal);
@@ -263,13 +263,26 @@ export class LaneCopies {
     });
   }
 
+  public markUsed(folder: string): void {
+    for (const copy of this.options.store.list()) {
+      if (copy.phase === "ready" && copy.used !== true && isInsideRoot(copy.root, folder)) {
+        this.options.store.write({ ...copy, used: true });
+      }
+    }
+  }
+
   /** Every copy this machine still has, and why each is there. Removes nothing; a merged head Git lacks is fetched. */
   public async list(panes: readonly PaneFolder[] | undefined, signal: AbortSignal, limits: ListLimits = {}): Promise<readonly LaneCopyListed[]> {
     return await describeCopies(this.options.store.list(), this.limited(signal), { ...limits, panes, signal, windows: this.options.windows, merges: this.options.merges });
   }
 
+  private writeKept(record: LaneCopy, kept: string): void {
+    const { store } = this.options;
+    store.write({ ...(store.read(record.attemptId) ?? record), kept });
+  }
+
   private keep(record: LaneCopy, kept: string): RemoveCopyResult {
-    this.options.store.write({ ...record, kept });
+    this.writeKept(record, kept);
     return { removed: false, kept, root: record.root };
   }
 
@@ -291,7 +304,7 @@ export class LaneCopies {
         return await keptForHistory(gitDirectory, record.commit, false) === undefined ? undefined : AWAY;
       }
     } catch (error) {
-      this.options.store.write({ ...record, kept: AWAY });
+      this.writeKept(record, AWAY);
       throw new LaneCopyRefusal(AWAY, { cause: error });
     }
     return undefined;
@@ -337,13 +350,13 @@ export class LaneCopies {
         });
         if (!emptied) throw failure.error;
         this.options.report?.(`A lane copy's empty folder could not be taken away: ${record.root}`, failure.error);
-        store.write({ ...record, kept: "Its empty folder could not be taken away." });
+        this.writeKept(record, "Its empty folder could not be taken away.");
         return { removed: false, kept: EMPTIED_HELD, root: record.root };
       }
       await this.deleteBranch(record, git);
     } catch (error) {
       if (error instanceof LaneCopyRefusal) throw error;
-      store.write({ ...record, kept: "Git could not take it away." });
+      this.writeKept(record, "Git could not take it away.");
       throw new LaneCopyRefusal("Could not take the copy away.", { cause: error });
     }
     store.write({ ...record, phase: "removed" });

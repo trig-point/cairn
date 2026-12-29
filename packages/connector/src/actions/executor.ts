@@ -8266,8 +8266,12 @@ export class ActionExecutor {
           : Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
         onWritten: () => {
           sent = true;
-          onWritten(this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
-            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline));
+          const sample = this.sampleMarkedStart(request, launcher, receipt.result.agentId, notBeforeMs,
+            Deadline.after(Math.min(this.windowsGemini(launcher) ? WINDOWS_GEMINI_SAMPLE_MS : 5_000, entry.deadline.remainingMs()), this.clock), entry.deadline);
+          onWritten(sample.then(process => {
+            if (process !== undefined) this.recordCopyUse(folder);
+            return process;
+          }));
         },
       });
     } catch (error) {
@@ -8326,7 +8330,10 @@ export class ActionExecutor {
         },
       });
       if (journaled) store!.acknowledgeLaunch(requestId);
-      if (expected === "agent_started") terminal = acknowledgedTerminal(result, paneId, write.terminalId);
+      if (expected === "agent_started") {
+        terminal = acknowledgedTerminal(result, paneId, write.terminalId);
+        this.recordCopyUse(request.payload.workingDirectory);
+      }
       else if (write.receipt?.launch === undefined) terminal = write.terminalId;
       return result;
     } catch (error) {
@@ -8334,6 +8341,12 @@ export class ActionExecutor {
     } finally {
       if (journaled) finishJournaledStartWrite(store!, requestId, write.retry !== undefined, sent, terminal);
     }
+  }
+
+  private recordCopyUse(folder: string | undefined): void {
+    if (folder === undefined || this.laneCopies === undefined) return;
+    try { this.laneCopies.markUsed(folder); }
+    catch (error) { this.onDiagnostic("Could not record the lane copy's use", error); }
   }
 
   private managedWriteCheck(entry: PendingAction, verifyRoute?: () => Promise<void>) {

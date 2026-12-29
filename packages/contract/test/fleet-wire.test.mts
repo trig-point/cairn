@@ -2825,6 +2825,9 @@ void test("a merged pull requests question and its answer cross the wire, and a 
   const reply = { type: "connector.merged-pulls.reply", requestId, result: { kind: "unread" } };
   assert.deepEqual(parseSidecarFrame(JSON.stringify(reply)), reply);
   assert.throws(() => parseSidecarFrame(JSON.stringify({ ...reply, result: { kind: "none" } })), UplinkWireError);
+  const read = { ...reply, result: { kind: "read", pulls: [], truncatedBranches: ["agent/x"] } };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(read)), read);
+  assert.throws(() => parseSidecarFrame(JSON.stringify({ ...reply, result: { kind: "read", pulls: [] } })), UplinkWireError);
 });
 
 void test("a lane copy request and its answers cross the wire, and a bad one is refused", () => {

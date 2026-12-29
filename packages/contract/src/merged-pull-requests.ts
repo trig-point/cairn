@@ -14,7 +14,7 @@ export type MergedPullRequest = z.infer<typeof mergedPullRequestSchema>;
 
 /** `unread` says nothing about any pull request: no key, a limit or no answer. */
 const mergedPullRequestsResultSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("read"), pulls: z.array(mergedPullRequestSchema).max(500) }),
+  z.object({ kind: z.literal("read"), pulls: z.array(mergedPullRequestSchema).max(500), truncatedBranches: z.array(branch).max(50) }),
   z.object({ kind: z.literal("unread") }),
 ]);
 export type MergedPullRequestsResult = z.infer<typeof mergedPullRequestsResultSchema>;

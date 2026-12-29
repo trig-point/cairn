@@ -98,12 +98,12 @@ async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limit
   });
   if (found.why !== undefined) return found;
   const { head } = found;
-  // A copy whose start failed had no agent, so it is judged as the failed start judged it.
-  const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used: copy.kept === undefined, limits });
+  const used = copy.used ?? (copy.kept === undefined);
+  const lost = await whatWouldBeLost(reading, copy.root, { commit: copy.commit, branch: copy.branch, halfMade: false, used, limits });
   const branch = head === "HEAD" ? {} : { branch: head };
   if (lost.why !== undefined) return { why: lost.why, ...branch };
   const why = lost.unsaved.length > 0 ? UNSAVED : "It holds no work.";
-  return { why, ...branch, ...(copy.kept === undefined ? { unproved: lost } : {}) };
+  return { why, ...branch, ...(used ? { unproved: lost } : {}) };
 }
 
 async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine): Promise<Contents> {
@@ -140,8 +140,10 @@ async function mergeWords({ copy, branches, lost, holds }: Waiting, pulls: Await
       const own = pulls.pulls.filter(pull => branches.includes(pull.branch));
       // The ref goes even when the time for the proof has run out.
       const dropRef: CopyGit = (cwd, args) => git(cwd, args, { signal: AbortSignal.timeout(REF_DELETE_MILLISECONDS) });
-      const merged = await mergedPullHolding(reading, dropRef, copy, own, lost.needed, machine.merges!.fetchPull, ends);
-      if (merged === undefined) return `${holds} No merged pull request holds it.`;
+      const merged = await mergedPullHolding(reading, dropRef, copy, own, lost.needed, machine.merges!.fetchPull, ends, machine.report);
+      if (merged === undefined) {
+        return branches.some(branch => pulls.truncatedBranches.includes(branch)) ? unread : `${holds} No merged pull request holds it.`;
+      }
       for (const commit of lost.unsaved) {
         if (!await merged.holds(commit)) return `Merged, but ${UNSAVED.replace("It", "it")}`;
       }
@@ -160,13 +162,14 @@ async function askMerges(waiting: readonly Waiting[], machine: Machine): Promise
   const { merges } = machine;
   await Promise.all([...Map.groupBy(waiting, each => each.copy.repository.toLowerCase())].map(async ([, group]) => {
     const branches = [...new Set(group.flatMap(each => each.branches))];
-    const read: Awaited<ReturnType<MergedPulls>> = { kind: "read", pulls: [] };
+    const read: Awaited<ReturnType<MergedPulls>> = { kind: "read", pulls: [], truncatedBranches: [] };
     let answer: Awaited<ReturnType<MergedPulls>> = merges === undefined ? { kind: "unread" } : read;
     const ends = AbortSignal.any([machine.signal, ...(machine.until === undefined ? [] : [machine.until]), AbortSignal.timeout(MERGE_QUESTION_MILLISECONDS)]);
     try {
       for (let next = 0; next < branches.length && answer.kind === "read"; next += BRANCHES_PER_QUESTION) {
         const part = await within(ends, () => merges!.pulls(group[0]!.copy.repository, branches.slice(next, next + BRANCHES_PER_QUESTION), ends));
-        answer = part.kind === "read" ? { kind: "read", pulls: [...answer.pulls, ...part.pulls] } : part;
+        answer = part.kind === "read" ? { kind: "read", pulls: [...answer.pulls, ...part.pulls],
+          truncatedBranches: [...answer.truncatedBranches, ...part.truncatedBranches] } : part;
       }
     } catch (error) {
       machine.signal.throwIfAborted();
