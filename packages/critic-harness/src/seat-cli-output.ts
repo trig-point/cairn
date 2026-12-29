@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, unlinkSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { seatFailureReason, type CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix, isAccountGuard, permittedClaudePlugins } from "./seat-cli-profile.ts";
@@ -269,14 +269,39 @@ function createToolTally() {
   };
 }
 
+function stripExtendedPrefix(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  return path.startsWith("\\\\?\\") ? path.slice(4) : path;
+}
+
+const missingPathCodes = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EINVAL", "ENAMETOOLONG"]);
+
+// Both sides are resolved without any Windows \\?\ prefix so symlink aliases match while outside or missing files are ignored.
+function resolvedViewRelative(viewRoot: string, rawFound: string): string | undefined {
+  const base = stripExtendedPrefix(viewRoot);
+  const candidate = stripExtendedPrefix(rawFound);
+  const target = isAbsolute(candidate) ? candidate : resolve(base, candidate);
+  try {
+    const resolvedRoot = stripExtendedPrefix(realpathSync.native(base));
+    const resolvedTarget = stripExtendedPrefix(realpathSync.native(target));
+    if (!within(resolvedRoot, resolvedTarget)) return undefined;
+    return relative(resolvedRoot, resolvedTarget) || undefined;
+  } catch (error) {
+    if (missingPathCodes.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
+}
+
 // Only line 1 is parsed, so file contents printed on later lines cannot match as a read header.
 function museReadFilePath(text: string, viewRoot?: string): string | undefined {
   const firstLine = text.split(/\r?\n/u, 1)[0] ?? "";
   const match = /^Read (?:(?:text )?file|lines? [^\n`]+? of(?: text file| file)?) `([^`]+)`/u.exec(firstLine);
   if (!match) return undefined;
-  const found = match[1]!;
-  if (!isAbsolute(found)) return found;
-  return viewRoot !== undefined && within(viewRoot, found) ? relative(viewRoot, found) : undefined;
+  if (viewRoot === undefined) {
+    const found = stripExtendedPrefix(match[1]!);
+    return isAbsolute(found) ? undefined : found;
+  }
+  return resolvedViewRelative(viewRoot, match[1]!);
 }
 
 // A call counts only when its own result says it succeeded; Claude reports that in a later event.

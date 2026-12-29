@@ -3982,3 +3982,66 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
   assert.equal(result.outcome.observedModel, "muse-ember-1.1");
   assert.deepEqual(result.outcome.toolCalls, { read_file: 1 });
 });
+
+function captureMuseReadOutcome(readPath: string, viewRoot: string, leftOutPath = "src/large.txt") {
+  const read = new Set<string>();
+  const capture = captureSeatOutput("muse", "muse-ember-1.1", "", ["read_file"], false, undefined, path => { read.add(path); }, viewRoot);
+  for (const [payload_type, payload] of [
+    ["run.model.configured", { model_id: "muse-ember-1.1" }],
+    ["task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } }],
+    ["task.lifecycle.side_effect_intent", { event: { operation: "tool:read_file" } }],
+    ["tool.result", { call_id: "call_1", correlation_facts: { outcome: "success", tool_name: "read_file" }, text: `Read text file \`${readPath}\`. Line endings: LF.\n1|line` }],
+    ["task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model: "muse-ember-1.1", stream: { last_wire_event_type: "response.completed" } } }] } } }],
+    ["run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed patch and inspected the omitted file in the committed view.\nVERDICT: SHIP" }],
+  ] as const) capture.record(JSON.stringify({ payload_type, payload }));
+  const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  return { read, outcome: requireLeftOutRead(outcome, [{ path: leftOutPath, size: 150_000, readable: true }], read) };
+}
+
+void test("Muse read_file with a Windows extended-length prefix inside the view counts", context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-ext-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const view = join(root, "committed-view");
+  mkdirSync(join(view, "src"), { recursive: true });
+  const file = join(view, "src", "large.txt");
+  writeFileSync(file, "line\n");
+  const { read, outcome } = captureMuseReadOutcome(`\\\\?\\${file}`, view);
+  assert.equal(outcome.status, "reviewed", JSON.stringify(outcome));
+  assert.ok(read.has("src/large.txt"));
+});
+
+void test("Muse read_file through a symlinked view path counts", context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-link-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const view = join(root, "committed-view");
+  const alias = join(root, "view-link");
+  mkdirSync(join(view, "src"), { recursive: true });
+  writeFileSync(join(view, "src", "large.txt"), "line\n");
+  symlinkSync(view, alias, process.platform === "win32" ? "junction" : "dir");
+  const aliasedRead = captureMuseReadOutcome(join(alias, "src", "large.txt"), view);
+  assert.equal(aliasedRead.outcome.status, "reviewed", JSON.stringify(aliasedRead.outcome));
+  assert.ok(aliasedRead.read.has("src/large.txt"));
+  const aliasedView = captureMuseReadOutcome(join(view, "src", "large.txt"), alias);
+  assert.equal(aliasedView.outcome.status, "reviewed", JSON.stringify(aliasedView.outcome));
+  assert.ok(aliasedView.read.has("src/large.txt"));
+});
+
+void test("Muse read_file outside the view or for a missing file does not count", context => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-muse-outside-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const view = join(root, "committed-view");
+  const outside = join(root, "outside");
+  mkdirSync(join(view, "src"), { recursive: true });
+  mkdirSync(join(outside, "src"), { recursive: true });
+  writeFileSync(join(view, "src", "large.txt"), "line\n");
+  writeFileSync(join(outside, "src", "large.txt"), "secret\n");
+  for (const [printed, leftOutPath] of [
+    [join(outside, "src", "large.txt"), "src/large.txt"],
+    ["../outside/src/large.txt", "../outside/src/large.txt"],
+    ["src/missing.txt", "src/missing.txt"],
+  ] as const) {
+    const { read, outcome } = captureMuseReadOutcome(printed, view, leftOutPath);
+    assert.equal(read.size, 0, printed);
+    assert.equal(outcome.status, "no_output", printed);
+  }
+});
