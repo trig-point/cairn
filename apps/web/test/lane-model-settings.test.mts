@@ -219,3 +219,52 @@ void test("a lost write connection, unreadable 200 reply, or 502 HTML page repor
     Promise.resolve(new Response(JSON.stringify({ error: "Could not save model settings" }), { status: 503 })));
   assert.deepEqual(await refused.write(change), { kind: "failed", error: "Not saved" });
 });
+
+void test("a stale read answering during a save, after a save, as unreadable, or behind a newer read changes nothing", async () => {
+  const [rev1, rev2, rev3, rev4] = ["1".repeat(64), "2".repeat(64), "3".repeat(64), "4".repeat(64)];
+  const edit1 = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "gemini", "normal", 4)!;
+  const edit2 = setProviderMark(edit1, "gemini", "hard", 5)!;
+  const newer = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "claude", "normal", 2)!;
+  const readGates: Array<(answer: LaneModelSettingsAnswer) => void> = [];
+  const writeGates: Array<(result: LaneModelSettingsSaveResult) => void> = [];
+  const controller = createLaneModelSettingsController({
+    read: () => new Promise((resolve) => { readGates.push(resolve); }),
+    write: () => new Promise((resolve) => { writeGates.push(resolve); }),
+  });
+  const initialLoad = controller.load();
+  readGates.shift()!(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
+  await initialLoad;
+
+  // 1. Stale read answers during an in-flight save; 2. another stale read answers after the save completes.
+  const duringSaveRead = controller.load();
+  const afterSaveRead = controller.load();
+  const save1 = controller.save(edit1);
+  readGates.shift()!(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
+  await duringSaveRead;
+  assert.deepEqual([controller.getSnapshot().saving, controller.getSnapshot().displayed], [true, edit1]);
+  writeGates.shift()!({ kind: "saved", answer: freshAnswer(edit1, rev2) });
+  await save1;
+  readGates.shift()!(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
+  await afterSaveRead;
+  assert.deepEqual([controller.getSnapshot().saved, controller.getSnapshot().notice, controller.getSnapshot().canUndo], [edit1, "Saved", true]);
+
+  // 3. Old read fails as unreadable during a save without clobbering the editor or write.
+  const failingRead = controller.load();
+  const save2 = controller.save(edit2);
+  readGates.shift()!({ status: "unreadable", error: "Read failed" });
+  await failingRead;
+  assert.deepEqual([controller.getSnapshot().phase, controller.getSnapshot().saving, controller.getSnapshot().displayed], ["ready", true, edit2]);
+  writeGates.shift()!({ kind: "saved", answer: freshAnswer(edit2, rev3) });
+  await save2;
+  assert.deepEqual([controller.getSnapshot().saved, controller.getSnapshot().notice, controller.getSnapshot().canUndo], [edit2, "Saved", true]);
+
+  // 4. Two overlapping reads: only the newest read counts.
+  const olderLoad = controller.load();
+  const newerLoad = controller.load();
+  const [resolveOlder, resolveNewer] = [readGates.shift()!, readGates.shift()!];
+  resolveNewer(freshAnswer(newer, rev4, "Other"));
+  await newerLoad;
+  resolveOlder(freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, rev1));
+  await olderLoad;
+  assert.deepEqual([controller.getSnapshot().saved, controller.getSnapshot().canUndo], [newer, false]);
+});

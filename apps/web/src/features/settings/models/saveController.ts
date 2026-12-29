@@ -111,6 +111,8 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
   };
   let undoTarget: LaneModelSettings | null | undefined;
   let lastOwnRevision: string | undefined;
+  let writeEpoch = 0;
+  let loadEpoch = 0;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<LaneModelSettingsState>): void => { state = { ...state, ...patch, canUndo: undoTarget !== undefined }; for (const listener of listeners) listener(); };
   const applyReady = (ready: ReadyPayload, extra: Partial<LaneModelSettingsState> = {}): void => update({
@@ -123,8 +125,12 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
   };
   async function load(): Promise<void> {
     if (state.saving || state.conflict !== undefined) return;
+    const seenWrite = writeEpoch;
+    const seenLoad = ++loadEpoch;
     if (state.phase !== "ready") update({ phase: "loading", error: undefined });
     const parsed = unwrapAnswer(await transport.read());
+    // Drop a stale read once a newer read, a write, or a conflict has begun.
+    if (seenWrite !== writeEpoch || seenLoad !== loadEpoch || state.saving || state.conflict !== undefined) return;
     if (parsed.kind === "unreadable") return enterUnreadable(parsed.error);
     // Undo goes away once another save changes the host revision.
     if (lastOwnRevision !== undefined && parsed.revision !== lastOwnRevision) undoTarget = undefined;
@@ -143,6 +149,7 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
     applyReady(reread, { notice: SAVE_UNCONFIRMED });
   }
   async function runWrite(target: LaneModelSettings | null, isUndo: boolean): Promise<void> {
+    writeEpoch += 1;
     const beforeSave = state.saved;
     update({ saving: true, notice: undefined, error: undefined });
     const result = await transport.write({ revision: state.revision, document: target });
@@ -178,6 +185,7 @@ export function createLaneModelSettingsController(transport: LaneModelSettingsTr
     const active = state.conflict;
     update({ conflict: undefined });
     if (choice === "theirs") {
+      writeEpoch += 1;
       undoTarget = undefined;
       update({ displayed: active.theirs ?? DEFAULT_LANE_MODEL_SETTINGS, notice: active.theirs === null ? "Not saved yet" : undefined });
       return Promise.resolve();
