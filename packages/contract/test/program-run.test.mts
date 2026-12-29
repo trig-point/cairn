@@ -56,8 +56,7 @@ void test("an install is refused while a move is open or started on this machine
     await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
     if (record !== undefined) await writeFile(recordPath, typeof record === "string" ? record : JSON.stringify(record), { mode: 0o600 });
     if (journal !== undefined) {
-      const id = name === "open, with the program here" ? "gateways-1" : "host-2";
-      const run = await openProgramRun({ run: "role-move", id, steps: ["plan", "open"] }, environment);
+      const run = await openProgramRun({ run: "role-move", id: journalId(name), steps: ["plan", "open"] }, environment);
       const end = journal === "completed" || journal === "went-back" ? journal : null;
       await saveProgramRun({ ...run, end, steps: run.steps.map((step) => journal === "goes back" ? { ...step, state: "undone" } : step) }, environment);
     }
@@ -73,6 +72,10 @@ void test("an install is refused while a move is open or started on this machine
     assert.equal(logged[0]?.startsWith(`Can't read ${unreadable ?? ""}: `), unreadable === undefined ? undefined : true, name);
   }
 });
+
+function journalId(name: string): string {
+  return name === "open, with the program here" ? "gateways-1" : "host-2";
+}
 
 function assertUnreadableMove(said: string | undefined, path: string, journal: string, name: string): void {
   assert.ok(said?.startsWith(`Can't read ${path}: `), name);
