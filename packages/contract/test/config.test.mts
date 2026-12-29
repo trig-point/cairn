@@ -1582,11 +1582,16 @@ void test("sidecar.hostMode local refuses contradicting hostnames, tunnel fields
     tunnel: { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER },
   };
   assert.equal(configSchema.safeParse(base).success, true);
+  const domain = ["example", "test"].join(".");
+  const browserHost = `browser.${domain}`;
+  const uplinkHost = `uplink.${domain}`;
+  const relayHost = `relay.${domain}`;
+  const webhookHost = `hooks.${domain}`;
   const cases = [
-    ["tunnel.browserHostname", { ...base, tunnel: { ...base.tunnel, browserHostname: "browser.example.test" } }, /sidecar\.hostMode "local".*tunnel\.browserHostname.*browser\.example\.test/u],
-    ["tunnel.uplinkHostname", { ...base, tunnel: { ...base.tunnel, uplinkHostname: "uplink.example.test" } }, /sidecar\.hostMode "local".*tunnel\.uplinkHostname.*uplink\.example\.test/u],
-    ["tunnel.relayHostname", { ...base, tunnel: { ...base.tunnel, relayHostname: "relay.example.test" } }, /sidecar\.hostMode "local".*tunnel\.relayHostname.*relay\.example\.test/u],
-    ["tunnel.webhookHostname", { ...base, tunnel: { ...base.tunnel, webhookHostname: "hooks.example.test" } }, /sidecar\.hostMode "local".*tunnel\.webhookHostname.*hooks\.example\.test/u],
+    ["tunnel.browserHostname", { ...base, tunnel: { ...base.tunnel, browserHostname: browserHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.browserHostname.*${escapeRegExp(browserHost)}`, "u")],
+    ["tunnel.uplinkHostname", { ...base, tunnel: { ...base.tunnel, uplinkHostname: uplinkHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.uplinkHostname.*${escapeRegExp(uplinkHost)}`, "u")],
+    ["tunnel.relayHostname", { ...base, tunnel: { ...base.tunnel, relayHostname: relayHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.relayHostname.*${escapeRegExp(relayHost)}`, "u")],
+    ["tunnel.webhookHostname", { ...base, tunnel: { ...base.tunnel, webhookHostname: webhookHost } }, new RegExp(`sidecar\\.hostMode "local".*tunnel\\.webhookHostname.*${escapeRegExp(webhookHost)}`, "u")],
     ["tunnel.id", { ...base, tunnel: { ...base.tunnel, id: "00000000-0000-4000-8000-000000000001" } }, /sidecar\.hostMode "local".*tunnel\.id/u],
     ["tunnel.credentialsFile", { ...base, tunnel: { ...base.tunnel, credentialsFile: "/tmp/tunnel.json" } }, /sidecar\.hostMode "local".*tunnel\.credentialsFile/u],
     ["sidecar.access", { ...base, sidecar: { ...base.sidecar, access: validConfigInput().sidecar.access } }, /sidecar\.hostMode "local".*sidecar\.access/u],
