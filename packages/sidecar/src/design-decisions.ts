@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   DESIGN_DECISION_CHANGE, DESIGN_DECISION_END, DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, DESIGN_DECISION_PAGE_SIZE,
   DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionTickets, OPERATOR_ASKS_PATH, quoted, readDesignDecisionDraft, readDesignDecisionPivot,
-  type AskOperation, type DesignDecisionPivot, type DesignDecisionReceipt, type StoredDesignDecision,
+  receiptCheckWords, type AskOperation, type DesignDecisionPivot, type DesignDecisionReceipt, type ReceiptCheck, type StoredDesignDecision,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type DesignDecisionTicketState, type DesignDecisionView,
 } from "@cairn/contract";
 import { pivotStanding, tiePivot, type PivotStanding } from "./design-decision-pivot-store.ts";
@@ -64,10 +64,11 @@ function keyProblem(texts: Readonly<Record<string, string | undefined>>): string
 const link = (askId: string) => `${OPERATOR_ASKS_PATH}/${askId}`;
 
 /** The agent's side of a question, which the new entry keeps beside the operator's words. */
-function proposalLines({ basis, change }: DesignDecisionPivot): string[] {
+function proposalLines({ basis, change }: DesignDecisionPivot, check?: ReceiptCheck): string[] {
   const lines = basis.kind === "evidence"
     ? [`Tried: ${basis.tried}`, `It showed: ${basis.showed}`, `Evidence: ${basis.evidence}`, `Instead: ${basis.instead}`]
-    : [`New words, as the agent recorded them, said ${basis.saidAt}: ${quoted(basis.words)}`, `Receipt: ${JSON.stringify(basis.receipt)}`];
+    : [`New words, as the agent recorded them, said ${basis.saidAt}: ${quoted(basis.words)}`,
+      `Receipt: ${JSON.stringify(basis.receipt)}${check === undefined ? "" : `: ${receiptCheckWords(check)}`}`];
   const next = change === undefined ? ["The decision would end."]
     : [`Would cover: ${change.covers}`, `Proof: ${change.proof}`, ...change.tickets.map((key) => `Ticket: ${key}`)];
   return [...lines, ...next];
@@ -239,9 +240,11 @@ export function designDecisionDisposition(options: Options): Handler {
     const db = options.database();
     if (db === undefined) return UNREADABLE;
     const added = addDesignDecision(db, draft, writer, request.different === true, check, now());
-    if (added.kind === "ended") return refuse("invalid", `That decision ended on ${added.at}. Only words said after that are a new decision.`);
+    if (added.kind === "ended") {
+      return refuse("invalid", `That decision ended on ${added.at}. Only words said after that are a new decision. For another decision, add it as different.`);
+    }
     if (added.kind === "replaced") {
-      return refuse("invalid", `${added.id} said this and was replaced by ${added.by}. To change that one, use cairn decision pivot ${added.by}.`);
+      return refuse("invalid", `${added.id} said this and was replaced by ${added.by}. To change that one, use cairn decision pivot ${added.by}. For another decision, add it as different.`);
     }
     if (added.kind === "saved") return { kind: "saved", decision: view(added.decision, read) };
     const repeat = added.decision;
@@ -276,7 +279,7 @@ export function designDecisionDisposition(options: Options): Handler {
     const standing = pivotStanding(db, given.pivot);
     if (standing.kind !== "free") return withoutAsking(standing, decisionId);
     const askId = randomUUID();
-    const lines = proposalLines(given.pivot);
+    const lines = proposalLines(given.pivot, said);
     const proposal = lines.join("\n");
     const heading = basis.kind === "evidence" ? "The agent reports" : "The agent reports new words";
     const problem = options.postQuestion(writer.node, context.laneAskOwner!, decisionId, {

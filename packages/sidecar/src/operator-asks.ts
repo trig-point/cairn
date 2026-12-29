@@ -12,6 +12,7 @@ import {
 import { machineRoleSchema, roleFaultCaseSchema, TERMINAL_RUN_COMMAND_CHARACTERS, type RoleReport } from "@cairn/contract/fleet";
 import { openAskOutputs, removeOutput } from "./ask-output.ts";
 import { typedPart } from "./answer-words.ts";
+import { holdsKey } from "./holds-key.ts";
 import { applyPivotAnswer, DESIGN_DECISION_PIVOTS_SCHEMA, listDesignDecisionSummaries, pivotAnswerProblem } from "./design-decision-pivot-store.ts";
 import { DESIGN_DECISIONS_SCHEMA } from "./design-decision-store.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
@@ -806,6 +807,9 @@ function finishAnswer(db: DatabaseSync, ask: StoredAsk, access: AskAccess): void
 function pivotRefusal(db: DatabaseSync, operation: StoredAskOperation, ask: StoredAsk, access: AskAccess): AskFailure | undefined {
   if (operation.action !== "answer" || ask.decision === undefined) return undefined;
   if (access.stillOperator?.() === false) return { code: "unauthorized", message: "Ask access denied" };
+  if (holdsKey(typedPart(ask.answer!, ask.answeredOption!))) {
+    return { code: "validation-failed", message: "The answer holds a key, so it is not taken. Send it without the key." };
+  }
   const problem = pivotAnswerProblem(db, ask.id);
   return problem === undefined ? undefined : { code: "validation-failed", message: problem };
 }

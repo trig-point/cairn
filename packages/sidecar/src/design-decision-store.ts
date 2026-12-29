@@ -57,7 +57,7 @@ export function readDesignDecisionsInForce(database: () => DatabaseSync | undefi
   }
 }
 
-export const sameWords = (words: string) => words.trim().replace(/\s+/gu, " ").toLowerCase();
+export const sameWords = (words: string) => comparedQuote(words) || words.trim().replace(/\s+/gu, " ").toLowerCase();
 
 /** The entry that an answered question left in force, which the same answer added again gives back. Words typed with "Keep it" are in none. */
 function savedByAnswer(db: DatabaseSync, askId: string): CheckedDesignDecision | undefined {
@@ -103,23 +103,28 @@ export const checkedWords = ({ words, chose }: StoredDesignDecision) => chose !=
 export function addDesignDecision(db: DatabaseSync, draft: DesignDecisionDraft, writer: Writer, different: boolean,
   check: ReceiptCheck, now: Date): Added {
   return askTransaction(db, () => {
-    const words = sameWords(draft.words);
-    const said = different ? [] : allOf(db).filter(({ entry }) =>
-      sameWords(entry.words) === words
-      && (Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS || sameReceipt(entry.receipt, draft.receipt)));
+    const save = (): Added => {
+      const entry: StoredDesignDecision = { id: randomUUID(), ...draft, ...writer, writtenAt: now.toISOString() };
+      db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
+      return { kind: "saved", decision: { entry, check: saveReceiptCheck(db, entry.id, check, now) } };
+    };
     // Another decision can have the same words, but one answer saves one entry.
-    const answered = draft.receipt.kind !== "ask" ? undefined : savedByAnswer(db, draft.receipt.id);
-    // One that also covers the same goes first, then the oldest.
+    const answered = draft.receipt.kind === "ask" ? savedByAnswer(db, draft.receipt.id) : undefined;
+    if (answered !== undefined) {
+      if (endingOf(db, answered.entry.id) === undefined) return { kind: "same", decision: answered };
+      return endedRepeat(db, [answered], draft) ?? save();
+    }
+    const words = sameWords(draft.words);
     const covers = sameWords(draft.covers);
-    const sameCovers = ({ entry }: CheckedDesignDecision) => Number(sameWords(entry.covers) === covers);
-    const matches = answered === undefined ? [...said].sort((one, other) => sameCovers(other) - sameCovers(one)) : [answered];
-    const repeat = matches.find(({ entry }) => endingOf(db, entry.id) === undefined);
-    if (repeat !== undefined) return { kind: "same", decision: repeat };
-    const refused = endedRepeat(db, matches, draft);
-    if (refused !== undefined) return refused;
-    const entry: StoredDesignDecision = { id: randomUUID(), ...draft, ...writer, writtenAt: now.toISOString() };
-    db.prepare("INSERT INTO design_decisions (id, record) VALUES (?, ?)").run(entry.id, JSON.stringify(entry));
-    return { kind: "saved", decision: { entry, check: saveReceiptCheck(db, entry.id, check, now) } };
+    const sameCovers = ({ entry }: CheckedDesignDecision) => sameWords(entry.covers) === covers;
+    const byCovers = (rows: readonly CheckedDesignDecision[]) => [...rows].sort((one, other) => Number(sameCovers(other)) - Number(sameCovers(one)));
+    const sameText = allOf(db).filter(({ entry }) => sameWords(entry.words) === words);
+    const active = different ? [] : byCovers(sameText.filter(({ entry }) =>
+      endingOf(db, entry.id) === undefined && (Math.abs(Date.parse(entry.saidAt) - Date.parse(draft.saidAt)) <= DAY_MS || sameReceipt(entry.receipt, draft.receipt))));
+    if (active[0] !== undefined) return { kind: "same", decision: active[0] };
+    const ended = byCovers(sameText.filter((row) =>
+      endingOf(db, row.entry.id) !== undefined && (!different || sameReceipt(row.entry.receipt, draft.receipt) || sameCovers(row))));
+    return endedRepeat(db, ended, draft) ?? save();
   });
 }
 
@@ -133,7 +138,7 @@ export function replaceReceipt(db: DatabaseSync, decision: CheckedDesignDecision
     if (endingOf(db, entry.id) !== undefined || current.check.result === "found") return current;
     const changed = { ...current.entry, receipt };
     db.prepare("UPDATE design_decisions SET record = ? WHERE id = ?").run(JSON.stringify(changed), entry.id);
-    return { entry: changed, check: saveReceiptCheck(db, entry.id, check, now) };
+    return { ...current, entry: changed, check: saveReceiptCheck(db, entry.id, check, now) };
   });
 }
 
@@ -146,6 +151,6 @@ export function addDesignDecisionTickets(db: DatabaseSync, id: string, keys: rea
     if (tickets.length > DESIGN_DECISION_MAX_TICKETS) return "too-many";
     const entry = { ...before.entry, tickets };
     if (tickets.length > before.entry.tickets.length) db.prepare("UPDATE design_decisions SET record = ? WHERE id = ?").run(JSON.stringify(entry), id);
-    return { entry, check: before.check };
+    return { ...before, entry };
   });
 }

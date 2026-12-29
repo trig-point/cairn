@@ -125,6 +125,13 @@ void test("ask and answer posts return links and get finds the posted records", 
     assert.deepEqual({ accepted, refused, help: /\[--pane <name-or-id>\][^\n]*\n {2}Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it\. With neither, the ask is alert-only\./u.test(help) },
       { accepted: [0, false, `https://host/operator-asks/${ask!.id}`], refused: [1, ["cairn ask: Upgrade the plane host to post alert-only asks"], 0], help: true });
   });
+  await context.test("ask get prints decisionOutcome when the host returns one", async () => {
+    ask = { ...ask!, status: "answered", answer: "Change it", decisionOutcome: "Design decision d1 ended. Saved as d2." };
+    output.mock.resetCalls();
+    assert.equal(await runAskCommand(["get", ask.id], undefined), 0);
+    assert.deepEqual(output.mock.calls.map(call => call.arguments[0] as unknown),
+      [JSON.stringify({ status: "answered", answer: "Change it", decisionOutcome: "Design decision d1 ended. Saved as d2." })]);
+  });
 });
 void test("CAI-5714: --ticket is trimmed and uppercased once, and refused when blank, malformed, outside ask post", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const posted: unknown[] = [];
