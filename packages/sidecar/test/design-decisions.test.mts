@@ -697,17 +697,39 @@ void test("a pivot with words that the receipt does not show as the operator's a
   assert.deepEqual(rows(), before);
 });
 
+type EndedRowCase = Readonly<{
+  receipt: "same" | "other";
+  said: "same-day" | "days-later" | "after-end";
+  covers: "same" | "other";
+  different: boolean;
+  wordsKind: "exact" | "no-period";
+}>;
+
+const ENDED_TABLE: readonly EndedRowCase[] = (["same", "other"] as const).flatMap((receipt) =>
+  (["same-day", "days-later", "after-end"] as const).flatMap((said) =>
+    (["same", "other"] as const).flatMap((covers) =>
+      ([false, true] as const).flatMap((different) =>
+        (["exact", "no-period"] as const).map((wordsKind) => ({ receipt, said, covers, different, wordsKind }))))));
+
+function expectedEndedOutcome(old: "ended" | "replaced", { receipt, said, covers, different }: EndedRowCase): "saved" | "error" {
+  const otherAll = different && receipt === "other" && covers === "other";
+  if (old === "replaced") return otherAll ? "saved" : "error";
+  return (said === "after-end" && receipt === "other") || otherAll ? "saved" : "error";
+}
+
+function rowMismatch(label: string, expected: "saved" | "error", expectedPart: string, result: Result): string | undefined {
+  if (result.kind !== expected) return `${label} (expected ${expected}, got ${result.kind})`;
+  if (result.kind !== "error") return undefined;
+  const ok = result.detail.includes("For another decision, add it as different.") && result.detail.includes(expectedPart);
+  return ok ? undefined : `${label} (unexpected detail: ${result.detail})`;
+}
+
 void test("add against ended or replaced entries follows the full rule table across receipt, date, covers, different and wording", { timeout }, async (context) => {
   const otherMessage = "b".repeat(32);
   const oldSaidMs = Date.now() - 10 * 86_400_000;
   const oldSaidAt = new Date(oldSaidMs).toISOString();
   const baseWords = "Use the gateway.";
   const otherCovers = "How Muse reviews reach their model";
-  const table = (["same", "other"] as const).flatMap((receipt) =>
-    (["same-day", "days-later", "after-end"] as const).flatMap((said) =>
-      (["same", "other"] as const).flatMap((covers) =>
-        ([false, true] as const).flatMap((different) =>
-          (["exact", "no-period"] as const).map((wordsKind) => ({ receipt, said, covers, different, wordsKind }))))));
 
   for (const old of ["ended", "replaced"] as const) {
     const { add, ask, answer, browser, database, identities } = await fixture(context);
@@ -719,6 +741,7 @@ void test("add against ended or replaced entries follows the full rule table acr
     const endedRow = (await summaries(browser)).find((row) => row.id === first.id);
     assert.ok(endedRow?.ended !== undefined);
     const endedMs = Date.parse(endedRow.ended.at);
+    const expectedPart = old === "replaced" ? endedRow.ended.replacedBy! : "ended on ";
     const dates = {
       "same-day": new Date(oldSaidMs + 3_600_000).toISOString(),
       "days-later": new Date(oldSaidMs + 5 * 86_400_000).toISOString(),
@@ -726,27 +749,19 @@ void test("add against ended or replaced entries follows the full rule table acr
     } as const;
 
     const mismatches: string[] = [];
-    for (const { receipt, said, covers, different, wordsKind } of table) {
-      const label = `${old} / receipt:${receipt} / said:${said} / covers:${covers} / different:${String(different)} / words:${wordsKind}`;
-      const otherAll = different && receipt === "other" && covers === "other";
-      const expected = old === "replaced"
-        ? (otherAll ? "saved" : "error")
-        : ((said === "after-end" && receipt === "other") || otherAll ? "saved" : "error");
+    for (const row of ENDED_TABLE) {
+      const label = `${old} / receipt:${row.receipt} / said:${row.said} / covers:${row.covers} / different:${String(row.different)} / words:${row.wordsKind}`;
       const result = await ask({
         ...MUSE,
-        words: wordsKind === "exact" ? baseWords : "Use the gateway",
-        saidAt: dates[said],
-        message: receipt === "same" ? MUSE.message : otherMessage,
-        covers: covers === "same" ? MUSE.covers : otherCovers,
-        different,
+        words: row.wordsKind === "exact" ? baseWords : "Use the gateway",
+        saidAt: dates[row.said],
+        message: row.receipt === "same" ? MUSE.message : otherMessage,
+        covers: row.covers === "same" ? MUSE.covers : otherCovers,
+        different: row.different,
       });
-      if (result.kind !== expected) mismatches.push(`${label} (expected ${expected}, got ${result.kind})`);
-      if (result.kind === "error") {
-        const expectedPart = old === "replaced" ? endedRow.ended.replacedBy! : "ended on ";
-        if (!result.detail.includes("For another decision, add it as different.") || !result.detail.includes(expectedPart)) {
-          mismatches.push(`${label} (unexpected detail: ${result.detail})`);
-        }
-      } else if (result.kind === "saved") {
+      const problem = rowMismatch(label, expectedEndedOutcome(old, row), expectedPart, result);
+      if (problem !== undefined) mismatches.push(problem);
+      if (result.kind === "saved") {
         database().prepare("DELETE FROM design_decisions WHERE id = ?").run(result.decision.id);
         database().prepare("DELETE FROM design_decision_checks WHERE id = ?").run(result.decision.id);
       }
