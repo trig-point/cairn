@@ -33,15 +33,20 @@ if (rootElement === null) {
 }
 
 const root = createRoot(rootElement);
-const signIn = await startSignIn({
-  code: arrivedSignInCode,
-  tunnelServed: servedLocation !== undefined && isTunnelServedOrigin(servedLocation),
-  developing: import.meta.env.DEV,
-  onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
-});
-if (signIn.signInMode === "local") window.fetch = signedFetch(window.fetch.bind(window), window.location.origin);
-root.render(
-  <StrictMode>
-    <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} />
-  </StrictMode>,
-);
+// Not a top-level await: the bundler would then load the schemas before browser-validation, and the page's policy forbids the eval they try.
+async function start(): Promise<void> {
+  const signIn = await startSignIn({
+    code: arrivedSignInCode,
+    tunnelServed: servedLocation !== undefined && isTunnelServedOrigin(servedLocation),
+    developing: import.meta.env.DEV,
+    onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
+  });
+  if (signIn.signInMode === "local") window.fetch = signedFetch(window.fetch.bind(window), window.location.origin);
+  root.render(
+    <StrictMode>
+      <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} />
+    </StrictMode>,
+  );
+}
+
+void start();
