@@ -72,6 +72,15 @@ void test("a gemini neon start with an effort names the effort in the model and 
     { accepted: false, reason: "agy offers gemini-4-neon at low, medium, high, xhigh, not max" });
 });
 
+void test("Helium launch flags carry each level in the model name", () => {
+  for (const effort of ["minimal", "low", "medium", "high", "xhigh"] as const) {
+    const flags = ["--model", `gemini-helium-${effort}`];
+    assert.deepEqual(buildLaunchFlags({ kind: "gemini", model: "gemini-helium", effort }), accepted(flags));
+    assert.deepEqual(parseLaunchArgv("gemini", ["agy", ...flags]), { model: "gemini-helium", effort });
+  }
+  assert.equal(buildLaunchFlags({ kind: "gemini", model: "gemini-helium", effort: "max" }).accepted, false);
+});
+
 void test("a gemini start on a model outside the neon family keeps --effort", () => {
   assert.deepEqual(buildLaunchFlags({ kind: "gemini", model: "gemini-4-carbon", effort: "low" }),
     accepted(["--model", "gemini-4-carbon", "--effort", "low"]));

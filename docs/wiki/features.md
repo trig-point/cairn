@@ -543,6 +543,9 @@ template keeps it. An agent whose name ends in `-orch` starts as an orchestrator
   The host keeps up to 200 ended agents per machine for 30 days.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- A Muse resume needs the gateway. On Linux and Windows, Cairn cannot tell that a Muse conversation
+  is open: Muse says `that session is already open in another window` in the new pane. `cairn lane
+  reopen` does not take Muse lanes.
 - On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
   `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
   of your own before you resume a conversation of that folder.

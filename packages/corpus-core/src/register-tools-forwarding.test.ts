@@ -272,7 +272,7 @@ describe("write tools and the host's forwarder", () => {
 		mkdirSync(join(root, "_global/personal/cairn"), {recursive: true});
 		writeFileSync(join(root, "_global/personal/cairn/notes.md"), "# Notes\n");
 		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
-		const {dev, ino} = statSync(root);
+		const {dev, ino} = statSync(root, {bigint: true});
 		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}),
 			admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -346,7 +346,7 @@ describe("write tools and the host's forwarder", () => {
 		mkdirSync(join(root, "_topics"), {recursive: true});
 		writeFileSync(join(root, "notes.md"), "# Notes\n");
 		const server = new McpServer({name: "cairn-aidb", version: "0.0.0+test"});
-		const {dev, ino} = statSync(root);
+		const {dev, ino} = statSync(root, {bigint: true});
 		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.resolve({root, source: "test"}),
 			admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -383,7 +383,7 @@ describe("write tools and the host's forwarder", () => {
 			await Promise.all([server.connect(serverTransport), connected.connect(clientTransport)]);
 			return connected;
 		};
-		const {dev, ino} = statSync(root);
+		const {dev, ino} = statSync(root, {bigint: true});
 		const host = await connectTo({admitDirectPublish: () => Promise.resolve({root, identity: {dev, ino}})});
 		const member = await connectTo({forwardRead: async (tool, args) =>
 			({outcome: "forward", result: await host.callTool({name: tool, arguments: {...args}}) as never})});

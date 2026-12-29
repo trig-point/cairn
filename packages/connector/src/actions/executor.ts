@@ -2,7 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -2093,9 +2093,6 @@ export class ActionExecutor {
     const { kind, workingDirectory, sessionId } = request.payload;
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
-    }
-    if (kind === "muse") {
-      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);
@@ -10199,14 +10196,15 @@ function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): vo
   if (!asksGateway || named === -1) return;
   const model = flags[named + 1];
   const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
-  if (served.includes(model) || served.includes(parseGeminiModelAndEffort(model).model)) return;
+  if (served.includes(model)) return;
   throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["model-not-served"]);
 }
 
 function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>, model: string | undefined,
   savedEffort: AgentEffortLevel | undefined): { model?: string; effort?: AgentEffortLevel } {
   const named = parseGeminiModelAndEffort(model);
-  const apart = sent.effort ?? (sent.model !== undefined && named.effort !== undefined ? undefined : savedEffort);
+  const savedEffortFits = savedEffort !== "minimal" || named.model === GEMINI_HELIUM_MODEL;
+  const apart = sent.effort ?? (!savedEffortFits || (sent.model !== undefined && named.effort !== undefined) ? undefined : savedEffort);
   const effort = apart ?? (geminiNamesEffort(named.model) ? named.effort : undefined);
   const launched = effort === undefined ? model : named.model ?? model;
   return { ...(launched === undefined ? {} : { model: launched }), ...(effort === undefined ? {} : { effort }) };

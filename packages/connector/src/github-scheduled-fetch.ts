@@ -60,7 +60,7 @@ export async function scheduledGitFetch(target: string | undefined, cwd = proces
   const { stateRoot, include, credentialPath, reviewRuntimeRepository } = await checkedInstallation(environment);
   const scheduled = scheduledGitTarget(target, reviewRuntimeRepository);
   if (scheduled === undefined) refuse("review-repository-unconfigured", "Set connector.scheduledReviewRepository in the Cairn installation.");
-  const { repository, branch } = scheduled;
+  const { repositories, branch } = scheduled;
   const program = await findRelayGit(stateRoot, environment);
   if (program === undefined) return refuse("git-unavailable", "Git is required on PATH.");
   const clean = Object.fromEntries(Object.entries(environment).filter(([name]) =>
@@ -89,7 +89,7 @@ export async function scheduledGitFetch(target: string | undefined, cwd = proces
   const upstream = `https://${GITHUB_HOST}/`;
   const raw = origin?.length === 2 && origin[1] === "" ? origin[0] : undefined;
   const normalized = raw?.toLowerCase();
-  if (raw === undefined || normalized !== upstream + repository && normalized !== upstream + repository + ".git") {
+  if (raw === undefined || !repositories.some(repository => normalized === upstream + repository || normalized === upstream + repository + ".git")) {
     return refuse("unexpected-origin", "Set origin to the approved HTTPS GitHub repository.");
   }
   const destination = relay + raw.slice(upstream.length);

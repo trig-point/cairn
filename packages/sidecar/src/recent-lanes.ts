@@ -36,7 +36,7 @@ function toEntry(
   const lane: RecentClosedLane = {
     name: rawSession === undefined ? name : reopenAgentName({ name, machine, sessionId: rawSession }), machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
     workingDirectory: text(candidate.workingDirectory) ?? null,
-    sessionId: kind === "muse" ? null : rawSession ?? null,
+    sessionId: rawSession ?? null,
     model: rawModel !== undefined && rawModel !== UNRECORDED_LAUNCH_VALUE ? rawModel : null,
     effort,
   };

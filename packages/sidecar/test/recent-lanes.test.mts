@@ -40,7 +40,7 @@ void test("selectRecentClosedLanes filters live rows, sanitizes fields, deduplic
   });
   assert.deepEqual(rows[1], {
     name: "muse-lane", machine: "box-a", kind: "muse", endedAt: "2026-12-09T12:00:00.000Z",
-    workingDirectory: "/work/m", sessionId: null, model: null, effort: null,
+    workingDirectory: "/work/m", sessionId: sid(3), model: null, effort: null,
   });
   assert.equal(rows.some((row) => row.name === "still-live" || row.name === "resumed-live" || row.name === "live-with-stale-end" || row.name === "older-copy"), false);
 });

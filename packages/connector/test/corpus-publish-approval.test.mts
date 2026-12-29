@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -12,7 +12,7 @@ import {
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createWindowsConfigWriteOperations, quote, runScript, securePrivateDirectory } from "@cairn/host-service";
 import { withSharedPowerShell } from "@cairn/host-service/windows-powershell";
-import { CanonicalCorpusApproval } from "../src/corpus/publish-approval.ts";
+import { CanonicalCorpusApproval, rootIdentity } from "../src/corpus/publish-approval.ts";
 import { windowsPublishPrivacy } from "../src/corpus/windows-publish-privacy.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurablyExclusive } from "../src/durable-write.ts";
 import { makePrivateFixtureDirectory, profileScratchParent } from "./support/native-private-fixture.mts";
@@ -355,6 +355,19 @@ async function readAudit(directory: string, saveId: string) {
   await readFile(join(directory, `approval-${saveId}.intent.json`), "utf8");
   return JSON.parse(await readFile(join(directory, `approval-${saveId}.outcome.json`), "utf8")) as Record<string, unknown>;
 }
+
+void test("the Windows policy folder check tells apart two folders whose file numbers differ only in the last digit", async () => {
+  const corpus = { dev: 1n, ino: 9_007_199_254_740_992n };
+  const folders = (ino: bigint) => windowsPublishPrivacy(undefined, async () =>
+    Object.assign(await lstat(tmpdir(), { bigint: true }), { dev: corpus.dev, ino }));
+  await folders(corpus.ino + 1n).assertDirectory(tmpdir(), corpus);
+  await assert.rejects(folders(corpus.ino).assertDirectory(tmpdir(), corpus), /^Error: The policy directory is unsafe: /u);
+});
+
+void test("two folders at one path whose file numbers differ only in the last digit get different root ids", () => {
+  const at = (ino: bigint) => rootIdentity({ root: "/corpus", identity: { dev: 1n, ino } });
+  assert.notEqual(at(9_007_199_254_740_992n), at(9_007_199_254_740_993n));
+});
 
 // One suite so the cases share a single PowerShell session.
 void test("Windows approval policy", { skip: windowsOnly }, (suite) => withSharedPowerShell(async () => {
