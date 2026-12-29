@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
+      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record or pivot design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -2460,7 +2460,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn decision: records and lists design decisions",
+      "label": "cairn decision: records, lists and pivots design decisions",
       "pointers": [
         {
           "path": "packages/cli/src/decision-command.ts",
