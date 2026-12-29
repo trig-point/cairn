@@ -1092,6 +1092,26 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	assert.equal(sidecar.connections.length, connected);
 });
 
+void test("role-writing tools require a known session", async context => {
+	for (const [request, respond, requestType] of [
+		[{name: "director_role_set", arguments: {agent: "lane-one", action: "set"}},
+			commandPlane({type: "director.role.result", outcome: "done"}, []), "director.role.request"],
+		[setTo("lane-one"), () => result({kind: "orchestrator-set", itemId: "item-1", state: "running"}),
+			"tracked-work.director.request"],
+	] as const) {
+		const sidecar = await host(context, respond);
+		const known = await machine(context, sidecar.port);
+		assert.equal((await known.call(request)).isError, false, request.name);
+		assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: requestType, paneId: PANE});
+		const connected = sidecar.connections.length;
+		const shared = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+		const refused = await shared.call(request);
+		assert.equal(refused.isError, true, request.name);
+		assert.match(refused.text, /^\[pane-proof-needed\]/u, request.name);
+		assert.equal(sidecar.connections.length, connected, request.name);
+	}
+});
+
 void test("pull_request_agent reads without a pane, names with one, and a Mac host's shared process names the CLI command", async context => {
 	const sidecar = await host(context, () => ({type: ["pull-request-agent", "result"].join("."), result: {kind: "answer", repository: "Acme/Widgets", state: "nobody", agents: []}}));
 	const {call} = await machine(context, sidecar.port);

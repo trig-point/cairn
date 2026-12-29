@@ -1814,6 +1814,38 @@ void test("the board setting changes for the director and for a command on the h
   assert.equal(code(command({})), "internal");
 });
 
+void test("the named director keeps Director when naming itself on the board", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracked-work-board-role-"));
+  const ref = { kind: "cairn", node: DEFAULT_NODE, value: "cairn-director" } as const;
+  const director = { ref, name: "example-director" };
+  const identities = new SenderIdentityStore({
+    path: join(dir, "identity.sqlite"),
+    readDesignatedDirector: () => ({ ref, label: director.name, updatedAt: readAt }),
+  });
+  context.after(() => { identities.close(); rmSync(dir, { recursive: true, force: true }); });
+  const base = agent({ id: director.name });
+  const running = { ...base, message: { ...base.message, cairnAgentId: ref.value, cairnAgentIdStatus: "bound" as const } };
+  let published = 0;
+  const diagnostics: string[] = [];
+  const { direct, register } = harness(context, {
+    fleet: () => ({ roster: [running], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }),
+    checkDirector: () => director,
+    onOrchestratorNamed: createBoardOrchestratorRoleHandler({
+      identities,
+      published: () => { published += 1; },
+      diagnostics: message => diagnostics.push(message),
+    }),
+  });
+  const project = register(registration({ projectRef: { externalId: "project-1" } }));
+  assert.ok(project.type === "tracked-work.registered");
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: project.itemId, name: director.name }),
+    { kind: "orchestrator-set", itemId: project.itemId, state: "running", roleMissing: true });
+  assert.deepEqual(identities.listRoles(), []);
+  assert.equal(identities.roleForRef(ref), "director");
+  assert.equal(published, 0);
+  assert.deepEqual(diagnostics, []);
+});
+
 void test("board orchestrator writes save Orchestrator and notify one running unroled agent, preserve a saved Lane as roleMissing, and ignore repeats, refusals and ambiguous names", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "tracked-work-board-role-"));
   const identities = new SenderIdentityStore({ path: join(dir, "identity.sqlite") });
