@@ -1863,9 +1863,9 @@ export class SpawnHandler {
   private orchestratorRefusal(message: AgentSpawnMessage, requester: SpawnRequester): string | undefined {
     const startsOrchestrator = message.orchestrator === true
       || requester.orchestrator === true
-      || (message.resumeSessionId === undefined && roleForAgentName(message.name) === "orchestrator");
+      || roleForAgentName(message.name) === "orchestrator";
     if (!startsOrchestrator || !this.lacksMuseRead(message)) return undefined;
-    return `Cairn can't read Muse's conversation on ${message.nodeId} yet, so Muse can't start as an orchestrator there.`;
+    return `Muse can't be an orchestrator on ${message.nodeId} yet.`;
   }
 
   private lacksMuseRead(message: AgentSpawnMessage): boolean {

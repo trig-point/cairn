@@ -1467,8 +1467,8 @@ void test("automatic Muse orchestrator placement skips machines that do not read
   try {
     const refused = await handler.handleManagedMessage(message, requester);
     assert.partialDeepStrictEqual(refused, { status: "reusable",
-      message: "No eligible machine. machine-a: Cairn can't read Muse's conversation on machine-a yet, so Muse can't start as an orchestrator there.; "
-        + "machine-b: Cairn can't read Muse's conversation on machine-b yet, so Muse can't start as an orchestrator there." });
+      message: "No eligible machine. machine-a: Muse can't be an orchestrator on machine-a yet.; "
+        + "machine-b: Muse can't be an orchestrator on machine-b yet." });
     supportedNode = "machine-b";
     assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
       { status: "confirm", offer: { nodeId: supportedNode } });

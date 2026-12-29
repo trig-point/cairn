@@ -23,6 +23,8 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "muse-1.4.25-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.4.28-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-ask-me-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-after-tool-idle-plain.txt", agentKind: "muse", emptyPrompt: true },
+  { fileName: "muse-1.5.5-after-tool-working-plain.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.5.5-windows-empty-ansi.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.5.5-windows-draft-ansi.txt", agentKind: "muse", emptyPrompt: false },
   { fileName: "muse-1.4.25-typed-plain.txt", agentKind: "muse", emptyPrompt: false },
@@ -346,13 +348,4 @@ void test("any right-aligned notice may stand under the Claude mode footer, and 
   assert.deepEqual(reading(running), reading(turn.join("\n")));
   const permission = `${readPromptFixture("live-boxes/claude-2.1.289-permission-ls-ansi.txt").trimEnd()}\n${hint}`;
   assert.equal(recognizeEmptyPrompt(permission, "claude"), false);
-});
-
-void test("Muse's empty prompt is recognised after a tool run adds ctrl+o to expand to its upper rule", () => {
-  const fresh = readPromptFixture("muse-1.5.5-ask-me-plain.txt");
-  const expanded = fresh
-    .replace("Voice input (\u2325 + v to start) ", "Voice input (\u2325 + v to start) \u00b7 ctrl+o to expand ")
-    .replace("Ask me", "YOLO");
-  assert.equal(recognizeEmptyPrompt(expanded, "muse"), true);
-  assert.equal(recognizeEmptyPrompt(expanded.replace("\n\u276f\n", "\n\u276f draft\n"), "muse"), false);
 });

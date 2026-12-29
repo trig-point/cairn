@@ -1552,7 +1552,7 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
 const MUSE_COMPOSER_RULE = /^─{2,} Voice input \((?:⌥ \+ v|Alt\+V) to start\)(?: · ctrl\+o to expand)? ─{10,}$/u;
 // The last part names the permission mode. Any word passes; the rest of the box says whether it is empty.
 const MUSE_FOOTER = /^[^·]+(?: · [^·]+){3,}$/u;
-const MUSE_ACTIVITY = /^[◈◇] .+ \([^()]+ · esc to interrupt\)$/u;
+const MUSE_ACTIVITY = /^[◈◇◆] .+ \((?:[^()]+ · )?esc to interrupt\)$/u;
 
 function isMuseEmptyPrompt(rows: readonly PromptRow[]): boolean {
   const footer = rows.at(-1);

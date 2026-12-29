@@ -179,7 +179,7 @@ void test("a relayed Muse orchestrator start succeeds on a machine that reads Mu
     const refused = await relay.relay("source", { ...frame, requestId: "req-unread", nodeId: "unread-box", name: "boss-muse", kind: "muse", profile: null, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);
     assert.partialDeepStrictEqual(refused, {
       outcome: "refused",
-      message: "Cairn can't read Muse's conversation on unread-box yet, so Muse can't start as an orchestrator there. (not dispatched)",
+      message: "Muse can't be an orchestrator on unread-box yet. (not dispatched)",
     });
     const managedRefused = await relay.relay("source", {
       type: "connector.agent.spawn", requestId: "req-managed-unread", name: "boss-muse", kind: "muse",
@@ -190,7 +190,7 @@ void test("a relayed Muse orchestrator start succeeds on a machine that reads Mu
     assert.partialDeepStrictEqual(managedRefused, {
       outcome: "placement",
       status: "reusable",
-      message: "Cairn can't read Muse's conversation on unread-box yet, so Muse can't start as an orchestrator there.",
+      message: "Muse can't be an orchestrator on unread-box yet.",
     });
     assert.deepEqual([createdPanes, recorded], [[], []]);
     const started = await relay.relay("source", { ...frame, requestId: "req-reading", nodeId: "reading-mac", name: "boss-muse", kind: "muse", profile: null, orchestrator: true, senderPane: "director-pane" }, new AbortController().signal);

@@ -301,49 +301,40 @@ void test("only the operator's own page starts an orchestrator, and its role is 
   }
 });
 
-void test("a Muse orchestrator start from the page succeeds on a machine that reads Muse and is refused before a pane on one that does not", async (context) => {
-  for (const museRead of [false, true]) {
-    const saved: string[] = [];
-    const roleForRef = (ref: Readonly<{ kind: string; value?: string }>) =>
-      saved.some((row) => row.startsWith(`${ref.kind}:${"value" in ref ? ref.value ?? "" : ""}:`)) ? "orchestrator" as const : undefined;
-    const harness = await identityHarness({ museRead, roleForRef });
-    try {
-      const startRole = () => operatorStartRole({ feed: harness.consumer, published: () => undefined, onError: () => undefined,
-        identities: { roleForRef, setRole: (ref, role) => {
-          saved.push(`${ref.kind}:${"value" in ref ? ref.value : ""}:${role}`);
-          return { ref, role, updatedAt: "" };
-        } } });
-      const controller = new FeedLeaseRouterController(harness.consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
-        { spawnHandler: handlerFor(harness), startRole });
-      context.after(() => { controller.close(); });
-      const route = controller.createDispositionTable()["agent.spawn"];
-      assert.equal(route.kind, "handler");
-      const replies: ServerMessage[] = [];
-      const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
-        nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: (reply) => replies.push(reply),
-        sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
-      controller.openConnection(operator);
-      const refusal = `Cairn can't read Muse's conversation on ${IDENTITY_NODE_ID} yet, so Muse can't start as an orchestrator there.`;
-      const explicitMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-muse"), kind: "muse", orchestrator: true };
-      const namedMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-orch"), kind: "muse" };
-      if (!museRead) {
-        for (const message of [explicitMessage, namedMessage]) {
-          await route.handle(message, operator);
-          const reply = replies.at(-1)!;
-          assert.equal(reply.type === "error" ? reply.message : reply.type, refusal);
-        }
-        assert.deepEqual(harness.world.methods.filter((method) => method === "workspace.create" || method === "pane.split"), []);
-        assert.deepEqual(saved, []);
-      } else {
-        await route.handle(explicitMessage, operator);
-        const reply = replies.at(-1)!;
-        assert.equal(reply.type, "agent.spawned", JSON.stringify(reply));
-        await until(() => harness.consumer.getRoster().some((entry) => entry.message.name === "boss-muse" && entry.message.role === "orchestrator"),
-          "boss-muse listed with orchestrator role");
-      }
-    } finally {
-      await harness.stop();
+void test("a Muse orchestrator start or -orch resume from the page is refused before a pane on a machine that does not read Muse", async (context) => {
+  const saved: string[] = [];
+  const roleForRef = (ref: Readonly<{ kind: string; value?: string }>) =>
+    saved.some((row) => row.startsWith(`${ref.kind}:${"value" in ref ? ref.value ?? "" : ""}:`)) ? "orchestrator" as const : undefined;
+  const harness = await identityHarness({ sessionFind: () => true, roleForRef });
+  try {
+    const startRole = () => operatorStartRole({ feed: harness.consumer, published: () => undefined, onError: () => undefined,
+      identities: { roleForRef, setRole: (ref, role) => {
+        saved.push(`${ref.kind}:${"value" in ref ? ref.value : ""}:${role}`);
+        return { ref, role, updatedAt: "" };
+      } } });
+    const controller = new FeedLeaseRouterController(harness.consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
+      { spawnHandler: handlerFor(harness), startRole });
+    context.after(() => { controller.close(); });
+    const route = controller.createDispositionTable()["agent.spawn"];
+    assert.equal(route.kind, "handler");
+    const replies: ServerMessage[] = [];
+    const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+      nodeIdDefault: IDENTITY_NODE_ID, version: 45, peerCapabilities: [], send: (reply) => replies.push(reply),
+      sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+    controller.openConnection(operator);
+    const refusal = `Muse can't be an orchestrator on ${IDENTITY_NODE_ID} yet.`;
+    const explicitMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-muse"), kind: "muse", orchestrator: true };
+    const namedMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-orch"), kind: "muse" };
+    const resumedNamedMessage: AgentSpawnMessage = { ...spawnMessage("claude", "boss-orch", ENDED_SESSION), requestId: "spawn-boss-orch-resume", kind: "muse" };
+    for (const message of [explicitMessage, namedMessage, resumedNamedMessage]) {
+      await route.handle(message, operator);
+      const reply = replies.at(-1)!;
+      assert.equal(reply.type === "error" ? reply.message : reply.type, refusal);
     }
+    assert.deepEqual(harness.world.methods.filter((method) => method === "workspace.create" || method === "pane.split"), []);
+    assert.deepEqual(saved, []);
+  } finally {
+    await harness.stop();
   }
 });
 
