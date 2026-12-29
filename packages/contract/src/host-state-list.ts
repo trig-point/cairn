@@ -145,7 +145,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
   ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
   ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
-  ...leftAlone("Review runs go on during an update.", { state: ["review-runs", "review-unsent", "review-choices"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
+  ...leftAlone("Review runs go on during an update.", { state: ["review-runs", "review-unsent"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
   ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
   ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
   ...leftAlone("Agents' own commands write it.", { state: ["ask-receipts"], connector: ["lane-starts.sqlite*"] }),

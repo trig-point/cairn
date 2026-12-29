@@ -2244,7 +2244,7 @@
       "from": "cli",
       "to": "connector-core",
       "kind": "socket",
-      "label": "Stores each review panel run, its decisions, repair checks",
+      "label": "Stores panel runs, skipped panels, findings decisions and repair checks",
       "pointers": [
         {
           "path": "packages/cli/src/review-request.ts",

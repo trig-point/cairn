@@ -30,6 +30,7 @@ const paidReceiptBusyMs = 50;
 const unmeasuredStartSpacingMs = 30_000;
 const selectedCapacityKey = "@review-capacity";
 const approvalKey = (profile: string) => `@approval:${profile}`;
+const noPanelProfile = "@no-panel";
 
 export type ReviewAdmissionService = Readonly<{ directory: string; uid: number; nodeId: string; profile?: ReviewProfileInput }>;
 export type ReviewCapacitySnapshot = Readonly<{ activity: ReviewActivity | null; calibration: ReviewCalibration | null }>;
@@ -511,9 +512,15 @@ export class ReviewAdmission {
       this.authority();
       const panel = this.database.prepare("SELECT * FROM panels WHERE id=?").get(id) as Panel | undefined;
       const gone = panel?.lock !== lock.name || this.expired(panel);
-      if (!gone && result && this.database.prepare(`UPDATE requests SET state='finished', exit_code=?, stdout=?, stderr=?,
-        finished_at=? WHERE id=? AND state='accepted'`).run(result.exitCode, result.stdout, result.stderr, this.host.wall(), id).changes !== 1)
-        throw new Error("Review result could not be recorded");
+      if (!gone && result) {
+        const values = [result.exitCode, result.stdout, result.stderr, this.host.wall()] as const;
+        const saved = panel.profile === noPanelProfile
+          ? this.database.prepare(`INSERT INTO requests (id,fingerprint,boot,pid,birth,state,exit_code,stdout,stderr,finished_at)
+            VALUES (?,?,?,?,?,'finished',?,?,?,?)`).run(id, panel.fingerprint, panel.boot, panel.pid, panel.birth, ...values)
+          : this.database.prepare(`UPDATE requests SET state='finished', exit_code=?, stdout=?, stderr=?,
+            finished_at=? WHERE id=? AND state='accepted'`).run(...values, id);
+        if (saved.changes !== 1) throw new Error("Review result could not be recorded");
+      }
       if (panel?.lock === lock.name) this.remove(id);
       return gone;
     });
@@ -729,7 +736,7 @@ export class ReviewAdmission {
     const unresolved = others.filter(other => other.phase === "unresolved");
     if (unresolved.length > 0) throw new Error(unknownOwnership);
     if (judgeRow(panel)) return !others.some(other => judgeRow(other) && (other.phase === "reserved" || other.phase === "running"));
-    const panels = others.filter(other => !judgeRow(other));
+    const panels = others.filter(other => !judgeRow(other) && other.profile !== noPanelProfile);
     if (panels.some(other => other.phase === "reserved" || other.phase === "burst" ||
       other.phase === "queued" && other.seq < panel.seq && other.step === panel.step)) return false;
     const active = panels.filter(other => other.phase === "running");
@@ -755,7 +762,7 @@ export class ReviewAdmission {
   wall(): number { return this.host.wall(); }
 
   async grant(id: string, signal: AbortSignal, sampleHost?: RecoveryProbe, waitMs = reviewSlotWaitMs,
-    budgetMs = apiStageBudgetMs): Promise<void> {
+    budgetMs = apiStageBudgetMs, beforeAccept?: () => Promise<void>): Promise<void> {
     const began = this.host.now();
     const deadline = this.host.wall() + waitMs;
     let update = began;
@@ -770,14 +777,17 @@ export class ReviewAdmission {
           if (!this.eligible(panel)) return false;
           this.setPhase(id, "reserved");
           if (!stepRow(panel)) this.database.prepare("UPDATE panels SET ends=? WHERE id=?").run(this.endsAfter(budgetMs), id);
-          if (panel.fingerprint !== null) {
-            if (this.database.prepare("SELECT 1 FROM requests WHERE id=?").get(id)) throw new ReviewRequestTaken();
-            this.database.prepare("INSERT INTO requests (id,fingerprint,boot,pid,birth,state) VALUES (?,?,?,?,?,'accepted')")
-              .run(id, panel.fingerprint, panel.boot, panel.pid, panel.birth);
-          }
+          if (!beforeAccept) this.accept(panel);
           return true;
         });
-        if (granted) return;
+        if (granted) {
+          if (beforeAccept) {
+            await beforeAccept();
+            signal.throwIfAborted();
+            this.reconcile(() => this.accept(this.panel(id)));
+          }
+          return;
+        }
         if (sampleHost) recovery = await this.reclaimStoppedCalibration(id, sampleHost, signal, recovery);
         if (this.host.now() - update >= 2_000) {
           const holder = platform.windows ? this.waitingHolder(id) : undefined;
@@ -790,9 +800,16 @@ export class ReviewAdmission {
     } catch (error) { await this.finish(id, true); throw error; }
   }
 
+  private accept(panel: Panel): void {
+    if (panel.fingerprint === null) return;
+    if (this.database.prepare("SELECT 1 FROM requests WHERE id=?").get(panel.id)) throw new ReviewRequestTaken();
+    this.database.prepare("INSERT INTO requests (id,fingerprint,boot,pid,birth,state) VALUES (?,?,?,?,?,'accepted')")
+      .run(panel.id, panel.fingerprint, panel.boot, panel.pid, panel.birth);
+  }
+
   private waitingHolder(id: string): number | undefined {
     const waiting = this.panel(id);
-    const others = this.panels().filter(other => other.id !== id && !other.settled && !judgeRow(other));
+    const others = this.panels().filter(other => other.id !== id && !other.settled && !judgeRow(other) && other.profile !== noPanelProfile);
     const ahead = others.find(other => other.phase === "reserved" || other.phase === "burst" ||
       other.phase === "queued" && other.seq < waiting.seq && other.step === waiting.step);
     if (ahead) return ahead.pid;
@@ -806,7 +823,7 @@ export class ReviewAdmission {
     if (step?.phase !== "stopped" || !step.boot || !this.host.boot) return undefined;
     const sameBoot = step.boot === this.host.boot;
     if (sameBoot && (step.drained === null || !natural(step.drained) || step.drained > this.host.now())) return undefined;
-    const first = this.database.prepare("SELECT id FROM panels WHERE phase='queued' AND step IS NULL ORDER BY seq LIMIT 1").get();
+    const first = this.database.prepare("SELECT id FROM panels WHERE phase='queued' AND step IS NULL AND profile != ? ORDER BY seq LIMIT 1").get(noPanelProfile);
     if (first?.id !== id) return undefined;
     const panels = this.panels().filter(panel => panel.step === step.id);
     if (panels.some(panel => sameBoot ? !panel.settled || panel.boot !== step.boot : panel.boot === this.host.boot))
@@ -899,13 +916,14 @@ export class ReviewAdmission {
     });
   }
 
-  admit(id: string, profile: string, fingerprint: string): ReviewRequestState {
-    if (profile.startsWith("@")) throw new Error("Invalid review profile");
+  /** A null profile holds the ID while the host records a skip, without waiting for panel capacity. */
+  admit(id: string, profile: string | null, fingerprint: string): ReviewRequestState {
+    if (profile?.startsWith("@")) throw new Error("Invalid review profile");
     let queued = false;
     return this.withNewLock(id, lock => this.reconcile((): ReviewRequestState => {
       const known = this.requestState(id, fingerprint);
       if (known) return known;
-      this.insertHeld(id, profile, lock, reviewSlotWaitMs, fingerprint);
+      this.insertHeld(id, profile ?? noPanelProfile, lock, reviewSlotWaitMs, fingerprint);
       queued = true;
       return { kind: "queued" };
     }), () => queued);

@@ -77,12 +77,11 @@ than half gave a verdict. It does not mean they said `SHIP`, so read each verdic
 
 ## Let Cairn choose the panel
 
-Add `--panel auto` to `cairn review-panel`. When the host enables panel selection
-and knows the pull request, it can choose fewer reviewers or skip a text-only change.
-If it cannot verify that the smaller panel applies, it runs the full panel.
+Use `cairn review-panel --panel auto`. If the host enables panel selection and
+knows the pull request, it can choose fewer reviewers or skip a text-only change.
+Cairn runs the full panel whenever it cannot verify that a smaller panel applies.
 
-A skipped panel prints `panelStatus: "not-needed"`. No reviewers ran and no review
-verdict was recorded.
+A skipped panel prints `panelStatus: "not-needed"` and records no review verdict.
 
 ## Check a repair
 
@@ -109,7 +108,7 @@ The command prints one line of JSON. `result` is one of:
 - `fail`: a finding is still open, the changes bring a new fault, or they hold something unrelated.
   `text` has the reasons, or `receipt` has them for an answer the host
   already had. Push a new commit and check that one.
-- `not-needed`: this commit has a passed review of its own.
+- `result: "not-needed"` means this commit already has a passed review of its own.
 - `not-checked`: nothing was decided. `cause` says why. Fix that and use a new request ID, unless it says
   to repeat the same request.
 - `not-read`: the stored reviews could not be read. `cause` says why.
