@@ -5062,7 +5062,7 @@ export class ActionExecutor {
   ): Promise<Readonly<{ kind: "proceed"; modelUnchecked?: true }> | Readonly<{ kind: "stop" }> | Readonly<{ kind: "settlement"; settlement: ManagedStartSettlement }>> {
     if (sample.marker.runtime?.kind !== "gemini" || sample.marker.requestedModel === undefined) return { kind: "proceed" };
     if (typeof sample.marker.deadlineAtMs === "number" && this.wallClock().getTime() > sample.marker.deadlineAtMs) {
-      this.onDiagnostic("Gemini start model was not checked because its start deadline passed");
+      this.onDiagnostic("Gemini's model at launch was not checked: its deadline passed");
       return { kind: "proceed", modelUnchecked: true };
     }
     const outcome = await this.checkGeminiStartModel(entry, {
@@ -5077,7 +5077,7 @@ export class ActionExecutor {
       },
     });
     if (outcome.kind === "unread") {
-      this.onDiagnostic("Gemini start model was not checked because the screen could not be read");
+      this.onDiagnostic("Gemini's model at launch was not checked: the screen could not be read");
       return { kind: "proceed", modelUnchecked: true };
     }
     if (outcome.kind === "ok") return { kind: "proceed" };
