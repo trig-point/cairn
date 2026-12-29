@@ -14,6 +14,7 @@ const DUE_HOUR = 6;
 const FIRST_DAY = "2026-12-17";
 const OLDEST_DAYS_BACK = 30;
 const SEATS_NAMED = 5;
+const REASONS_NAMED = 5;
 
 const easternHour = new Intl.DateTimeFormat("en-US", { timeZone: reportTimeZone, hour: "2-digit", hourCycle: "h23" });
 const shortDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
@@ -57,6 +58,22 @@ function tokenText(reports: readonly ReviewReportFigures[]): string | undefined 
   return `Tokens: ${[...bills].map(([billing, sum]) => `${billing} ${sum.atLeast ? "at least " : ""}${sum.tokens}`).join(", ")}.`;
 }
 
+function workerText(reports: readonly ReviewReportFigures[]): string | undefined {
+  const reasons = new Map<string, number>();
+  let noAnswer = 0;
+  for (const { day } of reports) {
+    noAnswer += day.unknownWorker?.noAnswer ?? 0;
+    for (const { reason, runs } of day.unknownWorker?.reasons ?? []) reasons.set(reason, (reasons.get(reason) ?? 0) + runs);
+  }
+  const listed = [...reasons].sort((left, right) => right[1] - left[1]).slice(0, REASONS_NAMED).map(([reason, runs]) => `${reason}: ${runs}`);
+  if (reasons.size > REASONS_NAMED) listed.push(`${reasons.size - REASONS_NAMED} more`);
+  const parts = [
+    listed.length === 0 ? undefined : `Started without knowing who works on the pull request: ${listed.join("; ")}.`,
+    noAnswer === 0 ? undefined : `Rounds with no answer on who works: ${noAnswer}.`,
+  ].filter((part) => part !== undefined);
+  return parts.length === 0 ? undefined : parts.join(" ");
+}
+
 function heading(dates: readonly string[]): string {
   const first = dates[0]!;
   const last = dates.at(-1)!;
@@ -72,6 +89,7 @@ function figures(reports: readonly ReviewReportFigures[], single: boolean): stri
     rounds > 0 ? `${rounds} panel rounds.` : undefined,
     rounds > 0 ? seatText(reports) : undefined,
     rounds > 0 ? tokenText(reports) : undefined,
+    workerText(reports),
     empty.length === 0 ? undefined : single ? "No panel rounds recorded." : `No panel rounds recorded: ${empty.join(", ")}.`,
   ].filter((part) => part !== undefined);
 }

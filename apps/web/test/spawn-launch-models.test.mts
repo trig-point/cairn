@@ -209,6 +209,12 @@ void test("Confirm and start says that the named machine does not take the level
   assert.deepEqual(retry.placement.confirmation, offer);
 });
 
+void test("Spawn offers the five Helium efforts on the base model", () => {
+  assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium"), ["minimal", "low", "medium", "high", "xhigh"]);
+  assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium-minimal"), []);
+  assert.equal(effortOptionsForKind("gemini", "gemini-4-neon").includes("minimal"), false);
+});
+
 void test("a machine's reported muse models replace the built-in list", () => {
   const snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("member", { muse: ["muse-reported-1"] }), OBSERVED_AT);
   const feed = snapshot.feeds.find((candidate) => candidate.machine === "member");

@@ -1,5 +1,5 @@
 import { REPOSITORY_MAP_BRANCH } from "@cairn/contract/architecture";
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { GITHUB_WEB_ORIGIN, isSameRepository } from "@cairn/contract/config-values";
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { MAP_READ_CAPS, type PullRequestLookup, type RepositoryMapSource } from "./architecture-maps.ts";
 import { REVISION, record, type GitHubMergeReader } from "./tracked-work-github.ts";
@@ -39,7 +39,7 @@ export function githubMapSource(
     if (reply.errors.length > 0) return couldNot(`read-error: ${String(reply.errors[0]!.message)}`);
     const found = record(reply.data.repository);
     if (found === undefined) return couldNot("repository-unreadable");
-    if (String(found.nameWithOwner).toLowerCase() !== repository.toLowerCase() || (link !== undefined && found.databaseId !== link.githubId)) {
+    if (!isSameRepository(repository, String(found.nameWithOwner)) || (link !== undefined && found.databaseId !== link.githubId)) {
       return couldNot("repository-mismatch");
     }
     return { kind: "found" as const, repository: found };

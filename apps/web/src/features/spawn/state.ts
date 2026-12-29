@@ -357,7 +357,7 @@ export function draftFromRecentLane(lane: RecentClosedLane): SpawnDraft {
     ...emptySpawnDraft,
     machine: lane.machine, name: lane.name, kind: lane.kind,
     workingDirectory: lane.workingDirectory ?? "", model: lane.model ?? "", effort,
-    ...(lane.kind !== "muse" && lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
+    ...(lane.sessionId !== null ? { resumeSessionId: lane.sessionId } : {}),
     ...(lane.sessionId !== null && resumesAtSessionSettings(lane.kind) ? { model: "", effort: "" } : {}),
   };
 }

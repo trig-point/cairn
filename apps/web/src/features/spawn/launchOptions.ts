@@ -1,8 +1,12 @@
 import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   BUILT_IN_LAUNCH_MODELS,
+  GEMINI_HELIUM_EFFORTS,
+  GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   isDirectStartKind,
   SUPPORTED_AGENT_KINDS,
+  agentKindAcceptsEffort,
   type AgentEffortLevel,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -40,8 +44,10 @@ export function effortOptionsForKind(
   resuming = false,
 ): readonly AgentEffortLevel[] {
   if (usesGeminiModelEffort(kind, model, feedList(feeds)[0])) return [];
+  if (kind === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_EFFORTS;
   const agentKind = supportedKind(kind);
   const levels = agentKind === undefined ? [] : AGENT_EFFORT_LEVELS_BY_KIND[agentKind];
+  if (agentKind === "gemini") return levels.filter((effort) => effort !== "minimal");
   const catalogs = modelCatalogs(kind, model, feeds, resuming);
   return levels.filter((level) => catalogs.every((feed) =>
     feed.codexModelEfforts?.find((entry) => entry.model === model)?.efforts.includes(level) === true));
@@ -69,8 +75,9 @@ export function usesGeminiModelEffort(
 ): boolean {
   const suffixStart = model?.lastIndexOf("-") ?? -1;
   return kind === "gemini" && model !== undefined
-    && machineFeed?.launchModels?.gemini?.includes(model) === true
-    && suffixStart > 0 && kindAcceptsEffort(kind, model.slice(suffixStart + 1));
+    && (GEMINI_HELIUM_MODELS.some(variant => variant !== GEMINI_HELIUM_MODEL && variant === model)
+      || machineFeed?.launchModels?.gemini?.includes(model) === true)
+    && suffixStart > 0 && agentKindAcceptsEffort(kind, model.slice(suffixStart + 1));
 }
 
 /** The draft as it is sent and saved: a level its model doesn't take is left to the agent. */
@@ -95,7 +102,7 @@ export function knownModelsForKind(
 }
 
 export function kindAcceptsEffort(kind: string, effort: string): boolean {
-  return (effortOptionsForKind(kind) as readonly string[]).includes(effort);
+  return agentKindAcceptsEffort(kind, effort);
 }
 
 /** Why this agent type cannot start in bypass on any machine. */
