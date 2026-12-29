@@ -6,10 +6,10 @@ import {
 import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { verifySettingsOperator } from "./settings-http.ts";
-import type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+import type { ClosedLaneCandidate } from "./seen-agents.ts";
 import { readFleet } from "./tracked-work-owners.ts";
 
-export type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+export type { ClosedLaneCandidate } from "./seen-agents.ts";
 
 const text = (value: string | null | undefined): string | undefined => {
   const trimmed = value?.trim();

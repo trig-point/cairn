@@ -1,7 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { SEEN_AGENTS_SCHEMA } from "@cairn/connector";
 import { supportedAgentKindFor, type AgentStateMessage } from "@cairn/contract";
-import type { ClosedLaneCandidate } from "./spawn/reservations.ts";
+
+export type ClosedLaneCandidate = Readonly<{
+  name: string; machine: string; kind: string; phase: string; order: number;
+  workingDirectory?: string | undefined; endedAt?: string | undefined;
+  startedAt?: string | undefined; occurrenceId?: string | undefined;
+  sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
+  /** From the roster's record, which gives way to an attempt row of the same conversation. */
+  seen?: true;
+}>;
 
 export const SEEN_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 export const SEEN_KEPT_PER_MACHINE = 200;

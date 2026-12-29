@@ -13,16 +13,7 @@ import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
-import { SeenAgents } from "../seen-agents.ts";
-
-export type ClosedLaneCandidate = Readonly<{
-  name: string; machine: string; kind: string; phase: string; order: number;
-  workingDirectory?: string | undefined; endedAt?: string | undefined;
-  startedAt?: string | undefined; occurrenceId?: string | undefined;
-  sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
-  /** From the roster's record, which gives way to an attempt row of the same conversation. */
-  seen?: true;
-}>;
+import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
 
 export type ReservationPolicy = Readonly<{
   ceilings: Readonly<Record<string, number>>;
