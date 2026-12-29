@@ -21,6 +21,8 @@ type Event = {
   unannounced?: boolean;
 };
 type Parsed = { providers: ResetProvider[]; events: Event[] };
+type Reading = Parsed & { id: SourceId };
+type Joined = { event: Event; sources: Set<SourceId>; newEvent: boolean };
 type Week = { label: string; used: number; measuredAt: number; refreshAt: number; stable: boolean };
 type Options = {
   path: string;
@@ -152,7 +154,7 @@ const formatTime = (at: number) => new Intl.DateTimeFormat("en-US", {
 
 const schema = `
   CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, due INTEGER NOT NULL) STRICT;
-  CREATE TABLE IF NOT EXISTS baselines (key TEXT PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS baselines (key TEXT PRIMARY KEY, event TEXT NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS weeks (key TEXT PRIMARY KEY, used REAL NOT NULL, measured INTEGER NOT NULL, refresh INTEGER NOT NULL) STRICT;
 `;
 type Database = ReturnType<typeof openWalStore>;
@@ -229,33 +231,39 @@ export class ResetNews {
     }
   }
 
-  private publish(database: Database, providers: ResetProvider[], results: ({ id: SourceId } & Parsed | undefined)[]): void {
-    const pending = new Map<string, { event: Event; sources: Set<SourceId>; newEvent: boolean }>();
-    const readBaseline = database.prepare("SELECT at, event FROM baselines WHERE key = ?");
-    const saveBaseline = database.prepare("INSERT INTO baselines VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET at = excluded.at, event = excluded.event WHERE excluded.at >= at");
+  private joinReading(database: Database, result: Reading, provider: ResetProvider, pending: Map<string, Joined>): void {
+    const events = result.events.filter(event => event.provider === provider);
+    const baseline = `${result.id}:${provider}`;
+    const previous = database.prepare("SELECT event FROM baselines WHERE key = ?").get(baseline);
+    if (previous === undefined) {
+      const last = events.find(event => event.kind !== "announced");
+      database.prepare("INSERT INTO baselines VALUES (?, ?)").run(baseline, last?.key ?? "");
+    }
+    for (const event of events) {
+      const kind = event.kind === "announced" ? "announced" : "reset";
+      const id = `${provider}:${kind}:${event.key}`;
+      const match = pending.get(id) ?? { event, sources: new Set<SourceId>(), newEvent: false };
+      match.sources.add(result.id);
+      match.newEvent ||= event.kind !== "landed" || (previous !== undefined && event.key !== previous.event);
+      pending.set(id, match);
+    }
+  }
+
+  private publish(database: Database, providers: ResetProvider[], results: (Reading | undefined)[]): void {
+    const pending = new Map<string, Joined>();
     for (const result of results) {
       if (result === undefined) continue;
       for (const provider of providers.filter(provider => result.providers.includes(provider))) {
-        const baseline = `${result.id}:${provider}`;
-        const previous = readBaseline.get(baseline);
-        if (previous === undefined) {
-          const last = result.events.find(event => event.provider === provider && event.kind !== "announced");
-          saveBaseline.run(baseline, last?.at ?? 0, last?.key ?? "");
-        }
-        for (const event of result.events.filter(event => event.provider === provider)) {
-          const id = `${provider}:${event.kind === "announced" ? "announced" : "reset"}:${event.key}`;
-          const match = pending.get(id) ?? { event, sources: new Set<SourceId>(), newEvent: false };
-          match.sources.add(result.id);
-          match.newEvent ||= event.kind === "announced" || (event.kind === "banked" && (event.at ?? 0) > (this.options.now ?? Date.now)()) || (previous !== undefined && event.key !== previous.event && (event.at ?? 0) >= Number(previous.at));
-          pending.set(id, match);
-        }
+        this.joinReading(database, result, provider, pending);
       }
     }
+    const saveBaseline = database.prepare("UPDATE baselines SET event = ? WHERE key = ?");
+    const now = (this.options.now ?? Date.now)();
     for (const [id, { event, sources, newEvent }] of pending) {
-      if (event.kind === "banked" && (event.at ?? 0) <= (this.options.now ?? Date.now)()) continue;
+      if (event.kind === "banked" && (event.at ?? 0) <= now) continue;
       if (!newEvent || !this.options.post(id, this.notice(event, sources, database))) continue;
-      if (event.kind === "announced" || event.at === undefined) continue;
-      for (const source of sources) saveBaseline.run(`${source}:${event.provider}`, event.at, event.key);
+      if (event.kind === "announced") continue;
+      for (const source of sources) saveBaseline.run(event.key, `${source}:${event.provider}`);
     }
   }
 
