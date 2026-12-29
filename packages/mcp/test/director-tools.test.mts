@@ -1244,13 +1244,13 @@ void test("review_repair runs the command with the named authors and gives its a
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const asked = {repo: "/work/repo", repository: "owner/repo", pr: 7, head: "a".repeat(40), authors: ["gpt-6.2-sol", "person"], moved: ["F1=ABC-1"], requestId: "repair-one"};
+	const asked = {repo: "/work/repo", repository: "owner/repo", pr: 7, head: "a".repeat(40), targetBranch: "release", authors: ["gpt-6.2-sol", "person"], moved: ["F1=ABC-1:old"], requestId: "repair-one"};
 	const call = (more: object = {}) => client.callTool({name: "review_repair", arguments: {...asked, ...more}});
 	assert.deepEqual((await call()).content, [{type: "text", text: '{"result":"fail"}'}]);
 	answer = '{"result":"not-checked","cause":"\\"REPAIR: PASS\\" was not stored: the host refused"}\n';
 	assert.deepEqual((await call()).content, [{type: "text", text: answer.trim()}]);
 	ran.pop();
-	assert.deepEqual(ran, [["review-repair", "--repo=/work/repo", "--pr-repo=owner/repo", "--pr=7", `--head=${asked.head}`, "--author=gpt-6.2-sol", "--author=person", "--moved=F1=ABC-1", "--request-id=repair-one"]]);
+	assert.deepEqual(ran, [["review-repair", "--repo=/work/repo", "--pr-repo=owner/repo", "--pr=7", `--head=${asked.head}`, "--target-branch=release", "--author=gpt-6.2-sol", "--author=person", "--moved=F1=ABC-1:old", "--request-id=repair-one"]]);
 	assert.equal((await call({authors: []})).isError, true);
 	assert.equal((await call({repo: "repo"})).isError, true);
 	assert.equal(ran.length, 1);

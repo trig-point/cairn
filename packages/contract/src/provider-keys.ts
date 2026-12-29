@@ -79,7 +79,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   "not-openai-key": "This is not an OpenAI key",
 };
 
-/** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
+/** Sends no Authorization header: the route requires a person's browser sign-in. */
 export async function requestProviderKeys(request: ProviderKeysRequest, signal?: AbortSignal): Promise<ProviderKeysResult> {
   const response = await fetch(PROVIDER_KEYS_PATH, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),

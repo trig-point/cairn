@@ -105,7 +105,7 @@ export type ProviderAccountsResult = z.infer<typeof providerAccountsResultSchema
 export type ProviderAccount = z.infer<typeof account>;
 export type ProviderAccountsUnavailable = z.infer<typeof reason>;
 
-/** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
+/** Sends no Authorization header: the route requires a person's browser sign-in. */
 export async function requestProviderAccounts(request: ProviderAccountsRequest, signal?: AbortSignal): Promise<ProviderAccountsResult> {
   const response = await fetch(PROVIDER_ACCOUNTS_PATH, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),

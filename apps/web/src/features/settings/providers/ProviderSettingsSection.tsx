@@ -6,8 +6,9 @@ import { GatewayEndpoints } from "./GatewayEndpoints.tsx";
 import { GeminiKeys } from "./GeminiKeys.tsx";
 import { GeminiRow } from "./GoogleAccounts.tsx";
 
-export function ProviderSettingsSection({ accessSession = false, usage, fleetLive }: {
-  readonly accessSession?: boolean;
+export function ProviderSettingsSection({ operator = false, signInNeeded, usage, fleetLive }: {
+  readonly operator?: boolean;
+  readonly signInNeeded?: string | undefined;
   readonly usage: UsageReader | undefined;
   readonly fleetLive: boolean;
 }): React.JSX.Element {
@@ -18,22 +19,23 @@ export function ProviderSettingsSection({ accessSession = false, usage, fleetLiv
   return (
     <section className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="providers-heading">
       <h2 id="providers-heading" className="m-0 text-step-1 font-semibold">Providers</h2>
+      {signInNeeded === undefined ? null : <p className="m-0 text-ink-2">{signInNeeded}</p>}
       <ul className="m-0 grid list-none p-0">
         <li className="grid gap-2 border-t border-border py-3">
           <span>Claude</span>
-          <ClaudeAccounts operator={accessSession} snapshot={accounts?.claude} listLabel="Claude accounts" />
+          <ClaudeAccounts operator={operator} snapshot={accounts?.claude} listLabel="Claude accounts" />
           <BalancerLink balancer="claude" balancers={balancers} />
         </li>
         <li className="grid gap-2 border-t border-border py-3">
           <span>Codex</span>
-          <CodexAccounts operator={accessSession} snapshot={accounts?.codex} listLabel="Codex accounts" />
+          <CodexAccounts operator={operator} snapshot={accounts?.codex} listLabel="Codex accounts" />
           <BalancerLink balancer="codex" balancers={balancers} />
-          <GeminiKeys operator={accessSession} balancer="codex" />
+          <GeminiKeys operator={operator} balancer="codex" />
         </li>
       </ul>
-      <GeminiRow operator={accessSession} />
+      <GeminiRow operator={operator} />
       <BalancerLink balancer="gemini" balancers={balancers} />
-      <GatewayEndpoints operator={accessSession} />
+      <GatewayEndpoints operator={operator} />
       {reading.kind === "ready" ? null : <p role="status" className="m-0 text-step--1 text-ink-2">{usageStatusText(reading, fleetLive)}</p>}
     </section>
   );

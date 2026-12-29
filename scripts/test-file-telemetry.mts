@@ -22,7 +22,8 @@ type Rows = { rows: TestFileDuration[]; unreadable: number };
  * Mergify CLI 2026.12.31 displays JUnit names as classname.name, so qualify the class with the package.
  * Vitest adds its github-actions reporter only when no reporters are configured, so it is listed here.
  */
-export function vitestFileReport(suite: string): { reporters?: (string | [string, { suiteName: string; classnameTemplate: string }])[]; outputFile?: { junit: string } } {
+export function vitestFileReport(suite: string, shard?: { include: readonly string[]; passWithNoTests?: boolean }): { reporters?: (string | [string, { suiteName: string; classnameTemplate: string }])[]; outputFile?: { junit: string } } {
+  if (shard?.passWithNoTests === true && shard.include.length === 0) return {};
   const runnerTemp = process.env.RUNNER_TEMP;
   if (runnerTemp === undefined) return {};
   const packageName = (process.env.npm_package_name ?? basename(process.cwd())).replace(/[^A-Za-z0-9._-]/gu, "_");
