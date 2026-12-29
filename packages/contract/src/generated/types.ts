@@ -6,6 +6,11 @@ import type {
 import type {
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
+export type LocalSignInsChangedMessage = {
+  type: "local-sign-ins-changed";
+  requestId?: string | undefined;
+};
+
 export type FleetHealthGetMessage = {
   type: "fleet.health.get";
   requestId: string;
@@ -1512,6 +1517,7 @@ export type UsageGetMessage = {
   type: "usage.get";
   requestId: string;
   version: number;
+  limits?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
@@ -1623,6 +1629,206 @@ export type TrackedWorkMayStartResultMessage = {
   });
 };
 
+export type TrackedWorkPullRequestGetMessage = {
+  type: "tracked-work.pull-request.get";
+  requestId: string;
+  version: "1";
+  repository: string;
+  number: number;
+};
+
+export type TrackedWorkPullRequestResultMessage = {
+  type: "tracked-work.pull-request.result";
+  requestId: string;
+  answer: ({
+    kind: "reading";
+    commit: string;
+    branch: string;
+    headReadAt: string;
+    verifiedAt: string;
+    required: ({
+      kind: "read";
+      value: Array<{
+        name: string;
+        app: number | null;
+        sources: Array<"rule" | "protection">;
+      }>;
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    checks: ({
+      kind: "read";
+      value: ({
+        answer: "conflict";
+      } | {
+        answer: "nothing-required";
+        inQueue?: true | undefined;
+      } | {
+        answer: "failed";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "not-read";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "running";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "missing";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "from-queue";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "skipped";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "neutral";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      } | {
+        answer: "passed";
+        checks: Array<{
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        }>;
+        inQueue?: true | undefined;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    review: ({
+      kind: "read";
+      value: ({
+        kind: "round";
+        round: {
+          number: number;
+          result: "SHIP" | "HOLD" | "no-result" | "findings-not-recorded" | "not-recorded";
+          commit: string;
+          at: string;
+          worst: "critical" | "high" | "medium" | "low" | "none" | "not-recorded";
+          touches: Array<"security" | "keys" | "money" | "concurrency" | "data-migration" | "not-recorded">;
+          missing?: Array<string> | undefined;
+          targetBranch: string | null;
+          note?: string | undefined;
+        };
+      } | {
+        kind: "none-for-this-commit";
+        olderCommit: string | null;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+    ticket: ({
+      kind: "read";
+      value: ({
+        kind: "no-stored-link";
+      } | {
+        kind: "linked";
+        link: {
+          key: string;
+          readAt: string;
+        };
+        state: ({
+          kind: "read";
+          value: {
+            key: string;
+            title: string;
+            status: {
+              name: string;
+              category: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled";
+            };
+            project: string | null;
+            updatedAt: string;
+          };
+          readAt: string;
+        } | {
+          kind: "not-read";
+          reason: string;
+        });
+        otherLinksNotRead?: string | undefined;
+      });
+      readAt: string;
+    } | {
+      kind: "not-read";
+      reason: string;
+    });
+  } | {
+    kind: "changed";
+    firstCommit: string;
+    lastCommit: string;
+    firstBranch: string;
+    lastBranch: string;
+  } | {
+    kind: "not-read";
+    reason: string;
+  });
+};
+
 export type TrackedWorkRegisterMessage = {
   type: "tracked-work.register";
   requestId: string;
@@ -1663,6 +1869,7 @@ export type TrackedWorkOrchestratorSavedMessage = {
   type: "tracked-work.orchestrator.saved";
   requestId: string;
   itemId: string;
+  roleMissing?: true | undefined;
 };
 
 export type TrackedWorkLiftedStopsGetMessage = {
@@ -1876,6 +2083,7 @@ export type TrackedWorkDirectorResultMessage = {
     kind: "orchestrator-set";
     itemId: string;
     state: "running" | "ambiguous" | "unknown" | "not-running";
+    roleMissing?: true | undefined;
   } | {
     kind: "orchestrator-cleared";
     itemId: string;
@@ -2719,7 +2927,7 @@ export type ErrorMessage = {
     unread?: true | undefined;
   } | undefined;
   operationId?: string | undefined;
-  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
+  code: "validation-failed" | "unauthorized" | "forbidden-origin" | "not-found" | "machine-not-connected" | "already-owned" | "stale-owner" | "no-lease" | "input-overloaded" | "question-stale" | "answer-conflict" | "feed-unavailable" | "spawn-failed" | "ticket-waits" | "agent-name-taken" | "target-not-found" | "target-has-no-session" | "kill-refused-by-daemon" | "kill-not-sent" | "resync-required" | "delivery-unconfirmed" | "session-command-menu-open" | "version-mismatch" | "unknown-message-type" | "access-assertion-invalid" | "not-implemented" | "path-outside-root" | "machine-not-local" | "corpus-unavailable" | "no-corpus" | "corpus-write-refused" | "knowledge-record-upgrade-required" | "operation-conflict" | "operation-capacity-exhausted" | "not-canonical-machine" | "canonical-unreachable" | "corpus-inbox-refused" | "operator-session-required" | "too-soon" | "reply-over-cap" | "transcript-refused" | "file-refused" | "not-configured" | "not-sent" | "internal";
   message: string;
   fieldPath?: string | undefined;
   configKey?: string | undefined;
@@ -4276,6 +4484,7 @@ export type ClientMessage =
   | TrackedWorkSummaryGetMessage
   | TrackedWorkSliceGetMessage
   | TrackedWorkMayStartGetMessage
+  | TrackedWorkPullRequestGetMessage
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
@@ -4342,6 +4551,7 @@ export type ClientMessage =
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
+  | LocalSignInsChangedMessage
   | FleetHealthSnapshotMessage
   | TerminalKeysAcceptedMessage
   | TerminalOpenedMessage
@@ -4368,6 +4578,7 @@ export type ServerMessage =
   | TrackedWorkSummarySnapshotMessage
   | TrackedWorkSliceSnapshotMessage
   | TrackedWorkMayStartResultMessage
+  | TrackedWorkPullRequestResultMessage
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage

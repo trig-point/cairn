@@ -1,9 +1,18 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer as createHttpServer, type ServerResponse } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { text } from "node:stream/consumers";
+import { connect, createServer, type AddressInfo } from "node:net";
+import { deflateSync } from "node:zlib";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
-import { provisionReviewAdmission, ReviewAdmission, reviewBootIdentity } from "@cairn/critic-harness";
+import { credentialEndpoint, currentCredentialBoot, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity } from "@cairn/critic-harness";
 import { runReviewPanelCommand } from "../../src/review-panel/command.ts";
 import type { PanelSend } from "../../src/review-request.ts";
 import { gitIn } from "./backup-sandbox.mts";
@@ -165,3 +174,240 @@ export async function storedRunFixture(context: TestContext) {
 
 export const repoAnswer = (state: "nobody" | "worker" | "not-known", reason?: string) =>
   ({ kind: "answer" as const, repository: "owner/repo", number: 5, state, agents: [], ...reason === undefined ? {} : { reason } });
+
+export function approachArgs(file: string, id: string) {
+  return ["--mode", "approach", "--prompt-file", file, "--request-id", id, "--ticket", "CAI-4327", "--round", "R1", "--include", "muse-wonder"];
+}
+
+// The handoff files the credential owner publishes: the header, and a receipt that stamps it and its folder.
+export function writeGatewayHeader(scratch: string, baseUrl: string): string {
+  const folder = mkdtempSync(join(scratch, "seat-"));
+  const header = join(folder, "authorization.header");
+  writeFileSync(header, "Authorization: Bearer fixture-only\n", { mode: 0o600 });
+  const file = statSync(header, { bigint: true });
+  const directory = statSync(folder, { bigint: true });
+  const issuedAt = Date.now();
+  writeFileSync(join(folder, "route.json"), JSON.stringify({ version: 1, kind: "gateway",
+    endpoint: credentialEndpoint("gateway", baseUrl).href, boot: currentCredentialBoot(), issuedAt, expiresAt: issuedAt + 60_000,
+    header: [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":"), directory: [directory.dev, directory.ino].join(":") }),
+  { mode: 0o600 });
+  return header;
+}
+
+export async function approachGateway(context: TestContext, asked: (database: DatabaseSync) => string | undefined,
+  opened: (admission: ReviewAdmission) => void = () => {}) {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"), { readOnly: true });
+  context.after(() => database.close());
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      const { model } = JSON.parse(body) as { model: string };
+      const review = asked(database);
+      if (review !== undefined) response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model, review));
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const prior = { url: process.env.CAIRN_REVIEW_GATEWAY_BASE_URL, header: process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE };
+  context.after(() => {
+    if (prior.url === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL; else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = prior.url;
+    if (prior.header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE; else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = prior.header;
+  });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeGatewayHeader(scratch, baseUrl);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
+  const openAdmission = async () => {
+    const admission = await ReviewAdmission.open(directory, fixtureHost());
+    opened(admission);
+    return admission;
+  };
+  return { prompt, scratch, stderr, database, openAdmission };
+}
+
+export type GeminiRequest = { authorization: string | undefined; body: { model: string; reasoning_effort?: string; messages: { role: string; content: string | null }[] } };
+
+/** The Gemini gateway port and a config that names it, beside the round's own gateway. */
+export async function geminiGateway(context: TestContext, scratch: string, answer: (request: GeminiRequest, response: ServerResponse) => void) {
+  const requests: GeminiRequest[] = [];
+  const state = { keyStatus: 200 };
+  const server = createHttpServer((request, response) => {
+    void text(request).then(body => {
+      if (request.method === "GET") return void response.writeHead(state.keyStatus, { "content-type": "application/json" }).end('{"models":[]}');
+      const seen = { authorization: request.headers.authorization, body: JSON.parse(body) as GeminiRequest["body"] };
+      requests.push(seen);
+      answer(seen, response);
+    });
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  const clientKeyPath = join(scratch, "cairn", "client-key");
+  mkdirSync(join(scratch, "cairn"), { recursive: true });
+  writeFileSync(clientKeyPath, "fixture-gemini-key\n", { mode: 0o600 });
+  config.connector!.modelGateway = { mode: "gateway", relayUrl: "wss://127.0.0.1", clientKeyPath,
+    gemini: { port: (server.address() as AddressInfo).port } };
+  writeFileSync(join(scratch, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  return { requests, state, close: () => new Promise(resolve => server.close(resolve)) };
+}
+
+export function emptyCommitCheckout(repo: string): void {
+  const store = (type: string, content: string) => {
+    const data = Buffer.from(`${type} ${Buffer.byteLength(content)}\0${content}`);
+    const name = createHash("sha1").update(data).digest("hex");
+    mkdirSync(join(repo, ".git", "objects", name.slice(0, 2)), { recursive: true });
+    writeFileSync(join(repo, ".git", "objects", name.slice(0, 2), name.slice(2)), deflateSync(data));
+    return name;
+  };
+  const tree = store("tree", "");
+  const head = store("commit", `tree ${tree}\nauthor Seat <seat@example.invalid> 1 +0000\ncommitter Seat <seat@example.invalid> 1 +0000\n\nfixture\n`);
+  mkdirSync(join(repo, ".git", "refs", "remotes", "fixture"), { recursive: true });
+  writeFileSync(join(repo, ".git", "HEAD"), `${head}\n`);
+  writeFileSync(join(repo, ".git", "refs", "remotes", "fixture", "main"), `${head}\n`);
+}
+
+// Tells the gateway fixture that it started, and in one round first needs the event loop that serves the pool listener.
+const panelCodex = `#!/usr/bin/env node
+const fs = require("node:fs");
+const net = require("node:net");
+const options = process.argv.slice(2);
+const read = name => fs.readFileSync(__dirname + "/" + name, "utf8");
+const loggedIn = () => console.log("Logged in using ChatGPT");
+if (options[0] === "--version") console.log("codex-cli 999.0.0");
+else if (options.includes("login")) loggedIn();
+else if (options.includes("debug")) {
+  const catalog = () => console.log(JSON.stringify({ models: [{ slug: "gpt-6.2-sol" }] }));
+  if (!fs.existsSync(__dirname + "/needs-listener")) catalog();
+  else {
+    const tunnel = () => {
+      watcher?.close();
+      const socket = net.connect(Number(read("port")), "127.0.0.1", () => socket.write(["CONNECT", "codex.invalid:1", "HTTP/1.1"].join(" ") + "\\r\\n\\r\\n"));
+      socket.once("data", () => { socket.destroy(); catalog(); });
+    };
+    let watcher;
+    if (fs.existsSync(__dirname + "/port")) tunnel();
+    else watcher = fs.watch(__dirname, () => { if (fs.existsSync(__dirname + "/port") && read("port")) tunnel(); });
+  }
+} else if (fs.existsSync(__dirname + "/codex-answers")) {
+  // An approach reviewer answers, after a request through its listener when it was given one.
+  fs.appendFileSync(__dirname + "/codex-launches", JSON.stringify({ options }) + "\\n");
+  process.stdin.resume().on("end", () => {
+    const answer = () => {
+      fs.writeFileSync(options[options.indexOf("-o") + 1], JSON.stringify({ review: "APPROVE" }));
+      console.log(JSON.stringify({ type: "turn.completed" }));
+    };
+    const provider = options.find(option => option.includes(".base_url="));
+    if (!provider) return answer();
+    require("node:http").get(provider.split("'")[1] + "/reviewer", response => {
+      response.resume();
+      if (response.statusCode === 200) answer();
+      else process.exit(1);
+    });
+  });
+} else {
+  fs.appendFileSync(__dirname + "/codex-reviews", "started\\n");
+  const provider = options.find(option => option.includes(".base_url="));
+  if (provider) fs.appendFileSync(__dirname + "/codex-routes", provider + "\\n");
+  const socket = net.connect(Number(read("gateway-port")), "127.0.0.1", () => socket.write("CODEX\\r\\n\\r\\n"));
+  socket.once("data", () => process.exit(1));
+}
+`;
+
+export interface PoolState {
+  heads: string[];
+  status: string;
+  catalogStatus: string;
+  catalogReads: number;
+  balancerHeads: string[];
+  onReview: () => void;
+  onProbe: ((answer: () => void) => void) | undefined;
+  onCatalog: (() => void) | undefined;
+  onModels: ((reply: () => void) => void) | undefined;
+  codexStarted: PromiseWithResolvers<void>;
+}
+
+/** Stand-in CLIs, both pool listeners' upstreams and a way to choose the config, under one sandbox. */
+export async function poolFixture(context: TestContext) {
+  const { scratch, prompt } = requestSandbox(context);
+  const directory = await admissionFixture(context);
+  const repo = join(scratch, "repo");
+  const bin = join(scratch, "bin");
+  emptyCommitCheckout(repo);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  writeFileSync(join(bin, "codex"), panelCodex, { mode: 0o700 });
+  const priorCodexHome = process.env.CODEX_HOME;
+  context.after(() => {
+    if (priorCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = priorCodexHome;
+  });
+  process.env.CODEX_HOME = join(scratch, "codex-home");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "{}", { mode: 0o600 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+
+  const key = "fixture-gateway-key";
+  const keyPath = join(scratch, "gateway-key");
+  const caPath = join(scratch, "ca.pem");
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  writeFileSync(caPath, "fixture");
+  const state: PoolState = { heads: [], status: "200 Connection Established", catalogStatus: "200 OK", catalogReads: 0, balancerHeads: [],
+    onReview: () => {}, onProbe: undefined, onCatalog: undefined, onModels: undefined, codexStarted: Promise.withResolvers<void>() };
+  const gateway = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    if (head.toString("latin1").startsWith("CODEX")) {
+      state.codexStarted.resolve();
+      socket.end("seen");
+      return;
+    }
+    state.heads.push(head.toString("latin1"));
+    const answer = () => socket.write(`HTTP/1.1 ${state.status}\r\n\r\n`);
+    if (state.onProbe && head.includes(`api.${modelHost}`)) state.onProbe(answer);
+    else answer();
+    if (head.includes(`review.${modelHost}`)) state.onReview();
+  }));
+  context.after(() => gateway.close());
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  writeFileSync(join(bin, "gateway-port"), String((gateway.address() as AddressInfo).port));
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: keyPath,
+    claude: { port: (gateway.address() as AddressInfo).port, caCertPath: caPath } };
+  const balancer = createServer(socket => socket.on("error", () => undefined).once("data", head => {
+    const reply = () => socket.end(["HTTP/1.1 " + state.catalogStatus, "Content-Length: 0", "", ""].join("\r\n"));
+    // A reviewer's own request, which only a listener that adds the key can have sent here.
+    if (head.toString("latin1").startsWith("GET /backend-api/codex/reviewer ")) {
+      state.balancerHeads.push(head.toString("latin1"));
+      return state.onModels ? state.onModels(reply) : reply();
+    }
+    state.catalogReads += 1;
+    if (state.onCatalog) return state.onCatalog();
+    reply();
+  }));
+  context.after(() => balancer.close());
+  balancer.listen(0, "127.0.0.1");
+  await once(balancer, "listening");
+  config.connector!.modelGateway.codex = { port: (balancer.address() as AddressInfo).port };
+  const configure = (name: string, text: string) => {
+    process.env.XDG_CONFIG_HOME = join(scratch, name);
+    mkdirSync(join(scratch, name, "cairn"), { recursive: true });
+    writeFileSync(join(scratch, name, "cairn", "config.json"), text, { mode: 0o600 });
+  };
+  return { scratch, prompt, directory, repo, bin, key, config, configure, state };
+}
+
+export async function refusedConnection(port: number): Promise<void> {
+  await assert.rejects(once(connect(port, "127.0.0.1"), "connect"), { code: "ECONNREFUSED" });
+}
+
+export const shipReview = "The guard preserves the installed receipt on an invalid deployment.\nVERDICT: SHIP";
+
+export function reviewStream(model: string, review = shipReview): string {
+  return [
+    { model, choices: [{ index: 0, delta: { role: "assistant", content: review }, finish_reason: null }] },
+    { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    { model, choices: [], usage: { prompt_tokens: 5, completion_tokens: 3 } },
+  ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
+}

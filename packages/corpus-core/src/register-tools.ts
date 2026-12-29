@@ -6,7 +6,9 @@ import type {McpServer, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp
 import {renderConventionsGuide} from "@cairn/core";
 import {z} from "zod";
 
-import {formatCorpusRefusal, formatWriteRefusal, ReadError, WriteError} from "./errors.ts";
+import {formatCorpusRefusal, formatWriteRefusal, ReadError, sanitizeFilesystemRefusalMessage, WriteError} from "./errors.ts";
+import {docEmbedText, EMBED_CHARS} from "./chunk.ts";
+import {applyReaderTopicSuggestions, hasPendingTopicSuggestions, TOPIC_WARNING_TIMEOUT_MS} from "./topic-warning.ts";
 import {redactSecrets} from "./redact.ts";
 import {aidbWrite} from "./write.ts";
 import type {DirectPublishAdmission} from "./publish-policy.ts";
@@ -16,11 +18,11 @@ import {createHandoff} from "./handoff.ts";
 import {knowledgeReadConfig, knowledgeReadHandler} from "./knowledge-read.ts";
 import {registerKnowledgeNameTopic, registerKnowledgeRecord} from "./knowledge-record.ts";
 import type {WriteDeadline} from "./stage-live.ts";
-import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestBridgesFromCorpus, suggestLabels, type SnapshotCommit, type SuggestBridgesResult} from "./read.ts";
+import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatches, getBacklinks, getDoc, getGraph, getIndexStatus, lookupDisposition, searchDocs, searchRecurrence, suggestBridges, suggestBridgesFromCorpus, suggestLabels, suggestTopicsForEmbedText, type SnapshotCommit, type SuggestBridgesResult} from "./read.ts";
 import {corpusBodyIdentity, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchStore} from "./kept-bridge-search.ts";
 import {type CorpusOptions, loadCorpus} from "./corpus.ts";
 import {type CorpusSnapshotFreshness, derivePublication} from "./corpus-freshness.ts";
-import {CORPUS_READ_TOOL_NAMES, isCorpusOperationId, typedCorpusDocumentSchema, type CorpusReadToolName, type CorpusPublicationState} from "@cairn/contract";
+import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, SUGGEST_TOPICS_INTERNAL_READ, isCorpusOperationId, typedCorpusDocumentSchema, type CorpusWireReadToolName, type CorpusPublicationState} from "@cairn/contract";
 import {MAX_CORPUS_READ_REPLY_BYTES} from "@cairn/contract/fleet";
 import {assertHtmlTextSafe} from "./html-document.ts";
 import {formatProvenanceHeader, formatProvenanceLine, RETURNED_FRONTMATTER_NOTE} from "./read-provenance.ts";
@@ -41,6 +43,11 @@ import {
 	writeSuccessText,
 } from "./write-forwarding.ts";
 
+export interface CorpusReadForwardOptions {
+	readonly timeoutMs?: number;
+	readonly retry?: boolean;
+}
+
 /** The build identity index_status reports; the bundler injects it at the host. */
 export interface CorpusToolDeps {
 	readonly buildHash: string;
@@ -48,9 +55,17 @@ export interface CorpusToolDeps {
 	/** Routes writes to the canonical machine. */
 	readonly forwardWrite?: ForwardWrite;
 	readonly admitDirectPublish?: (refused: (reason: string) => void) => Promise<DirectPublishAdmission | undefined>;
-	readonly forwardRead?: (tool: CorpusReadToolName, args: Readonly<Record<string, unknown>>) => Promise<
+	readonly forwardRead?: (
+		tool: CorpusWireReadToolName,
+		args: Readonly<Record<string, unknown>>,
+		options?: CorpusReadForwardOptions,
+	) => Promise<
 		{outcome: "local"} | {outcome: "forward" | "refuse"; result: TextToolResult}
 	>;
+	/** Override the post-write suggestion wait limit in tests. */
+	readonly topicSuggestionWaitMs?: number;
+	/** Override the reader's internal 4 s suggestion wait limit in tests. */
+	readonly topicSuggestionReaderWaitMs?: number;
 	/** The corpus the read tools serve, decided once per call. Required, so no host reads a default tree. */
 	readonly resolveReadRoot: ReadRootResolver;
 	readonly resolveDocumentUrl?: (relativePath: string) => Promise<string | undefined>;
@@ -239,9 +254,13 @@ export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Prom
 			.slice(0, 2)
 			.map(([t]) => t);
 		let note = "probe skipped (corpus too small)";
+		let probeMode: "hybrid" | "keyword-only" | null = null;
+		let probeKeywordOnly: DenseUnavailableReason | null = null;
 		if (terms.length === 2) {
 			const probe = terms.join(" ");
 			const hits = await searchDocs({query: probe, corpus: {aidbRoot: corpus.root}});
+			probeMode = hits.searchMode === "hybrid" ? "hybrid" : "keyword-only";
+			probeKeywordOnly = hits.keywordOnlyReason;
 			if (hits.length === 0) {
 				console.error(
 					`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: "${probe}" returned 0 hits; search path is broken (serving substring?).`,
@@ -254,18 +273,18 @@ export async function searchHealthcheck(resolveReadRoot: ReadRootResolver): Prom
 			// A warm vector cache builds the index without the model, so without a probe nothing would load it.
 			await embedQuery("healthcheck");
 		}
-		// Engine determined AFTER the probe: a fully warm cache lets getVecIndex
-		// succeed without the embedder, so the embedder's health is only known
-		// once the probe's query embed has run (and possibly degraded).
-		const engine = vec && denseEnabled() ? "hybrid" : "bm25";
-		const keywordOnly = denseUnavailableReason();
+		// Engine comes from the probe's own search mode when a probe ran, so a probe that fell back
+		// to keyword-only (for instance while loading) cannot log "hybrid ready".
+		const engine = probeMode !== null ? (probeMode === "hybrid" ? "hybrid" : "bm25") : vec && denseEnabled() ? "hybrid" : "bm25";
+		const unavailableReason = denseUnavailableReason();
+		const keywordOnly = probeKeywordOnly ?? unavailableReason;
 		const modeNote = keywordOnly === null ? "" : ` ${keywordOnlyLine(keywordOnly)}`;
 		console.error(
 			`[cairn-mcp] search: ${engine} ready (${corpus.docs.length} docs, ${chunks} chunks, read root: ${selection.source}): ${note}.${modeNote}`,
 		);
-		if (keywordOnly?.code === "embedder-not-loaded") {
+		if (unavailableReason?.code === "embedder-not-loaded") {
 			console.error(
-				`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: ${keywordOnlyLine(keywordOnly)} Keyword search still serves; similarity tools refuse.`,
+				`[cairn-mcp] ⚠ SEARCH HEALTHCHECK FAILED: ${keywordOnlyLine(unavailableReason)} Keyword search still serves; similarity tools refuse.`,
 			);
 		}
 	} catch (e) {
@@ -297,6 +316,50 @@ function forwardedDocumentResult(
 	return outcome.outcome === "written" ? withWrittenDocumentUrl(result, outcome.written) : result;
 }
 
+async function enrichTopicWarning(topicWarning: string | undefined, content: string): Promise<string | undefined> {
+	if (deps.forwardRead === undefined || !hasPendingTopicSuggestions(topicWarning)) return topicWarning;
+	const embedText = docEmbedText(content).slice(0, EMBED_CHARS);
+	if (embedText.length === 0) return topicWarning;
+	const waitMs = deps.topicSuggestionWaitMs ?? TOPIC_WARNING_TIMEOUT_MS;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<null>((resolveTimeout) => {
+		timer = setTimeout(() => resolveTimeout(null), waitMs);
+		(timer as {unref?: () => void}).unref?.();
+	});
+	try {
+		const answer = await Promise.race([
+			deps.forwardRead(SUGGEST_TOPICS_INTERNAL_READ, {embed_text: embedText}, {timeoutMs: waitMs, retry: false}),
+			timeout,
+		]);
+		if (answer === null || answer.outcome !== "forward" || answer.result.isError) return topicWarning;
+		const replyText = answer.result.content[0]?.text;
+		if (typeof replyText !== "string") return topicWarning;
+		return applyReaderTopicSuggestions(topicWarning!, replyText);
+	} catch (error) {
+		console.error(`[cairn-mcp] post-write topic suggestions failed: ${error instanceof Error ? sanitizeFilesystemRefusalMessage(error.message) : "unknown error"}`);
+		return topicWarning;
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+async function enrichForwardedWriteOutcome(
+	outcome: Exclude<ForwardOutcome, {outcome: "local"}>,
+	content: string,
+): Promise<Exclude<ForwardOutcome, {outcome: "local"}>> {
+	if (outcome.outcome !== "written") return outcome;
+	const updatedWarning = await enrichTopicWarning(outcome.written.topicWarning, content);
+	if (updatedWarning === outcome.written.topicWarning || updatedWarning === undefined) return outcome;
+	const reply = {...outcome.reply};
+	if (typeof reply.writeResult === "object" && reply.writeResult !== null && "topicWarning" in reply.writeResult) {
+		reply.writeResult = {...(reply.writeResult as Record<string, unknown>), topicWarning: updatedWarning};
+	}
+	if (typeof reply.updateResult === "object" && reply.updateResult !== null && "topicWarning" in reply.updateResult) {
+		reply.updateResult = {...(reply.updateResult as Record<string, unknown>), topicWarning: updatedWarning};
+	}
+	return {...outcome, written: {...outcome.written, topicWarning: updatedWarning}, reply};
+}
+
 function documentWriteError(error: unknown, written = "document") {
 	if (error instanceof WriteError && error.code === "LIVE_DURABILITY_UNCONFIRMED") {
 		return {isError: true as const, content: [{type: "text" as const, text: `[delivery-unconfirmed] The ${written} may have been written. Check it before retrying.`}]};
@@ -319,6 +382,15 @@ function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
 		if (readTool !== undefined && deps.forwardRead !== undefined) {
 			const answer = await deps.forwardRead(readTool, args);
 			if (answer.outcome === "forward") {
+				if (readTool === "index_status") {
+					return {
+						...answer.result,
+						content: answer.result.content.map((part) => ({
+							...part,
+							text: `build: ${BUILD_HASH} @ ${BUILD_TIME}\n${part.text.replace(/^build: /mu, "reader build: ")}`,
+						})),
+					};
+				}
 				return readTool === "aidb_get" && typeof args.relative_path === "string"
 					? withDocumentUrl(answer.result, args.relative_path) : answer.result;
 			}
@@ -394,7 +466,9 @@ registerTool(
 	},
 	async ({relative_path, content, source, allow_secrets, topics, create, status, operation_id}) => {
 		const forwarded = await forwardWriteSafely(deps.forwardWrite, "aidb_write", {relative_path, content, source, allow_secrets, topics, create, status, operation_id});
-		if (forwarded !== undefined && forwarded.outcome !== "local") return forwardedDocumentResult(forwarded, writeSuccessText);
+		if (forwarded !== undefined && forwarded.outcome !== "local") {
+			return forwardedDocumentResult(await enrichForwardedWriteOutcome(forwarded, content), writeSuccessText);
+		}
 		try {
 			const {directPublish, approvalReason} = await admission(deps);
 			const result = await aidbWrite({
@@ -409,7 +483,8 @@ registerTool(
 				create,
 				status,
 			});
-			return withWrittenDocumentUrl({content: [{type: "text", text: writeSuccessText(result)}]}, result);
+			const topicWarning = await enrichTopicWarning(result.topicWarning, content);
+			return withWrittenDocumentUrl({content: [{type: "text", text: writeSuccessText({...result, topicWarning})}]}, result);
 		} catch (error) {
 			return documentWriteError(error);
 		}
@@ -495,7 +570,7 @@ registerTool(
 			relative_path, mode, content, section, source, allow_secrets, topics, create, status, clear_status, expected_sha256, allow_wipe, operation_id,
 		});
 		if (forwarded !== undefined && forwarded.outcome !== "local") {
-			return forwardedDocumentResult(forwarded, (written) =>
+			return forwardedDocumentResult(await enrichForwardedWriteOutcome(forwarded, content), (written) =>
 				updateSuccessText({...written, inPlace: written.inPlace ?? false, baseSha256: written.baseSha256 ?? ""}),
 			);
 		}
@@ -518,7 +593,8 @@ registerTool(
 				status,
 				clearStatus: clear_status,
 			});
-			return withWrittenDocumentUrl({content: [{type: "text", text: updateSuccessText(result)}]}, result);
+			const topicWarning = await enrichTopicWarning(result.topicWarning, content);
+			return withWrittenDocumentUrl({content: [{type: "text", text: updateSuccessText({...result, topicWarning})}]}, result);
 		} catch (error) {
 			return documentWriteError(error);
 		}
@@ -708,20 +784,21 @@ registerTool(
 		return serveRead(deps.resolveReadRoot, async (corpus) => {
 			const hits = await searchDocs({query, pathPrefix: path_prefix, kind, regex, limit, corpus});
 			const freshness = await responseFreshness(deps.readPublication, hits.corpusFreshness, corpus.aidbRoot);
+			// Put the keyword-only notice in front of hits so reply truncation cannot hide it.
+			const keywordOnlyPrefix = hits.keywordOnlyReason === null ? "" : `${keywordOnlyLine(hits.keywordOnlyReason)}\n\n`;
 			const responseMetadata =
 				`\n\nsnapshot commit: ${formatSnapshotCommit(hits.snapshotCommit)}` +
 				`\nsearch mode: ${hits.searchMode}` +
-				(hits.keywordOnlyReason === null ? "" : `\n${keywordOnlyLine(hits.keywordOnlyReason)}`) +
 				`\ncorpus freshness: ${freshness}`;
 			if (hits.length === 0) {
-				return {content: [{type: "text" as const, text: `No matches for "${query}".${responseMetadata}`}]};
+				return {content: [{type: "text" as const, text: `${keywordOnlyPrefix}No matches for "${query}".${responseMetadata}`}]};
 			}
 			const lines = hits.map((h) => {
 				const where = h.matchedIn.join("+");
 				const head = `${h.path}${h.h1 ? `: ${h.h1}` : ""} [${h.suffix}, matched ${where}]\n${formatProvenanceLine(h.provenance)}`;
 				return h.snippet ? `${head}\n    ${h.snippet.replace(/\n/g, "\n    ")}` : head;
 			});
-			return {content: [{type: "text" as const, text: `${hits.length} hit(s):\n\n${lines.join("\n\n")}${responseMetadata}`}]};
+			return {content: [{type: "text" as const, text: `${keywordOnlyPrefix}${hits.length} hit(s):\n\n${lines.join("\n\n")}${responseMetadata}`}]};
 		});
 	},
 );
@@ -1249,5 +1326,48 @@ registerTool(
 		return {...result, content: result.content.map((part) => ({...part, text: `${buildLine}\n${part.text}`}))};
 	},
 );
+
+// Enabled only for the host reading process so agents never list or invoke this internal endpoint.
+const suggestTopicsInternalTool = server.registerTool(
+	SUGGEST_TOPICS_INTERNAL_READ,
+	{
+		title: "Internal topic suggestions for staged content",
+		description: "Internal host-reader endpoint for post-write topic suggestions.",
+		inputSchema: {
+			embed_text: z.string().min(1).max(EMBED_CHARS),
+		},
+	},
+	async ({embed_text}) => {
+		try {
+			const selection = await deps.resolveReadRoot();
+			const result = await suggestTopicsForEmbedText({
+				embedText: embed_text,
+				corpus: {
+					aidbRoot: selection.root,
+					...(selection.rootIdentity ? {rootIdentity: selection.rootIdentity} : {}),
+					...(selection.forceFresh ? {forceFresh: true} : {}),
+				},
+				...(deps.topicSuggestionReaderWaitMs === undefined ? {} : {waitMs: deps.topicSuggestionReaderWaitMs}),
+			});
+			return {content: [{type: "text" as const, text: JSON.stringify(result)}]};
+		} catch (error) {
+			const message = error instanceof Error ? sanitizeFilesystemRefusalMessage(error.message) : "unknown error";
+			return {
+				content: [{
+					type: "text" as const,
+					text: JSON.stringify({status: "unavailable", reason: `Topic suggestions are unavailable because ${message}`}),
+				}],
+			};
+		}
+	},
+);
+suggestTopicsInternalTool.enabled = false;
+const previousInitialized = server.server.oninitialized;
+server.server.oninitialized = () => {
+	previousInitialized?.();
+	if (server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) {
+		suggestTopicsInternalTool.enabled = true;
+	}
+};
 
 }

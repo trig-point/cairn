@@ -6,7 +6,10 @@ import test, { type TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
 import { judgeDisk } from "../packages/contract/src/machine-disk.ts";
 import { alertsPath, parseMachine, watchdogProblems, type Machine } from "./deploy-watchdog-machine.mts";
-import { runCycle, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
+import { POLL_DEADLINE_MS } from "./host-deploy-go.mts";
+import { JOURNAL_DEAD_AFTER_MS, UPDATE_JOURNAL_STEPS } from "./host-deploy-runner.mts";
+import type { RunJournal } from "../packages/contract/src/run-journal.ts";
+import { runCycle, UPDATE_WINDOW_MS, type AddressReading, type Deps, type HostReading } from "./deploy-watchdog.mts";
 
 const previous = "a".repeat(40);
 const release = "b".repeat(40);
@@ -209,15 +212,16 @@ void test("an update running inside its window is quiet, and one past it is not"
   assert.deepEqual(world.sent, [message("bbbbbbbb", "Cannot reach the host").replace("7:01", "7:05")]);
   world.sent.length = 0;
   world.host = running;
-  world.now = Date.parse(startedAt) + 20 * 60_000;
+  world.now = Date.parse(startedAt) + UPDATE_WINDOW_MS;
   await cycle();
   await cycle();
-  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn update has not finished after 20 min"]);
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), [`Cairn update has not finished after ${String(Math.round(UPDATE_WINDOW_MS / 60_000))} min`]);
 });
 
 void test("during a judge wait Cairn is judged as always, and the update's clock leaves the wait out", async (context) => {
   const { world, cycle } = await setup(context, installing);
   const at = (minutes: number) => Date.parse(startedAt) + minutes * 60_000;
+  const windowMin = UPDATE_WINDOW_MS / 60_000;
   const wait = { waitedMs: 0, rounds: ["round-1"], since: new Date(at(1)).toISOString(), until: new Date(at(61)).toISOString() };
   const running = { claimed: true, taskState: "Running", receipt: null };
   const incidents = async (minutes: number, host: HostReading) => { world.now = at(minutes); world.host = host; return (await cycle()).incidents; };
@@ -225,7 +229,7 @@ void test("during a judge wait Cairn is judged as always, and the update's clock
   assert.deepEqual(await incidents(34, { health: "unanswered", ...running, wait }), ["Cairn does not answer on the host"]);
   const over = { waitedMs: 40 * 60_000 };
   assert.deepEqual(await incidents(50, { health: "unanswered", ...running, wait: over }), [], "quiet from the stop on");
-  assert.ok((await incidents(60, { served: release, health: "ok", ...running, wait: over })).includes("Cairn update has not finished after 20 min"));
+  assert.ok((await incidents(40 + windowMin, { served: release, health: "ok", ...running, wait: over })).includes(`Cairn update has not finished after ${String(Math.round(UPDATE_WINDOW_MS / 60_000))} min`));
 });
 
 void test("a good host after a good update is quiet and records the finished cycle", async (context) => {
@@ -525,4 +529,79 @@ void test("a running update hides no low disk", async (context) => {
     await cycle();
   }
   assert.deepEqual(world.sent.map((text) => text.split("\n")[0]), Array(2).fill("desk: Disk low, 12 GB free of 1000 GB."));
+});
+
+void test("watchdog treats an interrupted run as quiet until two host-clock minutes, skips go-back.md when dead before stop, and stays quiet on way-back", async (context) => {
+  assert.ok(UPDATE_WINDOW_MS > POLL_DEADLINE_MS, "watchdog window sits outside sender poll deadline");
+  const mtime = "2026-12-02T12:00:00.000Z";
+  const freshNow = new Date(Date.parse(mtime) + JOURNAL_DEAD_AFTER_MS - 1_000).toISOString();
+  const deadNow = new Date(Date.parse(mtime) + JOURNAL_DEAD_AFTER_MS).toISOString();
+  const journal = (step: string, direction: RunJournal["direction"] = "forward"): RunJournal => {
+    const targetIndex = UPDATE_JOURNAL_STEPS.indexOf(step as (typeof UPDATE_JOURNAL_STEPS)[number]);
+    return {
+      version: 1, run: "host-update", id: goDigest, startedAt, direction, reason: null, end: null,
+      steps: UPDATE_JOURNAL_STEPS.map((name, index) => ({
+        name,
+        state: index < targetIndex ? "finished" : index === targetIndex ? (direction === "back" ? "undoing" : "begun") : "waiting",
+        at: index <= targetIndex ? mtime : null,
+        reason: null,
+      })),
+    };
+  };
+
+  // Interrupted in preparation (< 2 min): not dead yet.
+  const prep = await setup(context, installing);
+  prep.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: null, journal: journal("preflight"), journalMtime: mtime, hostNow: freshNow, stoppedList: false };
+  assert.deepEqual((await prep.cycle()).incidents, []);
+  // Dead in preparation (>= 2 min): says nothing was stopped and omits go-back.md.
+  prep.world.host = { ...prep.world.host, hostNow: deadNow };
+  await prep.cycle();
+  assert.equal(prep.world.sent.length, 1);
+  assert.match(prep.world.sent[0]!, /died before it stopped anything; interrupted runs do not go on by themselves yet/u);
+  assert.ok(!prep.world.sent[0]!.includes("go-back.md"), "prep death does not send anybody to go-back.md");
+
+  // Dead after first stop (>= 2 min): names the step and includes go-back.md.
+  const mid = await setup(context, installing);
+  mid.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: null, journal: journal("install"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
+  await mid.cycle();
+  assert.equal(mid.world.sent.length, 1);
+  assert.match(mid.world.sent[0]!, /died at install without a result; interrupted runs do not go on by themselves yet/u);
+  assert.ok(mid.world.sent[0]!.includes("go-back.md"));
+
+  // Way-back with fresh mtime: quiet while rolling back.
+  const back = await setup(context, installing);
+  back.world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: freshNow, stoppedList: true };
+  assert.deepEqual((await back.cycle()).incidents, []);
+
+  // A live run (runner OR resume task Running) is never called dead even after 2+ min.
+  const liveRunner = await setup(context, installing);
+  liveRunner.world.host = { health: "unanswered", claimed: true, taskState: "Running", resumeTaskState: "Ready", receipt: null, journal: journal("install"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
+  assert.deepEqual((await liveRunner.cycle()).incidents, []);
+  const liveResume = await setup(context, installing);
+  liveResume.world.host = { health: "unanswered", claimed: true, taskState: "Ready", resumeTaskState: "Running", receipt: null, journal: journal("install", "back"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
+  assert.deepEqual((await liveResume.cycle()).incidents, []);
+
+  // An unreadable journal while either task is Running stays quiet; when both tasks are stopped, one reading is quiet and a second consecutive one alerts.
+  for (const running of [{ taskState: "Running", resumeTaskState: "Ready" }, { taskState: "Ready", resumeTaskState: "Running" }] as const) {
+    const unreadRunning = await setup(context, installing);
+    unreadRunning.world.host = { served: previous, health: "ok", claimed: true, ...running, receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
+    assert.deepEqual((await unreadRunning.cycle()).incidents, []);
+    assert.deepEqual((await unreadRunning.cycle()).incidents, []);
+  }
+  const unread = await setup(context, installing);
+  unread.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
+  assert.deepEqual((await unread.cycle()).incidents, []);
+  assert.equal((await unread.cycle()).incidents.length, 1);
+
+  // After close-journal (ended went-back/stayed without receipt), watchdog is quiet; pre-stop REFUSED has no go-back.md link.
+  const closed = await setup(context, installing);
+  closed.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: null, journal: { ...journal("install", "back"), end: "went-back" } };
+  assert.deepEqual((await closed.cycle()).incidents, []);
+  assert.deepEqual(closed.world.sent, []);
+
+  const refused = await setup(context, installing);
+  refused.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: { outcome: "REFUSED" }, stoppedList: false };
+  await refused.cycle();
+  assert.equal(refused.world.sent.length, 1);
+  assert.ok(!refused.world.sent[0]!.includes("go-back.md"), "pre-stop REFUSED never gets the way-back link");
 });

@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import test from "node:test";
 import { REPOSITORY_LAYOUT_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH, repositoryMapResponseSchema } from "@cairn/contract";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import type { RepositoryLayoutSave, RepositoryMapRead } from "../src/architecture-map-route.ts";
 import type { OnboardingStarts } from "../src/architecture-onboarding.ts";
-import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
-
-const headers = { authorization: `Bearer ${VALID_TOKEN}` };
+import { startLocalSignInTestSidecar, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
 
 void test("the map route answers only an operator's GET for one recorded repository", async context => {
   const asked: string[] = [];
@@ -17,9 +16,10 @@ void test("the map route answers only an operator's GET for one recorded reposit
     return { kind: "map", response: { model: null, commit: null, refreshing: true, layout: "force" } };
   };
   const readRepositoryMap: RepositoryMapRead = repository => Promise.resolve(answer(repository));
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { readRepositoryMap });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${REPOSITORY_MAP_PATH}`;
+  const handle = await startLocalSignInTestSidecar(context, { readRepositoryMap });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const headers = { [LOCAL_SIGN_IN_HEADER]: signIn };
+  const url = origin + REPOSITORY_MAP_PATH;
   assert.equal((await fetch(`${url}?repo=owner/name`)).status, 403);
   assert.equal((await fetch(`${url}?repo=owner/name`, { method: "POST", headers })).status, 405);
   for (const query of ["", "?repo=name", "?repo=a/b&repo=c/d", "?repo=a/b&other=1", `?repo=${GITHUB_WEB_ORIGIN}/a/b`, "?repo=a/b.git"]) {
@@ -42,12 +42,11 @@ void test("the layout route saves only an operator's same-origin POST of one rep
     saved.push(`${repository} ${layout}`);
     return Promise.resolve(repository === "owner/unknown" ? "unknown" : repository === "owner/full" ? "unwritten" : "saved");
   };
-  const config = sidecarConfig({ authToken: VALID_TOKEN });
-  const handle = await startHandshakeTestSidecar(config, { saveRepositoryLayout });
-  context.after(() => closeTestSidecar(handle));
-  const origin = config.allowedOrigins[0]!;
+  const handle = await startLocalSignInTestSidecar(context, { saveRepositoryLayout });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const headers = { [LOCAL_SIGN_IN_HEADER]: signIn };
   const send = async (body: unknown, sent: Record<string, string> = { ...headers, origin }, method = "POST") => (await fetch(
-    `http://${handle.address.host}:${handle.address.port}${REPOSITORY_LAYOUT_PATH}`,
+    origin + REPOSITORY_LAYOUT_PATH,
     { method, headers: { "content-type": "application/json", ...sent }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) },
   )).status;
   const setting = { repository: "owner/name", layout: "force" };
@@ -73,18 +72,18 @@ void test("the onboarding routes take only an operator's same-origin POST, and a
     },
     release: repository => { asked.push(repository); return Promise.resolve(true); },
   };
-  const config = sidecarConfig({ authToken: VALID_TOKEN });
-  const origin = config.allowedOrigins[0]!;
-  const serve = async (options: Parameters<typeof startHandshakeTestSidecar>[1]) => {
-    const handle = await startHandshakeTestSidecar(config, options);
-    context.after(() => closeTestSidecar(handle));
-    return async (path: string, body: unknown, sent: Record<string, string> = { ...headers, origin }, method = "POST") => {
-      const answer = await fetch(`http://${handle.address.host}:${handle.address.port}${path}`,
+  const serve = async (options: Parameters<typeof startLocalSignInTestSidecar>[1]) => {
+    const handle = await startLocalSignInTestSidecar(context, options);
+    const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+    const headers = { [LOCAL_SIGN_IN_HEADER]: signIn };
+    const send = async (path: string, body: unknown, sent: Record<string, string> = { ...headers, origin }, method = "POST") => {
+      const answer = await fetch(origin + path,
         { method, headers: { "content-type": "application/json", ...sent }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) });
       return [answer.status, await answer.json()] as const;
     };
+    return { send, headers, origin };
   };
-  const send = await serve({ onboardingStarts });
+  const { send, headers, origin } = await serve({ onboardingStarts });
   const start = { repository: "owner/name", machine: "machine", folder: "/work", kind: "claude", permissionMode: "bypass" };
   const release = { repository: "owner/name" };
   for (const [path, body] of [[REPOSITORY_ONBOARDING_PATH, start], [REPOSITORY_ONBOARDING_RELEASE_PATH, release]] as const) {
@@ -99,6 +98,6 @@ void test("the onboarding routes take only an operator's same-origin POST, and a
   assert.deepEqual(await send(REPOSITORY_ONBOARDING_PATH, { ...start, repository: "owner/held" }), [409, { code: "onboarding-started", error: "Onboarding already started" }]);
   assert.deepEqual(await send(REPOSITORY_ONBOARDING_RELEASE_PATH, release), [200, { released: true }]);
   assert.deepEqual(asked, [[start, true], [{ ...start, repository: "owner/held" }, true], "owner/name"]);
-  const without = await serve({});
+  const { send: without } = await serve({});
   assert.deepEqual(await without(REPOSITORY_ONBOARDING_PATH, start), [503, { code: "onboarding-unavailable", error: "Onboarding is not available" }]);
 });

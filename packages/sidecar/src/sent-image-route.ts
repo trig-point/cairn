@@ -33,7 +33,7 @@ async function serve(
   request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"], imageId: string,
   route: SentImageRoute, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   const refuse = () => replySettings(response, 403, { error: "Image request refused" });
   if (!live() || !fromSameOrigin(request, config)) return refuse();
   if (request.method !== "GET") return replySettings(response, 405, { error: "Method not allowed" });

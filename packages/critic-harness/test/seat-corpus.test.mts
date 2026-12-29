@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CORPUS_MEMBER_READ_DEADLINE_MS, CORPUS_RELAY_READINESS_WAIT_MS } from "@cairn/contract/fleet";
+import { CORPUS_MEMBER_READ_DEADLINE_MS, CORPUS_READER_WAIT_MS, CORPUS_RELAY_READINESS_WAIT_MS } from "@cairn/contract/fleet";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { createToolRuntime } from "../src/core/tool-runtime.ts";
 import { connectCorpus, SEAT_CORPUS_CALL_TIMEOUT_MS } from "../src/seat-corpus.ts";
@@ -46,6 +46,7 @@ void test("a review agent is told when the corpus cannot be reached, and no othe
   await rm(root, { recursive: true, force: true });
 });
 
-void test("a review agent's corpus call outlasts the retries, the wait for the link and the host's limit", () => {
-  assert.ok(SEAT_CORPUS_CALL_TIMEOUT_MS > CONNECT_RETRY_BUDGET_MILLISECONDS + CORPUS_RELAY_READINESS_WAIT_MS + CORPUS_MEMBER_READ_DEADLINE_MS);
+void test("a review agent's corpus call outlasts the retries, the wait for the link or host reader and the host's limit", () => {
+  assert.ok(SEAT_CORPUS_CALL_TIMEOUT_MS > CONNECT_RETRY_BUDGET_MILLISECONDS + Math.max(CORPUS_RELAY_READINESS_WAIT_MS, CORPUS_READER_WAIT_MS) + CORPUS_MEMBER_READ_DEADLINE_MS);
+  assert.ok(SEAT_CORPUS_CALL_TIMEOUT_MS > CONNECT_RETRY_BUDGET_MILLISECONDS + CORPUS_READER_WAIT_MS + CORPUS_MEMBER_READ_DEADLINE_MS);
 });

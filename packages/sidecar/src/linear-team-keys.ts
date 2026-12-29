@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LINEAR_TEAM_KEYS_PATH, type LinearTeamKey, type LinearTeamKeysResponse } from "@cairn/contract";
-import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { verifySettingsOperator } from "./settings-http.ts";
 
@@ -95,13 +94,12 @@ function reply(response: ServerResponse, status: number, body: LinearTeamKeysRes
 }
 
 export function createLinearTeamKeysHandler(
-  config: CairnConfig["sidecar"],
   readTeamKeys: () => LinearTeamKeysResponse,
   verifier: AccessAssertionVerifier | undefined,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return (request, response) => {
     if (request.url?.split("?")[0] !== LINEAR_TEAM_KEYS_PATH) return false;
-    void serve(request, response, config, readTeamKeys, verifier).catch(() => {
+    void serve(request, response, readTeamKeys, verifier).catch(() => {
       if (!response.headersSent) reply(response, 503, { error: "Linear team keys unavailable" });
     });
     return true;
@@ -109,10 +107,10 @@ export function createLinearTeamKeysHandler(
 }
 
 async function serve(
-  request: IncomingMessage, response: ServerResponse, config: CairnConfig["sidecar"],
+  request: IncomingMessage, response: ServerResponse,
   readTeamKeys: () => LinearTeamKeysResponse, verifier: AccessAssertionVerifier | undefined,
 ): Promise<void> {
-  const live = await verifySettingsOperator(request, config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return reply(response, 403, { error: "Operator sign-in required" });
   if (request.method !== "GET") return reply(response, 405, { error: "Method not allowed" });
   const list = readTeamKeys();

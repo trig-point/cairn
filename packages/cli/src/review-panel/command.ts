@@ -13,12 +13,13 @@ import {
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
+import { AtomicOpenError } from "@cairn/host-service";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
 import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
-import { recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
+import { countCompleteReviews, noReviewerVerdict, recordedReviewCount, buildPanelEnvelope, writeSeatSidecar, type PanelEnvelope, type PanelSeatResult } from "./panel-envelope.ts";
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
@@ -259,6 +260,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 
 export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
+  startWindowsPreparation?: NonNullable<SeatProcessGate["windowsPreparation"]>["start"];
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
   /** Asks the host which companies review now; the installed route unless given. */
@@ -278,6 +280,15 @@ type PanelRun = { result: ReviewRequestResult; finalize?: (terminal: ReviewRunTe
 
 function failure(error: unknown): ReviewRequestResult {
   return { exitCode: 2, stdout: "", stderr: `cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}` };
+}
+
+function panelResult(envelope: ReturnType<typeof buildPanelEnvelope>, otherwiseSucceeded: boolean): ReviewRequestResult {
+  const noVerdict = countCompleteReviews(envelope.seats) === 0;
+  return {
+    exitCode: otherwiseSucceeded && !noVerdict ? 0 : 2,
+    stdout: JSON.stringify(envelope),
+    stderr: [stoppedLine(envelope.stopReason), noVerdict ? noReviewerVerdict : ""].filter(Boolean).join("\n"),
+  };
 }
 
 function stoppedLine(reason: string | undefined): string {
@@ -610,7 +621,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
       _deadline: number, pullRequestAgent: PullRequestAgentRecord | undefined) =>
       runReservedPanel(round, prompt, admission, options.requestId, abort, routes, billing, profile,
         { seatSetup, login, notSetUp, snapshotCache, reviewerSetup, exclusion, pullRequestAgent, askRisk: execution.askRisk, isolated: execution.artifactRoot, budget, unverifiedDrain, commits, calibration: execution.calibration !== undefined,
-          quickCheckout, recordRisk: !options.panel || auto?.recordRisk === true,
+          quickCheckout, startWindowsPreparation: execution.startWindowsPreparation, recordRisk: !options.panel || auto?.recordRisk === true,
           evidenceDirectory: execution.calibration === undefined ? admission.credentialEvidenceDirectory() : undefined }),
   };
 }
@@ -985,12 +996,19 @@ function watchCalibration(calibration: boolean, admission: ReviewAdmission, runI
   }, 250).unref();
 }
 
+function preparationFailure(checkoutRead: boolean, baseRead: boolean, checkoutError: unknown): string {
+  const checkoutReason = !checkoutRead ? "Review checkout could not be read"
+    : !baseRead ? "Review base could not be read" : "Review checkout or base could not be verified";
+  return checkoutError instanceof AtomicOpenError
+    ? `${checkoutReason}: Windows guarding program did not start the Git worker` : checkoutReason;
+}
+
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
   billingOverride: Billing["requested"] | undefined, profile: ReturnType<typeof reviewPanelProfile>, execution: {
     login: SeatLogin; notSetUp: ReadonlyMap<string, string | undefined>; reviewerSetup: ReviewerSetup; isolated: string | undefined; calibration: boolean; budget: AbortSignal; unverifiedDrain: () => void; commits: Commits | undefined;
     evidenceDirectory: string | undefined; snapshotCache: ReviewSnapshotCache; exclusion: PatchExclusion | undefined; pullRequestAgent: PullRequestAgentRecord | undefined; seatSetup: (repo: string | undefined) => Promise<SeatSetup>; askRisk: RiskAsk | undefined;
-    quickCheckout: Checkout | undefined; recordRisk: boolean;
+    quickCheckout: Checkout | undefined; recordRisk: boolean; startWindowsPreparation: ReviewExecution["startWindowsPreparation"];
   }): Promise<PanelRun> {
   const { calibration, budget, unverifiedDrain, commits, isolated, evidenceDirectory, login, notSetUp, exclusion } = execution;
   const { manifest, runDir, sidecarDir } = prepareRun(options, runId, isolated);
@@ -1006,6 +1024,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   const preparationEnds = Date.now() + options.timeoutMs;
   const windowsPreparation = (seat?: string) => windows ? {
     deadline: preparationEnds,
+    start: execution.startWindowsPreparation,
     unverifiedDrain: (words: string) => {
       exitWords.note(words);
       unverifiedDrain();
@@ -1024,6 +1043,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     let snapshot: Checkout | null = null;
     let baseCommit: string | undefined;
     let git: ReturnType<typeof reviewGit> | undefined;
+    let checkoutError: unknown;
     const baseRef = `refs/remotes/${options.baseRemote}/${options.targetBranch}`;
     try {
       const repo = realpathSync.native(options.repo);
@@ -1033,7 +1053,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       // The base the request fingerprint names; the ref may have moved while this run was queued.
       baseCommit = commits === undefined ? await sharedStep("Review base", abort, () => resolveBase(checkout, baseRef))
         : commits.base ?? undefined;
-    } catch { /* Missing checkout or base is recorded for every selected seat. */ }
+    } catch (error) { checkoutError = error; }
     // The fingerprint names this HEAD, so a checkout that moved while queued is not reviewed under it.
     const moved = commits !== undefined && snapshot?.headSha !== commits.head;
     const requiresCleanTree = isolated !== undefined || options.expectedHead !== undefined;
@@ -1081,7 +1101,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = absent !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason: absent } }
           : context === null
-          ? { timedOut: false, outcome: { status: "config_error", reason: "Review checkout or base could not be verified", usage: null } }
+          ? { timedOut: false, outcome: { status: "config_error", reason: preparationFailure(snapshot !== null, baseCommit !== undefined, checkoutError), usage: null } }
           : remaining < 1
             ? { timedOut: true, outcome: { status: "no_output", reason: "Review budget expired", usage: null } }
           : gatewayModels && !gatewayModels.has(seat.model)
@@ -1123,8 +1143,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
       sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
-    const exitCode = context && !signal.aborted && sidecarErrors.length === 0 ? 0 : 2;
-    return { result: { exitCode, stdout: JSON.stringify(envelope), stderr: stoppedLine(stopReason) }, finalize, stored };
+    return { result: panelResult(envelope, context !== null && !signal.aborted && sidecarErrors.length === 0), finalize, stored };
   } catch (error) {
     const failed = failure(error);
     const stopped = stoppedLine(roundStopReason(signal));

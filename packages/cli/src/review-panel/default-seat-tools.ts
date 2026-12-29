@@ -18,7 +18,7 @@ export async function defaultSeatTools(repo: string | undefined, enabled: boolea
     const config = await loadConfig({ environment: process.env });
     const server = config.connector?.corpusMcpHost?.serverPath;
     const canonical = config.corpus.canonicalNodeId;
-    // Only the canonical host names a folder; a member's corpus server reads through the connector relay.
+    // Seats on both host and members read through the connector relay; the host also checks the authoring folder stays outside the checkout.
     if (server && canonical !== undefined) corpus = canonical === config.daemon.nodeId ? { server, root: resolveAidbRoot(process.env, config) } : { server };
   } catch { /* No usable config: no corpus, and the warning says so. */ }
   // Setup can place the corpus server inside the built checkout; reviewing that checkout drops only the corpus.

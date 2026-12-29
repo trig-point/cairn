@@ -98,7 +98,7 @@ void test("a host without local sign-in says how it signs people in too", async 
     assert.deepEqual(await withAccess.askSignIn(headers as Record<string, string>), { status: 200, body: { mode: "access", person: false } });
   }
   const without = await host(context, { withAccess: false });
-  assert.deepEqual(await without.askSignIn({}), { status: 200, body: { mode: "passphrase", person: false } });
+  assert.deepEqual(await without.askSignIn({}), { status: 200, body: { mode: "local", person: false } });
 });
 
 void test("a sign-in that ends before the yes is saved gives none", async (context) => {

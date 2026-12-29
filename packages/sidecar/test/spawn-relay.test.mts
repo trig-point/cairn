@@ -2,12 +2,16 @@ import type { AgentSpawnedMessage, AgentSpawnMessage, AgentStateMessage, ErrorMe
 import assert from "node:assert/strict";
 import { MAX_SESSION_KEYS_BYTES } from "../src/input/index.ts";
 import { prependPromptSenderLine } from "@cairn/contract";
+import { roleGuideLine } from "@cairn/contract/guides";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { inspect } from "node:util";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
+import { ReadinessStartStore } from "../src/readiness-start-store.ts";
+import { createStartJudge, type StartReasons } from "../src/tracked-work-judge-start.ts";
 import { SpawnHandler, type SpawnRequester } from "../src/spawn/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { spawnHarness, steppedTimers, withheldFenceOnStart } from "./fleet-spawn-harness.mts";
@@ -1843,4 +1847,231 @@ void test("the fleet list judges the host and each member by its connector and g
     nameFor: nodeId => nodeId === "node-host" ? "Amber" : undefined, isConnected: nodeId => connected.includes(nodeId) });
   assert.deepEqual(list(["node-member"]), [{ nodeId: "node-host", name: "Amber", connected: false }, { nodeId: "node-member", name: "node-member", connected: true }]);
   assert.deepEqual(list(["node-host"]), [{ nodeId: "node-host", name: "Amber", connected: true }, { nodeId: "node-member", name: "node-member", connected: false }]);
+});
+
+void test("relay forwards ticket-waits with ticket and not dispatched for managed and targeted starts after a 9.9s judgment", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-relay-switch-"));
+  const timers = steppedTimers();
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"), timers.clock);
+  lifts.setStartStops(true, "operator@cairn.invalid");
+  const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), now: timers.clock, schedule: (drain) => { setImmediate(drain); } });
+  const reservations = LaneReservations.open(":memory:", { ceilings: { target: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { target: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  context.after(async () => { starts.close(); lifts.close(); reservations.close(); await rm(folder, { recursive: true, force: true }); });
+
+  let gate = Promise.withResolvers<StartReasons>();
+  let entered = Promise.withResolvers<void>();
+  const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
+  starts.judgeWith(createStartJudge({
+    reasons: () => () => { entered.resolve(); return gate.promise; },
+    lifts: (issue) => lifts.list({ kind: "start", ...issue }),
+    earlier: { attempts: none, sessions: { forTickets: () => ({ kind: "read", rows: [] }), forSession: () => ({ kind: "read", rows: [] }) }, starts, pulls: () => Promise.resolve("no") },
+    save: (start, judgment) => starts.judged(start, judgment),
+    schedule: (delayMs, callback) => timers.timer(callback, delayMs),
+    now: timers.clock, diagnostics: () => undefined,
+  }));
+
+  const world = spawnHarness("target", { readSpawnProfile: published, protocolFor: () => CONNECTOR_PROTOCOL_VERSION });
+  const route = { label: "Own login", revision: "a".repeat(64) };
+  const spawn = new SpawnHandler({
+    starts, startStops: lifts, reservations, accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+    placement: { nodes: () => ["target"], read: () => ({ leg: world.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000, clock: timers.clock, timer: timers.timer,
+  });
+  const relay = new SpawnRelay({ ...harness().options, readSpawnProfile: published, spawn });
+  const heldFacts: StartReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: timers.clock(),
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+
+  const { nodeId: unusedTarget, ...baseFrame } = frame;
+  void unusedTarget;
+  const placement = { version: "1", mode: "explicit", nodeId: "target", startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+  const managedReq = { ...baseFrame, profile: { identity: approvedProfile }, ticket: "CAI-1", placement };
+  const preview = await relay.relay("source", managedReq, new AbortController().signal);
+  assert.ok(preview.outcome === "placement" && preview.offer !== undefined);
+
+  for (const [source, sent, facts] of [
+    ["source", { ...managedReq, placement: { ...placement, confirmation: preview.offer } }, heldFacts],
+    ["other-machine", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }, heldFacts],
+    ["long-reason", { ...frame, ticket: "CAI-1", profile: { identity: approvedProfile } }, {
+      ...heldFacts, reasons: [{ kind: "wait", where: "description", words: "x".repeat(5_000), holds: true }],
+    }],
+  ] as const) {
+    gate = Promise.withResolvers();
+    entered = Promise.withResolvers();
+    const pending = relay.relay(source, sent, new AbortController().signal);
+    await entered.promise;
+    timers.stepTo(timers.clock() + 9_900);
+    gate.resolve(facts);
+    const reply = parseSpawnRelayReply(JSON.stringify(await pending));
+    assert.equal(reply.outcome, "refused", source);
+    assert.deepEqual([reply.code, reply.ticket], ["ticket-waits", "CAI-1"], source);
+    assert.ok(reply.message?.endsWith("(not dispatched)"), reply.message);
+    assert.ok((reply.message?.length ?? 0) <= 4_000 + " (not dispatched)".length, `${source}: ${String(reply.message?.length)}`);
+  }
+  assert.deepEqual(world.dispatcher.actions, []);
+});
+
+void test("an orchestrator start includes the role guide line once before the parent line on POSIX and Windows, and omits it when the role does not hold", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const machines = [
+    { nodeId: "source", name: "Box Source", connected: true },
+    { nodeId: "target", name: "Box Target", connected: true },
+  ];
+  const runBrief = async (
+    request: ConnectorAgentSpawnFrame,
+    optionsExtra: Partial<Options> = {},
+  ): Promise<string> => {
+    const { options, calls } = harness();
+    const relay = new SpawnRelay({ ...options, fleet: () => machines, ...optionsExtra });
+    const reply = await relay.relay("source", request, new AbortController().signal);
+    assert.equal(reply.outcome, "started");
+    const promptCall = calls.at(-1)!.message;
+    assert.equal(promptCall.type, "session.prompt");
+    return promptCall.prompt;
+  };
+  const expectedLine = (name: string) => roleGuideLine("orchestrator", { name, nodeId: "target" })!;
+  const directorSet = director();
+  const directorNotSet: NonNullable<Options["director"]> = {
+    check: directorSet.check,
+    record: () => "not-set",
+  };
+  for (const [label, request, optionsExtra, expectedName] of [
+    ["flag on POSIX", { ...frame, name: "lead", orchestrator: true as const, senderPane: "director-pane" }, { director: directorSet }, "lead"],
+    ["flag on Windows", { ...frame, name: "lead", workingDirectory: "C:\\work", orchestrator: true as const, senderPane: "director-pane" }, { director: directorSet }, "lead"],
+    ["orch name on POSIX", { ...frame, name: "crew-orch" }, {}, "crew-orch"],
+    ["orch name on Windows", { ...frame, name: "crew-orch", workingDirectory: "C:\\work" }, {}, "crew-orch"],
+    ["flag and orch name once", { ...frame, name: "crew-orch", orchestrator: true as const, senderPane: "director-pane" }, { director: directorSet }, "crew-orch"],
+    ["flag not-set plain name", { ...frame, name: "lead", orchestrator: true as const, senderPane: "director-pane" }, { director: directorNotSet }, undefined],
+    ["plain lane", { ...frame, name: "worker" }, {}, undefined],
+  ] as const) {
+    const prompt = await runBrief(request, optionsExtra);
+    const lines = prompt.split("\n");
+    assert.equal(lines.at(-1), "No parent orchestrator", label);
+    const guideLines = lines.filter(line => line.includes("cairn guide orchestrator"));
+    if (expectedName === undefined) {
+      assert.deepEqual(guideLines, [], label);
+    } else {
+      const want = expectedLine(expectedName);
+      assert.deepEqual(guideLines, [want], label);
+      assert.equal(lines.at(-2), want, `${label}: guide line sits right before parent line`);
+      assert.ok(!want.includes("Box Target"), `${label}: uses nodeId, not display name`);
+      if (request.workingDirectory.startsWith("C:\\")) {
+        assert.ok(lines.some(line => line.includes(`agent-${expectedName}`)), `${label}: keeps Windows lane line`);
+      }
+    }
+  }
+});
+
+void test("both orchestrator briefs close to the 64 KiB limit count the role guide line before starting and drop only the Windows lane line when needed", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const longNodeId = "machine-with-longer-node-id-for-placement";
+  const fleet = () => [
+    { nodeId: "short", name: "Short", connected: true },
+    { nodeId: longNodeId, name: "Long", connected: true },
+  ];
+  const { options, requesters } = harness();
+  const relay = new SpawnRelay({ ...options, fleet, director: director() });
+  const { nodeId: unusedNode, ...withoutNode } = frame;
+  void unusedNode;
+  const managedOrch = {
+    ...withoutNode,
+    name: "lead",
+    orchestrator: true as const,
+    senderPane: "director-pane",
+    placement: { version: "1" as const, mode: "auto" as const, startId: "34a3b319-dded-49aa-b61e-47eca196ffcc" },
+  };
+  options.spawn.handleManagedMessage = (_message, requester) => {
+    requesters.push(requester);
+    return Promise.resolve(spawned);
+  };
+  const managedPlain = {
+    ...withoutNode,
+    name: "lead",
+    placement: { version: "1" as const, mode: "auto" as const, startId: "34a3b319-dded-49aa-b61e-47eca196ffcd" },
+  };
+  await relay.relay("source", managedOrch, new AbortController().signal);
+  await relay.relay("source", managedPlain, new AbortController().signal);
+  const longestGuide = roleGuideLine("orchestrator", { name: "lead", nodeId: longNodeId })!;
+  const countedOrch = requesters[0]!.kickoffBytes!({ kind: "standalone" });
+  const countedPlain = requesters[1]!.kickoffBytes!({ kind: "standalone" });
+  assert.equal(countedOrch - countedPlain, Buffer.byteLength(longestGuide) + 1);
+
+  const guideLine = roleGuideLine("orchestrator", { name: "crew-orch", nodeId: "target" })!;
+  const parent = "No parent orchestrator";
+  const exactBudget = MAX_SESSION_KEYS_BYTES - Buffer.byteLength(`\n${guideLine}\n${parent}\r`);
+  const world = spawnHarness();
+  const spawn = new SpawnHandler({
+    accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: world.port,
+    startTimeoutMs: 30_000, readinessTimeoutMs: 20_000, daemonCallTimeoutMs: 10_000,
+    directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+  });
+  const overLimit = await new SpawnRelay({ ...harness().options, spawn }).relay(
+    "source",
+    { ...frame, name: "crew-orch", firstPrompt: "x".repeat(exactBudget + 1) },
+    new AbortController().signal,
+  );
+  assert.partialDeepStrictEqual(overLimit, { outcome: "refused", code: "validation-failed" });
+  assert.deepEqual(world.dispatcher.actions, []);
+
+  // Right at the limit on Windows: fits without laneLine, overflows with laneLine, so laneLine is dropped and guide line stays once.
+  const winTight = harness();
+  const winRelay = new SpawnRelay(winTight.options);
+  const reply = await winRelay.relay(
+    "source",
+    { ...frame, name: "crew-orch", workingDirectory: "C:\\work", firstPrompt: "x".repeat(exactBudget) },
+    new AbortController().signal,
+  );
+  assert.equal(reply.outcome, "started");
+  const promptCall = winTight.calls.at(-1)!.message;
+  assert.equal(promptCall.type, "session.prompt");
+  assert.equal(Buffer.byteLength(`${promptCall.prompt}\r`), MAX_SESSION_KEYS_BYTES);
+  const lines = promptCall.prompt.split("\n");
+  assert.deepEqual(lines.slice(-2), [guideLine, parent]);
+  assert.equal(lines.some(line => line.includes("LOCALAPPDATA")), false);
+});
+
+void test("a resumed orchestrator-named agent gets no role guide line in its brief or size", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const resumeSessionId = "11111111-1111-4111-8111-111111111111";
+  const fleet = () => [
+    { nodeId: "target", name: "Box Target", connected: true },
+    { nodeId: "peer-machine", name: "Box Peer", connected: true },
+  ];
+  const { options, calls, requesters } = harness();
+  const relay = new SpawnRelay({ ...options, fleet });
+  const resumedOrch = { ...frame, name: "crew-orch", resumeSessionId };
+  const resumedPlain = { ...frame, name: "worker", resumeSessionId };
+  const reply = await relay.relay("source", resumedOrch, new AbortController().signal);
+  assert.equal(reply.outcome, "started");
+  const promptCall = calls.at(-1)!.message;
+  assert.equal(promptCall.type, "session.prompt");
+  assert.equal(promptCall.prompt.includes("cairn guide orchestrator"), false);
+
+  await relay.relay("source", resumedPlain, new AbortController().signal);
+  const orchBytes = requesters[0]!.kickoffBytes!({ kind: "standalone" });
+  const plainBytes = requesters[1]!.kickoffBytes!({ kind: "standalone" });
+  assert.equal(orchBytes, plainBytes);
+});
+
+void test("SpawnRelay reports a delivered role guide only when a brief with the guide line finishes with outcome started", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const delivered: Array<readonly [string, string, string]> = [];
+  const onBriefRoleGuideDelivered = (nodeId: string, occurrenceId: string, role: string) => {
+    delivered.push([nodeId, occurrenceId, role]);
+  };
+  const fresh = harness();
+  assert.equal((await new SpawnRelay({ ...fresh.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "crew-orch" }, new AbortController().signal)).outcome, "started");
+  assert.deepEqual(delivered, [["target", spawned.occurrenceId, "orchestrator"]]);
+
+  const resumed = harness();
+  assert.equal((await new SpawnRelay({ ...resumed.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "crew-orch", resumeSessionId: "11111111-1111-4111-8111-111111111111" }, new AbortController().signal)).outcome, "started");
+  assert.equal(delivered.length, 1);
+
+  const failed = harness();
+  failed.options.input.handleClientMessage = () => Promise.resolve({ type: "error", requestId: "request", code: "validation-failed", message: "not written" });
+  assert.equal((await new SpawnRelay({ ...failed.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "crew-orch" }, new AbortController().signal)).outcome, "started-not-delivered");
+  assert.equal(delivered.length, 1);
+
+  const plain = harness();
+  assert.equal((await new SpawnRelay({ ...plain.options, onBriefRoleGuideDelivered }).relay("source", { ...frame, name: "worker" }, new AbortController().signal)).outcome, "started");
+  assert.equal(delivered.length, 1);
 });

@@ -9,7 +9,7 @@ import {knowledgeRecordReceiptSchema, parseCorpusRelayLocalReply} from "@cairn/c
 import {JsonLinesCalibrationStore, JsonLinesIdentityStore, JsonLinesObservationStore, isTopicId} from "@cairn/knowledge-model";
 
 import {cairnConfig} from "../test/support.mts";
-import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
+import {connectBundle, createHostReadRelay, report, scratchPublisher} from "./smoke-support.mts";
 
 const query = "alder calibration marker";
 
@@ -155,17 +155,21 @@ const publicNote = "_global/personal/cairn/calibration-note.md";
 const privateNote = "hidden-calibration-note.md";
 
 try {
+	const relay = await createHostReadRelay();
 	const configHome = join(publisher.directory, "config-home");
 	await mkdir(join(configHome, "cairn"), {recursive: true});
 	await writeFile(join(configHome, "cairn", "config.json"), JSON.stringify(cairnConfig({
 		nodeId: "smoke-host", canonicalNodeId: "smoke-host", sidecarPort: 8420,
 		corpusRoot: join(publisher.directory, "corpus-home"), authoringRoot: publisher.authoringRoot,
+		connectorStateRoot: relay.stateRoot, corpusPublisher: relay.corpusPublisher,
 	})));
 	await mkdir(join(publisher.authoringRoot, "_global/personal/cairn"), {recursive: true});
 	await writeFile(join(publisher.authoringRoot, publicNote), `# ${query}\n`);
 	await mkdir(knowledge);
 	await writeFile(join(knowledge, privateNote), `# ${query}\n`);
-	const client = await connectBundle({PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment});
+	const hostEnvironment = {PATH: process.env.PATH ?? "", XDG_CONFIG_HOME: configHome, ...publisher.environment};
+	await relay.startReader(hostEnvironment);
+	const client = await connectBundle(hostEnvironment);
 	try {
 		const recorded = await client.callTool(attestation({name: "Raft", corpus_slug: "raft", new_topic_confirmed: true}, "smoke-record-first"));
 		assert.equal(recorded.isError, undefined, JSON.stringify(recorded));
@@ -225,6 +229,7 @@ try {
 		report("RESULT", "PASS");
 	} finally {
 		await client.close();
+		await relay.close();
 	}
 } finally {
 	await rm(publisher.directory, {recursive: true, force: true});

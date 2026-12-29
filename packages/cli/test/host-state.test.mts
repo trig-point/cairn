@@ -10,11 +10,12 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
-import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath } from "@cairn/contract/host-state-list";
+import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, unlistedHostState } from "@cairn/contract/host-state-list";
+import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
@@ -901,13 +902,13 @@ cases.push(suite.test("what a start writes by itself does not block the way back
 
 type Asked = (who: "lane" | "operator", operation: AskOperation) => Promise<void>;
 /** Runs the real sidecar on this host's files, with a second machine that lists `agents`, until `done`. */
-async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean, act?: (ask: Asked) => Promise<void>): Promise<void> {
+async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: readonly RawAgentSnapshot[], done: () => boolean, act: (ask: Asked) => Promise<void>, access?: { teamDomain: string; audienceTag: string; operatorEmail: string }): Promise<void> {
   const machines = [["host-a", "a"], ["member", "b"]].map(([nodeId, letter]) => ({ nodeId: nodeId!, secret: letter!.repeat(43), credentialPath: join(root, `${nodeId!}.json`) }));
   for (const { credentialPath, ...credential } of machines) writeFileSync(credentialPath, JSON.stringify(credential), { mode: 0o600 });
   const config = buildHostInstallConfig({ nodeId: "host-a", browserOrigin: "https://127.0.0.1", uplinkHostname: "localhost", tunnelName: "test", reviewResearchHostNodeId: "host-a",
     environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" });
   const fleet = config.sidecar.fleet!;
-  const sidecar = await composeSidecar(configSchema.parse({ ...config, sidecar: { ...config.sidecar, webBuildDirectory: undefined, port: 0, authToken: "a".repeat(43),
+  const sidecar = await composeSidecar(configSchema.parse({ ...config, sidecar: { ...config.sidecar, webBuildDirectory: undefined, port: 0, authToken: "a".repeat(43), access,
     fleet: { ...fleet, machines: machines.map(({ nodeId, credentialPath }) => ({ nodeId, credentialPath })), statePath: paths.fleetStatePath, uplink: { ...fleet.uplink!, port: 0 } } } }), { stateEnvironment: { XDG_STATE_HOME: join(root, "state") } });
   const machine = new WebSocket(`ws://127.0.0.1:${String(sidecar.connectorUplink!.address().port)}${CONNECTOR_UPLINK_PATH}`, [...machineSubprotocols(machines[1]!.secret)]);
   try {
@@ -923,9 +924,25 @@ async function runSidecar({ root, paths }: ReturnType<typeof host>, agents: read
     send({ type: "connector.feed.status", status: "feed-available" });
     await until(done);
     await act?.(async (who, operation) => {
-      const [port, path, protocols] = who === "lane" ? [sidecar.connectorUplink!.address().port, LANE_UPLINK_PATH, machineSubprotocols(machines[1]!.secret)]
-        : [sidecar.address.port, "/ws", [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from("a".repeat(43)).toString("base64url")]];
-      const socket = new WebSocket(`ws://127.0.0.1:${String(port)}${path}`, [...protocols], { origin: "https://127.0.0.1" });
+      const url = who === "lane" ? `ws://127.0.0.1:${String(sidecar.connectorUplink!.address().port)}${LANE_UPLINK_PATH}`
+        : `ws://localhost:${String(sidecar.address.port)}/ws`;
+      let protocols: readonly string[] = machineSubprotocols(machines[1]!.secret);
+      let origin = "https://127.0.0.1";
+      if (who === "operator") {
+        const minted = await fetch(`http://127.0.0.1:${String(sidecar.address.port)}${LOCAL_SIGN_IN_CODE_PATH}`, {
+          method: "POST", headers: { authorization: `Bearer ${"a".repeat(43)}` },
+        });
+        assert.equal(minted.status, 200);
+        const code = await minted.json() as { code: string; origin: string };
+        origin = code.origin;
+        const redeemed = await fetch(origin + LOCAL_SIGN_IN_PATH, {
+          method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ code: code.code }),
+        });
+        assert.equal(redeemed.status, 200);
+        const { signIn } = await redeemed.json() as { signIn: string };
+        protocols = [SIDECAR_AUTH_SUBPROTOCOL, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX + signIn];
+      }
+      const socket = new WebSocket(url, [...protocols], { origin });
       try {
         await once(socket, "open");
         await runClientHello(socket, { requestId: "hello", protocolVersions: { min: PROTOCOL_VERSION_MAX, max: PROTOCOL_VERSION_MAX }, capabilities: [], timeoutMilliseconds: BACKUP_TEST_HANG_CEILING_MILLISECONDS });
@@ -953,7 +970,10 @@ cases.push(suite.test("a real start of the sidecar and an opened answer between 
   // The host's own registry and tables first, as on a host that has run before.
   rmSync(each.paths.fleetStatePath);
   const answer = randomUUID();
-  await runSidecar(each, [], () => true, (ask) => ask("lane", { action: "post-answer", id: answer, crew: "crew", title: "title", question: "question", body: "body" }));
+  // A member can post an answer only when the host can return a public link.
+  const fixtureDomain = ["fixture", "example", "invalid"].join(".");
+  const access = { teamDomain: fixtureDomain, audienceTag: "a".repeat(64), operatorEmail: `operator@${fixtureDomain}` };
+  await runSidecar(each, [], () => true, (ask) => ask("lane", { action: "post-answer", id: answer, crew: "crew", title: "title", question: "question", body: "body" }), access);
   const add = (path: string, table: string, ...values: (string | number)[]): void => {
     const database = new DatabaseSync(path);
     try { database.prepare(`INSERT INTO ${table} VALUES (${values.map(() => "?").join(", ")})`).run(...values); } finally { database.close(); }
@@ -1128,6 +1148,76 @@ cases.push(suite.test("a path on neither list is named, and one that stays alone
   const said = lines.find((line) => line.includes("not put back"))!.replaceAll(`${root.replaceAll("\\", "/")}/`, "");
   assert.deepEqual(said.replace("Not on Cairn's list, not put back: ", "").split(", ").sort(),
     ["connector/new-folder (changed)", "launcher/tools/newtool (unchanged)", "state/fleet-revocation.json.new-store (unchanged)", "state/later (new)", "state/new-store.sqlite (changed)"]);
+}));
+
+cases.push(suite.test("review files from a completed or running review are listed and strangers beside them are still reported", (context) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "host-state-review-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const roots = {
+    state: join(root, "state"),
+    account: join(root, "account"),
+    connector: join(root, "connector"),
+    config: join(root, "config"),
+    launcher: join(root, "launcher"),
+  };
+  const reviewFiles = [
+    "account/review-admission/admission.sqlite",
+    "account/review-admission/installation.json",
+    "account/review-admission/launch.lock",
+    "account/review-admission/launch.lock-journal",
+    "account/review-admission/seat-credentials-conventions.json",
+    "account/review-admission/seat-credentials-opus.json",
+    "account/review-admission/seat-credentials-sonnet.json",
+    "account/review-admission/seat-credentials-codex-gpt-6.2-sol.json",
+    "account/review-admission/seat-credentials-sonnet.json.11111111-1111-4111-8111-111111111111.tmp",
+    "account/review-admission/fleet-review-token",
+    "account/review-admission/review-11111111-1111-4111-8111-111111111111.lock-journal",
+    "account/review-admission/recovery-step-1.json",
+    "account/review-admission/recovery-step-1.json.11111111-1111-4111-8111-111111111111.tmp",
+    "account/review-admission/calibration-results/step-1/plan.json",
+    "account/review-scratch/cairn-review-seat-123-abc/committed-view/file",
+    "account/review-credentials/seat-abc/authorization.header",
+    "account/review-credentials/seat-abc/route.json",
+    "account/.review-admission-abc123/admission.sqlite",
+    "account/review-runs/run-1/run.json",
+    "account/review-adapter-yo-login.json",
+    "account/review-adapter-ask-abc123/body.txt",
+    "account/review-round-overrides/round-1.json",
+    "state/review-runs/run-2/run.json",
+    "state/review-unsent/run-2.json",
+    "state/.approach-run-abc123/run.json",
+    "connector/judge-handoff/seat-xyz/authorization.header",
+    "launcher/atomic-sessions/11111111-1111-4111-8111-111111111111/guardian.exe",
+    "config/review/adapter.json",
+  ];
+  for (const relativePath of reviewFiles) {
+    mkdirSync(dirname(join(root, relativePath)), { recursive: true });
+    writeFileSync(join(root, relativePath), "fixture");
+  }
+  mkdirSync(join(root, "state", "no-checkout"), { recursive: true });
+  const liveLock = takeReservationLock(join(root, "account", "review-admission"));
+  try {
+    assert.deepEqual(unlistedHostState(roots), []);
+  } finally {
+    liveLock.release();
+  }
+  const strangers = [
+    "account/review-admission/stranger.json",
+    "account/review-admission/seat-credentials-sonnet.txt",
+    "account/review-admission/other.lock",
+    "account/review-admission/launch.lock-other",
+    "account/review-admission/review-11111111-1111-4111-8111-111111111111.lock-wal",
+    "account/stranger-review",
+    "state/stranger-dir/file",
+    "launcher/stranger-sessions/file",
+    "config/review/stranger.json",
+  ];
+  for (const relativePath of strangers) {
+    mkdirSync(dirname(join(root, relativePath)), { recursive: true });
+    writeFileSync(join(root, relativePath), "stranger");
+  }
+  const expected = strangers.map((path) => `${root.replaceAll("\\", "/")}/${path.replace(/\/file$/u, "")}`).sort();
+  assert.deepEqual(unlistedHostState(roots).sort(), expected);
 }));
 
 cases.push(suite.test("no file has two answers", () => {

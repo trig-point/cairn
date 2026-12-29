@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
 import { SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, clearLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, retryPendingSignOuts, type HostSignIn, type SignInStorage } from "../features/transport/localSignIn.ts";
 import type { AuthContext } from "./auth.ts";
 
@@ -20,6 +21,7 @@ type SignInDecision = Readonly<{ auth: AuthContext; discard: boolean }>;
 /** An absent decision leaves the current page waiting for the host. */
 export function signedInAs(host: HostSignIn, tunnelServed: boolean, localSignIn: string | undefined, signInNotice?: string): SignInDecision | undefined {
   if (host === "ended") return { auth: { signInMode: "local", signInNotice: signInNotice ?? SIGNED_OUT }, discard: localSignIn !== undefined };
+  if (host === "repair-needed") return { auth: { signInMode: "local-unavailable", signInNotice: LOCAL_SIGN_IN_REPAIR }, discard: false };
   if (host === "no-answer" || host === "unreadable") {
     if (tunnelServed) return { auth: { accessSession: true }, discard: false };
     return host === "unreadable"

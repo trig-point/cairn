@@ -2617,6 +2617,9 @@ void test("the board's read answers a head commit from the count of its stored r
   const otherBranch = round(8, { head: clean, targetBranch: "release" })!;
   assert.deepEqual([otherBranch.commit, otherBranch.result, otherBranch.at, otherBranch.number], [clean, "not-recorded", clearedAt, 1]);
   assert.deepEqual([round(8, { head: clean })!.commit, round(8, { head: clean })!.result], [clean, "SHIP"]);
+  assert.equal(round(8, { head: clean, targetBranch: "main" })!.targetBranch, "main");
+  assert.equal(round(10, { head: earlier, targetBranch: "main" })!.targetBranch, undefined);
+  assert.equal(otherBranch.targetBranch, undefined);
 
   const twice = "3".repeat(40);
   stored("twice", twice);
@@ -2630,6 +2633,39 @@ void test("the board's read answers a head commit from the count of its stored r
   for (let index = 0; index < 21; index += 1) call("review_run_record", panelRun({ runId: `${"r".repeat(120)}${index}`, commit: many, seats: two }), node);
   const lacking = round(12, { head: many })!.missing!;
   assert.deepEqual([lacking.length, Math.max(...lacking.map((entry) => entry.length))], [20, 200]);
+});
+
+void test("queryLastRounds dates a requested target branch from that branch's counted run, leaving unbranched reads unchanged", (context) => {
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
+  let operation = 0;
+  const call = (name: "review_run_record" | "host_reviews", sent: object) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = `op-${operation += 1}`;
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,
+        { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
+      const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
+      return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
+    } finally {
+      reader.close();
+    }
+  };
+  const head = "d".repeat(40);
+  const mainAt = "2026-12-27T10:00:00.000Z";
+  const releaseAt = "2026-12-28T15:00:00.000Z";
+  const seatsAt = (startedAt: string) => [
+    panelSeat(sol, "VERDICT: SHIP", { startedAt }),
+    panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt }),
+  ];
+  call("review_run_record", panelRun({ runId: "on-main", commit: head, targetBranch: "main", seats: seatsAt(mainAt), setUp: [{ seatId: sol, state: "set-up" }] }));
+  call("review_run_record", panelRun({ runId: "on-release", commit: head, targetBranch: "release", seats: seatsAt(releaseAt), setUp: [{ seatId: sol, state: "set-up" }] }));
+  const round = (at: object = {}) => (call("host_reviews", { pullRequests: [{ repository: "owner/repo", number: 15, ...at }], tickets: [] })
+    .pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round!;
+  assert.deepEqual([round({ head, targetBranch: "main" }).at, round({ head, targetBranch: "main" }).targetBranch], [mainAt, "main"]);
+  assert.deepEqual([round({ head, targetBranch: "release" }).at, round({ head, targetBranch: "release" }).targetBranch], [releaseAt, "release"]);
+  assert.deepEqual([round({ head }).at, round({ head }).targetBranch], [releaseAt, undefined]);
 });
 
 void test("each company that reviews alone is named, with the others that have a vote offered", () => {

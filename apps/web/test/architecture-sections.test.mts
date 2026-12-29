@@ -19,9 +19,9 @@ after(async () => {
 
 const CONNECTOR_LEVEL = "/architecture?level=connector";
 
-// Cairn's programs level draws its six groups as 12, 12, 4, 12, 12 and 10 boxes, stand-ins included.
-const PROGRAMS_SECTION_BOXES = [12, 12, 4, 12, 12, 10];
-const PROGRAMS_BOXES = 62;
+// Cairn's programs level draws its six groups as 12, 12, 5, 12, 12 and 11 boxes, stand-ins included.
+const PROGRAMS_SECTION_BOXES = [12, 12, 5, 12, 12, 11];
+const PROGRAMS_BOXES = 64;
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
   const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };

@@ -12,7 +12,7 @@ import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
-import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, TEST_OPERATOR_ACCESS, VALID_TOKEN } from "./helpers.mts";
 
 const directory = await mkdtemp(join(tmpdir(), "cairn-github-app-test-"));
 after(() => rm(directory, { recursive: true, force: true }));
@@ -87,12 +87,15 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
     fetch: github.request, now: () => clock.now, diagnostics: (message) => logged.push(message),
     deadline: () => { const controller = new AbortController(); deadlines.push(controller); return controller.signal; },
   });
+  const verifier = options.verifier ?? {
+    verify: () => Promise.resolve({ kind: "identity" as const, email: TEST_OPERATOR_ACCESS.email, operatorAccess: TEST_OPERATOR_ACCESS }),
+  };
   const closed: PromiseWithResolvers<void>[] = [];
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const gone = Promise.withResolvers<void>();
     closed.push(gone);
     response.once("close", gone.resolve);
-    assert.equal(routes.handleHttp(request, response, options.verifier), true);
+    assert.equal(routes.handleHttp(request, response, verifier), true);
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -100,7 +103,7 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
   const send = async (body: object | undefined, extra: { path?: string; origin?: string; signal?: AbortSignal } = {}) => {
     const response = await fetch(base + (extra.path ?? GITHUB_APPS_PATH), {
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-      headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: extra.origin ?? ALLOWED_ORIGIN, "content-type": "application/json" },
+      headers: { ...(options.verifier === undefined ? {} : { authorization: `Bearer ${VALID_TOKEN}` }), origin: extra.origin ?? ALLOWED_ORIGIN, "content-type": "application/json" },
       ...(extra.signal === undefined ? {} : { signal: extra.signal }),
     });
     const text = await response.text();
@@ -177,7 +180,7 @@ void test("GitHub app finish saves nothing for another account's app", () => usi
 }));
 
 void test("GitHub app routes refuse the host's token where a sign-in is set up", () => using(
-  { verifier: { verify: () => Promise.resolve({ kind: "refused" }) } as never },
+  { verifier: { verify: () => Promise.resolve({ kind: "absent" }) } },
   async ({ send, github }) => {
     for (const body of [{ operation: "begin", kind: "checks", owner: "trig-point" }, { operation: "finish", state: "s", code: CODE }, { operation: "remove", appId: 1 }, undefined]) {
       assert.equal((await send(body)).status, 403);

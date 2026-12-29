@@ -3,11 +3,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DEFAULT_LANE_MODEL_SETTINGS, LANE_MODEL_SETTINGS_PATH, laneModelSettingsAnswerSchema, type ServerMessage } from "@cairn/contract";
+import { DEFAULT_LANE_MODEL_SETTINGS, LANE_MODEL_SETTINGS_PATH, LOCAL_SIGN_IN_HEADER, laneModelSettingsAnswerSchema, type ServerMessage } from "@cairn/contract";
 import { createLaneModelSettings } from "../src/lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "../src/lane-model-settings-socket.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+import { closeTestSidecar, localPageCredentials, startLocalSignInTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
 const fixture = DEFAULT_LANE_MODEL_SETTINGS;
 
@@ -15,23 +15,25 @@ void test("lane model settings survive a host restart and reset a broken file at
   const directory = await mkdtemp(join(tmpdir(), "cairn-lane-model-settings-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "settings.json");
-  const config = sidecarConfig({ authToken: VALID_TOKEN });
   let reported = true;
-  const open = () => startHandshakeTestSidecar(config, {
+  const open = () => startLocalSignInTestSidecar(context, {
     laneModelSettings: createLaneModelSettings(path, () => reported ? [{ gemini: ["gemini-3.8-flash"] }, { muse: [] }] : [], () => undefined),
   });
   let host = await open();
-  context.after(() => closeTestSidecar(host));
-  const request = (method: string, body?: object, origin = ALLOWED_ORIGIN, signedIn = true) =>
-    fetch(`http://${host.address.host}:${host.address.port}${LANE_MODEL_SETTINGS_PATH}`, {
-      method, headers: { origin, "content-type": "application/json", ...(signedIn ? { authorization: `Bearer ${VALID_TOKEN}` } : {}) },
+  let credentials = await localPageCredentials(host.address.port, VALID_TOKEN);
+  const request = (method: string, body?: object, origin = credentials.origin, auth = { [LOCAL_SIGN_IN_HEADER]: credentials.signIn } as Record<string, string>) =>
+    fetch(credentials.origin + LANE_MODEL_SETTINGS_PATH, {
+      method, headers: { origin, "content-type": "application/json", ...auth },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   const read = async () => laneModelSettingsAnswerSchema.parse(await (await request("GET")).json());
   const missing = await read();
   assert.equal(missing.status, "not-set");
   const change = { document: fixture, revision: "unset" };
-  assert.equal((await request("PUT", change, ALLOWED_ORIGIN, false)).status, 403);
+  for (const headers of [{}, { authorization: `Bearer ${VALID_TOKEN}` }]) {
+    assert.equal((await request("GET", undefined, credentials.origin, headers)).status, 403);
+    assert.equal((await request("PUT", change, credentials.origin, headers)).status, 403);
+  }
   assert.equal((await request("PUT", change, UNTRUSTED_ORIGIN)).status, 403);
   const invalid = structuredClone(change);
   invalid.document.providers.gemini.starts.orchestrator = 6;
@@ -61,6 +63,7 @@ void test("lane model settings survive a host restart and reset a broken file at
   await closeTestSidecar(host);
   reported = false;
   host = await open();
+  credentials = await localPageCredentials(host.address.port, VALID_TOKEN);
   const restarted = await read();
   assert.equal(restarted.status, "fresh");
   assert.equal(restarted.revision, saved.revision);
@@ -88,12 +91,12 @@ void test("an unexpected model settings route error is reported before the HTTP 
   const failure = new Error("Settings read failed");
   const errors: unknown[] = [];
   const store = createLaneModelSettings("unused", () => [], error => errors.push(error));
-  const host = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), {
+  const host = await startLocalSignInTestSidecar(context, {
     laneModelSettings: { ...store, read: () => Promise.reject(failure) },
   });
-  context.after(() => closeTestSidecar(host));
-  const response = await fetch(`http://${host.address.host}:${host.address.port}${LANE_MODEL_SETTINGS_PATH}`, {
-    headers: { authorization: `Bearer ${VALID_TOKEN}` },
+  const { origin, signIn } = await localPageCredentials(host.address.port, VALID_TOKEN);
+  const response = await fetch(origin + LANE_MODEL_SETTINGS_PATH, {
+    headers: { [LOCAL_SIGN_IN_HEADER]: signIn },
   });
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: "Model settings unavailable" });

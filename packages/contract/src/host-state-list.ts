@@ -16,6 +16,16 @@ export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
 export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
+export const REVIEW_ADMISSION_DIRECTORY = "review-admission";
+export const REVIEW_SEAT_CREDENTIALS_PREFIX = "seat-credentials-";
+export const REVIEW_SCRATCH_DIRECTORY = "review-scratch";
+export const REVIEW_CREDENTIALS_DIRECTORY = "review-credentials";
+export const FLEET_REVIEW_TOKEN_FILE_NAME = "fleet-review-token";
+export const REVIEW_RESERVATION_LOCK_PREFIX = "review-";
+export const REVIEW_CALIBRATION_RESULTS_DIRECTORY = "calibration-results";
+export const REVIEW_CALIBRATION_RECOVERY_PREFIX = "recovery-";
+export const REVIEW_NO_CHECKOUT_DIRECTORY = "no-checkout";
+export const APPROACH_RUN_STAGING_PREFIX = ".approach-run-";
 
 /** Where a path of the list is under its root. */
 export const hostStatePath = (root: PlaceRoot, at: string, path: string): string =>
@@ -70,6 +80,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
   { name: "readiness-starts", root: "fleet", path: ".readiness-starts.sqlite", kind: "sqlite", after: "stays" },
+  { name: "readiness", root: "fleet", path: ".readiness.sqlite", kind: "sqlite", after: "stays" },
   { name: "lifted-stops", root: "fleet", path: ".lifted-stops.sqlite", kind: "sqlite", after: "stays" },
   { name: "pinned-sizes", root: "fleet", path: ".pinned-sizes.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },
@@ -109,7 +120,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-profiles", root: "connector", path: "agent-profiles", kind: "folder", after: "stays" },
   { name: "fleet-mode", root: "connector", path: "fleet-mode.json", kind: "file", after: again },
   { name: "notifications", root: "notify", path: "notifications.db", kind: "sqlite", after: "stays" },
-  { name: "review-places", root: "account", path: "review-admission/admission.sqlite", kind: "sqlite", after: tables, inPlace: true },
+  { name: "review-places", root: "account", path: `${REVIEW_ADMISSION_DIRECTORY}/admission.sqlite`, kind: "sqlite", after: tables, inPlace: true },
   { name: "review-history", root: "history", path: "", kind: "sqlite", after: tables, inPlace: true },
   // `resume_agents_on_restore`, all that Cairn writes here, is this file's form: a pair with the config's restartResume, which
   // goes back. So the file goes back when the update changed that setting, and else keeps what a person changed in it.
@@ -136,7 +147,8 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
-  ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
+  // review-round-overrides is owned by packages/connector/src/review-round-destination.ts.
+  ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
   ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
   ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME] }),
@@ -154,7 +166,20 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
   ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
   ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
-  ...leftAlone("Review runs go on during an update.", { state: ["review-runs", "review-unsent"], account: ["review-runs", "review-adapter-*", ".review-admission-*", "review-admission/installation.json"], connector: ["judge-handoff"] }),
+  ...leftAlone("Review runs go on during an update.", {
+    state: ["review-runs", "review-unsent", REVIEW_NO_CHECKOUT_DIRECTORY, `${APPROACH_RUN_STAGING_PREFIX}*`],
+    account: [
+      "review-runs", "review-adapter-*", `.${REVIEW_ADMISSION_DIRECTORY}-*`,
+      `${REVIEW_ADMISSION_DIRECTORY}/installation.json`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_SEAT_CREDENTIALS_PREFIX}*.json`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_SEAT_CREDENTIALS_PREFIX}*.json.*.tmp`,
+      REVIEW_SCRATCH_DIRECTORY,
+      REVIEW_CREDENTIALS_DIRECTORY,
+    ],
+    connector: ["judge-handoff"],
+  }),
+  // atomic-sessions is owned by packages/host-service/src/windows-atomic-directory.ts.
+  ...leftAlone("Running Windows atomic sessions, for setup and reviews.", { launcher: ["atomic-sessions"] }),
   ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
   ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
   ...leftAlone("Agents' own commands write it.", { state: ["ask-receipts"], connector: ["lane-starts.sqlite*"] }),
@@ -167,7 +192,15 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"],
     state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
   ...leftAlone("A lock.", {
-    state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", "review-admission/launch.lock"], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
+    state: ["install-lock*", "notification-lock.db*"],
+    account: [
+      "*-lock.db*",
+      `${REVIEW_ADMISSION_DIRECTORY}/launch.lock`,
+      `${REVIEW_ADMISSION_DIRECTORY}/launch.lock-journal`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_RESERVATION_LOCK_PREFIX}*.lock`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_RESERVATION_LOCK_PREFIX}*.lock-journal`,
+    ],
+    launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
   ...leftAlone("Left by a write that stopped.", { state: ["*.tmp"], connector: ["*.tmp"], publisher: ["*.tmp"], fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),
@@ -178,9 +211,20 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("The corpus publisher makes it again.", { connector: ["corpus-publication.json"] }),
   // The rest is known from the code only: no machine has shown it yet.
   ...leftAlone("Running agents read it.", { connector: ["claude-agent-profiles", "*-profile-*", "launchers-*", "attachments"] }),
-  ...leftAlone("Measurements made on demand.", { connector: ["lane-calibration"] }),
+  ...leftAlone("Measurements made on demand.", {
+    connector: ["lane-calibration"],
+    account: [
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_CALIBRATION_RESULTS_DIRECTORY}`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_CALIBRATION_RECOVERY_PREFIX}*.json`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_CALIBRATION_RECOVERY_PREFIX}*.json.*.tmp`,
+    ],
+  }),
   ...leftAlone("Only a member's move to another host writes it.", { state: ["member-handoff.json", "retained-member-ownership.json"] }),
-  ...leftAlone("The operator puts it there; Cairn only reads it.", { config: ["grafana-cloud.env"] }),
+  // review/adapter.json is owned by packages/connector/src/yo-adapter/paths.ts.
+  ...leftAlone("The operator puts it there; Cairn only reads it.", {
+    config: ["grafana-cloud.env", "review/adapter.json"],
+    account: [`${REVIEW_ADMISSION_DIRECTORY}/${FLEET_REVIEW_TOKEN_FILE_NAME}`],
+  }),
   ...leftAlone("Google account limit readings and refusals; deleting it lifts a refusal.", { connector: ["google-limits.json"] }),
 ];
 

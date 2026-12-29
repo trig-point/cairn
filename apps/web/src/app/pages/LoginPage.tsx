@@ -3,6 +3,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
+import { readLocalSignIn } from "../../features/transport/localSignIn.ts";
+import { signOut } from "../signOut.ts";
 import { Panel } from "../../shared/index.ts";
 import {
   clearAccessRefusal,
@@ -91,10 +93,9 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
 }
 
 /** For a host that signs browsers in itself. */
-function CodeSignInPanel({ notice, enterCode, passphraseForm }: {
+function CodeSignInPanel({ notice, enterCode }: {
   readonly notice: string | undefined;
   readonly enterCode: (code: string) => Promise<string | undefined>;
-  readonly passphraseForm: React.ReactNode;
 }): React.JSX.Element {
   const [problem, setProblem] = useState(notice);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -121,10 +122,6 @@ function CodeSignInPanel({ notice, enterCode, passphraseForm }: {
           {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
           <button className="justify-self-start bg-accent text-surface" type="submit" disabled={isSigningIn}>{isSigningIn ? "Signing in..." : "Sign in"}</button>
         </form>
-        <details className="mt-6 text-step--1 text-ink-2">
-          <summary className="cursor-pointer">Sign in with a passphrase instead</summary>
-          {passphraseForm}
-        </details>
       </Panel>
     </main>
   );
@@ -159,6 +156,7 @@ export function LoginPage({
     if (signedInLocally) void navigate({ to: loginRedirectTarget(redirect ?? "/") as never, replace: true });
   }, [navigate, redirect, signedInLocally]);
 
+  const localFlow = auth?.signInMode === "local" || auth?.signInMode === "local-unavailable";
   const saysNotAccess = auth?.signInMode !== undefined && auth.signInMode !== "access";
   const tunnelReading: TunnelOriginReading = servedLocation === undefined || saysNotAccess
     ? "not-tunnel"
@@ -249,7 +247,7 @@ export function LoginPage({
   );
 
   if (auth?.enterCode !== undefined) {
-    return <CodeSignInPanel notice={auth.signInNotice} enterCode={auth.enterCode} passphraseForm={passphraseForm} />;
+    return <CodeSignInPanel notice={auth.signInNotice} enterCode={auth.enterCode} />;
   }
 
   if (tunnelReading === "pinned") {
@@ -281,10 +279,13 @@ export function LoginPage({
       <Panel>
         <p className="eyebrow">{PRODUCT_NAME} access</p>
         <h1>Sign in to {PRODUCT_NAME}</h1>
-        <p className="lede">Enter your passphrase.</p>
+        <p className="lede">{localFlow ? `Run ${LOCAL_SIGN_IN_COMMAND} on the host computer` : "Enter your passphrase."}</p>
         {auth?.signInNotice === undefined ? null : <p role="alert">{auth.signInNotice}</p>}
-        {passphraseForm}
-        <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>
+        {localFlow ? null : passphraseForm}
+        {localFlow ? null : <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>}
+        {auth?.signInMode === "local-unavailable" && readLocalSignIn() !== undefined
+          ? <button type="button" onClick={() => signOut(auth)}>Sign out</button>
+          : null}
       </Panel>
     </main>
   );

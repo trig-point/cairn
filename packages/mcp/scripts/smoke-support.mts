@@ -6,11 +6,15 @@ import {mkdir, mkdtemp, realpath, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
+import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
+import type {CorpusReadLocalReply, CorpusReadLocalRequest, CorpusRelayLocalReply, CorpusRelayLocalRequest} from "@cairn/contract/fleet";
 import {shortHostname} from "@cairn/corpus-core/corpus-write-guard";
 import {resolveCorpusWriteLockPath} from "@cairn/corpus-core/backup-inputs";
 
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
+
+import {fakeRelay} from "../test/support.mts";
 
 export const bundlePath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "server.mjs");
 
@@ -59,7 +63,7 @@ export async function scratchPublisher(label: string): Promise<ScratchPublisher>
 }
 
 /** An MCP client over a freshly spawned bundle, with its stderr echoed under a label. */
-export async function connectBundle(environment: Record<string, string>): Promise<Client> {
+export async function connectBundle(environment: Record<string, string>, clientName = "cairn-mcp-smoke"): Promise<Client> {
 	const transport = new StdioClientTransport({
 		command: process.execPath,
 		args: [bundlePath],
@@ -67,8 +71,71 @@ export async function connectBundle(environment: Record<string, string>): Promis
 		stderr: "pipe",
 	});
 	transport.stderr?.on("data", (chunk: Buffer) => report("HOST STDERR", chunk.toString("utf8").trimEnd()));
-	const client = new Client({name: "cairn-mcp-smoke", version: "1"});
+	const client = new Client({name: clientName, version: "1"});
 	await client.connect(transport);
 	report("SERVER", client.getServerVersion());
 	return client;
+}
+
+export interface HostReadRelay {
+	readonly stateRoot: string;
+	readonly corpusPublisher: {readonly nodePath: string; readonly serverPath: string};
+	startReader(environment: Record<string, string>): Promise<void>;
+	close(): Promise<void>;
+}
+
+/** Stands in for the host connector relay in smokes by forwarding reads to a real reading process. */
+export async function createHostReadRelay(
+	onWrite?: (request: CorpusRelayLocalRequest) => CorpusRelayLocalReply | Promise<CorpusRelayLocalReply>,
+): Promise<HostReadRelay> {
+	let readerClient: Client | undefined;
+	const relay = await fakeRelay<CorpusReadLocalRequest | CorpusRelayLocalRequest, CorpusReadLocalReply | CorpusRelayLocalReply>(async (request) => {
+		if (!("type" in request)) {
+			if (onWrite === undefined) {
+				return {
+					relay: 1,
+					operationId: request.operationId,
+					sent: false,
+					result: {outcome: "error", code: "internal", message: "Smoke relay has no write handler"},
+				};
+			}
+			return onWrite(request);
+		}
+		if (readerClient === undefined) {
+			return {
+				relay: 1,
+				type: "connector.corpus.read.reply",
+				requestId: request.requestId,
+				result: {outcome: "refused", refusal: "host-corpus-restarting", message: "Smoke corpus reader has not started"},
+			};
+		}
+		const result = await readerClient.callTool({name: request.tool, arguments: {...request.arguments}});
+		const parts = Array.isArray(result.content) ? result.content as {type?: unknown; text?: unknown}[] : [];
+		const text = parts
+			.filter((part) => part.type === "text" && typeof part.text === "string")
+			.map((part) => part.text as string)
+			.join("\n");
+		return {
+			relay: 1,
+			type: "connector.corpus.read.reply",
+			requestId: request.requestId,
+			result: {
+				outcome: "answered",
+				isError: result.isError === true,
+				text,
+				...(result.structuredContent !== undefined ? {structuredContent: result.structuredContent as never} : {}),
+			},
+		};
+	});
+	return {
+		stateRoot: relay.stateRoot,
+		corpusPublisher: {nodePath: process.execPath, serverPath: bundlePath},
+		startReader: async (environment) => {
+			readerClient = await connectBundle(environment, CORPUS_READER_MCP_CLIENT_NAME);
+		},
+		close: async () => {
+			await readerClient?.close();
+			await relay.close();
+		},
+	};
 }

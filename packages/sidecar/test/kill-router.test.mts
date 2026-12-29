@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
@@ -32,6 +33,7 @@ type RouterFixture = Readonly<{
 function makeContext(ownerId: string, messages: ServerMessage[]): RouterHandlerContext {
   return {
     ownerId,
+    inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
     nodeIdDefault: NODE_ID,
     version: 6,
     peerCapabilities: [],

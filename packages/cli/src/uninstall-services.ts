@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
-import { LAUNCH_DAEMONS_DIRECTORY, launchdStartMissing, parseWindowsTaskName, serviceName, type WindowsTaskName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget, type ToolRunner } from "@cairn/host-service";
+import { isRoleMoveServiceDefinition, LAUNCH_DAEMONS_DIRECTORY, launchdStartMissing, parseWindowsTaskName, ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget, serviceName, type WindowsTaskName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget, type ToolRunner } from "@cairn/host-service";
 import type { InstallRecord } from "./host-install-record.ts";
 import { SNAPSHOT_PRODUCER_LABEL, windowsLauncherPath, type UninstallService } from "./uninstall-legacy-corpus.ts";
 import type { RetainedOwnership } from "./uninstall-state.ts";
@@ -136,10 +136,53 @@ async function qualifyRetainedDefinitions(retained: RetainedOwnership, target: S
   }
 }
 
-export async function selectServices(inputs: ServiceInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, launchers: string) {
+function ownedRoleMoveDefinitions(
+  name: string,
+  target: ServiceTarget,
+  actual: ServiceInspection,
+  agents: string,
+  launchers: string,
+  parsed: WindowsTaskName | undefined,
+): readonly ServiceDefinition[] | undefined {
+  if (name !== ROLE_MOVE_SERVICE_NAME || actual.status !== "present" || !isRoleMoveServiceDefinition(actual.definitions, target.kind)) return undefined;
+  if (target.kind === "launchd") {
+    return actual.definitions.length === 1 && actual.definitions[0]!.path === join(agents, `${name}.plist`) ? actual.definitions : undefined;
+  }
+  if (target.kind === "windows-task" && parsed !== undefined) {
+    const taskPath = `windows-task:\\${parsed}`;
+    const launcherPath = join(launchers, `${parsed}.ps1`);
+    return actual.definitions.length === 2
+      && actual.definitions.some((definition) => definition.path === taskPath)
+      && actual.definitions.some((definition) => definition.path === launcherPath) ? actual.definitions : undefined;
+  }
+  return undefined;
+}
+
+function withRoleMoveTarget(inputs: ServiceInputs, targets: Map<string, ServiceTarget>): Map<string, ServiceTarget> {
+  const result = new Map(targets);
+  if ((inputs.platform === "darwin" || inputs.platform === "win32") && !retainedJob(inputs, ROLE_MOVE_SERVICE_NAME) && !result.has(ROLE_MOVE_SERVICE_NAME)) {
+    result.set(ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget(inputs.platform, ROLE_MOVE_SERVICE_NAME));
+  }
+  return result;
+}
+
+function verifiedServiceDefinitions(
+  name: string,
+  target: ServiceTarget,
+  saved: InstallRecord["services"][string] | undefined,
+  actual: ServiceInspection,
+  agents: string,
+  launchers: string,
+  parsed: WindowsTaskName | undefined,
+): readonly ServiceDefinition[] | undefined {
+  return ownedDefinitions(saved, parsed, actual)
+    ?? (saved === undefined ? ownedRoleMoveDefinitions(name, target, actual, agents, launchers, parsed) : undefined);
+}
+
+export async function selectServices(inputs: ServiceInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, launchers: string, agents: string) {
   const services: UninstallService[] = [];
   let retainedService = false;
-  for (const [name, target] of targets) {
+  for (const [name, target] of withRoleMoveTarget(inputs, targets)) {
     const parsed = uninstallTaskName(name, target);
     const actual = await manager.inspect(target);
     const saved = inputs.savedServices[name];
@@ -148,7 +191,7 @@ export async function selectServices(inputs: ServiceInputs, manager: ServiceMana
       continue;
     }
     await qualifyRetainedDefinitions(inputs.retained, target, actual);
-    const definitions = ownedDefinitions(saved, parsed, actual);
+    const definitions = verifiedServiceDefinitions(name, target, saved, actual, agents, launchers, parsed);
     if (definitions !== undefined) services.push({ target, definitions: definitions.map((definition) => ({ ...definition })) });
     else {
       retainedService = true;

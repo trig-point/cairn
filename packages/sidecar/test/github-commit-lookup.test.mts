@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GITHUB_COMMIT_PATH, githubCommitResponseSchema } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
 import { createCommitLookUp } from "../src/github-commit-lookup.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
-import { ALLOWED_ORIGIN, VALID_TOKEN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar } from "./helpers.mts";
+import { VALID_TOKEN, startLocalSignInTestSidecar, localPageCredentials } from "./helpers.mts";
 
 type Fields = Record<string, unknown>;
 type Reply = { data: Fields; errors?: Fields[] };
@@ -114,13 +115,13 @@ void test("a commit reply that cannot be read is refused, and the diagnostic rep
 
 void test("the commit route refuses a branch name before any key is read or GitHub is called", async (context) => {
   const lookup = setup();
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), {
+  const handle = await startLocalSignInTestSidecar(context, {
     githubCommits: { lookUp: lookup.lookUp, diagnostics: () => {} },
   });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${GITHUB_COMMIT_PATH}`;
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + GITHUB_COMMIT_PATH;
   const post = async (commit: string) => (await fetch(url, {
-    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}`, origin: ALLOWED_ORIGIN, "content-type": "application/json" },
+    method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn, origin, "content-type": "application/json" },
     body: JSON.stringify({ repository: "trig-point/cairn", commit }),
   })).status;
   assert.deepEqual([await post("main"), lookup.asked, lookup.calls], [400, [], []]);

@@ -1,3 +1,4 @@
+import { LISTENER_CLOSED_EXIT } from "../src/seat-listener-owner.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -193,10 +194,10 @@ void test("Windows transport stops its job at the stream's [DONE]", { ...windows
 });
 
 void test("Windows transport sends nothing more after a request's job lost its receipt", { ...windows, timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
-  const header = writeOwnerCredential(createCredentialDirectory(ownerFiles(context)), "direct", endpoint, token);
+  const { route, endpoint } = gatewayRoute(context, "http://127.0.0.1:4141/v1");
   context.mock.method(process.stderr, "write", () => true);
   let jobs = 0;
-  const send = openSeatTransport({ kind: "direct", baseUrl, credentialHeaderFile: header }, endpoint, context.signal,
+  const send = openSeatTransport(route, endpoint, context.signal,
     gatewayGate, () => assert.fail("undrained job"), false, undefined, {
       cwd: windowsCurlDirectory(), deadline: Date.now() + 30_000,
       start(options) {
@@ -206,13 +207,13 @@ void test("Windows transport sends nothing more after a request's job lost its r
         const resumed = Promise.resolve().then(async () => { await options.beforeResume?.(identity, context.signal); return identity; });
         const exited = resumed.then(() => {
           stdout.end(); stderr.end();
-          return { workerExit: undefined, cleanup: false, gone: true, failure: new Error("lost"), receipt: undefined };
+          return { workerExit: LISTENER_CLOSED_EXIT, cleanup: false, gone: true, failure: new Error("lost"), receipt: undefined };
         });
         return { started: resumed, exited, stdout, stderr, stdin: new PassThrough(), channel: undefined, stop() {} };
       },
     });
   for (const attempt of [1, 2]) {
-    await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), /could not be reached/u, String(attempt));
+    await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), SeatReceiptLost, String(attempt));
   }
   assert.equal(jobs, 1);
 });

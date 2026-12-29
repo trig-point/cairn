@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
 import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, BUILD_TOKENS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
@@ -25,9 +26,13 @@ import {
   type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { realSizePullRequestTitle, realSizeWebV1 } from "@cairn/contract/tracked-work-page/testing";
+import { roleGuideLine } from "@cairn/contract/guides";
+import { createBoardOrchestratorRoleHandler } from "../src/director-role.ts";
 import type { DirectorCheck } from "../src/named-director.ts";
 import type { TicketAsk } from "../src/operator-asks.ts";
+import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
+import { createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-identity.ts";
 import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
@@ -41,7 +46,7 @@ import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.m
 import { agent, DEFAULT_NODE } from "./tracked-work-fleet-fixture.mts";
 
 const policy: ConnectionPolicy = { derive: { refreshIntervalMs: { project: 60_000, membership: 60_000 }, reviewStates: new Map() }, staleAfterMs: 60_000 };
-const operator = { operatorAuthenticated: true };
+const operator = { operatorAccess: TEST_OPERATOR_ACCESS };
 const automation = { inputOrigin: "automation", automationExpiresAt: Date.now() + 3_600_000 };
 /** A lane socket as compose admits it: a current credential check and a live revocation signal, and no automation expiry. */
 const laneConnection = (current: () => boolean = () => true, revoked: AbortSignal = new AbortController().signal) =>
@@ -54,7 +59,7 @@ const registration = (overrides: Record<string, unknown> = {}) =>
 /** Seeded cases commit thousands of reads, and each durable commit spends tens of milliseconds flushing on Windows (CAI-6129).
  * They check what the store reads back, not durability, so they skip macOS's full flush and keep the database in memory. */
 const SEEDED = { platform: process.platform === "darwin" ? "linux" : process.platform, databaseFactory: () => new DatabaseSync(":memory:") };
-function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; checkDirector?: () => DirectorCheck; directorWait?: () => DirectorWait } = {}) {
+function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connections?: Set<string>; workspaces?: Map<string, string>; platform?: NodeJS.Platform; databaseFactory?: TrackedWorkStoreOptions["databaseFactory"]; mergeReader?: boolean; ready?: ReadonlySet<string>; linearUpdatesPaused?: readonly string[]; readsTeam?: NonNullable<TrackedWorkAccess["readsTeam"]>; fleet?: () => FleetReading; clock?: SteppedClock; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; readyWaits?: NonNullable<TrackedWorkAccess["readyWaits"]>; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: Parameters<typeof createTrackedWorkDispositions>[1] extends infer Opts ? Opts extends { onOrchestratorNamed?: infer Handler } ? Handler : never : never; checkDirector?: () => DirectorCheck; directorWait?: () => DirectorWait } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tracked-work-read-"));
   const path = join(directory, "state.tracked-work");
   const opened = TrackedWorkStore.open(path, options);
@@ -78,7 +83,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   const evaluatedAt = Date.parse("2026-12-06T10:00:00.000Z");
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
-  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
+  const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), onOrchestratorNamed: options.onOrchestratorNamed, ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
   type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
@@ -1290,6 +1295,144 @@ void test("a may-start question charges a lane only for the host's own work, and
   assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
 });
 
+void test("tracked-work.pull-request.get meters lane reads, enforces repository and credential checks before and after reading, and shapes all wire answers", async () => {
+  let at = 0;
+  let current = true;
+  let allowedRepo: string | undefined = "acme/app";
+  let hold = () => {};
+  const head = "a".repeat(40);
+  const older = "c".repeat(40);
+  const stamp = "2026-12-28T00:01:00.000Z";
+  type RawReading = Awaited<ReturnType<NonNullable<TrackedWorkAccess["readPullNow"]>>>;
+  const baseReading = (overrides: Partial<Extract<RawReading, { kind: "reading" }>> = {}): RawReading => ({
+    kind: "reading",
+    commit: head,
+    branch: "main",
+    headReadAt: stamp,
+    verifiedAt: stamp,
+    required: { kind: "read", value: [{ name: "ci-result", app: null, sources: ["rule"] }], readAt: stamp },
+    checks: { kind: "read", value: { answer: "passed", checks: [{ name: "ci-result", app: null, answer: "passed" }] }, readAt: stamp },
+    review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [] } }, readAt: stamp },
+    ticket: { kind: "read", value: { kind: "no-stored-link" }, readAt: stamp },
+    ...overrides,
+  });
+  let nextReading: RawReading = baseReading();
+  let calls = 0;
+  const access = {
+    store: () => undefined,
+    connections: [{ connectionId: "linear" }],
+    policyFor: () => policy,
+    refreshItem: () => {},
+    refreshInitiative: () => {},
+    cancelItem: () => {},
+    readPullNow: (_repository, _number, meter) => {
+      calls += 1;
+      at += 5 * LANE_READ_BUDGET_MS;
+      meter?.(() => { at += LANE_READ_BUDGET_MS / 2; });
+      hold();
+      return Promise.resolve(nextReading);
+    },
+  } satisfies TrackedWorkAccess;
+  const fleet = (): FleetReading => {
+    const lane = agent({ id: "lane" });
+    return {
+      roster: allowedRepo === undefined ? [] : [{ ...lane, message: { ...lane.message, githubRepo: allowedRepo } }],
+      stamping: new Set([DEFAULT_NODE]),
+      notReporting: new Map(),
+    };
+  };
+  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at, fleet })["tracked-work.pull-request.get"];
+  const ask = async (connection: object = laneConnection(() => current), repository = "acme/app") => {
+    const sent: Reply[] = [];
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository, number: 7 }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    return sent[0];
+  };
+  // Denial before the read costs zero reads: unauthorized caller and unconnected repository.
+  current = false;
+  const deniedBefore = await ask();
+  assert.equal(deniedBefore?.type, "error");
+  assert.equal(deniedBefore.code, "unauthorized");
+  assert.equal(calls, 0);
+  current = true;
+  const unconnected = await ask(operator, "other/repo");
+  assert.equal(unconnected?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(unconnected.answer, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED });
+  assert.equal(calls, 0);
+
+  // Table of every wire answer shape (list-not-read, conflict, nothing-required with and without inQueue, from-queue,
+  // check with reason and run IDs, none-for-this-commit, round with targetBranch, linked ticket, quota limits).
+  const ticketValue = { key: "CAI-1", title: "Ticket", status: { name: "Done", category: "completed" as const }, project: "Cairn", updatedAt: stamp };
+  const shapes: readonly (readonly [string, RawReading, (answer: Extract<Reply, { type: "tracked-work.pull-request.result" }>["answer"]) => void])[] = [
+    ["list-not-read", baseReading({ checks: { kind: "read", value: { answer: "list-not-read", reason: "rules-missing" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "not-read", reason: "rules-missing" }); }],
+    ["conflict", baseReading({ checks: { kind: "read", value: { answer: "conflict" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "conflict" } }); }],
+    ["nothing-required", baseReading({ checks: { kind: "read", value: { answer: "nothing-required" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "nothing-required" } }); }],
+    ["nothing-required in queue", baseReading({ checks: { kind: "read", value: { answer: "nothing-required", inQueue: true }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "nothing-required", inQueue: true } }); }],
+    ["from-queue in queue with IDs", baseReading({ checks: { kind: "read", value: { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }, { name: "lint", app: 15368, answer: "passed", checkRun: 42, workflowRun: 7 }] }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "from-queue", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }, { name: "lint", app: 15368, answer: "passed", checkRun: 42, workflowRun: 7 }] } }); }],
+    ["check with reason and checkRun", baseReading({ checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed", checkRun: 99 }] }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.checks, { kind: "read", readAt: stamp, value: { answer: "failed", checks: [{ name: "ci-result", app: 15368, answer: "failed", reason: "step failed", checkRun: 99 }] } }); }],
+    ["none-for-this-commit", baseReading({ review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: older }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.review, { kind: "read", readAt: stamp, value: { kind: "none-for-this-commit", olderCommit: older } }); }],
+    ["round with targetBranch", baseReading({ review: { kind: "read", value: { kind: "round", round: { number: 2, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: "main" } }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.equal(answer.review.kind, "read"); assert.equal(answer.review.value.kind, "round"); assert.equal(answer.review.value.round.targetBranch, "main"); assert.equal(answer.review.value.round.note, undefined); }],
+    ["round without targetBranch", baseReading(),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.equal(answer.review.kind, "read"); assert.equal(answer.review.value.kind, "round"); assert.equal(answer.review.value.round.targetBranch, null); assert.equal(answer.review.value.round.note, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH); }],
+    ["linked ticket read", baseReading({ ticket: { kind: "read", value: { kind: "linked", link: { key: "OLD-1", readAt: stamp }, state: { kind: "read", value: { ...ticketValue, url: new URL("/cai/issue/CAI-1", LINEAR_WEB_ORIGIN).href } as typeof ticketValue, readAt: stamp } }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.ticket, { kind: "read", readAt: stamp, value: { kind: "linked", link: { key: "OLD-1", readAt: stamp }, state: { kind: "read", readAt: stamp, value: ticketValue } } }); }],
+    ["linked ticket unread with otherLinksNotRead", baseReading({ ticket: { kind: "read", value: { kind: "linked", link: { key: "CAI-1", readAt: stamp }, state: { kind: "not-read", reason: "quota" }, otherLinksNotRead: "Membership of other was not read" }, readAt: stamp } }),
+      (answer) => { assert.equal(answer.kind, "reading"); assert.deepEqual(answer.ticket, { kind: "read", readAt: stamp, value: { kind: "linked", link: { key: "CAI-1", readAt: stamp }, state: { kind: "not-read", reason: "quota" }, otherLinksNotRead: "Membership of other was not read" } }); }],
+    ["rate-limited", { kind: "not-read", reason: "rate-limited" },
+      (answer) => { assert.deepEqual(answer, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }); }],
+    ["rate-limited-sent", { kind: "not-read", reason: "rate-limited-sent" },
+      (answer) => { assert.deepEqual(answer, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }); }],
+    ["request-budget", { kind: "not-read", reason: "request-budget" },
+      (answer) => { assert.deepEqual(answer, { kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT }); }],
+  ];
+  for (const [label, raw, check] of shapes) {
+    nextReading = raw;
+    const reply = await ask(operator);
+    assert.equal(reply?.type, "tracked-work.pull-request.result", label);
+    check(reply.answer);
+  }
+
+  // Lane metering, points-budget, busy -> too-soon, mid-read repo removal and credential revocation.
+  calls = 0;
+  at = 0;
+  nextReading = baseReading();
+  assert.equal((await ask())?.type, "tracked-work.pull-request.result");
+  at = LANE_READ_BUDGET_MS * 6;
+  nextReading = { kind: "not-read", reason: "points-budget" };
+  const budget = await ask();
+  assert.equal(budget?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(budget.answer, { kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT });
+  at = LANE_READ_BUDGET_MS * 6;
+  const throttled = await ask();
+  assert.equal(throttled?.type, "error");
+  assert.equal(throttled.code, "too-soon");
+  assert.equal(calls, 2);
+  nextReading = { kind: "not-read", reason: "busy" };
+  const busy = await ask(operator);
+  assert.equal(busy?.type, "error");
+  assert.equal(busy.code, "too-soon");
+  nextReading = baseReading();
+  hold = () => { allowedRepo = undefined; };
+  const disconnectedDuring = await ask(operator);
+  assert.equal(disconnectedDuring?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(disconnectedDuring.answer, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED });
+  allowedRepo = "acme/app";
+  at += 2 * LANE_READ_WINDOW_MS;
+  nextReading = { kind: "changed", firstCommit: head, lastCommit: "b".repeat(40), firstBranch: "main", lastBranch: "main" };
+  hold = () => { current = false; };
+  const revoked = await ask();
+  assert.equal(revoked?.type, "error");
+  assert.equal(revoked.code, "unauthorized");
+});
+
 void test("a ready may-start answer names the ticket the page's next step puts first, and says nothing when it cannot tell", async (context) => {
   const lanes: FleetReading = { roster: [], stamping: new Set(["studio"]), notReporting: new Map() };
   const neverSetUp: FleetReading = { roster: [], stamping: new Set(), notReporting: new Map() };
@@ -1323,7 +1466,7 @@ void test("CAI-5803: a lane that would pass the operator check is refused regist
   const { register, remove, store, refreshed, cancelled } = harness(t);
   const first = register(registration());
   assert.ok(first.type === "tracked-work.registered");
-  const disguised = { ...laneConnection(), operatorAuthenticated: true, inputOrigin: "operator" };
+  const disguised = { ...laneConnection(), operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" };
   const denied = (message: string) => ({ type: "error", requestId: "r1", code: "unauthorized", message });
   assert.deepEqual(register(registration({ words: "Lane words", keelSource: source }), disguised), denied("Tracked work registration denied"));
   assert.deepEqual(register(registration({ projectRef: { connectionId: "linear", externalId: "project-2" } }), disguised), denied("Tracked work registration denied"));
@@ -1498,10 +1641,10 @@ void test("CAI-5428: only a live operator names an orchestrator, and an unknown 
   const initiative = store.registerInitiative({ initiativeRef: { connectionId: "linear", externalId: "a1b2c3d4e5f6" }, tier: "now" });
   assert.ok(registered.type === "tracked-work.registered" && initiative.kind === "registered");
   const { itemId } = registered;
-  const signedIn = (expiresAt: number) => ({ accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
+  const signedIn = (expiresAt: number) => ({ operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt } });
   const refused = {
     lane: laneConnection(), "setup host": { ...operator, setupHostCurrent: () => true }, automation,
-    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": { ...operator, accessRequired: true },
+    revoked: { ...operator, revoked: AbortSignal.abort() }, "expired sign-in": signedIn(0), "no sign-in": {},
   };
   for (const [who, connection] of Object.entries(refused)) assert.equal(code(name(itemId, "lane-1", connection)), "unauthorized", who);
   assert.equal(store.item(itemId)?.orchestratorName, undefined);
@@ -1669,4 +1812,159 @@ void test("the board setting changes for the director and for a command on the h
   assert.deepEqual(diagnostics.filter((entry) => !String(entry).includes("refused")), []);
   close();
   assert.equal(code(command({})), "internal");
+});
+
+void test("board orchestrator writes save Orchestrator and notify one running unroled agent, preserve a saved Lane as roleMissing, and ignore repeats, refusals and ambiguous names", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracked-work-board-role-"));
+  const identities = new SenderIdentityStore({ path: join(dir, "identity.sqlite") });
+  context.after(() => { identities.close(); rmSync(dir, { recursive: true, force: true }); });
+  const running = (agentName: string, options: Readonly<{ nodeId?: string; sessionId?: string | null; cairnId?: string; cairnStatus?: string; suffix?: string }> = {}) => {
+    const nodeId = options.nodeId ?? DEFAULT_NODE;
+    const tag = options.suffix ?? agentName;
+    const base = agent({ id: `agent-${tag}`, name: agentName, nodeId });
+    return {
+      nodeId,
+      message: {
+        ...base.message,
+        agentName,
+        occurrenceId: `occ-${tag}`,
+        agentKind: "claude",
+        sessionId: options.sessionId === undefined ? `session-${tag}` : options.sessionId,
+        ...(options.cairnId === undefined ? {} : { cairnAgentId: options.cairnId, cairnAgentIdStatus: options.cairnStatus ?? "bound" }),
+        ...(options.cairnId === undefined && options.cairnStatus !== undefined ? { cairnAgentIdStatus: options.cairnStatus } : {}),
+      },
+    };
+  };
+  let roster = [
+    running("lead-a", { cairnId: "cairn-lead-a" }),
+    running("lead-orch", { cairnId: "cairn-lead-orch" }),
+    running("saved-lane", { cairnId: "cairn-saved-lane" }),
+    running("already-orch", { cairnId: "cairn-already-orch" }),
+    running("twin", { suffix: "twin-1", cairnId: "cairn-twin-1" }),
+    running("twin", { suffix: "twin-2", nodeId: "member-b", cairnId: "cairn-twin-2" }),
+    running("starting-orch", { sessionId: null, cairnId: "cairn-starting-orch" }),
+    running("unproven-agent", { cairnId: "cairn-unproven", cairnStatus: "unproven" }),
+    running("no-ref-agent", { sessionId: null, cairnStatus: "none" }),
+    running("retry-agent", { cairnId: "cairn-retry-agent" }),
+    running("store-fail-agent", { cairnId: "cairn-store-fail" }),
+  ];
+  const fleet = (): FleetReading => ({ roster, stamping: new Set([DEFAULT_NODE, "member-b"]), notReporting: new Map() });
+  const notices: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
+  const roleDiagnostics: string[] = [];
+  let published = 0;
+  let noticeOutcome: "written" | "not-written" = "written";
+  const notifier = createRoleGuideNotifier({
+    identities,
+    roster: () => roster,
+    reports: {
+      submitNotice: (target, text, receipts?: NoticeReceipts) => {
+        notices.push({ target, text });
+        if (noticeOutcome === "written") { receipts?.written(); receipts?.settled("written"); }
+        else receipts?.settled("not-written");
+      },
+    },
+    diagnostics: (message) => { roleDiagnostics.push(message); },
+  });
+  const onOrchestratorNamed = createBoardOrchestratorRoleHandler({
+    identities,
+    published: () => { published += 1; },
+    onRoleChanged: (event) => notifier.onRoleChanged(event),
+    diagnostics: (message) => { roleDiagnostics.push(message); },
+  });
+  const { register, name, direct } = harness(context, { fleet, checkDirector: () => namedDirector, onOrchestratorNamed });
+  const first = register(registration({ projectRef: { externalId: "project-1" } }));
+  const second = register(registration({ projectRef: { externalId: "project-2" } }));
+  assert.ok(first.type === "tracked-work.registered" && second.type === "tracked-work.registered");
+
+  // Saved Lane under the other ID (session ref) stays Lane and both board answers report roleMissing.
+  identities.setRole({ kind: "session", node: DEFAULT_NODE, value: JSON.stringify(["claude", "session-saved-lane"]) }, "lane");
+  identities.setRole({ kind: "session", node: DEFAULT_NODE, value: JSON.stringify(["claude", "session-already-orch"]) }, "orchestrator");
+
+  // Operator board writer promotes one running unroled agent and sends one notice.
+  assert.deepEqual(name(first.itemId, "lead-a"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-lead-a" }), "orchestrator");
+  assert.equal(published, 1);
+  assert.deepEqual(notices, [{
+    target: { nodeId: DEFAULT_NODE, sessionId: "session-lead-a", occurrenceId: "occ-lead-a" },
+    text: roleGuideLine("orchestrator", { name: "lead-a", nodeId: DEFAULT_NODE })!,
+  }]);
+
+  // Director board writer promotes a running -orch-named agent with no saved role and sends one notice.
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "lead-orch" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running" });
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-lead-orch" }), "orchestrator");
+  assert.equal(published, 2);
+  assert.equal(notices.length, 2);
+  assert.deepEqual(notices[1], {
+    target: { nodeId: DEFAULT_NODE, sessionId: "session-lead-orch", occurrenceId: "occ-lead-orch" },
+    text: roleGuideLine("orchestrator", { name: "lead-orch", nodeId: DEFAULT_NODE })!,
+  });
+
+  // Saved Lane stays Lane and answers report roleMissing for both board writers, with no notice.
+  assert.deepEqual(name(first.itemId, "saved-lane"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId, roleMissing: true });
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "saved-lane" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running", roleMissing: true });
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-saved-lane" }), undefined);
+  assert.equal(identities.roleForRef({ kind: "session", node: DEFAULT_NODE, value: JSON.stringify(["claude", "session-saved-lane"]) }), "lane");
+  assert.equal(notices.length, 2);
+
+  // Already-Orchestrator under the other ID sends nothing and does not report roleMissing.
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "already-orch" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running" });
+  assert.equal(notices.length, 2);
+
+  // Ambiguous name, not-running name, clear, and refusals save nothing and send nothing.
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "twin" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "ambiguous" });
+  assert.deepEqual(name(first.itemId, "twin"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-twin-1" }), undefined);
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "absent-lead" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "not-running" });
+  assert.equal(code(name("gone", "lead-a")), "not-found itemId");
+  assert.equal(code(name(first.itemId, "lead-a", laneConnection())), "unauthorized");
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: "gone", name: "lead-a" }), { kind: "error", code: "project-not-found" });
+  assert.equal(notices.length, 2);
+
+  // Naming the same project orchestrator again once that agent is running still saves Orchestrator and notifies it.
+  roster = [...roster, running("absent-lead", { cairnId: "cairn-absent-lead" })];
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "absent-lead" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running" });
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-absent-lead" }), "orchestrator");
+  assert.equal(notices.length, 3);
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "absent-lead" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running" });
+  assert.equal(notices.length, 3);
+
+  // Naming an agent whose previous notice failed retries the notice when named again on the board.
+  noticeOutcome = "not-written";
+  assert.deepEqual(name(first.itemId, "retry-agent"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(notices.length, 4);
+  noticeOutcome = "written";
+  assert.deepEqual(name(first.itemId, "retry-agent"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(notices.length, 5);
+  assert.deepEqual(name(first.itemId, "retry-agent"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(notices.length, 5);
+
+  // Clearing writes no role and sends nothing; bound sessionless agent saves Orchestrator and logs one diagnostic.
+  const diagnosticsCount = () => roleDiagnostics.length;
+  assert.deepEqual(name(first.itemId, null), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  const beforeSessionless = diagnosticsCount();
+  assert.deepEqual(name(first.itemId, "starting-orch"), { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId });
+  assert.equal(identities.roleForRef({ kind: "cairn", node: DEFAULT_NODE, value: "cairn-starting-orch" }), "orchestrator");
+  assert.equal(notices.length, 5);
+  assert.equal(diagnosticsCount(), beforeSessionless + 1);
+
+  // Unconfirmed ID, sessionless without Cairn ID, and role-store write failure each return roleMissing.
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "unproven-agent" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running", roleMissing: true });
+  const afterUnproven = diagnosticsCount();
+  assert.deepEqual(direct({ action: "set-orchestrator", itemId: second.itemId, name: "unproven-agent" }),
+    { kind: "orchestrator-set", itemId: second.itemId, state: "running", roleMissing: true });
+  assert.equal(diagnosticsCount(), afterUnproven, "unchanged name logs no repeat diagnostic");
+  assert.deepEqual(name(first.itemId, "no-ref-agent"),
+    { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId, roleMissing: true });
+  identities.close();
+  assert.deepEqual(name(first.itemId, "store-fail-agent"),
+    { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId, roleMissing: true });
+  assert.equal(notices.length, 5);
 });

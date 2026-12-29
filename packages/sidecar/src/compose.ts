@@ -63,7 +63,7 @@ import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup, type AgentRoleRef } from "./sender-identity.ts";
+import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore, resumeRolesLookup, storedRoleLookup, type AgentRoleRef, type RoleGuideNotifier } from "./sender-identity.ts";
 import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
@@ -79,6 +79,9 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { ReadinessOpenPullsStore } from "./readiness-open-pulls-store.ts";
+import { ReadinessOpenPullsLoop } from "./readiness-open-pulls.ts";
+import { REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { createStartJudge } from "./tracked-work-judge-start.ts";
 import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -139,7 +142,7 @@ import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
-import { directorRoleDisposition, directorStarts, operatorStartRole } from "./director-role.ts";
+import { createBoardOrchestratorRoleHandler, directorRoleDisposition, directorStarts, operatorStartRole } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
 import { repositoryLinkDisposition } from "./repository-link.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
@@ -1079,8 +1082,13 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
   if (vault === undefined) return undefined;
   const routes = new GitHubAccessRoutes(config.sidecar, vault, fetch,
-    configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname));
-  uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
+    configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname));
+  uplink?.useGitHubAccess(async (owner, nodeId) => {
+    const token = await routes.readToken(owner);
+    return token.kind === "missing" && nodeId !== config.daemon.nodeId
+      ? { kind: "missing", browserOrigin: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname) }
+      : token;
+  }, admittedGeneration);
   return routes;
 }
 
@@ -1490,7 +1498,11 @@ async function composeStartedSidecar(
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
   const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
-  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`);
+  const readinessOpenPulls = new ReadinessOpenPullsStore({
+    path: `${statePath}.readiness.sqlite`,
+    onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
+  });
+  const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
@@ -1744,6 +1756,7 @@ async function composeStartedSidecar(
       consumer.close();
       turnCheckpoint.close();
       starts.close();
+      readinessOpenPulls.close();
       liftedStops.close();
       sessionTickets.close();
       terminalRecord.close();
@@ -1946,6 +1959,7 @@ async function composeStartedSidecar(
   });
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
+    startStops: liftedStops,
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -1971,7 +1985,12 @@ async function composeStartedSidecar(
     fenceReadinessTimer: options.fenceReadinessTimer,
     fenceReadinessClock: options.fenceReadinessClock,
   });
-  const agentRoles = createAgentRolesDisposition(senderIdentity, () => consumer.getRoster({ completedOnly: true }));
+  // Connected after `reportPrompts` is built below, so live role changes can submit notices.
+  const roleGuideNotifier: { current?: RoleGuideNotifier } = {};
+  const notifyRoleChanged: RoleGuideNotifier["onRoleChanged"] = (event) => {
+    roleGuideNotifier.current?.onRoleChanged(event);
+  };
+  const agentRoles = createAgentRolesDisposition(senderIdentity, () => consumer.getRoster({ completedOnly: true }), notifyRoleChanged);
   const directorRoleOptions = { feed: consumer, identities: senderIdentity,
     asks: { readDirectorDesignation: () => readDesignatedDirector() }, published: agentRoles.published, onError: (error: Error) => diagnostics(error) };
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
@@ -1986,6 +2005,7 @@ async function composeStartedSidecar(
         isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true }),
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
+    onBriefRoleGuideDelivered: (nodeId, occurrenceId, role) => roleGuideNotifier.current?.recordBriefGuideDelivered(nodeId, occurrenceId, role),
   });
   uplink?.useSpawnRelay(spawnRelay);
   uplink?.useMergedPullRequests(createMergedPullRequestsRead(github));
@@ -2047,6 +2067,12 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  roleGuideNotifier.current = createRoleGuideNotifier({
+    identities: senderIdentity,
+    roster: () => consumer.getRoster({ completedOnly: true }),
+    reports: reportPrompts,
+    diagnostics,
+  });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -2236,6 +2262,7 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  const openPullsLoop = composeReadinessOpenPulls(github, readinessOpenPulls, () => trackedWork.access?.store(), diagnostics);
   judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
@@ -2306,7 +2333,7 @@ async function composeStartedSidecar(
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
         diagnostics,
       }),
-      "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "director.role.request": directorRoleDisposition({ ...directorRoleOptions, onRoleChanged: notifyRoleChanged }),
       "agent.pane-size.set": operatorPaneSizeDisposition({ pinned: pinnedSizes, onError: (error) => diagnostics(error),
         sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
@@ -2383,6 +2410,12 @@ async function composeStartedSidecar(
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
         }) ?? { kind: "unknown" },
         onKeelSource: recordKeelSource,
+        onOrchestratorNamed: createBoardOrchestratorRoleHandler({
+          identities: senderIdentity,
+          published: agentRoles.published,
+          onRoleChanged: notifyRoleChanged,
+          diagnostics,
+        }),
         directorWait: () => senderIdentity.directorWait(),
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
       }),
@@ -2508,7 +2541,7 @@ async function composeStartedSidecar(
       localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: publicPageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
       }),
@@ -2572,6 +2605,7 @@ async function composeStartedSidecar(
     senderIdentity.close();
     terminalRecord.close();
     // A map read under way needs the names in Tracked work's store.
+    openPullsLoop?.stop();
     await repositoryMaps?.stop();
     await trackedWork.stop();
     await uplink?.close();
@@ -2588,6 +2622,7 @@ async function composeStartedSidecar(
     consumer.close();
     turnCheckpoint.close();
     starts.close();
+    readinessOpenPulls.close();
     liftedStops.close();
     sessionTickets.close();
     throw error;
@@ -2611,6 +2646,7 @@ async function composeStartedSidecar(
   }, loadInterval).unref();
   const stopActionsPoll = actionsActivity.start();
   provenBuilds?.start();
+  openPullsLoop?.start();
   agentConfigPoll.head = startAgentConfigHeadPoll({ source: agentConfigHeadSource(uplink, github), stopping: lookupsStopping.signal,
     onPoll: () => harnessStatus.inputsChanged(), diagnostics }).head;
   const reviewLine = dailyReviewLineFor(readReviewHistory, {
@@ -2651,6 +2687,7 @@ async function composeStartedSidecar(
         shuttingDown = true;
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
+        openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();
         // While the router still answers: a check's helper needs its connection to end the agent it started.
@@ -2708,6 +2745,7 @@ async function composeStartedSidecar(
           consumer.close();
           turnCheckpoint.close();
           starts.close();
+          readinessOpenPulls.close();
           liftedStops.close();
           sessionTickets.close();
           pinnedSizes.close();
@@ -3270,7 +3308,29 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   return starts;
 }
 
-/** Each recorded start with a ticket is judged beside it; nothing waits for the answer. */
+function composeReadinessOpenPulls(
+  github: GitHubMergeReader | undefined,
+  store: ReadinessOpenPullsStore,
+  trackedStore: () => TrackedWorkStore | undefined,
+  diagnostics: (message: string) => void,
+): ReadinessOpenPullsLoop | undefined {
+  if (github === undefined) return undefined;
+  return new ReadinessOpenPullsLoop({
+    github,
+    store,
+    repositories: () => {
+      const board = trackedStore();
+      if (board === undefined) return [];
+      const names = storedRepositoryNames(board);
+      const cutoff = new Date(Date.now() - 2 * REQUIRED_CHECKS_INTERVAL_MS).toISOString();
+      return [...new Set(board.recentRequiredCheckRepositories(cutoff).map((repository) => names.present(repository).toLowerCase()))];
+    },
+    ownApp: null,
+    onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "read error"}`),
+  });
+}
+
+/** Each recorded start with a ticket is judged beside it; with the start switch on, the start waits for the answer. */
 function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => TrackedWorkAccess | undefined, sessions: SessionTicketStore,
   attempts: LaneReservations | undefined, lifts: LiftedStopStore, diagnostics: (message: string) => void): void {
   const report = (message: unknown) => diagnostics(message instanceof Error ? message.message : String(message));
@@ -3294,6 +3354,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
 
 function composedSpawnHandler(options: Readonly<{
   starts: ReadinessStartStore;
+  startStops: LiftedStopStore;
   reservations: LaneReservations | undefined;
   launchTarget(nodeId: string): LaunchTarget | null | undefined;
   bulkMoves: BulkMoves | undefined;
@@ -3352,6 +3413,7 @@ function composedSpawnHandler(options: Readonly<{
   });
   const handler = new SpawnHandler({
     starts: options.starts,
+    startStops: options.startStops,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

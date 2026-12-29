@@ -60,6 +60,17 @@ void test("a current sample received at 179 s reads report-expired 1.5 s later, 
 	assert.deepEqual(await read("/snapshot"), {state: "unknown", reason: "report-expired", observedAgeMilliseconds: 180_500});
 });
 
+void test("publication asks the numeric IPv6 sidecar with the program credential", async () => {
+	const sidecar = await sidecarAnswering(() => sampleReply(0), {host: "::1"});
+	const base = cairnConfig({nodeId: "member", canonicalNodeId: "canonical", sidecarPort: sidecar.port});
+	const environment = await memberEnvironment(sidecar.port, {sidecar: {...(base.sidecar as object), bindHost: "::1"}});
+	const read = createPublicationReader({environment, monotonicNowMilliseconds: () => 0});
+	assert.equal((await read("/snapshot")).state, "current");
+	assert.equal(sidecar.connections.length, 1);
+	assert.equal(sidecar.connections[0]?.origin, SIDECAR_ORIGIN);
+	assert.ok(sidecar.connections[0]?.protocols.split(",").map(value => value.trim()).includes(targetFor(sidecar.port).protocols[1]), "The publication read presents the configured passphrase");
+});
+
 void test("a change of canonical node, sidecar target or token drops the stored reply", async () => {
 	const sidecar = await sidecarAnswering(() => sampleReply(0));
 	const other = await sidecarAnswering(() => sampleReply(0));

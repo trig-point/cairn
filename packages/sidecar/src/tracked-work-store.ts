@@ -74,7 +74,7 @@ export type UpdateResult =
   | Invalid
   | Busy;
 
-export type OrchestratorResult = Readonly<{ kind: "saved" | "not-found" }> | Invalid | Busy;
+export type OrchestratorResult = Readonly<{ kind: "saved"; unchanged?: true }> | Readonly<{ kind: "not-found" }> | Invalid | Busy;
 
 /** The board setting ready for use. It says for which projects the host works out next steps and is never permission to act. */
 export type BoardSetting = TrackedWorkBoardSettingResultMessage["setting"];
@@ -716,8 +716,11 @@ export class TrackedWorkStore {
     const parsed = orchestratorNameSchema.nullable().safeParse(name);
     if (!parsed.success) return invalid(parsed.error.issues);
     return writeTransaction(this.#database, (): OrchestratorResult => {
-      const saved = this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
-      return { kind: saved.changes === 1 ? "saved" : "not-found" };
+      const current = this.#database.prepare("SELECT orchestrator_name FROM tracked_items WHERE item_id = ?").get(itemId);
+      if (current === undefined) return { kind: "not-found" };
+      const previous = typeof current.orchestrator_name === "string" ? current.orchestrator_name : null;
+      this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
+      return previous === parsed.data ? { kind: "saved", unchanged: true } : { kind: "saved" };
     });
   }
 
@@ -1097,6 +1100,14 @@ export class TrackedWorkStore {
     const earlier = lists.slice(0, -1);
     if (current !== null && latest?.failure === null) return { answer: current.checks.length === 0 ? "nothing-required" : "listed", current, earlier };
     return { answer: "not-read", failure: latest === undefined ? "never-read" : text(latest.failure), failedAt: latest === undefined ? null : text(latest.failed_at), current, earlier };
+  }
+
+  /** Repositories whose newest required-check read or failure is younger than `since`, ordered by name. */
+  public recentRequiredCheckRepositories(since: string): readonly string[] {
+    return this.#database.prepare(`SELECT repository FROM required_checks
+      GROUP BY repository
+      HAVING max(coalesce(read_at, '')) > ?1 OR max(coalesce(failed_at, '')) > ?1
+      ORDER BY repository`).all(since).map((row) => text(row.repository));
   }
 
   /** Every mirror row, withdrawn ones included. */

@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 export const LISTENER_UNCONFIRMED_EXIT = 120;
 /** The guard sent nothing for a reason other than the owner check, such as an unreachable gateway. */
 export const LISTENER_NOT_SENT_EXIT = 121;
+export const LISTENER_CLOSED_EXIT = 122;
 export const OWNER_CEILING_MS = 10_000;
 const POLL_MS = 25;
 const MAX_LSOF_BYTES = 64 * 1024;

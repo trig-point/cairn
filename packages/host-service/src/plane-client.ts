@@ -3,10 +3,10 @@ import { debuglog } from "node:util";
 import { readFile, stat } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import WebSocket from "ws";
-import { isLoopbackBind, MAX_USAGE_REPLY_BYTES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, type ClientMessage, type ServerMessage } from "@cairn/contract";
+import { isLoopbackBind, MAX_USAGE_REPLY_BYTES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, serverMessageSchema, USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS, USAGE_TOTAL_DEADLINE_MS, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
 import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
-import { decodeUsageSnapshot, LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential, PROVIDER_USAGE_VERSION, type UsageSnapshot } from "@cairn/contract/fleet";
+import { decodeUsageSnapshot, isGeminiLimitsReading, LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential, PROVIDER_USAGE_VERSION, type UsageSnapshot } from "@cairn/contract/fleet";
 
 export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
 export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "./pane-check.ts";
@@ -32,6 +32,13 @@ type Waiter = { offer(message: ServerMessage): boolean; fail(error: Error): void
 export class PlaneConnectionError extends Error {
   readonly connectCause: ConnectCause | undefined;
   constructor(message: string, connectCause: ConnectCause | undefined) { super(message); this.connectCause = connectCause; }
+}
+
+/** Classifies a failed plane connection as refused or unreachable, shared by CLI and MCP callers. */
+export function planeConnectFailure(error: unknown): "refused" | "host-unreachable" {
+  const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
+  const denied = cause !== undefined && "status" in cause && (cause.status === 401 || cause.status === 403);
+  return denied || (error instanceof Error && error.message.startsWith("plane refused the hello")) ? "refused" : "host-unreachable";
 }
 
 function connectFailure(diagnostic: string, cause: ConnectCause | undefined): PlaneConnectionError {
@@ -235,26 +242,134 @@ export async function awaitFeedSnapshot(plane: PlaneConnection, { feedId, fenceI
   }, signal, fromIndex);
 }
 
-/** One read of the fleet's account usage over this machine's own plane credential. */
-export async function readPlaneUsage(environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<UsageSnapshot> {
-  const endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_USAGE_REPLY_BYTES);
-  const plane = await openPlaneConnection(endpoint, signal);
-  try {
-    signal.throwIfAborted();
-    const requestId = randomUUID();
-    const fromIndex = plane.history().length;
-    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION });
+export { USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_TOTAL_DEADLINE_MS };
 
-    const snapshot = await plane.waitFor(message => {
-      if (!("requestId" in message) || message.requestId !== requestId) return undefined;
-      if (message.type === "error") throw new Error("Plane refused the usage request");
-      if (message.type !== "usage.snapshot") return undefined;
-      const decoded = decodeUsageSnapshot(message.snapshot);
-      if (decoded === undefined) throw new Error("Plane returned an invalid usage snapshot");
-      return decoded;
-    }, signal, fromIndex);
-    signal.throwIfAborted();
-    return snapshot;
+const isTimeoutAbort = (reason: unknown): boolean =>
+  typeof reason === "object" && reason !== null && "name" in reason && reason.name === "TimeoutError";
+
+export type UsageReadOptions = Readonly<{
+  limits?: boolean;
+  clock?: RetryClock;
+  questionMs?: number;
+  totalMs?: number;
+  intervalMs?: number;
+  timeoutSignal?: (milliseconds: number) => AbortSignal;
+}>;
+
+export type UsageReadResult =
+  | Readonly<{ ok: true; snapshot: UsageSnapshot }>
+  | Readonly<{ ok: false; kind: "error"; reply: Extract<ServerMessage, { type: "error" }> }>
+  | Readonly<{ ok: false; kind: "invalid-reply" }>
+  | Readonly<{ ok: false; kind: "no-answer"; error: Error }>;
+
+async function askUsageOnce(
+  plane: PlaneConnection, limits: boolean, signal: AbortSignal, questionMs: number,
+): Promise<UsageReadResult & { timedOut?: true }> {
+  if (signal.aborted) return { ok: false, kind: "no-answer", error: asError(signal.reason) };
+  const requestId = randomUUID();
+  const fromIndex = plane.history().length;
+  const questionAbort = new AbortController();
+  const timerAbort = new AbortController();
+  let timedOut = false;
+  // Uses the real wall timer so stepped test clocks never fire the per-question cutoff early.
+  void systemRetryClock.wait(Math.max(1, questionMs), timerAbort.signal).then(() => {
+    if (!timerAbort.signal.aborted) {
+      timedOut = true;
+      questionAbort.abort(new Error("Usage request timed out"));
+    }
+  });
+  const combined = AbortSignal.any([signal, questionAbort.signal]);
+  try {
+    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION, ...(limits ? { limits: true } : {}) });
+    const reply = await plane.waitFor(
+      message => "requestId" in message && message.requestId === requestId ? message : undefined,
+      combined,
+      fromIndex,
+    );
+    if (reply.type === "error") return { ok: false, kind: "error", reply };
+    if (reply.type !== "usage.snapshot") return { ok: false, kind: "invalid-reply" };
+    const snapshot = decodeUsageSnapshot(reply.snapshot);
+    return snapshot === undefined ? { ok: false, kind: "invalid-reply" } : { ok: true, snapshot };
+  } catch (error) {
+    return {
+      ok: false, kind: "no-answer", error: asError(error),
+      ...(timedOut && !signal.aborted ? { timedOut: true as const } : {}),
+    };
+  } finally {
+    timerAbort.abort();
+  }
+}
+
+function retryableUsageTimeout(
+  outcome: UsageReadResult & { timedOut?: true }, plane: PlaneConnection, signal: AbortSignal,
+): boolean {
+  return !signal.aborted && outcome.timedOut === true && plane.closedError() === undefined;
+}
+
+function usagePollPause(started: number, intervalMs: number, until: number, after: number): number | undefined {
+  const left = until - after;
+  if (left <= 0) return undefined;
+  const pause = Math.max(0, started + intervalMs - after);
+  return pause >= left ? undefined : pause;
+}
+
+/**
+ * Reads account usage over one open plane connection. With `limits: true`, asks up to once a second
+ * (5 s per question, 20 s total) until Gemini limits settle, returning the last good snapshot.
+ */
+export async function readPlaneUsageOnConnection(
+  plane: PlaneConnection, signal: AbortSignal, options: UsageReadOptions = {},
+): Promise<UsageReadResult> {
+  const limits = options.limits === true;
+  const clock = options.clock ?? systemRetryClock;
+  const questionMs = options.questionMs ?? USAGE_REQUEST_DEADLINE_MS;
+  if (!limits) return askUsageOnce(plane, false, signal, questionMs);
+
+  const until = clock.now() + (options.totalMs ?? USAGE_LIMITS_WAIT_MS);
+  const intervalMs = options.intervalMs ?? USAGE_LIMITS_POLL_MS;
+  let lastGood: UsageSnapshot | undefined;
+  let lastFailure: UsageReadResult | undefined;
+
+  while (!signal.aborted && clock.now() < until) {
+    const started = clock.now();
+    const outcome = await askUsageOnce(plane, true, signal, Math.min(questionMs, until - started));
+    if (outcome.ok) {
+      lastGood = outcome.snapshot;
+      if (!isGeminiLimitsReading(outcome.snapshot.gemini)) return outcome;
+    } else {
+      lastFailure = outcome;
+      // Only a per-question timeout on an open connection retries; refusals and closes settle at once.
+      if (!retryableUsageTimeout(outcome, plane, signal)) break;
+    }
+    const pause = usagePollPause(started, intervalMs, until, clock.now());
+    if (pause === undefined) break;
+    if (pause > 0) await clock.wait(pause, signal);
+  }
+  if (lastGood !== undefined && (!signal.aborted || isTimeoutAbort(signal.reason))) {
+    return { ok: true, snapshot: lastGood };
+  }
+  if (signal.aborted) return { ok: false, kind: "no-answer", error: asError(signal.reason) };
+  return lastFailure ?? { ok: false, kind: "no-answer", error: new Error("Usage request timed out") };
+}
+
+/** One read of the fleet's account usage over this machine's own plane credential. */
+export async function readPlaneUsage(
+  environment: NodeJS.ProcessEnv, signal: AbortSignal, options: UsageReadOptions = {},
+): Promise<UsageSnapshot> {
+  const connectSignal = AbortSignal.any([signal, options.timeoutSignal?.(USAGE_REQUEST_DEADLINE_MS) ?? AbortSignal.timeout(USAGE_REQUEST_DEADLINE_MS)]);
+  const endpoint = await loadLanePlaneEndpoint(environment, connectSignal, MAX_USAGE_REPLY_BYTES);
+  const plane = await openPlaneConnection(endpoint, connectSignal);
+  try {
+    const waitSignal = options.limits === true
+      ? AbortSignal.any([signal, options.timeoutSignal?.(USAGE_LIMITS_WAIT_MS) ?? AbortSignal.timeout(USAGE_LIMITS_WAIT_MS)])
+      : signal;
+    const result = await readPlaneUsageOnConnection(plane, waitSignal, options);
+    if (result.ok) return result.snapshot;
+    if (result.kind === "error") {
+      throw new Error(result.reply.code === "reply-over-cap" ? "Usage reply too large" : "Plane refused the usage request");
+    }
+    if (result.kind === "invalid-reply") throw new Error("Plane returned an invalid usage snapshot");
+    throw result.error;
   } finally {
     plane.close("terminate");
   }

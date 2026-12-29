@@ -8,6 +8,7 @@ import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from
 import { NOT_MEASURED_SUFFIX, recordEmptyShard, TEST_FILE_PLAN_VARIABLE, TEST_VERDICT_FILE_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
+import { withTestReport } from "./test-file-junit.mts";
 import { GUARD_FAILURE_VARIABLE, guardFailureSign, removeRunDirectory } from "../test-support/test-run-temp.mts";
 
 export function readTestTimeout(source = readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"), key: "testTimeoutMs" | "hangCeilingMs" = "testTimeoutMs"): number {
@@ -126,7 +127,7 @@ function runBatch(options: string[], files: string[], coverageName: string): num
   try {
     const verdict = data === undefined ? undefined : join(data, "verdict.json");
     const variables = { ...(plan === undefined ? {} : { [TEST_FILE_PLAN_VARIABLE]: plan }), ...(data === undefined ? {} : { NODE_V8_COVERAGE: data, [TEST_VERDICT_FILE_VARIABLE]: verdict, [GUARD_FAILURE_VARIABLE]: data }) };
-    const result = spawnSync(process.execPath, [...packageTestOptions(options), ...coverage, ...paths], { stdio: "inherit", env: { ...environment, ...variables }, windowsHide: true });
+    const result = spawnSync(process.execPath, [...withTestReport(packageTestOptions(options)), ...coverage, ...paths], { stdio: "inherit", env: { ...environment, ...variables }, windowsHide: true });
     if (result.error) throw result.error;
     if (result.signal) throw new Error(`Package tests terminated by ${result.signal}`);
     if (result.status === 0 && report !== undefined && !existsSync(report)) throw new Error(`Package tests passed but wrote no lcov file at ${report}`);

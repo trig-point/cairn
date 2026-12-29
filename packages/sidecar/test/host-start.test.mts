@@ -164,3 +164,18 @@ void test("an unreadable journal does not start a host that the record refuses",
   await writeFile(recordPath, JSON.stringify({ ...record, entries: [...record.entries, { ...record.entries[0], number: 2, machine: "other", how: "button", outcome: "open" }] }));
   await assert.rejects(start(), { name: "NotHostError", message: "Moving host to other (number 2)." });
 });
+
+void test("the pause ends once the move journal names a machine ahead, so an old restored host asks and stops", async (context) => {
+  const { start, faultPath, environment, asked } = await host(context, [page("other", 4)]);
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-2", steps: ["open", "copy"] }, environment);
+  await saveProgramRun({
+    ...run,
+    steps: [
+      run.steps[0]!,
+      { ...run.steps[1]!, state: "begun", reason: "Waiting for other.", ahead: { machine: "other", role: "host", number: 4, runsOn: "other" } },
+    ],
+  }, environment);
+  await assert.rejects(start(), /^NotHostError: Stopped: other answers as host \(number 4\)/u);
+  assert.equal(asked(), 1);
+  assert.equal(existsSync(faultPath), true);
+});

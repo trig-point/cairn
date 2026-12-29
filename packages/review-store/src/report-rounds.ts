@@ -352,5 +352,6 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
   return { number: Math.max(1, unjudged ? rounds + 1 : (commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds)), result: COUNTED_ROUND_RESULTS[count.result], commit,
-    at: readAt, ...findings, ...(lacking && { missing: lacking }) };
+    at: readAt, ...findings, ...(lacking && { missing: lacking }),
+    ...(asked.targetBranch !== undefined && count.targetBranch !== undefined && { targetBranch: count.targetBranch }) };
 }

@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, roleForAgentName, type AgentRole, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
+import { roleGuideLine } from "@cairn/contract/guides";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -47,6 +48,7 @@ type Options = Readonly<{
   schedule?: (callback: () => void, milliseconds: number) => () => void;
   onDiagnostic?: (error: Error) => void;
   onBriefLost?: (nodeId: string, occurrenceId: string, brief: LostBrief | undefined) => void;
+  onBriefRoleGuideDelivered?: (nodeId: string, occurrenceId: string, role: AgentRole) => void;
   /** False for a plain terminal's pane, and then it logs that itself. */
   parentAllowed?: (nodeId: string, paneId: string, use?: string) => boolean;
   senders?: BriefSenders | undefined;
@@ -104,8 +106,32 @@ function ownCopyBytes(ticket: string | undefined, workingDirectory: string): num
   return ticket === undefined ? 0 : Buffer.byteLength(ownCopyLine(`agent/${"x".repeat(80)}`, workingDirectory.padEnd(260, "x"))) + 1;
 }
 
-function kickoffBytes(firstPrompt: string, fleet: FleetBrief, copyBytes: number): NonNullable<SpawnRequester["kickoffBytes"]> {
-  const briefBytes = Buffer.byteLength(firstPrompt) + fleet.maxBytes + copyBytes;
+function startGuideRole(
+  request: Pick<PromptRelayFrame, "name" | "orchestrator" | "resumeSessionId">,
+  orchestratorRole?: "set" | "not-set",
+): AgentRole | undefined {
+  // A resume keeps its stored role rather than deriving one from the flag or name.
+  if (request.resumeSessionId !== undefined) return undefined;
+  if (orchestratorRole === "set") return "orchestrator";
+  if (orchestratorRole === "not-set") return roleForAgentName(request.name);
+  return request.orchestrator === true ? "orchestrator" : roleForAgentName(request.name);
+}
+
+function roleGuideText(role: AgentRole | undefined, name: string, nodeId: string): string[] {
+  if (role === undefined) return [];
+  const line = roleGuideLine(role, { name, nodeId });
+  return line === undefined ? [] : [line];
+}
+
+function roleGuideBytes(request: Pick<PromptRelayFrame, "name" | "orchestrator" | "resumeSessionId">, fleet: FleetBrief): number {
+  const role = startGuideRole(request);
+  if (role === undefined) return 0;
+  const line = roleGuideLine(role, { name: request.name, nodeId: fleet.longestNodeId });
+  return line === undefined ? 0 : Buffer.byteLength(line) + 1;
+}
+
+function kickoffBytes(firstPrompt: string, fleet: FleetBrief, copyBytes: number, guideBytes: number): NonNullable<SpawnRequester["kickoffBytes"]> {
+  const briefBytes = Buffer.byteLength(firstPrompt) + fleet.maxBytes + copyBytes + guideBytes;
   return parent => {
     const lineBytes = parent.kind === "standalone" ? Buffer.byteLength(NO_PARENT)
       : Math.max(Buffer.byteLength(UNVERIFIED_PARENT), Buffer.byteLength(parentLine(parent.parentName, parent.parentNode)));
@@ -119,6 +145,20 @@ function kickoffLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage): s
     return parentLine(parent.value, parent.node);
   }
   return request.parentName === undefined ? NO_PARENT : UNVERIFIED_PARENT;
+}
+
+function buildStartBrief(
+  request: PromptRelayFrame,
+  spawned: AgentSpawnedMessage,
+  extraLines: readonly string[],
+  laneLine?: string,
+): string {
+  return [
+    request.firstPrompt,
+    ...(laneLine === undefined ? [] : [laneLine]),
+    ...extraLines,
+    kickoffLine(request, spawned),
+  ].join("\n");
 }
 
 type StartupShape = Readonly<{
@@ -221,7 +261,7 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
 // Reported as a refusal even when the pane stays: no launch was written, the agent has exited, or an unended gemini-model-mismatch still runs in the pane.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired"]);
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired", "ticket-waits"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.
@@ -229,14 +269,22 @@ function claimRefusal(error: ReservationRefused): SpawnRelayReply {
   return relayRefusal("spawn-failed", error.message, error instanceof StartDispatched ? DISPATCH_UNCONFIRMED : NOT_DISPATCHED);
 }
 
-function relayRefusal(code: string, message: string, dispatch: string): SpawnRelayReply {
-  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch) };
+function relayRefusal(code: string, message: string, dispatch: string, ticket?: string): SpawnRelayReply {
+  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch), ...(ticket === undefined ? {} : { ticket }) };
 }
 
-function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined): SpawnRelayReply | undefined {
+function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, refusedTicket: string | undefined): SpawnRelayReply {
+  const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
+  const finalCode = code ?? result.code ?? "spawn-failed";
+  return relayRefusal(finalCode, code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED,
+    finalCode === "ticket-waits" ? refusedTicket : undefined);
+}
+
+function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined, refusedTicket?: string): SpawnRelayReply | undefined {
   if (refusalCode === undefined || (reply.status !== "consumed" && reply.status !== "reusable")) return undefined;
   return { relay: 1, outcome: "refused", code: refusalCode,
-    ...(reply.message === undefined ? {} : { message: reply.message }) };
+    ...(reply.message === undefined ? {} : { message: reply.message }),
+    ...(refusedTicket === undefined ? {} : { ticket: refusedTicket }) };
 }
 
 /** What the start named and this host could not find. */
@@ -341,11 +389,18 @@ export class SpawnRelay {
       ? await this.startManaged(source, request, ownerId, fleet, signal, origin, copyTimeLeft, host)
       : await this.startForRelay(source, request, ownerId, fleet, signal, origin, copyTimeLeft);
     if (!("type" in spawned)) return spawned;
-    const fleetLines = [...ownCopyText(spawned), ...fleet.lines(spawned.nodeId)];
-    const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: [request.firstPrompt, ...fleetLines, kickoffLine(request, spawned)].join("\n") };
-    const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
     // Written before the brief, so the new agent has its role when it first acts.
     const facts = { ...spawnFacts(spawned), ...this.recordDirectorStart(request, spawned, director) };
+    const guideRole = startGuideRole(request, facts.orchestratorRole);
+    const guideLines = roleGuideText(guideRole, request.name, spawned.nodeId);
+    const deliveredGuideRole = guideLines.length > 0 ? guideRole : undefined;
+    const extraLines = [
+      ...ownCopyText(spawned),
+      ...fleet.lines(spawned.nodeId),
+      ...guideLines,
+    ];
+    const frame = { ...request, nodeId: spawned.nodeId, firstPrompt: buildStartBrief(request, spawned, extraLines) };
+    const sender = startedBy === undefined ? undefined : this.briefSender(source, frame, startedBy, spawned);
     let epoch: number | undefined;
     let sessionId: string | undefined;
     let sent = false;
@@ -376,7 +431,7 @@ export class SpawnRelay {
       stopGateWatch();
       await refuseGate();
       reachedWaiting = true;
-      const briefed = { ...frame, firstPrompt: this.withLaneLine(request, spawned, waiting.cwd ?? request.workingDirectory, fleetLines, sender) ?? frame.firstPrompt };
+      const briefed = { ...frame, firstPrompt: this.withLaneLine(request, spawned, waiting.cwd ?? request.workingDirectory, extraLines, sender) ?? frame.firstPrompt };
       if (signal.aborted) throw new Error("source-revoked");
       sessionId = waiting.sessionId ?? occurrenceLeaseKey(frame.nodeId, spawned.occurrenceId).sessionId;
       const claim = this.#options.leases.claim({ nodeId: frame.nodeId, sessionId }, ownerId, frame.requestId);
@@ -388,7 +443,7 @@ export class SpawnRelay {
         sent = true;
         if (sender !== undefined) this.bindToFirstSession(source, frame, spawned);
       });
-      return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal));
+      return this.tellBrief(frame.nodeId, spawned.occurrenceId, this.deliveryReply(facts, answer, sent, leaseLost.signal, signal), deliveredGuideRole);
     } catch (cause: unknown) {
       const diagnosis = await this.startupFailure(gateReason,
         () => !reachedWaiting && startupTimedOut(cause, sent, timeout, sourceSignal, leaseLost.signal), frame.nodeId, spawned.paneId);
@@ -425,10 +480,10 @@ export class SpawnRelay {
   }
 
   /** A drive letter means a Windows lane, the only kind told where its files go, and only when the line has room. */
-  private withLaneLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage, folder: string, fleetLines: readonly string[], sender: PromptSender | undefined): string | undefined {
+  private withLaneLine(request: PromptRelayFrame, spawned: AgentSpawnedMessage, folder: string, extraLines: readonly string[], sender: PromptSender | undefined): string | undefined {
     const laneLine = /^[A-Za-z]:[\\/]/u.test(folder) ? laneFilesLine(request.name) : undefined;
     if (laneLine === undefined) return undefined;
-    const prompt = [request.firstPrompt, laneLine, ...fleetLines, kickoffLine(request, spawned)].join("\n");
+    const prompt = buildStartBrief(request, spawned, extraLines, laneLine);
     return this.fitsWhenTyped(prompt, sender) ? prompt : undefined;
   }
 
@@ -444,11 +499,14 @@ export class SpawnRelay {
         (error: unknown) => { this.logNoSender(source, nodeId, `the start ended without a session: ${String(error)}`); });
   }
 
-  private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply): SpawnRelayReply {
+  private tellBrief(nodeId: string, occurrenceId: string, reply: SpawnRelayReply, guideRole?: AgentRole): SpawnRelayReply {
     if ("outcome" in reply) {
       const lost = reply.outcome === "started-not-delivered" || reply.outcome === "delivery-unconfirmed" ? reply.outcome : undefined;
       // A delivered brief is reported too: it replaces what was kept for an earlier start in the terminal.
       this.#options.onBriefLost?.(nodeId, occurrenceId, lost);
+      if (reply.outcome === "started" && guideRole !== undefined) {
+        this.#options.onBriefRoleGuideDelivered?.(nodeId, occurrenceId, guideRole);
+      }
     }
     return reply;
   }
@@ -496,8 +554,9 @@ export class SpawnRelay {
     let parentNotFound: string | undefined;
     let teamNotFound: string | undefined;
     let refusalCode: string | undefined;
+    let refusedTicket: string | undefined;
     const result = await this.#options.spawn.handleManagedMessage?.(message, {
-      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, ...(ticket === undefined ? {} : { ticket }),
+      ownerId, admissionOwner: ownerId, isCurrent: () => !signal.aborted, signal, ...(ticket === undefined ? {} : { ticket }),
       oneShot,
       source: origin,
       ...orchestratorField(frame),
@@ -505,9 +564,12 @@ export class SpawnRelay {
       copyTimeLeft,
       ...this.codexSignInCheck(frame),
       // The spawn handler reports stale-fence only after the pane has read empty and closed, so the start can be offered again.
-      onStartRefused: code => { refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined; },
+      onStartRefused: (code, refused) => {
+        refusalCode = host !== undefined || CONFIRMED_START_REFUSALS.has(code) || MANAGED_SIGN_IN_REFUSALS.has(code) || code === "stale-fence" ? code : undefined;
+        refusedTicket = refusalCode !== undefined ? refused : undefined;
+      },
       ...host,
-      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)),
+      admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
         readApprovedProfile: async () => {
           if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
@@ -532,15 +594,12 @@ export class SpawnRelay {
     if (result?.type === "agent.spawn.placement") {
       const { type: resultType, requestId: correlation, orchestratorRole: unused, ...facts } = result;
       void resultType; void correlation; void unused;
-      return confirmedPlacementRefusal(result, refusalCode) ?? { relay: 1, outcome: "placement", ...facts,
+      return confirmedPlacementRefusal(result, refusalCode, refusedTicket) ?? { relay: 1, outcome: "placement", ...facts,
         ...(resumeSessionId === undefined || facts.offer === undefined ? {} : {
           resumeOfferProof: this.resumeOfferProof(ownerId, admissionPayload, facts.offer).toString("hex"),
         }) };
     }
-    if (result?.type === "error") {
-      const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
-      return relayRefusal(code ?? result.code ?? "spawn-failed", code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED);
-    }
+    if (result?.type === "error") return managedErrorReply(result, refusedTicket);
     return { relay: 1, outcome: "placement", status: "reusable", message: "Lane placement unavailable" };
   }
 
@@ -558,12 +617,13 @@ export class SpawnRelay {
   private async startForRelay(source: string, frame: Extract<PromptRelayFrame, { nodeId: string }>,
     ownerId: string, fleet: FleetBrief, signal: AbortSignal, origin: StartSource, copyTimeLeft: () => number): Promise<AgentSpawnedMessage | SpawnRelayReply> {
     const { ticket, ...admissionPayload } = frame;
-    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory)), isCurrent: () => !signal.aborted,
+    const requester = { ownerId, admissionOwner: ownerId, admissionPayload, ...(ticket === undefined ? {} : { ticket }), kickoffBytes: kickoffBytes(frame.firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)), isCurrent: () => !signal.aborted, signal,
       source: origin, oneShot: frame.oneShot, copyTimeLeft, ...orchestratorField(frame), ...this.codexSignInCheck(frame) };
     let claim: ReturnType<SpawnHandler["claimReservation"]>;
     let createdPaneId: string | undefined;
     let launchFenced = false;
     let refusalCode: string | undefined;
+    let refusedTicket: string | undefined;
     let spawned: ServerMessage;
     let handedToHandler = false;
     try {
@@ -591,7 +651,12 @@ export class SpawnRelay {
         onPaneCreated: pane => { createdPaneId = pane.paneId; },
         onPaneClosed: () => { createdPaneId = undefined; },
         onFencedLaunchClosed: () => { launchFenced = true; },
-        onStartRefused: code => { if (CONFIRMED_START_REFUSALS.has(code) || code === "codex-app-server-start-timeout" || code === "stale-fence") refusalCode = code; },
+        onStartRefused: (code, refused) => {
+          if (CONFIRMED_START_REFUSALS.has(code) || code === "codex-app-server-start-timeout" || code === "stale-fence") {
+            refusalCode = code;
+            refusedTicket = refused;
+          }
+        },
       });
     } catch (error) {
       if (!(error instanceof ReservationRefused)) throw error;
@@ -600,7 +665,7 @@ export class SpawnRelay {
       if (!handedToHandler && claim !== undefined && "finish" in claim) claim.finish();
     }
     if (launchFenced) return fencedStartReply(spawned);
-    return spawned.type === "agent.spawned" ? spawned : this.spawnFailure(spawned, source, frame, createdPaneId, refusalCode);
+    return spawned.type === "agent.spawned" ? spawned : this.spawnFailure(spawned, source, frame, createdPaneId, refusalCode, refusedTicket);
   }
   private async startupFailure(gateReason: StartupReason | undefined, timedOut: () => boolean, nodeId: string, paneId: string): Promise<StartupDiagnosis | undefined> {
     if (gateReason !== undefined) return { reasonCode: gateReason };
@@ -721,7 +786,7 @@ export class SpawnRelay {
     cancel = schedule(renew, Math.max(1, Math.floor(lifetime / 2)));
     return () => { stopped = true; cancel(); };
   }
-  private spawnFailure(reply: ServerMessage, source: string, frame: TargetedRelayFrame, paneId: string | undefined, refusalCode?: string): SpawnRelayReply {
+  private spawnFailure(reply: ServerMessage, source: string, frame: TargetedRelayFrame, paneId: string | undefined, refusalCode?: string, refusedTicket?: string): SpawnRelayReply {
     const nodeId = frame.nodeId;
     if (reply.type === "error") {
       const dispatch = reply.dispatch ?? DISPATCH_UNCONFIRMED;
@@ -729,7 +794,9 @@ export class SpawnRelay {
         return relayRefusal(reply.message, "", dispatch);
       }
       const code = refusalCode ?? reply.code ?? "spawn-failed";
-      if (paneId === undefined || CONFIRMED_START_REFUSALS.has(code)) return relayRefusal(code, reply.message, dispatch);
+      if (paneId === undefined || CONFIRMED_START_REFUSALS.has(code)) {
+        return relayRefusal(code, reply.message, dispatch, code === "ticket-waits" ? refusedTicket : undefined);
+      }
       const message = relayErrorText(reply.message, dispatch);
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-start-failed", source, target: nodeId, kind: frame.kind, paneId, code, message })));
       return { relay: 1, outcome: "delivery-unconfirmed", nodeId, paneId, code, message };

@@ -662,7 +662,7 @@ async function unverifiedServicesAbsent(context: UninstallContext, manager: Serv
     ? [...await discover(CORPUS_SYNC_LAUNCHD_PREFIX), ...await discover(LEGACY_CORPUS_SYNC_LAUNCHD_LABEL)].filter(label => !retained.service(label)) : [];
   let absent = (context.platform !== "win32" || await unverifiedWindowsTasksAbsent(context, left)) && listed.length === 0;
   const labels = new Set([...targets.keys(), ...listed, ...(context.platform === "darwin" ? [SNAPSHOT_PRODUCER_LABEL, LEGACY_SNAPSHOT_PRODUCER_LABEL] : []),
-    ...["herdr", "connector", "yo-adapter", "front", ...PLANE_SERVICES, ...BACKUP_ROLES.map((role) => `backup-${role}`)].map((name) => `${HOST_INSTALL_SERVICE_PREFIX}${name}`)]);
+    ...["herdr", "connector", "yo-adapter", "front", "role-move", ...PLANE_SERVICES, ...BACKUP_ROLES.map((role) => `backup-${role}`)].map((name) => `${HOST_INSTALL_SERVICE_PREFIX}${name}`)]);
   for (const label of labels) {
     if (retained.service(label)) continue;
     const target: ServiceTarget = context.platform === "win32" ? { kind: "windows-task", taskName: label } : { kind: "launchd", label };
@@ -823,7 +823,8 @@ function gatewayKeyNotice(inputs: ArtifactInputs): void {
 
 async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, producer: ReturnType<typeof resolveSnapshotProducerPaths>, snapshotRoots: readonly string[], context: UninstallContext): Promise<Omit<UninstallPlan, "mcp" | "herdrSigning" | "cloudflare">> {
   const { paths, record, left, problems } = inputs;
-  const { services, retainedService } = await selectServices(inputs, manager, targets, join(paths.cairnState, "launchers"));
+  const agents = context.agentsDirectory ?? join(paths.home, "Library", "LaunchAgents");
+  const { services, retainedService } = await selectServices(inputs, manager, targets, join(paths.cairnState, "launchers"), agents);
   const { registered: registeredProducers, setupJobs } = await unownedProducers(inputs, manager, producer, context);
   services.push(...setupJobs);
   const producerStopped = registeredProducers.length === 0;

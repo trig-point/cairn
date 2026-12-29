@@ -16,7 +16,7 @@ import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/rou
 import { ReadinessStartStore, resumeTicketLookup } from "../src/readiness-start-store.ts";
 import { createStartJudge, type Judgment } from "../src/tracked-work-judge-start.ts";
 import { decideStartReplay, LaneReservations, OnboardingAlreadyStarted, PANE_GONE_REASON, ReservationRefused, StartIdUsed, StartDispatched, UNCONFIRMED_REASON, type LaneReservation, type LiveFleetInventory, type OnboardingClaim, type RecoveredAttempt } from "../src/spawn/reservations.ts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { fenceHarness, HARNESS_NODE_ID } from "./fleet-fence-harness.mts";
 import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
 import { SpawnHandler } from "../src/spawn/index.ts";
@@ -86,6 +86,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
     assert.ifError, { startRelease: pool,
       listStuckStarts: node => pool.listStuckStarts(node), checkStartPane: () => Promise.resolve(pane) });
   context.after(() => { controller.close(); consumer.close(); pool.close(); });
+  const audit = context.mock.method(pool, "releaseStart");
   const pending = beginStart(pool);
   const other = beginStart(pool, "other");
   pending.finish();
@@ -93,7 +94,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
   const disposition = controller.createDispositionTable()["agent.spawn.release"];
   assert.equal(disposition.kind, "handler");
   const replies: ServerMessage[] = [];
-  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
     nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply),
     sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
   const anotherOperator = { ...operator, ownerId: "another-operator" };
@@ -121,6 +122,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
   assert.equal(fresh.type, "agent.spawn.release.result");
   assert.partialDeepStrictEqual(await send({ ...confirmation, confirmationToken: fresh.confirmationToken! }),
     { type: "agent.spawn.release.result", outcome: "operator-release" });
+  assert.equal(audit.mock.calls.at(-1)?.arguments[2], "local operator");
   assert.equal(pool.charge(nodeId), 1);
   const listing = controller.createDispositionTable()["agent.spawn.stuck.list"];
   assert.equal(listing.kind, "handler");
@@ -162,7 +164,11 @@ void test("operator release requires a fresh preview and allows disconnected nod
     occupiedSlots = 0;
     const stale = beginStart(pool, "stale");
     stale.finish();
-    const lane = { ...automation, ownerId: "lane", laneNodeId: nodeId, laneCredentialCurrent: () => true };
+    const lane: RouterHandlerContext = {
+      ownerId: "lane", nodeIdDefault: nodeId, version: operator.version, peerCapabilities: [],
+      inputOrigin: "automation", laneNodeId: nodeId, laneCredentialCurrent: () => true,
+      send: operator.send, sendWithCompletion: operator.sendWithCompletion, terminate: operator.terminate,
+    };
     controller.openConnection(lane);
     assert.partialDeepStrictEqual(await list(nodeId, lane), {
       type: "agent.spawn.stuck.listed", starts: [{ startAttemptId: stale.id, name: request.name }],
@@ -182,6 +188,7 @@ void test("operator release requires a fresh preview and allows disconnected nod
     assert.equal(pool.charge(nodeId), 2);
     pane = "missing";
     assert.partialDeepStrictEqual(await send(confirm, lane), { type: "agent.spawn.release.result", outcome: "operator-release" });
+    assert.equal(audit.mock.calls.at(-1)?.arguments[2], "local:lane");
     assert.equal(pool.charge(nodeId), 1);
   });
 });
@@ -356,7 +363,7 @@ void test("only the operator can confirm release of a management launch", async 
   const route = controller.createDispositionTable()["agent.spawn.release"];
   assert.equal(route.kind, "handler");
   const replies: ServerMessage[] = [];
-  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
     nodeIdDefault: nodeId, version: 45, peerCapabilities: [], send: reply => replies.push(reply),
     sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
   const lane: RouterHandlerContext = { ...operator, ownerId: "lane", inputOrigin: "automation", laneNodeId: nodeId, laneCredentialCurrent: () => true };
@@ -1766,7 +1773,7 @@ void test("a start whose pane is gone frees its slot and stays listed for a day"
   const route = controller.createDispositionTable()["agent.spawn.release"];
   assert.equal(route.kind, "handler");
   const replies: ServerMessage[] = [];
-  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAuthenticated: true,
+  const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
     nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: sent => replies.push(sent),
     sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
   controller.openConnection(operator);

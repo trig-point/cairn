@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { AgentSpawnedMessage, AgentStateMessage, ServerMessage } from "@cairn/contract";
+import { roleGuideLine } from "@cairn/contract/guides";
 
-import { directorRoleDisposition, directorStarts } from "../src/director-role.ts";
+import { directorRoleDisposition, directorStarts, operatorStartRole } from "../src/director-role.ts";
+import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { createAgentRolesDisposition, SenderIdentityStore } from "../src/sender-identity.ts";
-import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore, type RoleChangeEvent } from "../src/sender-identity.ts";
+import { TEST_OPERATOR_ACCESS, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 const NODE = "laptop";
 const timeout = TEST_HANG_CEILING_MILLISECONDS;
@@ -89,7 +91,7 @@ void test("the operator's choice drops the director's role under the agent's oth
   roster[1] = agent("a-lane", false);
   assert.equal(await send("maple", "set", "a-lane"), "done");
   roster[1] = agent("a-lane");
-  const operator = { operatorAuthenticated: true, inputOrigin: "operator", revoked: new AbortController().signal, send: () => undefined };
+  const operator = { operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator", revoked: new AbortController().signal, send: () => undefined };
   const roles = createAgentRolesDisposition(identities, () => roster);
   assert.equal(roles.disposition.kind, "handler");
   if (roles.disposition.kind === "handler") {
@@ -152,4 +154,107 @@ void test("a start with no recorded Cairn ID keeps nothing and says the role is 
   const { identities, starts, rows, errors } = await host(context);
   assert.equal(starts.record(started("fresh", "unrecorded"), DIRECTOR, true), "not-set");
   assert.deepEqual([rows(), identities.startedByDirector(NODE, "cairn-fresh"), errors.length], [[], false, 1]);
+});
+
+void test("director role set sends one orchestrator guide notice to the right agent, ignores repeats, refusals, clears and starts, and keeps the role on notice failure", { timeout }, async context => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "cairn-director-notice-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  context.after(async () => { identities.close(); await rm(directory, { recursive: true, force: true }); });
+  const roster = [
+    agent("maple"),
+    agent("a-lane", false),
+    agent("operator-lane"),
+    agent("fresh"),
+    { nodeId: NODE, message: { ...agent("sessionless").message, sessionId: null } as unknown as AgentStateMessage },
+  ];
+  const notices: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
+  const diagnostics: string[] = [];
+  const errors: string[] = [];
+  let failMode: "ok" | "not-written" | "throw" = "ok";
+  const notifier = createRoleGuideNotifier({
+    identities,
+    roster: () => roster,
+    reports: {
+      submitNotice: (target, text, receipts?: NoticeReceipts) => {
+        if (failMode === "throw") throw new Error("queue unavailable");
+        notices.push({ target, text });
+        if (failMode === "ok") { receipts?.written(); receipts?.settled("written"); }
+        else receipts?.settled("not-written");
+      },
+    },
+    diagnostics: (message) => { diagnostics.push(message); },
+  });
+  const baseOptions = {
+    feed: { getRoster: () => roster },
+    identities,
+    asks: { readDirectorDesignation: () => ({ ref: DIRECTOR.ref, label: DIRECTOR.name, updatedAt: "2026-12-27T00:00:00.000Z" }) },
+    published: () => undefined,
+    onError: (error: Error) => { errors.push(error.message); },
+  };
+  const disposition = directorRoleDisposition({ ...baseOptions, onRoleChanged: (event) => notifier.onRoleChanged(event) });
+  const send = async (from: string, action: "set" | "clear", to: string) => {
+    const sent: ServerMessage[] = [];
+    if (disposition.kind === "handler") {
+      await disposition.handle({ type: "director.role.request", requestId: "req", paneId: `pane-${from}`,
+        operation: { action, nodeId: NODE, occurrenceId: `occurrence-${to}` } },
+      { laneNodeId: NODE, laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true,
+        send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
+    }
+    const [reply] = sent;
+    assert.ok(reply?.type === "director.role.result");
+    return reply.outcome;
+  };
+
+  // First set sends one notice to the exact target; repeat and repeat under the other ID after Cairn ID binds send nothing.
+  assert.equal(await send("maple", "set", "a-lane"), "done");
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0], {
+    target: { nodeId: NODE, sessionId: "session-a-lane", occurrenceId: "occurrence-a-lane" },
+    text: roleGuideLine("orchestrator", { name: "a-lane", nodeId: NODE })!,
+  });
+  assert.equal(await send("maple", "set", "a-lane"), "done");
+  roster[1] = agent("a-lane", true);
+  assert.equal(await send("maple", "set", "a-lane"), "done");
+  assert.equal(notices.length, 1);
+
+  // Refusals (operator-set Lane, non-director, self) and clear send nothing.
+  identities.setRole(cairn("operator-lane"), "lane");
+  assert.equal(await send("maple", "set", "operator-lane"), "refused");
+  assert.equal(await send("a-lane", "set", "fresh"), "refused");
+  assert.equal(await send("maple", "set", "maple"), "refused");
+  assert.equal(await send("maple", "clear", "a-lane"), "done");
+  assert.equal(notices.length, 1);
+
+  // Agent with bound Cairn ID and no session yet saves the role and logs one diagnostic line.
+  assert.equal(await send("maple", "set", "sessionless"), "done");
+  assert.equal(identities.roleForRef(cairn("sessionless")), "orchestrator");
+  assert.equal(notices.length, 1);
+  assert.equal(diagnostics.length, 1);
+
+  // Failed or throwing notice logs to diagnostics and never undoes or refuses the role change.
+  failMode = "not-written";
+  assert.equal(await send("maple", "set", "fresh"), "done");
+  assert.equal(identities.roleForRef(cairn("fresh")), "orchestrator");
+  assert.equal(notices.length, 2);
+  assert.equal(diagnostics.length, 2);
+  failMode = "throw";
+  assert.equal(await send("maple", "set", "fresh"), "done");
+  assert.equal(identities.roleForRef(cairn("fresh")), "orchestrator");
+  assert.equal(diagnostics.length, 3);
+  assert.equal(errors.length, 0);
+  // A throwing submitNotice kept the retry mark so a later pick succeeds.
+  failMode = "ok";
+  assert.equal(await send("maple", "set", "fresh"), "done");
+  assert.equal(notices.length, 3);
+
+  // Starts (directorStarts and operatorStartRole) never notify even when wired with onRoleChanged.
+  const startEvents: RoleChangeEvent[] = [];
+  const startOptions = { ...baseOptions, onRoleChanged: (event: RoleChangeEvent) => { startEvents.push(event); notifier.onRoleChanged(event); } };
+  const starts = directorStarts(startOptions);
+  assert.equal(starts.record(started("new-orch"), DIRECTOR, true), "set");
+  const startRole = operatorStartRole(startOptions);
+  startRole.minted(NODE, "cairn-op-orch");
+  startRole.started(started("op-started"));
+  assert.deepEqual(startEvents, []);
+  assert.equal(notices.length, 3);
 });

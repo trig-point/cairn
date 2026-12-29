@@ -117,6 +117,10 @@ async function waitServices(inputs: ReadinessInputs, signal: AbortSignal): Promi
   return failure;
 }
 
+function sidecarLoopbackOrigin({ bindHost, port }: CairnConfig["sidecar"]): string {
+  return `http://${bindHost === "::1" ? "[::1]" : bindHost}:${port}`;
+}
+
 async function waitHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<string | undefined> {
   const { config } = inputs;
   if (config.sidecar.webBuildDirectory === undefined) return "sidecar web build path is missing";
@@ -124,7 +128,7 @@ async function waitHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<s
   let index: string;
   try { index = await readFile(indexPath, "utf8"); }
   catch { return `sidecar web build is missing or unreadable at ${indexPath}`; }
-  const origin = `http://${config.sidecar.bindHost}:${config.sidecar.port}`;
+  const origin = sidecarLoopbackOrigin(config.sidecar);
   while (!signal.aborted) {
     try {
       const [site, health] = await Promise.all([fetch(`${origin}/`, { signal }), fetch(`${origin}${SIDECAR_HEALTHZ_PATH}`, { signal })]);
@@ -185,7 +189,9 @@ async function waitSubscribedFeed(config: CairnConfig, nodeId: string, signal: A
   const helloId = randomUUID();
   const token = Buffer.from(config.sidecar.authToken.reveal(), "utf8").toString("base64url");
   return new Promise((settle) => {
-    const socket = new WebSocket(`ws://${config.sidecar.bindHost}:${config.sidecar.port}${SIDECAR_WEBSOCKET_PATH}`, [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${token}`], { origin });
+    const url = new URL(SIDECAR_WEBSOCKET_PATH, sidecarLoopbackOrigin(config.sidecar));
+    url.protocol = "ws:";
+    const socket = new WebSocket(url, [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${token}`], { origin });
     let last: FeedStatus | undefined;
     let settled = false;
     let subscribed = false;

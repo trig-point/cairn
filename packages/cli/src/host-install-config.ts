@@ -121,12 +121,18 @@ export function validateHostFlags(request: ParsedHostInstallRequest): void {
   }
   if (request.tunnelId !== undefined && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(request.tunnelId)) throw new Error("invalid --tunnel-id");
   if (request.tunnelCredentialsFile !== undefined && !isAbsolute(request.tunnelCredentialsFile)) throw new Error("--tunnel-credentials-file must be absolute");
+  validateHostStatePaths(request);
   if (request.accessAudienceTag !== undefined && !/^[0-9a-f]{64}$/iu.test(request.accessAudienceTag)) throw new Error("invalid --access-audience-tag");
   validateHostnames(request);
   validateGatewayFlags(request);
   if (request.browserOrigin !== undefined) validateBrowserOrigin(request.browserOrigin);
   if (request.corpusRepository !== undefined && parseGithubRepository(request.corpusRepository) === undefined) throw new Error("invalid --corpus-repository (expected GitHub SSH repository)");
   validatePortFlags(request);
+}
+
+function validateHostStatePaths(request: ParsedHostInstallRequest): void {
+  if (request.writeHostStateFile !== undefined && !isAbsolute(request.writeHostStateFile)) throw new Error("--write-host-state must be absolute");
+  if (request.expectHostStateFile !== undefined && !isAbsolute(request.expectHostStateFile)) throw new Error("--expect-host-state must be absolute");
 }
 
 function validateAccessOperatorEmail(request: ParsedHostInstallRequest): void {

@@ -1,3 +1,5 @@
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -15,11 +17,17 @@ import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { takeVaultWriteLock } from "../src/credential-vault.ts";
-import { ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { localPageCredentials, ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, UNTRUSTED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
 
 void test("GitHub access only reads repositories and exposes public owner metadata", async () => {
   const insecureOrigin = ALLOWED_ORIGIN.replace("https:", "http:");
-  const config = { ...sidecarConfig({ authToken: VALID_TOKEN }), allowedOrigins: [ALLOWED_ORIGIN + "/", insecureOrigin] };
+  const options = sidecarConfig({ authToken: VALID_TOKEN, access: true });
+  const operatorEmail = "operator@example.invalid";
+  const config = { ...options, access: { ...options.access!, operatorEmail }, allowedOrigins: [ALLOWED_ORIGIN + "/", insecureOrigin] };
+  const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
+  const accessKeySet = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), alg: "RS256", kid: "test" }] });
+  const assertion = await new SignJWT({ type: "app", email: operatorEmail }).setProtectedHeader({ alg: "RS256", kid: "test" })
+    .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setIssuedAt().setExpirationTime("1h").sign(privateKey);
   const token = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fixture".repeat(5);
   const replacement = token + "Replaced";
   const directory = await mkdtemp(join(tmpdir(), "cairn-github-access-test-"));
@@ -50,13 +58,15 @@ void test("GitHub access only reads repositories and exposes public owner metada
     return Response.json([{ owner: { login: "one" } }, { owner: { login: "two" } }], { headers });
   };
 
-  const handle = await startHandshakeTestSidecar(config, { githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
-  const peer = await startHandshakeTestSidecar(config, { githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
+  const route = new GitHubAccessRoutes(config, vault, requestGitHub);
+  const handle = await startHandshakeTestSidecar(config, { accessKeySet, githubAccess: route });
+  const peer = await startHandshakeTestSidecar(config, { accessKeySet, githubAccess: new GitHubAccessRoutes(config, vault, requestGitHub) });
+  const origin = ALLOWED_ORIGIN;
   const url = `http://127.0.0.1:${handle.address.port}${GITHUB_ACCESS_PATH}`;
   const peerUrl = `http://127.0.0.1:${peer.address.port}${GITHUB_ACCESS_PATH}`;
-  const authorization = { authorization: `Bearer ${VALID_TOKEN}` };
-  const change = (revision: string, body: object, origin = ALLOWED_ORIGIN, address = url) => fetch(address, {
-    method: "POST", headers: { ...authorization, origin, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
+  const authorization = { "cf-access-jwt-assertion": assertion };
+  const change = (revision: string, body: object, requestOrigin = origin, address = url) => fetch(address, {
+    method: "POST", headers: { ...authorization, origin: requestOrigin, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
 
@@ -76,8 +86,8 @@ void test("GitHub access only reads repositories and exposes public owner metada
     const saving = change(initialRevision, add);
     await entered.promise;
     try {
-      assert.equal((await change(initialRevision, { ...add, owner: "two" }, ALLOWED_ORIGIN)).status, 409);
-      assert.equal((await change(initialRevision, { ...add, owner: "two" }, ALLOWED_ORIGIN, peerUrl)).status, 409);
+      assert.equal((await change(initialRevision, { ...add, owner: "two" }, origin)).status, 409);
+      assert.equal((await change(initialRevision, { ...add, owner: "two" }, origin, peerUrl)).status, 409);
     } finally {
       allowResponse.resolve();
     }
@@ -150,13 +160,14 @@ void test("CAI-6149: a vault write that is refused or unconfirmed answers 503 wi
       takeWriteLock: () => takeVaultWriteLock(directory, "GitHub"),
       write: () => Promise.reject(new ConfigPublicationError(outcome, `${outcome}: vault move`)),
     };
-    const handle = await startHandshakeTestSidecar(config, { githubAccess: new GitHubAccessRoutes(config, vault) });
+    const handle = await startHandshakeTestSidecar(config, { localSignIns: { path: join(directory, "sign-ins.json") }, githubAccess: new GitHubAccessRoutes(config, vault) });
     context.after(() => closeTestSidecar(handle));
-    const url = `http://127.0.0.1:${handle.address.port}${GITHUB_ACCESS_PATH}`;
-    const authorization = { authorization: `Bearer ${VALID_TOKEN}` };
+    const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+    const url = origin + GITHUB_ACCESS_PATH;
+    const authorization = { [LOCAL_SIGN_IN_HEADER]: signIn };
     const revision = (await fetch(url, { headers: authorization })).headers.get(GITHUB_ACCESS_REVISION_HEADER) ?? "";
     const response = await fetch(url, {
-      method: "POST", headers: { ...authorization, origin: ALLOWED_ORIGIN, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
+      method: "POST", headers: { ...authorization, origin, [GITHUB_ACCESS_REVISION_HEADER]: revision, "content-type": "application/json" },
       body: JSON.stringify({ operation: "remove", owner: "one" }),
     });
     assert.deepEqual([response.status, await response.json()],
@@ -188,7 +199,8 @@ void test("the admitted control link reads only the requested GitHub owner's tok
     const server = await startUplink(register, { bindHost: "127.0.0.1", port: 0,
       verifier: new StaticMachineRegistry([member]), helloTimeoutMs: 2_000,
       onDiagnostic: (...fields) => sidecarDiagnostics.push(fields) });
-    server.useGitHubAccess(owner => {
+    server.useGitHubAccess((owner, nodeId) => {
+      assert.equal(nodeId, member.nodeId);
       if (owner !== "held") return access.readToken(owner);
       heldReads++;
       return held.promise;

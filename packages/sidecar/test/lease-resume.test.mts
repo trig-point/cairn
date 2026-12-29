@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ServerMessage } from "@cairn/contract";
 import {
+  LEASE_RENEW_CAPABILITY,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
   SIDECAR_AUTH_SUBPROTOCOL,
@@ -27,6 +28,7 @@ import {
   openWebSocket,
   sidecarConfig,
   startHandshakeTestSidecar,
+  TEST_OPERATOR_ACCESS,
   waitForTestCondition,
 } from "./helpers.mts";
 
@@ -390,7 +392,10 @@ void test("no frame the server sends carries the resume token except the hello a
   });
   const handle = await startHandshakeTestSidecar(sidecarConfig(), {
     resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
-    onConnection: (connection) => router.onConnection(connection),
+    // Pin authorization here so the real socket still issues and resumes anonymous wire identities.
+    onConnection: (connection) => router.onConnection({
+      ...connection, inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS, peerCapabilities: [LEASE_RENEW_CAPABILITY],
+    }),
   });
   try {
     const holderSocket = await openWebSocket(handle, [SIDECAR_AUTH_SUBPROTOCOL]);
@@ -407,7 +412,7 @@ void test("no frame the server sends carries the resume token except the hello a
     try {
       const identity = await runClientHello(holderSocket, {
         protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
-        capabilities: [],
+        capabilities: [LEASE_RENEW_CAPABILITY],
         timeoutMilliseconds: 2_000,
         requestId: "hello-wire-grep",
       });

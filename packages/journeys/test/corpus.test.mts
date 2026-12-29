@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile, access } from "node:fs/promises";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { test } from "../support/fixtures.mts";
 import type { JourneyHarness } from "../support/harness.mts";
 import { journeyCorpusClient } from "../support/corpus-client.mts";
@@ -62,4 +63,27 @@ void test("journey 9: inbox promotion removes staging and refuses a conflicting 
   assert.equal(refused.corpusInboxRefusal, "collision");
   assert.equal(await readFile(liveConflict, "utf8"), winner);
   assert.equal(await readFile(stagedConflict, "utf8"), before);
+});
+
+test.describe("local operator", () => {
+  test.use({ passphrase: randomUUID() });
+
+  void test("a local code sign-in promotes and discards staged documents @regression", async ({ harness }) => {
+    const writer = journeyCorpusClient(harness);
+    await writer.connect();
+    const promoted = "local-promote.md", discarded = "local-discard.md";
+    for (const relativePath of [promoted, discarded]) {
+      await writer.call("aidb_write", { relative_path: relativePath, content: "# Local review\n\nStaged text.\n" });
+    }
+    assert.equal((await promote(harness, promoted, "local-promote")).type, "corpus.promoted");
+    assert.match(await readFile(join(harness.corpusRoot, promoted), "utf8"), /Staged text/u);
+    await assert.rejects(access(join(harness.corpusRoot, "_inbox", promoted)), { code: "ENOENT" });
+    const client = harness.client!;
+    client.send({ type: "corpus.discard", requestId: "local-discard", nodeId: harness.plane!.members[0]!,
+      stagedRelativePath: `_inbox/${discarded}` });
+    const reply = await client.wait(message => "requestId" in message && message.requestId === "local-discard", "Discard did not settle");
+    assert.equal(reply.type, "corpus.discarded", JSON.stringify(reply));
+    await assert.rejects(access(join(harness.corpusRoot, "_inbox", discarded)), { code: "ENOENT" });
+    await assert.rejects(access(join(harness.corpusRoot, discarded)), { code: "ENOENT" });
+  });
 });

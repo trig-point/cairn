@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, one pull request or commit on request, and merged pull requests by branch for the list of lanes' copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each repository owner has a token in the host's vault. Before recording a repository rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for repository maps.",
+      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
       "parent": null,
       "pointers": [
         {
@@ -134,7 +134,7 @@
       "name": "Web app",
       "technology": "React, static files",
       "description": "The page the operator uses: fleet rail, agent screens, terminal, Tracked Work, maps, settings, workflow changes.",
-      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. The browser keeps the local sign-in in local storage and keeps pending sign-outs separately until the host confirms. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
+      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. The browser keeps the local sign-in and known sign-in IDs in local storage, with pending sign-outs kept until the host confirms. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract"
@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the local connector. Install and revoke can report a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command and send, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work (pr-read), host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record or pivot design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
+      "details": "Setup registers it; connector passes it to Codex lanes. Agents forward corpus reads via connector (except aidb_conventions); only the host reader and publisher read locally. Writes pass a secret scan, then await approval or go live; topicless ones ask the host reader for topics. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts), read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role/crew/endpoint changes (pane checked off Mac hosts), repo renames, CLI repairs, ready tickets, fresh PR reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -377,6 +377,29 @@
       ]
     },
     {
+      "id": "role-move",
+      "kind": "program",
+      "name": "Role move program",
+      "technology": "Node.js, 60-second OS service",
+      "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler, outside the sidecar, relay, connector and Herdr. Each tick takes a SQLite run lock in program-runs, reads the move journal and runs steps through continueRoleMove with per-role builders. After a crash, kill or reboot it resumes on its next tick. Once the journal ends and is confirmed on disk, it removes its job under the lock: macOS unlinks the plist before launchctl bootout ends the process; Windows disables, unregisters and deletes its files without stopping its job. Start, end and uninstall remove owned jobs.",
+      "parent": "cairn",
+      "libraries": [
+        "@cairn/contract",
+        "@cairn/host-service"
+      ],
+      "pointers": [
+        {
+          "path": "packages/host-service/src/role-move-runner.ts",
+          "symbol": "export async function runRoleMove("
+        },
+        {
+          "path": "packages/host-service/src/role-move-service.ts",
+          "symbol": "export function roleMoveServiceSpec("
+        }
+      ]
+    },
+    {
       "id": "corpus-folder",
       "kind": "store",
       "name": "Corpus folder",
@@ -412,7 +435,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, readiness open pull requests, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -454,6 +477,10 @@
         {
           "path": "packages/sidecar/src/readiness-start-store.ts",
           "symbol": "export class ReadinessStartStore {"
+        },
+        {
+          "path": "packages/sidecar/src/readiness-open-pulls-store.ts",
+          "symbol": "export class ReadinessOpenPullsStore {"
         },
         {
           "path": "packages/sidecar/src/workflow-changes.ts",
@@ -525,7 +552,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 if the host is unready or Access has no operator email. Routes serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists and PR lookup, maps, layouts, onboarding, provider, GitHub and Linear settings, /api/lanes/model-settings, sent images, sign-in, move plans and approvals, lifted stops, and workflow changes and their approval. Static files come only from the built page's folder. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 when the host is unready or Access has no operator email. HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access, HTTP and WebSocket require direct loopback. Browser navigation from the numeric loopback addresses goes to localhost, where a local sign-in grants operator access. Leases and confirmations use the sign-in ID. Starts belong to the operator. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -556,7 +583,7 @@
       "name": "Access check",
       "technology": "Token and Cloudflare Access JWT",
       "description": "Admits a verified Access user or the token; a bad assertion is refused even with the token; tokenless on loopback.",
-      "details": "This runs on every browser socket upgrade. It first requires an allowed Origin and rejects credentials sent in an Authorization header or the URL. It then verifies the Cloudflare Access assertion (header or cookie) and, when it is valid, admits that person by email. An assertion that fails verification is refused even if the token is right. Without an assertion, the token is compared in constant time, and a sidecar with no token is only allowed when bound to loopback. A sign-in made with cairn open is taken only from the claimed localhost origin. The host stores each sign-in hashed, in JSON.",
+      "details": "Browser socket upgrades require an allowed Origin and reject credentials in the Authorization header or URL. It then verifies the Cloudflare Access assertion (header or cookie) and, when it is valid, admits that person by email. An assertion that fails verification is refused even if the token is right. Without an assertion, the token is compared in constant time, and a sidecar with no token is only allowed when bound to loopback. A sign-in made with cairn open is taken only from the claimed localhost origin. Host JSON stores active sign-in hashes and separate ended records without hashes.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -575,12 +602,16 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every browser message arrives here after the hello. The router parses JSON against the shared schema and dispatches each message type to its handler, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only a limited set of types. It also sends replies, state updates and host update notices from the host's notice file. Transport-drop reports are stored once by outage ID, then posted to the configured OTLP endpoint by a separate process.",
+      "details": "Every socket message arrives here after hello. It parses JSON against the schema and dispatches each message type, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only their allowed set. Browser sockets cannot send usage.get with limits; machine reads get Gemini limits on a separate host clock and oversized snapshots fail with reply-over-cap instead of dropping Gemini. It sends replies, updates and host update notices from the notice file, and stores transport-drop reports once by outage ID for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/router/router.ts",
           "symbol": "export class MessageRouter {"
+        },
+        {
+          "path": "packages/sidecar/src/connector-uplink/gemini-usage.ts",
+          "symbol": "export function createGeminiUsage("
         }
       ]
     },
@@ -590,7 +621,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass and orchestrators before creating a pane where it cannot read Muse, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "Checks machine, directory and gateway account, refuses Muse bypass and orchestrators where Muse is unreadable, picks a machine if asked, gives a fresh ticket its own worktree, opens a workspace, waits for shell, starts the agent and watches the feed. With the switch on, a start can wait up to 11 seconds and be refused. A failed step closes an empty pane and says why. An agent not ready after 2 minutes (5 if writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane with an undelivered brief notifies its parent.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -704,7 +735,7 @@
       "name": "Lane start relay",
       "technology": "TypeScript",
       "description": "Runs spawns asked for by cairn lane start, then delivers the brief.",
-      "details": "A cairn lane start request comes in over the connector uplink, not from a browser. It refuses a new managed start for a team in no connected Linear workspace. Else it runs it through the browser's spawn code and waits until the agent can receive text. It reports a login or trust prompt, typing nothing. Then it takes the input lease on the new pane and types the brief as the first prompt, with a line naming the report's parent, or none; a Windows lane also learns where its helper files go. The lane also gets its sender's name. It returns the outcome. The host's map lanes start this way too.",
+      "details": "A cairn lane start request comes over the connector uplink, not a browser. It refuses a new managed start for a team in no connected Linear workspace. Else it uses the browser's spawn code and waits until the agent can take text, reporting a login or trust prompt without typing. Then it claims the pane's input lease and types the brief as the first prompt, with its sender, the report's parent (or none), the role guide line for a fresh orchestrator, and on Windows its helper-file path. It returns the outcome. The host's map lanes start this way too.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -742,12 +773,16 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads tracked Linear projects, outside plan tickets, tickets' approach requirements, imports initiatives, follows renamed repositories, stores PRs, last review rounds, approach checks, review tokens (data host), merges, started or ready tickets' checks, ready ones' waits. Machines give build tokens. A loopback listener checks webhooks; a tracked project's starts a read. Settings adds, deletes, lists off. The director adds projects, initiatives, sets orchestrators, board settings; stores its projects' next steps, PR agents, end reasons, ready orders, commits. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements, initiatives; follows renamed repos; stores PRs, review rounds, approach checks, review tokens, merges, checks, ready waits. Reads PRs fresh. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-refresh.ts",
           "symbol": "export class TrackedWorkRefresher {"
+        },
+        {
+          "path": "packages/sidecar/src/tracked-work-read-pull.ts",
+          "symbol": "export function createReadPullNow("
         },
         {
           "path": "packages/sidecar/src/tracked-work-board-pass.ts",
@@ -919,8 +954,8 @@
       "kind": "part",
       "name": "Corpus relay socket",
       "technology": "Local socket or named pipe",
-      "description": "Takes corpus reads and writes from the local MCP server and sends them up.",
-      "details": "The corpus relay is a local socket where the machine's MCP server sends corpus reads, knowledge reads, writes and knowledge statements. Each connection carries one JSON request line and gets one reply line. Only the owner can connect on Unix. Requests are size limited, must finish arriving within a deadline, and the number of open connections is capped. The connector core forwards each request up the uplink and returns the answer.",
+      "description": "Takes corpus reads and writes from the local MCP server and routes them to the reader or uplink.",
+      "details": "The corpus relay is a local socket where the machine's MCP server sends corpus reads, knowledge reads, writes and knowledge statements. Each connection carries one JSON request line and gets one reply line. Only the owner can connect on Unix. Requests are size limited, must finish arriving within a deadline, and open connections are capped. On the corpus host, local reads go straight to its own corpus reader without the sidecar; member requests go up the uplink.",
       "parent": "connector",
       "pointers": [
         {
@@ -934,8 +969,8 @@
       "kind": "part",
       "name": "Corpus reader",
       "technology": "MCP over stdio",
-      "description": "On the host, keeps one MCP read helper running to answer member reads.",
-      "details": "On the corpus host, keeps one MCP read helper running over stdio to serve member corpus and knowledge reads through the sidecar; non-hosts refuse reads. On exit it restarts with growing backoff (reads wait up to 20 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time in memory (small wait queue), keep results of 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
+      "description": "On the host, keeps one MCP read helper running to answer host and member reads.",
+      "details": "On the corpus host, keeps one MCP read helper over stdio for local host reads and member reads via the sidecar; non-hosts refuse reads. On startup or exit it restarts with growing backoff (reads wait up to 20 s; topic suggestions skip that wait and time out after 4 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time (small wait queue), keep 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
       "parent": "connector",
       "pointers": [
         {
@@ -1111,6 +1146,10 @@
           "symbol": "queryFn: async ("
         },
         {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "function createGitHubAccessRoutes("
+        },
+        {
           "path": "apps/web/src/features/lifted-stops/requests.ts",
           "symbol": "const response = await fetch(path"
         }
@@ -1138,7 +1177,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Checks, starts, reports use and ends local sign-ins",
+      "label": "Local sign-in, history, sign-out and file recovery",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1159,6 +1198,10 @@
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
           "symbol": "async function confirmSignOut("
+        },
+        {
+          "path": "apps/web/src/app/LocalSignIns.tsx",
+          "symbol": "function request("
         }
       ]
     },
@@ -1543,6 +1586,23 @@
       ]
     },
     {
+      "id": "tracked-tells-role",
+      "from": "sidecar-tracked-work",
+      "to": "sidecar-input",
+      "kind": "call",
+      "label": "Types a role guide notice into a newly named orchestrator",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/director-role.ts",
+          "symbol": "export function createBoardOrchestratorRoleHandler("
+        },
+        {
+          "path": "packages/sidecar/src/sender-identity.ts",
+          "symbol": "options.reports.submitNotice("
+        }
+      ]
+    },
+    {
       "id": "server-reads-images",
       "from": "sidecar-web-server",
       "to": "fleet-state",
@@ -1560,11 +1620,15 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads PRs, checks, hourly required checks and workflows",
+      "label": "Reads open PRs every 2m, checks, required checks, workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
           "symbol": "response = await this.#fetch("
+        },
+        {
+          "path": "packages/sidecar/src/readiness-open-pulls.ts",
+          "symbol": "export class ReadinessOpenPullsLoop {"
         },
         {
           "path": "packages/sidecar/src/github-pull-request-lookup.ts",
@@ -1714,11 +1778,15 @@
       "from": "sidecar-tracked-work",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Reads how long questions waited for the director",
+      "label": "Reads director waits and saves a named orchestrator's role",
       "pointers": [
         {
           "path": "packages/sidecar/src/sender-identity.ts",
           "symbol": "public directorWait("
+        },
+        {
+          "path": "packages/sidecar/src/director-role.ts",
+          "symbol": "export function createBoardOrchestratorRoleHandler("
         }
       ]
     },
@@ -1942,11 +2010,15 @@
       "from": "connector-core",
       "to": "connector-corpus-reader",
       "kind": "call",
-      "label": "connector.corpus.serve",
+      "label": "Host local reads and connector.corpus.serve",
       "pointers": [
         {
           "path": "packages/connector/src/connector.ts",
           "symbol": "case \"connector.corpus.serve\":"
+        },
+        {
+          "path": "packages/connector/src/connector.ts",
+          "symbol": "public async relayCorpusRead("
         }
       ]
     },
@@ -2323,8 +2395,12 @@
       "from": "cli",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Asks for a one-time sign-in code",
+      "label": "Requests a code and reports sign-in file errors",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/lane-count-http.ts",
+          "symbol": "export function directLoopbackRequest("
+        },
         {
           "path": "packages/cli/src/open-command.ts",
           "symbol": "export async function runOpenCommand("
@@ -2614,7 +2690,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves and restores stores; shows or ends a move; finds keys",
+      "label": "Saves/restores stores; starts, shows or ends a move; keys",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2625,8 +2701,29 @@
           "symbol": "export async function runRoleMoveCommand("
         },
         {
+          "path": "packages/cli/src/role-move-start.ts",
+          "symbol": "export async function startRoleMove("
+        },
+        {
           "path": "packages/cli/src/host-state.ts",
           "symbol": "export async function restoreHostState("
+        }
+      ]
+    },
+    {
+      "id": "role-move-fleet-state",
+      "from": "role-move",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Journal, run lock, plan, yes and host record",
+      "pointers": [
+        {
+          "path": "packages/host-service/src/role-move-runner.ts",
+          "symbol": "export async function runRoleMove("
+        },
+        {
+          "path": "packages/host-service/src/move-record.ts",
+          "symbol": "export async function continueRoleMove("
         }
       ]
     },
@@ -2912,7 +3009,8 @@
             "model-relay",
             "model-gateway",
             "yo-adapter",
-            "notify"
+            "notify",
+            "role-move"
           ]
         }
       ]

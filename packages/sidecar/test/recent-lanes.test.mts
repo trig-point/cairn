@@ -1,5 +1,6 @@
 import { reopenAgentName } from "@cairn/connector";
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { isValidAgentName, RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
 import { readRecentLaneHistory, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
-import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { startLocalSignInTestSidecar, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
 
 const sid = (suffix: number) => `10000000-0000-4000-8000-${String(suffix).padStart(12, "0")}`;
 
@@ -110,12 +111,12 @@ void test("recent lanes HTTP route enforces operator auth, refuses POST, and cap
     name: `closed-${index}`, machine: "box-a", kind: "claude" as const, endedAt: "2026-12-09T12:00:00.000Z",
     workingDirectory: "/work/a", sessionId: sid(30 + index), model: "opus", effort: "medium" as const,
   }));
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { readRecentLanes: () => ({ lanes: sample, folders: { "box-a": ["/work/a"] } }) });
-  context.after(() => closeTestSidecar(handle));
-  const url = `http://${handle.address.host}:${handle.address.port}${RECENT_LANES_PATH}`;
+  const handle = await startLocalSignInTestSidecar(context, { readRecentLanes: () => ({ lanes: sample, folders: { "box-a": ["/work/a"] } }) });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  const url = origin + RECENT_LANES_PATH;
   assert.equal((await fetch(url)).status, 403);
-  assert.equal((await fetch(url, { method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` } })).status, 405);
-  const ok = await fetch(url, { headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+  assert.equal((await fetch(url, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).status, 405);
+  const ok = await fetch(url, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } });
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("cache-control"), "no-store");
   const parsed = recentClosedLanesResponseSchema.parse(await ok.json());

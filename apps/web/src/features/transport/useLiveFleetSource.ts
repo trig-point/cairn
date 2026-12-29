@@ -926,7 +926,12 @@ export function createLiveFleetSocketBridge(
     for (const settle of pendingCancels.values()) settle(UNCONFIRMED_CANCEL);
   };
 
-  const handleSocketClose: NonNullable<AgentSocketCallbacks["onClose"]> = (): void => {
+  const handleSocketClose: NonNullable<AgentSocketCallbacks["onClose"]> = (event): void => {
+    if (event?.code === 1008 && event.reason === "signed-out") {
+      void refs.probeReachabilityRef?.current().catch((error: unknown) => {
+        console.warn("Could not check the ended sign-in", error);
+      });
+    }
     endConnection();
     corpusStore.markConnectionLost();
     inboxStore.markConnectionLost();

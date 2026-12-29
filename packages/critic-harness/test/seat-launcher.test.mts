@@ -39,7 +39,8 @@ import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceReques
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
+import { gatewayConnectionBroke } from "../src/core/rate-limit-retry.ts";
+import { openSeatTransport, providerEndpoint, SeatConnectionClosedBeforeSend, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
@@ -1275,6 +1276,69 @@ void test("signed-in Codex output retains its subscription pool", context => {
   assert.equal(outcome.usage?.pool, "codex-cap");
 });
 
+void test("Codex counts a captured review after a reconnect error and turn completion", context => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-codex-reconnect-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const output = join(scratch, "review.json");
+  const review = "This substantive review contains enough detail to satisfy the output contract.";
+  const capture = captureSeatOutput("codex", "fixture", output, []);
+  capture.record(JSON.stringify({ type: "error", message: "Reconnecting... 1/5 (stream disconnected before completion)" }));
+  writeFileSync(output, JSON.stringify({ review }));
+  capture.record(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1 } }));
+  const outcome = capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  assert.equal(outcome.status, "reviewed");
+  assert.equal(outcome.text, review);
+  assert.equal(outcome.usage?.inputTokens, 1);
+  assert.equal(capture.finish({ code: 1, diagnostic: "", droppedRow: false }).status, "harness_error");
+});
+
+void test("Codex reports an error without later completion using a fixed reason", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"turn.completed"}');
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (private request context)"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "harness_error", reason: "Codex review failed (connection lost)",
+  });
+});
+
+void test("Codex keeps a failed turn fatal after an error and a later completion", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (private request context)"}');
+  capture.record('{"type":"turn.failed","error":{"message":"403 Forbidden: private request context"}}');
+  capture.record('{"type":"turn.completed"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "unavailable", reason: "Codex review failed (refused)",
+  });
+});
+
+void test("Codex does not retry when a later failure supersedes a reconnect error", () => {
+  let retries = 0;
+  const capture = captureSeatOutput("codex", "fixture", "", [], false, () => { retries += 1; });
+  capture.record('{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion)"}');
+  capture.record('{"type":"turn.failed","error":{"message":"Connection refused"}}');
+  const outcome = capture.finish({ code: 1, diagnostic: "", droppedRow: false });
+  assert.equal(retries, 0);
+  assert.deepEqual(outcome, { status: "harness_error", reason: "Codex review failed (connection lost)" });
+});
+
+void test("Codex preserves the account reset time when completion is followed by a nonzero exit", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record(JSON.stringify({ type: "error", message: "You’ve hit your usage limit. Try again at 3:05 PM." }));
+  capture.record('{"type":"turn.completed"}');
+  assert.deepEqual(capture.finish({ code: 1, diagnostic: "", droppedRow: false }), {
+    status: "unavailable", reason: "Account limit is used up, resets 3:05 PM",
+  });
+});
+
+void test("Codex rejects an error without a message after turn completion", () => {
+  const capture = captureSeatOutput("codex", "fixture", "", []);
+  capture.record('{"type":"turn.completed"}');
+  capture.record('{"type":"error"}');
+  assert.deepEqual(capture.finish({ code: 0, diagnostic: "", droppedRow: false }), {
+    status: "harness_error", reason: "Codex review failed (other)",
+  });
+});
+
 async function verifyPreparationCancellation(context: TestContext, target: "preparation" | "snapshot") {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-preparation-drain-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -2366,6 +2430,77 @@ void test("credential receipt patrol runs before writing a header or receipt", {
     });
   assert.throws(() => publish(), /Fixture refused final receipt/u);
   assert.deepEqual(readdirSync(directory), ["authorization.header"]);
+});
+
+void test("the guarded transport identifies gateway resets before and after sending", { skip: unsupportedCredentialPlatform }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-reset-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const frames = [
+    ["on accept", "", true],
+    ["after request", "", true],
+    ["partial response", "HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\npartial", true],
+    ["partial 403", "HTTP/1.1 403 Forbidden\r\nContent-Length: 120\r\n\r\nrefused", false],
+    ["partial 401 body", "HTTP/1.1 401 Unauthorized\r\nContent-Length: 120\r\n\r\nrefused", false],
+    ["gateway error event", 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 120\r\n\r\ndata: {"error":{"code":"fixture"}}\n\n', false],
+    ["completed stream", "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 120\r\n\r\ndata: [DONE]\n\n", false],
+  ] as const;
+  for (const [mode, frame, broken] of frames) {
+    const sockets = new Set<Socket>();
+    let bytes = 0;
+    let onAccept: (() => void) | undefined;
+    const server = createSocketServer(socket => {
+      onAccept?.();
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+      socket.on("error", () => {});
+      if (mode === "on accept") socket.resetAndDestroy();
+      else socket.once("data", chunk => {
+        bytes += chunk.length;
+        if (frame) socket.end(frame);
+        else socket.resetAndDestroy();
+      });
+    }).listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      const endpoint = new URL("/v1/chat/completions", baseUrl);
+      const credentialHeaderFile = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only");
+      const fetch = openSeatTransport({ kind: "gateway", baseUrl, credentialHeaderFile }, endpoint, context.signal);
+      const request = fetch(endpoint.href, { method: "POST", body: "{}" });
+      if (mode === "completed stream") {
+        assert.equal(await (await request).text(), "data: [DONE]\n\n");
+      } else {
+        await assert.rejects(request, (error: unknown) => {
+          assert.ok(error instanceof SeatRouteUnavailable);
+          assert.equal(gatewayConnectionBroke in error && error[gatewayConnectionBroke] === true, broken, mode);
+          assert.equal(error instanceof SeatConnectionClosedBeforeSend, mode === "on accept");
+          return true;
+        });
+      }
+      if (mode === "on accept") {
+        const repo = join(scratch, "review");
+        const head = checkout(repo);
+        const timeoutMs = 60_000;
+        const startedAt = Date.now();
+        let now = startedAt;
+        const clock = context.mock.method(Date, "now", () => now);
+        onAccept = () => { now = startedAt + timeoutMs - 2_000; };
+        const result = await launchReviewSeat({
+          repo, head, baseRef: "HEAD", input: { prompt: "Review fixture" },
+          provider: "fixture", model: "fixture", providerUrls: { gateway: new URL(baseUrl) },
+          route: { kind: "gateway", baseUrl, credentialHeaderFile }, reasoningEffort: "default", maxCompletionTokens: 2000,
+          timeoutMs,
+        }).finally(() => clock.mock.restore());
+        assert.equal(result.status === "unavailable" && result.reason, "Gateway connection broke, asked 1 times");
+      }
+      assert.equal(bytes > 0, mode !== "on accept");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
 });
 
 void test("launches a pinned seat and isolates credential and route failures", { skip: unsupportedCredentialPlatform }, async (context) => {

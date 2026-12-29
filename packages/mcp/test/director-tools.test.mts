@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -59,6 +59,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_board_setting_change",
 	"tracked_work_board_setting_read",
 	"tracked_work_may_start",
+	"tracked_work_pull_request_read",
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
@@ -79,6 +80,7 @@ const usageReply = (snapshot: string) => ({type: ["usage", "snapshot"].join(".")
 const KEYS = {name: "gateway_keys_read", arguments: {}};
 const STARTUPS = {name: "startup_asks_read", arguments: {}};
 const MAY_START = {name: "tracked_work_may_start", arguments: {key: "CAI-1"}};
+const PULL_READ = {name: "tracked_work_pull_request_read", arguments: {repository: "Acme/App", number: 42}};
 const notBack = (machine?: string) => ({name: "agents_not_back_read", arguments: machine === undefined ? {} : {machine}});
 const DISMISS = {name: "agents_not_back_dismiss", arguments: {machine: "alpha", agentId: "agent-1"}};
 const LISTED = {nodeId: "alpha", state: "listed", since: "2026-12-24T10:00:00.000Z",
@@ -111,7 +113,7 @@ type FakeOptions = Parameters<typeof fakeSidecar>[1];
 
 /** A machine with a lane credential for `port`, and a client on the two tools in this process. */
 async function machine(context: TestContext, port: number, environment: NodeJS.ProcessEnv = {HERDR_PANE_ID: PANE}, checkPane: PaneCheck = () => Promise.resolve(undefined),
-	stateRoot?: string) {
+	stateRoot?: string, timeoutSignal?: (milliseconds: number) => AbortSignal) {
 	const home = await configHome();
 	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
 	const config = buildMemberInstallConfig({nodeId: "member", uplinkUrl: `ws://${LOOPBACK_HOST}:${String(port)}/connector`, repositoryRoot: home.XDG_CONFIG_HOME,
@@ -128,7 +130,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	const server = new McpServer({name: "director-tools-test", version: "1"});
 	let time = 0;
 	const clock = {now: () => time, wait: (milliseconds: number) => { time += milliseconds; return Promise.resolve(); }};
-	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane};
+	const options = {environment: {XDG_CONFIG_HOME: configured.XDG_CONFIG_HOME, ...environment}, clock, checkPane, ...(timeoutSignal === undefined ? {} : {timeoutSignal})};
 	registerDirectorTools(createToolRegistrar(server, environment), options);
 	const client = new Client({name: "director-tools-test", version: "1"});
 	const [near, far] = InMemoryTransport.createLinkedPair();
@@ -229,6 +231,7 @@ void test("each call sends the pane ID and the contract's operation over the lan
 		[ADD, {action: "add", url: ADDRESS}, {kind: "initiative-added", initiativeId: "initiative-1"}, "Added initiative initiative-1; Linear is not read yet."],
 		[ADD, {action: "add", url: ADDRESS}, {kind: "initiative-already-tracked", initiativeId: "initiative-1"}, "Initiative already on the board as initiative-1."],
 		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "not-running"}, "Orchestrator set; no agent with that name is running."],
+		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "running", roleMissing: true}, "Orchestrator set; an agent with that name is running, but its Orchestrator role is missing."],
 		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
 		[{name: "tracked_work_board_setting_read", arguments: {}}, {action: "board-setting"}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
 		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2, operatorFromRound: 3}}, {action: "set-board-setting", projects: ["item-1"], limit: 2, operatorFromRound: 3}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
@@ -382,8 +385,69 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
 	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
+});
+
+void test("account_usage_read waits on one connection while Gemini limits are being read, retries connecting, and returns the last good answer at 20 seconds", async context => {
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	let polls = 0;
+	const settling = await host(context, () => usageReply(JSON.stringify(++polls < 3 ? reading : SNAPSHOT)), {startingConnections: 2});
+	const caller = await machine(context, settling.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const settled = await caller.call(USAGE);
+	assert.equal(settled.isError, false);
+	assert.equal(settling.connections.length, 3, "two retried connect attempts plus one open connection");
+	assert.equal(settling.connections.filter(connection => connection.frames.some(frame => frame.type === "usage.get")).length, 1, "one connection across the polling loop");
+	assert.equal(polls, 3);
+	assert.deepEqual(JSON.parse(settled.text.split("\n").at(-1)!), SNAPSHOT);
+
+	let capPolls = 0;
+	const capped = await host(context, () => { capPolls += 1; return usageReply(JSON.stringify(reading)); });
+	const capCaller = await machine(context, capped.port, {CAIRN_AGENT_KIND: "orchestrator"});
+	const timedOut = await capCaller.call(USAGE);
+	assert.equal(timedOut.isError, false);
+	assert.equal(capped.connections.length, 1);
+	assert.equal(capPolls, 20);
+	assert.match(timedOut.text, /Gemini: limits are being read/u);
+	assert.deepEqual(JSON.parse(timedOut.text.split("\n").at(-1)!), reading);
+});
+
+void test("account_usage_read returns the last good snapshot when its outer timeout ends, even after a slow connection, and no-answer when none arrived", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	const timeoutReason = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+	for (const [label, startingConnections] of [["fast connection", 0], ["slow connection", 2]] as const) {
+		const outer = new AbortController();
+		const budgets: number[] = [];
+		let polls = 0;
+		const sidecar = await host(context, () => {
+			polls += 1;
+			if (polls === 2) {
+				outer.abort(timeoutReason());
+				return undefined;
+			}
+			return usageReply(JSON.stringify(reading));
+		}, {startingConnections});
+		const caller = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, milliseconds => {
+			budgets.push(milliseconds);
+			return outer.signal;
+		});
+		const answer = await caller.call(USAGE);
+		assert.deepEqual(budgets, [CONNECT_RETRY_BUDGET_MILLISECONDS + USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS], label);
+		assert.equal(answer.isError, false, label);
+		assert.deepEqual(JSON.parse(answer.text.split("\n").at(-1)!), reading, label);
+	}
+
+	const silentOuter = new AbortController();
+	const silent = await host(context, () => {
+		silentOuter.abort(timeoutReason());
+		return undefined;
+	});
+	const silentCaller = await machine(context, silent.port, {CAIRN_AGENT_KIND: "orchestrator"}, undefined, undefined, () => silentOuter.signal);
+	const none = await silentCaller.call(USAGE);
+	assert.equal(none.isError, true);
+	assert.match(none.text, /^\[no-answer\] [^\n]+\.$/u);
 });
 
 void test("a usage read with no readable snapshot fails by name and never says a change was made", async context => {
@@ -395,6 +459,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		["usage-version-mismatch", {}, {type: "error", code: "unknown-message-type", message: "Usage version unsupported"}],
 		["usage-version-mismatch", {}, {type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}],
 		["refused", {}, {type: "error", code: "not-implemented", message: "Usage unavailable"}],
+		["usage-too-large", {}, {type: "error", code: "reply-over-cap", message: "Usage reply too large"}],
 		["usage-unreadable", {}, {type: "error", code: "internal", message: "detail"}],
 		["no-answer", {closeOnRequest: 1011}, {}],
 	] as [string, FakeOptions, Record<string, unknown>][]) {
@@ -403,6 +468,7 @@ void test("a usage read with no readable snapshot fails by name and never says a
 		const answer = await call(USAGE);
 		assert.equal(answer.isError, true, code);
 		assert.match(answer.text, new RegExp(`^\\[${code}\\] [^\\n]+\\.$`, "u"));
+		if (code === "usage-too-large") assert.equal(answer.text, "[usage-too-large] Usage reply too large.");
 		assert.doesNotMatch(answer.text, /may have been made/u);
 	}
 });
@@ -443,6 +509,89 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.may-start.get");
 		assert.deepEqual(frames.map(({version, key}) => [version, key]), Array.from({length: asked}, () => ["1", "CAI-1"]));
 	}
+});
+
+void test("tracked_work_pull_request_read returns the same fresh reading as pr-read, names a missing review branch, handles quota limits, connection failures and caller abort", async context => {
+	context.mock.method(console, "error", () => undefined);
+	const stamp = "2026-12-28T00:01:00.000Z";
+	const head = "a".repeat(40);
+	const other = "b".repeat(40);
+	const reading = {
+		kind: "reading" as const,
+		commit: head,
+		branch: "main",
+		headReadAt: stamp,
+		verifiedAt: stamp,
+		required: {kind: "read" as const, value: [{name: "ci-result", app: null, sources: ["rule" as const]}], readAt: stamp},
+		checks: {kind: "read" as const, value: {answer: "passed" as const, checks: [{name: "ci-result", app: null, answer: "passed" as const}]}, readAt: stamp},
+		review: {kind: "read" as const, value: {kind: "round" as const, round: {number: 1, result: "SHIP" as const, commit: head, at: stamp, worst: "none" as const, touches: [], targetBranch: null}}, readAt: stamp},
+		ticket: {kind: "not-read" as const, reason: "Membership of board was not read"},
+	};
+	const changed = {kind: "changed" as const, firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "main"};
+	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
+	for (const [replies, options, asked, expected] of [
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {}, 1, pullRequestReadPayload("acme/app", 42, reading)],
+		[[{type: "tracked-work.pull-request.result", answer: changed}], {}, 1, pullRequestReadPayload("acme/app", 42, changed)],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "points-budget"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "rate-limited"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "rate-limited-sent"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[{type: "tracked-work.pull-request.result", answer: {kind: "not-read", reason: "request-budget"}}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: PULL_REQUEST_GITHUB_LIMIT_TEXT})],
+		[[tooSoon, {type: "tracked-work.pull-request.result", answer: reading}], {}, 2, pullRequestReadPayload("acme/app", 42, reading)],
+		[[{type: "error", code: "unauthorized", fieldPath: "type", message: "detail"}], {}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: "Update Cairn on the host"})],
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {closeOnRequest: 1011}, 1, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("host-unreachable")})],
+		[[{type: "tracked-work.pull-request.result", answer: reading}], {startingConnections: Number.POSITIVE_INFINITY}, 0, pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("host-unreachable")})],
+	] as [Record<string, unknown>[], FakeOptions, number, object][]) {
+		const sidecar = await host(context, () => replies.shift(), options);
+		const {call} = await machine(context, sidecar.port, {});
+		const result = await call(PULL_READ);
+		assert.deepEqual(result, {text: JSON.stringify(expected), isError: false});
+		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
+		assert.deepEqual(frames.map(({version, repository, number}) => [version, repository, number]), Array.from({length: asked}, () => ["1", "acme/app", 42]));
+	}
+	// Shared connection failure reasons: not-configured and refused match the CLI.
+	const refusedSidecar = await host(context, () => undefined, {helloAnswer: {type: "error", code: "unauthorized", message: "refused"}});
+	const refusedMachine = await machine(context, refusedSidecar.port, {});
+	assert.deepEqual(await refusedMachine.call(PULL_READ), {text: JSON.stringify(pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("refused")})), isError: false});
+	await writeFile(refusedMachine.credentialPath, "not-json", {mode: 0o600});
+	assert.deepEqual(await refusedMachine.call(PULL_READ), {text: JSON.stringify(pullRequestReadPayload("acme/app", 42, {kind: "not-read", reason: pullRequestConnectReason("not-configured")})), isError: false});
+
+	// Caller abort during the 4s too-soon pause stops any second request from being sent.
+	const pauseSidecar = await host(context, () => tooSoon);
+	const pauseHome = await machine(context, pauseSidecar.port, {});
+	let markWaitStarted: () => void = () => undefined;
+	const waitStarted = new Promise<void>(resolve => { markWaitStarted = resolve; });
+	const abortServer = new McpServer({name: "abort-test", version: "1"});
+	registerDirectorTools(createToolRegistrar(abortServer, {}), {
+		environment: pauseHome.options.environment,
+		clock: {
+			now: () => 0,
+			wait: (_milliseconds, signal) => {
+				markWaitStarted();
+				return new Promise(resolve => {
+					if (signal?.aborted === true) { resolve(); return; }
+					signal?.addEventListener("abort", () => resolve(), {once: true});
+				});
+			},
+		},
+	});
+	const abortClient = new Client({name: "abort-test", version: "1"});
+	const [near, far] = InMemoryTransport.createLinkedPair();
+	await abortServer.connect(far);
+	await abortClient.connect(near);
+	context.after(() => abortClient.close());
+	const abortController = new AbortController();
+	const pending = abortClient.callTool(PULL_READ, undefined, {signal: abortController.signal}).catch(error => error as Error);
+	await waitStarted;
+	abortController.abort();
+	await pending;
+	await new Promise<void>(resolve => setImmediate(resolve));
+	const pauseFrames = pauseSidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
+	assert.equal(pauseFrames.length, 1);
+
+	assert.equal(pullRequestReadPayload("acme/app", 42, reading).notice, PULL_REQUEST_READ_NOTICE);
+	assert.equal(pullRequestReadPayload("acme/app", 42, changed).message, PULL_REQUEST_READ_CHANGED);
+	const parsed = pullRequestReadPayload("acme/app", 42, reading);
+	assert.equal(parsed.kind === "reading" && parsed.review.kind === "read" && parsed.review.value.kind === "round" ? parsed.review.value.round.note : undefined, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH);
 });
 
 void test("the start-up asks read sends the pane ID, returns the list and says in words when it is empty", async context => {
@@ -768,7 +917,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
-		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool/u);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool.*5-hour and weekly windows.*30 minutes/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);

@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -1921,7 +1922,7 @@ function routeSources(store: TrackedWorkStore, now: Date) {
   if (route.kind !== "handler") return assert.fail("no handler");
   const sent: { type: string; summary?: string }[] = [];
   const message = { type: "tracked-work.summary.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) };
-  void (route.handle as (message: unknown, context: unknown) => void)(message, { operatorAuthenticated: true, send: (reply: { type: string; summary?: string }) => sent.push(reply) });
+  void (route.handle as (message: unknown, context: unknown) => void)(message, { operatorAccess: TEST_OPERATOR_ACCESS, send: (reply: { type: string; summary?: string }) => sent.push(reply) });
   const decoded = decodeTrackedWorkSummary(sent[0]?.summary ?? assert.fail(JSON.stringify(sent)));
   return decoded.ok ? decoded.value.sources : assert.fail(decoded.detail);
 }
