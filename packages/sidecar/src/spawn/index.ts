@@ -5,8 +5,7 @@ import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 import type { ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
-import { reasonsLeft, type StartReason } from "@cairn/contract/lifted-stops";
-import type { LiftedStopStore } from "../lifted-stops.ts";
+import { reasonsLeft, type Lift, type StartReason, type StartStopsSwitch, type StopSubject } from "@cairn/contract/lifted-stops";
 import { holdingReasons, ticketWaitsText, type Judgment } from "../tracked-work-judge-start.ts";
 /**
  * Spawn settlement has two invariants: a pane that may hold a live agent is never closed, and every
@@ -529,7 +528,11 @@ export interface DaemonSpawnPort {
 
 export type SpawnHandlerOptions = Readonly<{
   starts?: Pick<ReadinessStartStore, "accepted"> | undefined;
-  startStops?: Pick<LiftedStopStore, "startStops" | "onStartStopsChange" | "list"> | undefined;
+  startStops?: Readonly<{
+    startStops(): StartStopsSwitch;
+    onStartStopsChange(listener: (state: StartStopsSwitch) => void): () => void;
+    list(subject: StopSubject): readonly Lift[];
+  }> | undefined;
   readStartAttempt?: ReadStartAttempt;
   machines: MachineDirectory;
   reservations?: LaneReservations;
@@ -1324,7 +1327,7 @@ export class SpawnHandler {
     try { return reasonsLeft(holding, this.#startStops.list({ kind: "start", ...judgment.issue })).left; }
     catch (error: unknown) {
       this.#onDiagnostic(`Could not recheck lifted stops for ${ticket}: ${describeFailure(error)}`);
-      return holding;
+      return [];
     }
   }
 

@@ -92,7 +92,7 @@ function createSharedPlanRead(github: Pick<GitHubMergeReader, "readPlansNow"> | 
   return (source, signal) => {
     if (signal.aborted) return Promise.reject(new Error("out of time", { cause: signal.reason }));
     if (github === undefined) return Promise.reject(new Error("plans are not read on this host"));
-    const key = `${source.repository.toLowerCase()}\0${source.changeId}`;
+    const key = JSON.stringify([source.repository.toLowerCase(), source.changeId, source.ref ?? "HEAD"]);
     let entry = inFlight.get(key);
     if (entry === undefined) {
       const abort = new AbortController();

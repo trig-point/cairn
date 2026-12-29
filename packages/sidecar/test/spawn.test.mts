@@ -1638,9 +1638,11 @@ class PanePerStartPort extends FakeSpawnPort {
 async function startStopWorld(context: test.TestContext, options: { pool?: LaneReservations; read: () => Promise<StartReasons>; onSave?: (start: Parameters<ReadinessStartStore["judged"]>[0], judgment: Parameters<ReadinessStartStore["judged"]>[1]) => void; liftsForJudge?: (issue: NonNullable<StartReasons["issue"]>) => ReturnType<LiftedStopStore["list"]> }) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-switch-"));
   const startsPath = join(folder, "starts.sqlite");
+  const liftsPath = join(folder, "lifts.sqlite");
   const clock = steppedTimers();
-  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"), clock.clock);
+  const lifts = new LiftedStopStore(liftsPath, clock.clock);
   const starts = new ReadinessStartStore({ path: startsPath, lookup: () => ({ kind: "none" }), now: clock.clock, schedule: (drain) => { setImmediate(drain); } });
+  const diagnostics: string[] = [];
   context.after(async () => { starts.close(); lifts.close(); options.pool?.close(); await rm(folder, { recursive: true, force: true }); });
   const none = { workedOn: () => "no" as const, sessionWorkedOn: () => undefined };
   starts.judgeWith(createStartJudge({
@@ -1658,8 +1660,9 @@ async function startStopWorld(context: test.TestContext, options: { pool?: LaneR
     directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
     placement: { nodes: () => ["machine-a"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
     startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
+    onDiagnostic: (message) => diagnostics.push(message),
   });
-  return { startsPath, clock, lifts, starts, port, handler };
+  return { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler };
 }
 
 void test("start switch off never waits, and on refuses each hold reason on web and managed starts with ticket-waits and frees slot", async (context) => {
@@ -1715,7 +1718,7 @@ void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender dis
   let gate = Promise.withResolvers<StartReasons>();
   let entered = Promise.withResolvers<void>();
   let beforeSave: (() => void) | undefined;
-  const { startsPath, clock, lifts, starts, port, handler } = await startStopWorld(context, {
+  const { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler } = await startStopWorld(context, {
     read: () => { entered.resolve(); return gate.promise; },
     liftsForJudge: () => [],
     onSave: (start, judgment) => { beforeSave?.(); beforeSave = undefined; starts.judged(start, judgment); },
@@ -1781,6 +1784,17 @@ void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender dis
   await entered.promise;
   gate.resolve(heldFacts);
   assert.equal((await lifted).type, "agent.spawned");
+
+  // Lifts unreadable at the last look right before refusal: logs diagnostic, refuses nothing, and starts.
+  beforeSave = () => {
+    const tamper = new DatabaseSync(liftsPath);
+    try { tamper.exec("DROP TABLE lifts"); } finally { tamper.close(); }
+  };
+  const unreadableLifts = beginWait("unreadable-lifts-recheck");
+  await entered.promise;
+  gate.resolve(heldFacts);
+  assert.equal((await unreadableLifts).type, "agent.spawned");
+  assert.ok(diagnostics.some((line) => line.includes("Could not recheck lifted stops for CAI-1")), diagnostics.join("\n"));
 
   starts.drain();
   const database = new DatabaseSync(startsPath);
