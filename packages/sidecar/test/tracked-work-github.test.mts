@@ -1101,15 +1101,17 @@ void test("Both final verifications can send while the owner's fresh slot is hel
   const query = { query: "query { rateLimit { cost } }", variables: {} };
   const held = world.reader.freshSource("trig-point", signal).query(query);
   await entered.promise;
+  const answers = Promise.all([
+    world.reader.verifyPullHead("trig-point", query, signal),
+    world.reader.verifyPullHead("trig-point", query, signal),
+  ]);
   try {
-    const answers = await Promise.all([
-      world.reader.verifyPullHead("trig-point", query, signal),
-      world.reader.verifyPullHead("trig-point", query, signal),
-    ]);
-    assert.ok(answers.every((reply) => "data" in reply));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(world.calls.length, 3);
   } finally {
     release.resolve();
     await held;
+    await answers;
   }
+  assert.ok((await answers).every((reply) => "data" in reply));
 });

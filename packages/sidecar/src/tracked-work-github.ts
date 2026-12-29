@@ -6,7 +6,7 @@ import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, readGitHubBody, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -571,7 +571,7 @@ export class GitHubMergeReader {
       gate.latch(gated, GITHUB_NO_ACCESS);
       return { failure: GITHUB_NO_ACCESS };
     }
-    const limited = response.status === 403 && "error" in decoded
+    const limited = response.status === 403 && ("error" in decoded || ("text" in decoded && namesRateLimit(decoded.text)))
       || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || namesRateLimit(error.message));
     if (limited) {
       gate.coolDown(gated, secondaryUntil);
@@ -598,9 +598,7 @@ async function readGraphqlBody(response: Response, signal: AbortSignal, assumeLi
   }
   if (forbidden) signal.addEventListener("abort", assumeLimit, { once: true });
   try {
-    return { body: await response.json() as unknown };
-  } catch (error) {
-    return { error };
+    return await readGitHubBody(response);
   } finally {
     if (forbidden) signal.removeEventListener("abort", assumeLimit);
   }

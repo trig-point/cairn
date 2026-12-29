@@ -1,6 +1,6 @@
 /** GitHub's REST requests, and the one pause they share after a rate limit or a refusal. */
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
-import { githubLimitEnd, namesRateLimit, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
+import { githubLimitEnd, namesRateLimit, readGitHubBody, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
 
 /** What a fine-grained key is given or refused one at a time. */
 export type GitHubRestResource = "actions" | "branches";
@@ -36,8 +36,8 @@ export class GitHubRest {
         try {
           if (signal.aborted) assumeLimit();
           else {
-            const refusal = await response.json().then((body: unknown) => ({ body }), (error: unknown) => ({ error }));
-            limited ||= "error" in refusal || namesRateLimit((refusal.body as { message?: unknown } | null)?.message);
+            const refusal = await readGitHubBody(response);
+            limited ||= "error" in refusal || namesRateLimit("text" in refusal ? refusal.text : (refusal.body as { message?: unknown } | null)?.message);
             this.#pauseAfter(owner, resource, response, limited);
           }
         } finally {
