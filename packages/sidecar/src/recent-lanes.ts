@@ -34,7 +34,7 @@ function toEntry(
   const rawModel = text(candidate.model), rawEffort = text(candidate.effort);
   const effort = rawEffort !== undefined && agentKindAcceptsEffort(kind, rawEffort) ? rawEffort as AgentEffortLevel : null;
   const lane: RecentClosedLane = {
-    name: rawSession === undefined ? name : reopenAgentName({ name, machine, sessionId: rawSession }), machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
+    name: normalizedSession === undefined ? name : reopenAgentName({ name, machine, sessionId: normalizedSession }), machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
     workingDirectory: text(candidate.workingDirectory) ?? null,
     sessionId: rawSession ?? null,
     model: rawModel !== undefined && rawModel !== UNRECORDED_LAUNCH_VALUE ? rawModel : null,

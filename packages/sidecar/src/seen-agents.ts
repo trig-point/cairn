@@ -33,18 +33,16 @@ function listed(agent: AgentStateMessage): Listed | undefined {
 type ListedTerminal = Readonly<{ terminalId: string; kind: string; message: AgentStateMessage | undefined }>;
 
 export function decideSeenDeparture(
-  stored: Readonly<{ kind: string; cairnAgentId: string | undefined }>,
+  stored: Readonly<{ kind: string }>,
   terminal: ListedTerminal | undefined,
   sameAgent: AgentStateMessage | undefined,
   timing: Readonly<{ now: number; last: number | undefined; first: number | undefined }>,
-): { kind: "present" | "replaced" } | { kind: "waiting" | "ended"; first: number } {
-  if (sameAgent?.sessionId) return { kind: "replaced" };
-  const sameKind = sameAgent !== undefined && supportedAgentKindFor(sameAgent.agentKind) === stored.kind;
+): { kind: "present" } | { kind: "waiting" | "ended"; first: number } {
+  const sameKind = sameAgent !== undefined && !sameAgent.sessionId && supportedAgentKindFor(sameAgent.agentKind) === stored.kind;
   const agent = terminal?.message;
-  const identityPending = agent?.cairnAgentIdStatus === "unproven" || agent?.cairnAgentIdStatus === "store-unreadable";
   const listed = terminal !== undefined && terminal.kind !== "";
   const sessionPending = stored.kind === supportedAgentKindFor(terminal?.kind) && !agent?.sessionId;
-  const heldByTerminal = listed && (agent === undefined || sessionPending || (stored.cairnAgentId !== undefined && identityPending));
+  const heldByTerminal = listed && (agent === undefined || sessionPending);
   if (sameKind || heldByTerminal) return { kind: "present" };
   const { now, last, first } = timing;
   if (first === undefined || last === undefined || now - last > SEEN_ABSENCE_MS) return { kind: "waiting", first: now };
@@ -134,7 +132,7 @@ export class SeenAgents {
         continue;
       }
       const cairnAgentId = typeof row.cairn_agent_id === "string" ? row.cairn_agent_id : undefined;
-      const result = decideSeenDeparture({ kind: String(row.kind), cairnAgentId }, byTerminal.get(String(row.terminal_id)),
+      const result = decideSeenDeparture({ kind: String(row.kind) }, byTerminal.get(String(row.terminal_id)),
         cairnAgentId === undefined ? undefined : byIdentity.get(cairnAgentId), { now, last, first: pending.get(key) });
       if (this.#applyDeparture(row, key, pending, result)) ended = true;
     }
@@ -149,7 +147,6 @@ export class SeenAgents {
       return false;
     }
     pending.delete(key);
-    if (result.kind === "replaced") this.#database.prepare("DELETE FROM seen_agents WHERE id = ?").run(row.id!);
     if (result.kind !== "ended") return false;
     this.#database.prepare("UPDATE seen_agents SET ended_at = ? WHERE id = ?").run(result.first, row.id!);
     return true;

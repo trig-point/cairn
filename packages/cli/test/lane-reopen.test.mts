@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { SEEN_AGENTS_SCHEMA } from "@cairn/connector";
+import { reopenAgentName, SEEN_AGENTS_SCHEMA } from "@cairn/connector";
 import { isValidAgentName } from "@cairn/contract";
 import { resolveConfigFilePath, resolveFleetStatePath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { LaneAttemptsResult, SpawnRelayRequest } from "@cairn/contract/fleet";
@@ -169,6 +169,23 @@ void test("a roster session is not managed just because it shares the name of a 
   const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
   assert.equal(result.exitCode, 0);
   assert.equal(parseLaneStartArguments(result.starts[0]!).resumeSessionId, sessionId);
+});
+
+void test("reopen accepts a generated name and checks open rows by that name", async context => {
+  const name = "unnamed agent (terminal-1)";
+  const generated = reopenAgentName({ name, machine: "node-alpha", sessionId });
+  for (const phase of ["done", "live"]) {
+    const sandbox = await makeSandbox(context);
+    sandbox.writeRows([closedRow({ name, folder: sandbox.folder, phase, ended: null })]);
+    const result = await reopen(sandbox.environment, [generated, "--brief", "fix.md"]);
+    if (phase === "done") {
+      assert.equal(result.exitCode, 0);
+      assert.equal(parseLaneStartArguments(result.starts[0]!).resumeSessionId, sessionId);
+    } else {
+      assert.equal(result.exitCode, 1);
+      assert.match(result.warnings[0]!, /is still open/u);
+    }
+  }
 });
 
 void test("reopen gives an unnamed saved session a valid agent name", async context => {

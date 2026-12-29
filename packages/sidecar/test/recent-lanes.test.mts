@@ -1,3 +1,4 @@
+import { reopenAgentName } from "@cairn/connector";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -154,11 +155,13 @@ void test("the page's list shows one conversation once, as its attempt row with 
 });
 
 void test("recently closed gives an unnamed conversation a valid name for the start form", () => {
+  const sessionId = "abcdef00-0000-4000-8000-000000000001";
+  const name = "unnamed agent (terminal-one)";
   const [row] = selectRecentClosedLanes([
-    { machine: "box-a", name: "unnamed agent (terminal-one)", kind: "claude", phase: "done", order: 0,
-      sessionId: sid(1), workingDirectory: "/work/one", seen: true },
+    { machine: "box-a", name, kind: "claude", phase: "done", order: 0,
+      sessionId: sessionId.toUpperCase(), workingDirectory: "/work/one", seen: true },
   ], new Set(), new Set(["box-a"]));
   assert.ok(row);
   assert.equal(isValidAgentName(row.name), true);
-  assert.equal(row.sessionId, sid(1));
+  assert.equal(row.name, reopenAgentName({ name, machine: "box-a", sessionId }));
 });

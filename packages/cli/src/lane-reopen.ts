@@ -63,7 +63,9 @@ const openUnderAnotherName = (open: readonly OpenAttempt[], sessionId: string): 
   open.find(attempt => attempt.sessionId === sessionId);
 
 function chooseClosedLane(ended: readonly AttemptRow[], open: readonly OpenAttempt[], command: ReopenArguments, config: CairnConfig): ReopenableLane | Refusal {
-  const named = (row: Readonly<{ name: string; machine: string }>): boolean => row.name === command.name && (command.machine === undefined || row.machine === command.machine);
+  const named = ({ name, machine, sessionId }: Pick<OpenAttempt, "name" | "machine" | "sessionId">): boolean =>
+    (command.machine === undefined || machine === command.machine)
+    && (name === command.name || (sessionId !== undefined && reopenAgentName({ name, machine, sessionId }) === command.name));
   // Raw attempts are scanned before sessions collapse, so a start with no session yet still blocks the name.
   const blocking = open.filter(named).sort((left, right) => right.rowid - left.rowid)[0];
   if (blocking !== undefined) return { refusal: OPEN_REFUSALS[blocking.state](command.name, blocking.machine, releaseAdvice(config, blocking.machine)) };

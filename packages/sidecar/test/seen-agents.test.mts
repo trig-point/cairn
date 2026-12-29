@@ -94,42 +94,41 @@ void test("departure decisions distinguish identities, terminals, and gaps", () 
     ["same-kind starting", terminal("claude", starting), undefined, undefined, false, "present"],
     ["different-kind starting", terminal("codex", starting), undefined, "id-one", false, "ended"],
     ["same ID starting elsewhere", undefined, agent("one", 2, { sessionId: null }), "id-one", false, "present"],
-    ["same ID changed session", undefined, agent("one", 2), "id-one", false, "replaced"],
+    ["same ID changed session", terminal("claude", agent("one", 2)), agent("one", 2), "id-one", false, "ended"],
     ["other bound session", terminal("claude", other), undefined, "id-one", false, "ended"],
     ["other unbound session", terminal("claude", unbound), undefined, undefined, false, "ended"],
     ["other session with identity none", terminal("claude", unbound), undefined, "id-one", false, "ended"],
-    ["unproven identity", terminal("claude", { ...unbound, cairnAgentIdStatus: "unproven" }), undefined, "id-one", false, "present"],
-    ["unreadable identity store", terminal("claude", { ...unbound, cairnAgentIdStatus: "store-unreadable" }), undefined, "id-one", false, "present"],
+    ["another session in the same terminal with unproven identity", terminal("claude", { ...unbound, cairnAgentIdStatus: "unproven" }), undefined, "id-one", false, "ended"],
+    ["unreadable identity store", terminal("claude", { ...unbound, cairnAgentIdStatus: "store-unreadable" }), undefined, "id-one", false, "ended"],
     ["unproven identity for an unbound row", terminal("claude", { ...unbound, cairnAgentIdStatus: "unproven" }), undefined, undefined, false, "ended"],
     ["plain shell", terminal(""), undefined, "id-one", false, "ended"],
     ["gap while absent", undefined, undefined, "id-one", true, "waiting"],
     ["gap with a readable other session", terminal("claude", other), undefined, undefined, true, "waiting"],
     ["unread after a gap", terminal("claude"), undefined, "id-one", true, "present"],
   ] as const;
-  for (const [label, occupant, sameAgent, cairnAgentId, gap, kind] of cases) {
+  for (const [label, occupant, sameAgent, , gap, kind] of cases) {
     const now = START + SEEN_ABSENCE_MS + 1;
-    const result = decideSeenDeparture({ kind: "claude", cairnAgentId }, occupant, sameAgent, {
+    const result = decideSeenDeparture({ kind: "claude" }, occupant, sameAgent, {
       now, first: START, last: gap ? START : START + 1,
     });
     assert.deepEqual(result, kind === "ended" ? { kind, first: START } : kind === "waiting" ? { kind, first: now } : { kind }, label);
   }
 });
 
-void test("only the same agent's new conversation replaces its row, and a listed conversation is no end", (context) => {
+void test("changing conversations keeps the old end even with the same Cairn ID", (context) => {
   const { clock, observe, ended } = store(context);
   observe(NODE, [agent("cleared", 1), agent("quit", 2), agent("restarting", 3), agent("renamed", 4)]);
   clock.now += 1_000;
   observe(NODE, [agent("cleared", 11), agent("next", 12), agent("restarting", 3, { sessionId: null }), agent("new-name", 4)]);
   clock.now += SEEN_ABSENCE_MS;
   observe(NODE, [agent("cleared", 11), agent("next", 12), agent("restarting", 3, { sessionId: null }), agent("new-name", 4)]);
-  assert.deepEqual(ended(), [`quit:${sid(2)}:1000`]);
+  assert.deepEqual(ended(), [`cleared:${sid(1)}:1000`, `quit:${sid(2)}:1000`]);
   observe(NODE, [agent("quit", 2)]);
   assert.equal(ended().some(row => row.startsWith("quit:")), false);
-  // A replaced conversation is gone for good, not a row that ends later.
   observe(NODE, []);
   clock.now += SEEN_ABSENCE_MS;
   observe(NODE, []);
-  assert.equal(ended().some(row => row.includes(`:${sid(1)}:`)), false);
+  assert.ok(ended().includes(`cleared:${sid(1)}:1000`));
 });
 
 void test("ended rows are kept thirty days, and a failed write is reported without stopping the roster", (context) => {
