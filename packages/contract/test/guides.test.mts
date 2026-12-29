@@ -57,7 +57,7 @@ void test("the review guide sends a repair after a passed review to its own chec
   const lines = repair.split("\n");
   assert.match(lines.find(line => line.includes("held"))!, /review the repaired commit once more/u);
   const passed = lines.find(line => line.startsWith("If it passed"))!;
-  for (const part of ["cairn review-repair", "in the background", "--head <repaired commit>", "--author for every model", "full name", "pass, fail, not-needed (the repaired commit already has a passed review) or not-checked"]) assert.ok(passed.includes(part), part);
+  for (const part of ["cairn review-repair", "in the background", "--head <repaired commit>", "--author for every model", "full name", "pass, fail, not-needed (the repaired commit has a passed review and no open serious findings) or not-checked"]) assert.ok(passed.includes(part), part);
   assert.match(repair, /Without a pull request, review the repaired commit instead\. Do the same if the count was no-result\.$/mu);
 });
 
