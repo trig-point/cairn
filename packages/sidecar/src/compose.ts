@@ -1082,8 +1082,9 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
     configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname));
   uplink?.useGitHubAccess(async (owner, nodeId) => {
     const token = await routes.readToken(owner);
-    return token.kind === "missing" && config.sidecar.access === undefined && nodeId !== config.daemon.nodeId
-      ? { kind: "missing" } : token;
+    return token.kind === "missing" && nodeId !== config.daemon.nodeId
+      ? { kind: "missing", browserOrigin: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname) }
+      : token;
   }, admittedGeneration);
   return routes;
 }
