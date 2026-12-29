@@ -7,7 +7,7 @@ import {
 } from "./core/critic.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { runReviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { excludedNotice, reviewDiffArgs, type PatchExclusion } from "./seat-snapshot.ts";
+import { commitMessageArgs, commitMessages, excludedNotice, reviewDiffArgs, type PatchExclusion } from "./seat-snapshot.ts";
 
 export interface CriticDependencies extends CriticCoreDependencies {
   setExitCode(exitCode: number): void;
@@ -31,6 +31,7 @@ export interface CriticDependencyOptions {
   readonly baseCommit?: string;
   readonly preparation?: { readonly signal: AbortSignal; readonly gate: SeatProcessGate };
   readonly exclusion?: PatchExclusion;
+  readonly withCommitMessages?: boolean;
 }
 
 async function readDiffOutput(
@@ -110,6 +111,8 @@ export function defaultCriticDependencies(
         // The critic's prompts have no other place for a notice, so it follows the list it qualifies.
         changed: [changed, ...excludedNotice(exclusion?.files)].join("\n\n"),
         diff: await readDiffOutput(repoRoot, ["diff", ...tail], "patch", diffMaxBufferBytes, dependencyOptions),
+        ...(dependencyOptions.withCommitMessages && { messages: commitMessages(await readDiffOutput(repoRoot,
+          commitMessageArgs(baseCommit ?? baseRef, headRef), "commit messages", diffMaxBufferBytes, dependencyOptions)) }),
       };
     },
     setExitCode: (exitCode) => {

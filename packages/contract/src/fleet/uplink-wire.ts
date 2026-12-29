@@ -7,6 +7,7 @@ import {
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
 import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
+import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
 import { providerEndpointsRequestSchema, providerEndpointsResultSchema, type ProviderEndpointsRequest, type ProviderEndpointsResult } from "../provider-endpoints.ts";
@@ -19,6 +20,8 @@ import { isAgentRole, type AgentRole } from "../agent-role.ts";
 import { REVIEW_ROUND_CHECKPOINT_REFUSALS, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "../review-round-checkpoint.ts";
 import { parseReviewRoundReceipt, type ReviewRoundWrite, type ReviewRoundWriteResult } from "../review-round-receipt.ts";
 import { MAX_LANE_ATTEMPTS_REPLY_BYTES, laneAttemptsReplyFrameSchema, laneAttemptsRequestFrameSchema, type LaneAttemptsReplyFrame, type LaneAttemptsRequestFrame } from "./lane-attempts.ts";
+import { mergedPullRequestsReplyFrameSchema, mergedPullRequestsRequestFrameSchema, type MergedPullRequestsReplyFrame,
+  type MergedPullRequestsRequestFrame } from "../merged-pull-requests.ts";
 import {
   githubTokenReplyFrameSchema, githubTokenRequestFrameSchema, type GitHubTokenReplyFrame, type GitHubTokenRequestFrame,
 } from "../github-access.ts";
@@ -48,7 +51,7 @@ import { parseConnectorAgentSpawn, parseConnectorAgentSpawnReply, parseSpawnProf
   type ConnectorAgentSpawnFrame, type ConnectorAgentSpawnReplyFrame, type SpawnProfile } from "./spawn-relay.ts";
 import type { AgentParentLink } from "./parent-ref.ts";
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS,
-  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult } from "../agent-switch.ts";
+  type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ModelPair, type SwitchLaunch } from "../agent-switch.ts";
 import type { MachineSlashCommands } from "../slash-commands.ts";
 import type { CorpusHelperReading } from "../corpus-helper.ts";
 import { parseInstallLockHolder, type InstallLockHolder } from "./install-lock-holder.ts";
@@ -63,7 +66,7 @@ export type { FleetDefaults, FleetSettings } from "./model-settings.ts";
  * The connector leg is not the browser wire. Observation frames carry the five frame facts plus
  * the reason an epoch opened, while the control leg carries typed actions and authority fences.
  */
-import { isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
+import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel, type CodexModelEfforts } from "../agent-effort.ts";
 import {
   SUPPORTED_AGENT_KINDS,
   herdrAgentKindFor,
@@ -493,7 +496,9 @@ export const UPLINK_REFUSAL_CODES = [
   "stop-menu-open",
   "prompt-draft-present",
   "prompt-messages-queued",
-  // A guarded /compact refused before typing: no line confirms this press yet,
+  // A guarded /compact refused before typing: the reply that would confirm this press has not ended (pending),
+  // it ended without the line (unconfirmed),
+  "handoff-pending",
   "handoff-unconfirmed",
   // something came after the line,
   "handoff-outdated",
@@ -1374,7 +1379,7 @@ export type AgentCommandProof = Readonly<{ state: "done"; entryId: string }>
 /** Reads a Claude transcript after byte `from`. Without `pressId` only a compaction is looked for. */
 type AgentCompactProofActionPayload = Readonly<{ claudeSessionId: string; from: number; pressId?: string }>;
 
-export const COMPACT_PROOF_STATES = [
+const COMPACT_PROOF_STATES = [
   "confirmed",
   // The line came, and something came after it.
   "outdated",
@@ -2137,6 +2142,7 @@ export type ConnectorHelloFrame = Readonly<{
   grouping?: "qualified";
   /** The models this machine offers per agent kind; a kind it could not list is absent. */
   launchModels?: LaunchModels;
+  codexModelEfforts?: CodexModelEfforts;
   /** Protocol 26 reports installed Claude/Codex kinds only; no report means an installed lookup is unreadable. */
   agentCliPresence?: AgentCliPresence;
   /** Each agent CLI's launch route on this machine. Advisory: a bad entry is dropped, never refused. */
@@ -2427,6 +2433,7 @@ export type ConnectorToSidecarFrame =
   | ConnectorCorpusServeReplyFrame
   | ConnectorRevokeSelfRequestFrame
   | GitHubTokenRequestFrame
+  | MergedPullRequestsRequestFrame
   | LaneAttemptsRequestFrame
   | AgentProfileRequestFrame;
 
@@ -2445,6 +2452,7 @@ export type SidecarToConnectorFrame =
   | ConnectorCorpusServeFrame
   | ConnectorRevokeSelfReplyFrame
   | GitHubTokenReplyFrame
+  | MergedPullRequestsReplyFrame
   | LaneAttemptsReplyFrame
   | AgentProfileReplyFrame;
 
@@ -3002,6 +3010,27 @@ function optionalLaunchModelsOf(
   return Object.keys(launchModels).length === 0 ? undefined : launchModels;
 }
 
+/** Advisory like launchModels: an unreadable entry is dropped and reported, so its model counts as unknown. */
+function optionalCodexModelEffortsOf(
+  record: Record<string, unknown>,
+  onDropped: LaunchModelsDroppedListener | undefined,
+): CodexModelEfforts | undefined {
+  const value = record.codexModelEfforts;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    onDropped?.(["codexModelEfforts: not a list"]);
+    return undefined;
+  }
+  const entries = (value as readonly unknown[]).flatMap((entry) => {
+    const { model, efforts } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    const levels = Array.isArray(efforts)
+      ? efforts.filter((level): level is Parameters<typeof isAgentEffortLevel>[0] => typeof level === "string").filter(isAgentEffortLevel) : [];
+    return typeof model === "string" && model.length > 0 && levels.length > 0 ? [{ model, efforts: levels }] : [];
+  });
+  if (entries.length < value.length) onDropped?.(["codexModelEfforts: unreadable entry"]);
+  return entries.length === 0 ? undefined : entries;
+}
+
 const WIRE_REASON_CODE_PATTERN = /^[a-z][a-z-]{0,63}$/u;
 
 // The label is re-checked here because the sidecar forwards it towards the browser.
@@ -3268,12 +3297,21 @@ function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartAc
   };
 }
 
+function parseAgentStartSettings(payload: Record<string, unknown>, kind: string): ReturnType<typeof parseStartSettings> {
+  const settings = parseStartSettings(payload);
+  if (settings.effort === "minimal" && !agentKindAcceptsEffort(kind, settings.effort)) {
+    throw new UplinkWireError("Invalid start effort for agent kind");
+  }
+  return settings;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
   const handoff = payload.profileHandoff === undefined ? undefined : asRecord(payload.profileHandoff, "Profile handoff");
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
+  const kind = requiredString(payload, "kind");
   return {
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
@@ -3283,7 +3321,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
     name: requiredString(payload, "name"),
-    kind: requiredString(payload, "kind"),
+    kind,
     args: requiredStringArray(payload, "args"),
     ...(payload.workingDirectory === undefined
       ? {}
@@ -3294,7 +3332,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...parseStartSettings(payload),
+    ...parseAgentStartSettings(payload, kind),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...parseResume(payload),
@@ -3674,10 +3712,32 @@ function parseAgentSwitchPayload(value: unknown): AgentSwitchActionPayload {
     paneId: requiredString(payload, "paneId"),
     terminalId: requiredString(payload, "terminalId"),
     sessionId: requiredString(payload, "sessionId"),
-    permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context),
+    ...parseSwitchAim(payload, context),
     ...(payload.expectedRoute === undefined ? {} : { expectedRoute: managedRouteSchema.parse(payload.expectedRoute) }),
     ...(payload.paidKey === undefined ? {} : { paidKey: paidKeyName.parse(payload.paidKey) }),
+    ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
+    ...(payload.forRole === true ? { forRole: true as const } : {}),
   };
+}
+
+function parseSwitchAim(payload: Record<string, unknown>, context: string) {
+  if ((payload.permissionMode === undefined) === (payload.launch === undefined)) {
+    throw new UplinkWireError(`${context} takes a permission mode or a model`);
+  }
+  if (payload.launch === undefined) return { permissionMode: oneOf(payload, "permissionMode", ["default", "bypass"] as const, context) };
+  return { launch: { to: parseModelPair(asRecord(payload.launch, context).to) } };
+}
+
+function parseModelPair(value: unknown): ModelPair {
+  const context = "Uplink model pair";
+  const pair = asRecord(value, context);
+  return { model: requiredString(pair, "model"),
+    effort: pair.effort === null ? null : oneOf(pair, "effort", AGENT_EFFORT_LEVELS, context) };
+}
+
+function parseSwitchLaunch(value: unknown): SwitchLaunch {
+  const launch = asRecord(value, "Uplink switch launch");
+  return { to: parseModelPair(launch.to), ...(launch.from === undefined ? {} : { from: parseModelPair(launch.from) }) };
 }
 
 export function parseAgentSwitch(value: unknown): AgentSwitch {
@@ -3689,6 +3749,8 @@ export function parseAgentSwitch(value: unknown): AgentSwitch {
     state: oneOf(record, "state", AGENT_SWITCH_STATES, context),
     ...(record.reason === undefined ? {} : { reason: oneOf(record, "reason", AGENT_SWITCH_REASONS, context) }),
     ...(record.detail === undefined ? {} : { detail: requiredString(record, "detail") }),
+    ...(record.launch === undefined ? {} : { launch: parseSwitchLaunch(record.launch) }),
+    ...(record.forRole === true ? { forRole: true as const } : {}),
   };
 }
 
@@ -6111,6 +6173,7 @@ function parseHelloFrame(
   const claudeSessionStatus = optionalClaudeSessionStatusOf(record);
   const gatewayCa = droppableGatewayCaOf(record, options.onLaunchStatusDropped);
   const launchModels = optionalLaunchModelsOf(record, options.onLaunchModelsDropped);
+  const codexModelEfforts = optionalCodexModelEffortsOf(record, options.onLaunchModelsDropped);
   const agentCliPresence = agentCliPresenceOf(record);
   const launchRoutes = optionalLaunchRoutesOf(record, options.onLaunchStatusDropped);
   const launchEnvironment = optionalLaunchEnvironmentOf(record, options.onLaunchStatusDropped);
@@ -6150,6 +6213,7 @@ function parseHelloFrame(
     ...(gatewayCa === undefined ? {} : { gatewayCa }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...(launchModels === undefined ? {} : { launchModels }),
+    ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
     ...(agentCliPresence === undefined ? {} : { agentCliPresence }),
     ...(launchRoutes === undefined ? {} : { launchRoutes }),
     ...managedRouteStatus(record, options.onLaunchStatusDropped),
@@ -6349,6 +6413,18 @@ function parseNegotiatedAgentReport(text: string, record: unknown, version?: num
   return parseAgentReport(text, record);
 }
 
+function parseMergedPullRequestsRequest(record: unknown): MergedPullRequestsRequestFrame {
+  const parsed = mergedPullRequestsRequestFrameSchema.safeParse(record);
+  if (!parsed.success) throw new UplinkWireError(`Invalid merged pull requests field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
+  return parsed.data;
+}
+
+function parseMergedPullRequestsReply(record: unknown): MergedPullRequestsReplyFrame {
+  const parsed = mergedPullRequestsReplyFrameSchema.safeParse(record);
+  if (!parsed.success) throw new UplinkWireError(`Invalid merged pull requests reply field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
+  return parsed.data;
+}
+
 function parseGitHubTokenRequest(record: unknown): GitHubTokenRequestFrame {
   const parsed = githubTokenRequestFrameSchema.safeParse(record);
   if (!parsed.success) throw new UplinkWireError(`Invalid GitHub token request field ${parsed.error.issues[0]?.path.join(".") || "frame"}`);
@@ -6440,6 +6516,8 @@ export function parseConnectorFrame(
       return parseRevokeSelfRequest(record);
     case "connector.github-token.request":
       return parseGitHubTokenRequest(record);
+    case "connector.merged-pulls.request":
+      return parseMergedPullRequestsRequest(record);
     case "connector.lane-attempts.read":
       return parseLaneAttemptsRequest(record);
   }
@@ -6514,6 +6592,8 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
       if (!reply.success) throw new UplinkWireError(`Invalid GitHub token reply field ${reply.error.issues[0]?.path.join(".") || "frame"}`);
       return reply.data;
     }
+    case "connector.merged-pulls.reply":
+      return parseMergedPullRequestsReply(record);
     case "connector.lane-attempts.reply": {
       if (Buffer.byteLength(text) > MAX_LANE_ATTEMPTS_REPLY_BYTES) throw new UplinkWireError("Lane attempts reply too large");
       const reply = laneAttemptsReplyFrameSchema.safeParse(record);

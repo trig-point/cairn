@@ -12,7 +12,8 @@ import {
   JsonlFileReaderError,
   missingJsonlFileError,
   openRegularJsonlFile,
-  readForwardRecords,
+  forwardRecords,
+  validateSessionId,
   readJsonlAfter,
   readJsonlBackwards,
   type JsonlBackwardCursor,
@@ -94,11 +95,12 @@ export async function readClaudeSessionAfter(
 }
 
 /**
- * Every complete line from byte `from` to the end, with the bytes of a line still being written.
- * Undefined while there is no file, or where it is shorter than `from`.
+ * Hands `visit` every complete line from byte `from` on until it answers false, and answers with the bytes of a
+ * line still being written. Undefined while there is no file, or where it is shorter than `from`.
  */
-export async function readClaudeSessionFrom(claudeHome: string, sessionId: string, from: number):
-Promise<Readonly<{ records: readonly ClaudeRawRecord[]; heldBytes: number }> | undefined> {
+export async function visitClaudeSessionFrom(claudeHome: string, sessionId: string, from: number,
+  visit: (raw: string) => boolean, signal?: AbortSignal): Promise<Readonly<{ heldBytes: number }> | undefined> {
+  validateSessionId(sessionId, CLAUDE_VENDOR_LABEL, makeError);
   let opened: OpenedJsonlSessionFile;
   try {
     opened = await openSessionFile(claudeHome, sessionId, { readdir, open, lstat }, "not-found");
@@ -108,8 +110,13 @@ Promise<Readonly<{ records: readonly ClaudeRawRecord[]; heldBytes: number }> | u
   }
   try {
     if (opened.size < from) return undefined;
-    const { records, lineStart } = await readForwardRecords(opened.fileHandle, from, opened.size, 64 * 1_024, CLAUDE_VENDOR_LABEL, makeError);
-    return { records, heldBytes: opened.size - lineStart };
+    const lines = forwardRecords(opened.fileHandle, from, opened.size, 64 * 1_024, CLAUDE_VENDOR_LABEL, makeError);
+    for (;;) {
+      signal?.throwIfAborted();
+      const next = await lines.next();
+      if (next.done === true) return { heldBytes: opened.size - next.value };
+      if (!visit(next.value.raw)) return { heldBytes: 0 };
+    }
   } finally {
     await opened.fileHandle.close();
   }

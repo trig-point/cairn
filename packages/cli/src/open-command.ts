@@ -1,4 +1,4 @@
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_PAGE_PATH } from "@cairn/contract";
 import { loadConfig } from "@cairn/contract/config";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -64,7 +64,7 @@ async function open(context: Context): Promise<number> {
     context.print(typeof reply.error === "string" ? reply.error : `The host refused the sign-in (HTTP ${response.status}).`);
     return 1;
   }
-  if (await context.browser.open(`${reply.origin}/#code=${reply.code}`, context.signal)) {
+  if (await context.browser.open(`${reply.origin}${LOCAL_SIGN_IN_PAGE_PATH}#code=${reply.code}`, context.signal)) {
     context.print("Opened Cairn in your browser.");
     return 0;
   }

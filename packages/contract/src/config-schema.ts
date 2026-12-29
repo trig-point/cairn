@@ -21,6 +21,7 @@ import { isGatewayKeyNodeId } from "./fleet/gateway-keys.ts";
 import { IMAGE_ID } from "./install-receipt.ts";
 import { fleetCrewIdSchema, fleetNodeRoleSchema, fleetRoleMatchesCrew } from "./fleet/registry-role.ts";
 import { askLabelField } from "./message-table.ts";
+import { DEFAULT_LOW_DISK_LIMIT } from "./machine-disk.ts";
 import { LINEAR_CONNECTION_NAME_MAX, LINEAR_WORKSPACE_PATTERN } from "./linear-connections.ts";
 import { TRACKED_STATES } from "./tracked-work.ts";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
@@ -496,6 +497,13 @@ export const configSchemaForHome = (home?: string) => zod
           .regex(new RegExp(askLabelField.pattern, "u"))).optional(),
         // Notices about ready tickets with nobody on them: only in the host's log until set to "send". Read at start.
         readyTicketNotices: zod.enum(["log", "send"]).optional(),
+        // Below the larger of the two, a machine's disk counts as low.
+        lowDisk: zod.object({
+          freeGigabytes: zod.number().min(0).default(DEFAULT_LOW_DISK_LIMIT.freeGigabytes),
+          freePercent: zod.number().min(0).max(100).default(DEFAULT_LOW_DISK_LIMIT.freePercent),
+        }).strict().optional(),
+        // An agent stopped on an API error is prompted to go on. Off unless true. Read at start.
+        continueAfterApiError: zod.boolean().optional(),
         // Omitted on machines without a web build; HTTP then names the missing configuration.
         webBuildDirectory: zod.string().min(1).optional(),
         // Absent on a sidecar that is not behind Cloudflare Access, which verifies no assertion and

@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { glossaryDefinitionSchema, type GlossaryDefineMessage, type GlossaryDefinitionMessage } from "@cairn/contract";
 import { retryWindowsFileReplace } from "@cairn/contract/config-writer";
+import { cairnAnswer } from "./cairn.ts";
 
 export type GlossaryModelRequest = Readonly<{ instructions: string; userText: string }>;
 export type GlossaryModelReply = Readonly<{ text: string; model?: string }>;
@@ -69,6 +70,9 @@ export function createGlossary(options: GlossaryOptions): Glossary {
   return {
     written: () => cache.written(),
     async define(message) {
+      // Ahead of the cache, so a saved guess about a Cairn command is never shown again.
+      const known = cairnAnswer(message.term);
+      if (known !== undefined) return { type: "glossary.definition", requestId: message.requestId, ...known };
       const startedAt = performance.now();
       const fallback: GlossaryDefinitionMessage = { type: "glossary.definition", requestId: message.requestId, ...searchLink(message.term) };
       const key = createHash("sha256").update(JSON.stringify([message.term, message.context])).digest("hex");

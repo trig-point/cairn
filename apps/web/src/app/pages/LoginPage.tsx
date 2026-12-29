@@ -1,9 +1,12 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import { LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
 import { Panel } from "../../shared/index.ts";
 import {
   clearAccessRefusal,
+  loginRedirectTarget,
   prepareLoginSubmission,
   readAccessRefusal,
   storeAuthToken,
@@ -33,15 +36,15 @@ function formatLoginProbeFailure(
     case "credential-refusal":
       return "That passphrase was not accepted.";
     case "version-mismatch":
-      return "This page and the Tidewaiter service are different versions. Reload after the update finishes.";
+      return `This page and the ${PRODUCT_NAME} service are different versions. Reload after the update finishes.`;
     case "transport-failed":
-      return "Tidewaiter could not be reached. Check that it is running and try again.";
+      return `${PRODUCT_NAME} could not be reached. Check that it is running and try again.`;
     default:
       console.error("Login verification failed", {
         type: result.failure.type,
         reason: safeReason,
       });
-      return "Tidewaiter could not check the passphrase.";
+      return `${PRODUCT_NAME} could not check the passphrase.`;
   }
 }
 
@@ -54,7 +57,7 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
   return (
     <main className="page-shell">
       <Panel>
-        <p className="eyebrow">Tidewaiter access</p>
+        <p className="eyebrow">{PRODUCT_NAME} access</p>
         {refusal === true ? (
           <p className="lede" role="alert" data-walk="login-access-refused">
             {lede}
@@ -64,8 +67,8 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
         )}
         <p className="m-0 text-step--1 text-ink-2">
           {passphraseFallback === undefined
-            ? "This page is served through the Cloudflare tunnel, so Tidewaiter signs you in with your Cloudflare identity."
-            : "This page is served through the Cloudflare tunnel, so Tidewaiter signs you in with your Cloudflare identity by default. A passphrase is the fallback."}
+            ? `This page is served through the Cloudflare tunnel, so ${PRODUCT_NAME} signs you in with your Cloudflare identity.`
+            : `This page is served through the Cloudflare tunnel, so ${PRODUCT_NAME} signs you in with your Cloudflare identity by default. A passphrase is the fallback.`}
         </p>
         <a
           data-walk="login-access-relogin"
@@ -82,6 +85,46 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
             {passphraseFallback}
           </details>
         )}
+      </Panel>
+    </main>
+  );
+}
+
+/** For a host that signs browsers in itself. */
+function CodeSignInPanel({ notice, enterCode, passphraseForm }: {
+  readonly notice: string | undefined;
+  readonly enterCode: (code: string) => Promise<string | undefined>;
+  readonly passphraseForm: React.ReactNode;
+}): React.JSX.Element {
+  const [problem, setProblem] = useState(notice);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  useEffect(() => { setProblem(notice); }, [notice]);
+  const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
+    submitEvent.preventDefault();
+    const typed = new FormData(submitEvent.currentTarget).get("code");
+    const code = typeof typed === "string" ? typed.trim() : "";
+    if (isSigningIn || code === "") return;
+    setProblem(undefined);
+    setIsSigningIn(true);
+    void enterCode(code).then(setProblem).finally(() => setIsSigningIn(false));
+  };
+  return (
+    <main className="page-shell">
+      <Panel>
+        <h1>Sign in</h1>
+        <p className="lede">Run {LOCAL_SIGN_IN_COMMAND} on the host computer</p>
+        <form className="grid gap-4" onSubmit={handleSubmit} aria-busy={isSigningIn}>
+          <label className="grid gap-2 text-step--1 text-ink-2">
+            Code
+            <input className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent" name="code" autoComplete="off" autoCapitalize="none" spellCheck={false} required disabled={isSigningIn} />
+          </label>
+          {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
+          <button className="justify-self-start bg-accent text-surface" type="submit" disabled={isSigningIn}>{isSigningIn ? "Signing in..." : "Sign in"}</button>
+        </form>
+        <details className="mt-6 text-step--1 text-ink-2">
+          <summary className="cursor-pointer">Sign in with a passphrase instead</summary>
+          {passphraseForm}
+        </details>
       </Panel>
     </main>
   );
@@ -110,7 +153,14 @@ export function LoginPage({
     }
   }, [hasAccessRefusal]);
 
-  const tunnelReading: TunnelOriginReading = servedLocation === undefined
+  // Also when another tab of this browser signed in.
+  const signedInLocally = auth?.localSignIn !== undefined;
+  useEffect(() => {
+    if (signedInLocally) void navigate({ to: loginRedirectTarget(redirect ?? "/") as never, replace: true });
+  }, [navigate, redirect, signedInLocally]);
+
+  const saysNotAccess = auth?.signInMode !== undefined && auth.signInMode !== "access";
+  const tunnelReading: TunnelOriginReading = servedLocation === undefined || saysNotAccess
     ? "not-tunnel"
     : readTunnelServedOrigin(servedLocation, configuredTunnelOrigin);
 
@@ -134,7 +184,7 @@ export function LoginPage({
         token: submission.token,
       });
     } catch {
-      setErrorMessage("This page is not configured with a Tidewaiter address.");
+      setErrorMessage(`This page has no address to reach ${PRODUCT_NAME}.`);
       setIsProbing(false);
       return;
     }
@@ -160,7 +210,7 @@ export function LoginPage({
         }
       })
       .catch(() => {
-        setErrorMessage("Tidewaiter could not be reached. Check that it is running and try again.");
+        setErrorMessage(`${PRODUCT_NAME} could not be reached. Check that it is running and try again.`);
       })
       .finally(() => {
         setIsProbing(false);
@@ -198,6 +248,10 @@ export function LoginPage({
     </form>
   );
 
+  if (auth?.enterCode !== undefined) {
+    return <CodeSignInPanel notice={auth.signInNotice} enterCode={auth.enterCode} passphraseForm={passphraseForm} />;
+  }
+
   if (tunnelReading === "pinned") {
     return hasAccessRefusal ? (
       <AccessSignInPanel
@@ -216,7 +270,7 @@ export function LoginPage({
   if (tunnelReading === "structural") {
     return (
       <AccessSignInPanel
-        lede="This page looks like it is served through a tunnel, so Tidewaiter offers Cloudflare Access before the passphrase."
+        lede={`This page looks like it is served through a tunnel, so ${PRODUCT_NAME} offers Cloudflare Access before the passphrase.`}
         passphraseFallback={passphraseForm}
       />
     );
@@ -225,9 +279,10 @@ export function LoginPage({
   return (
     <main className="page-shell">
       <Panel>
-        <p className="eyebrow">Tidewaiter access</p>
-        <h1>Sign in to Tidewaiter</h1>
+        <p className="eyebrow">{PRODUCT_NAME} access</p>
+        <h1>Sign in to {PRODUCT_NAME}</h1>
         <p className="lede">Enter your passphrase.</p>
+        {auth?.signInNotice === undefined ? null : <p role="alert">{auth.signInNotice}</p>}
         {passphraseForm}
         <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>
       </Panel>

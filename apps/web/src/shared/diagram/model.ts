@@ -53,8 +53,12 @@ export type DiagramNode = {
   readonly title?: string;
   /** Hover text for the whole card. */
   readonly hover?: string;
-  /** Drawn under the title and clamped to four lines, so a preset that shows it needs a taller nodeHeight. */
+  /** Drawn under the title, clamped to four lines unless a page restyles it; the card needs the height to show it. */
   readonly description?: string;
+  /** Draws each line of the description as its own block, so a page can wrap them one by one. */
+  readonly descriptionByLine?: boolean;
+  /** This card's own height; the preset's nodeHeight when absent. */
+  readonly height?: number;
   readonly ariaLabel: string;
   readonly column?: number;
   readonly kind?: "card" | "group";
@@ -81,12 +85,16 @@ export type DiagramProps = {
   readonly onAction?: (id: string) => void;
   /** Centers this node on first layout instead of fitting the whole diagram. */
   readonly focusId?: string;
+  /** Lays each card out at the height its content takes at nodeWidth, instead of the preset's nodeHeight. */
+  readonly measureCards?: boolean;
   /**
    * Fits the diagram again when its pane changes size or a new layout arrives. Each finished fit sets data-fit on the
    * canvas to "<fit number> <width>x<height>"; the number never repeats for that canvas, and the attribute is
    * cleared while a fit is pending. Only the newest request marks it. Off by default.
    */
   readonly refit?: boolean;
+  /** Fits a new layout when its cards are all outside the current viewport. */
+  readonly refitIfOffscreen?: boolean;
 };
 
 export type Point = { readonly x: number; readonly y: number };

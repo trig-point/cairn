@@ -3,6 +3,7 @@ import elkWorkerUrl from "elkjs/lib/elk-worker.min.js?url";
 import { useEffect, useRef, useState } from "react";
 
 import { createLayoutClient, type LayoutClient, type StartEngine } from "./layout-client.ts";
+import { useMeasuredCards } from "./measure.tsx";
 import type { DiagramProps } from "./model.ts";
 import { DiagramView, type LayoutState } from "./DiagramView.tsx";
 
@@ -20,7 +21,8 @@ const startElkWorker: StartEngine = (onCrash) => new ElkConstructor({
 });
 
 export default function DiagramCanvas(props: DiagramProps) {
-  const { nodes, edges, preset } = props;
+  const { preset } = props;
+  const { measured, layer } = useMeasuredCards(props.nodes, props.edges, props.measureCards === true ? preset.nodeWidth : null);
   const [state, setState] = useState<LayoutState>({ status: "pending" });
   const [attempt, setAttempt] = useState(0);
   const client = useRef<LayoutClient | null>(null);
@@ -33,6 +35,8 @@ export default function DiagramCanvas(props: DiagramProps) {
     };
   }, []);
   useEffect(() => {
+    if (measured === null) return;
+    const { nodes, edges } = measured;
     void client.current?.layout(nodes, edges, preset).then((outcome) => {
       if (outcome.status === "ready") {
         const direct = edges.filter((edge) => !outcome.routes.has(edge.id)).map((edge) => edge.id);
@@ -40,10 +44,15 @@ export default function DiagramCanvas(props: DiagramProps) {
         setState({ ...outcome, nodes, edges, preset });
       } else if (outcome.status === "failed") setState(outcome);
     });
-  }, [nodes, edges, preset, attempt]);
+  }, [measured, preset, attempt]);
   const retry = () => {
     setState({ status: "pending" });
     setAttempt((count) => count + 1);
   };
-  return <DiagramView {...props} state={state} onRetry={retry} />;
+  return (
+    <>
+      {layer}
+      <DiagramView {...props} state={state} onRetry={retry} />
+    </>
+  );
 }

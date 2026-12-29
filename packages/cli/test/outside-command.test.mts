@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import filesystem from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { runScript, serviceCommandPolicy, withSharedPowerShell, createWindowsConfigWriteOperations } from "@cairn/host-service";
+import { readWindowsFileDescriptor, runScript, serviceCommandPolicy, withSharedPowerShell, createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { LOCAL_TOOL_HANG_CEILING_MS, OutsideCommandFailure, outsideCommandDeadlineFailure, runOutsideCommand, setupCommandLog, withOutsideCommands, withOutsideCommandStep } from "../src/outside-command.ts";
 import { captureReadinessProgram, createSetupReadinessRuntime } from "../src/setup-readiness-runtime.ts";
 import { captureLoggedToolProcess } from "../src/setup-tool-process.ts";
@@ -194,6 +194,7 @@ void test("injected Windows service commands share their helper and log named sc
     const lookup = await createSetupCliResolver(tool)("herdr");
     assert.equal(lookup.found, false);
     if (!lookup.found) assert.match(lookup.detail, /Access denied/u);
+    assert.equal((await readWindowsFileDescriptor(join(local.environment.HOME, "descriptor-fixture"))).kind, "unreadable");
     return outcomes;
   }, { platform: "win32", startProcess: () => {
     starts += 1;
@@ -210,6 +211,8 @@ void test("injected Windows service commands share their helper and log named sc
   const rows = (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
   assert.deepEqual([rows[2]!.arguments, rows[2]!.stderrTail], [["inspect", "cairn-wsl-holder"], "Access denied"]);
   assert.equal(rows[3]!.stderrTail, "Private ACL refused");
+  assert.deepEqual(rows.at(-1)?.arguments, ["key-acl"]);
+  assert.deepEqual(rows.at(-1)?.limit, { kind: "local", milliseconds: 120_000 });
   assert.deepEqual(rows.slice(0, 2).map(row => [row.arguments, row.exitCode, row.stderrTail, row.limit]), ["inspect", "remove"].map(operation =>
     [[operation, "cairn-sidecar"], 1, "Access denied", { kind: "local", milliseconds: 300_000 }]));
 });
@@ -352,16 +355,16 @@ void test("a value given with --env stands in no log line and no error", async (
     ["-e", "-e"], ["const answer = 1", "const answer = 1"],
     ["--env", "--env"], ["$&=dollar-made-up", "$&=[redacted]"],
     ["--env=LONG=made-up-and-longer", "--env=LONG=[redacted]"],
-    ["--env", "--env"], ["PIN=482", "PIN=[redacted]"],
+    ["--env", "--env"], ["PIN=z~q", "PIN=[redacted]"],
     ["--env", "--env"], ["PASSED_THROUGH", "PASSED_THROUGH"]];
   let failure: unknown;
   await runOutsideCommand({ ...local, signal: new AbortController().signal }, { tool: "docker", arguments: given.map(([value]) => value), kind: "local" }, (_signal, record) => {
-    record({ exitCode: 1, stderr: "made-up-and-longer|first-made-up-value|made-up|PIN=482" });
+    record({ exitCode: 1, stderr: "made-up-and-longer|first-made-up-value|made-up|PIN=z~q" });
     throw new Error("made up");
   }).catch((error: unknown) => { failure = error; });
   assert.ok(failure instanceof OutsideCommandFailure);
   const text = await readFile(failure.logPath, "utf8");
-  assert.doesNotMatch(text + failure.message, /made-up|482/u);
+  assert.doesNotMatch(text + failure.message, /made-up|z~q/u);
   const row = JSON.parse(text.trim()) as Record<string, unknown>;
   assert.deepEqual([row.arguments, row.stderrTail], [given.map(([, shown]) => shown), "[redacted]|[redacted]|[redacted]|PIN=[redacted]"]);
 });

@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX } from "@cairn/contract";
 import {
   SIDECAR_AUTH_SUBPROTOCOL,
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
@@ -10,9 +11,12 @@ type WebImportEnvironment = ImportMeta & {
   };
 };
 
-export function createSidecarSocketProtocols(token: string | undefined): string[] {
+/** The host takes one credential, and only the sign-in shows that it is the person. */
+export function createSidecarSocketProtocols(token: string | undefined, localSignIn?: string): string[] {
   const protocols = [SIDECAR_AUTH_SUBPROTOCOL];
-  if (token !== undefined) {
+  if (localSignIn !== undefined) {
+    protocols.push(`${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${localSignIn}`);
+  } else if (token !== undefined) {
     protocols.push(encodedTokenProtocol(token));
   }
   return protocols;

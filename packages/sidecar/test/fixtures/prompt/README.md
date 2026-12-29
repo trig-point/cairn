@@ -211,6 +211,10 @@ The five `muse-1.4.25-*-plain.txt` files come from Herdr visible-pane reads on t
 
 `muse-1.5.5-windows-empty-ansi.txt` (empty prompt) and `muse-1.5.5-windows-draft-ansi.txt` (no match) are ANSI Herdr visible-pane reads of one throwaway pane on native Windows that got no prompt. The upper rule reads `Voice input (Alt+V to start)`, where the Mac writes `(⌥ + v to start)`. The start-up notices are blanked and the folder reads `C:\project`.
 
+### Muse Code 1.5.5 on macOS, permission mode Ask me
+
+`muse-1.5.5-ask-me-plain.txt` (empty prompt) comes from a Herdr visible-pane read of a throwaway pane in the default permission mode. Blank lines and the typed command are removed, the folder reads `/tmp/project` and the conversation ID is made up.
+
 ### Muse Code 1.4.28
 
 `muse-1.4.28-empty-plain.txt` comes from a Herdr visible-pane read on macOS in a throwaway pane launched with `--trust-workspace --model muse-wonder-full-1.0`. The shell prelude, telemetry notice, and scratch path are removed or normalized to `/tmp/project`.

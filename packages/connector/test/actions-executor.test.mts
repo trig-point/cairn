@@ -29,6 +29,8 @@ import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalLi
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
+import { LaneCopyStore } from "../src/lane-copies/store.ts";
 import { LaneTicketReader } from "../src/lane-tickets.ts";
 import { DatabaseSync } from "node:sqlite";
 import { writeGitRelayConfig } from "../src/github-lane-environment.ts";
@@ -2121,7 +2123,24 @@ function fileIdentities(identityPath: string): NonNullable<ActionExecutorOptions
   };
 }
 
-async function ticketedRelaunch(context: TestContext, refuseTicketWrite: boolean, platform?: "win32", observeBeforeReceipt = false) {
+function launchCopy(context: TestContext, root: string) {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-launch-copy-"));
+  const store = new LaneCopyStore(join(directory, "launch-copy.sqlite"));
+  context.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const attemptId = "own-copy";
+  store.write({ id: attemptId, attemptId, phase: "ready", root, startFolder: root, mainCheckout: root,
+    repository: "owner/repo", branch: "agent/lane", base: "main", commit: "a".repeat(40),
+    createdAt: new Date(0).toISOString(), lane: "lane", ticket: "CAI-2", used: false });
+  const unused = () => assert.fail("unexpected Git operation");
+  const laneCopies = new LaneCopies({ store, spawnRoot: root, windows: process.platform === "win32", git: unused,
+    fetchBase: unused, merges: { pulls: unused, fetchPull: unused } });
+  return { laneCopies, used: () => store.read(attemptId)?.used };
+}
+
+async function ticketedRelaunch(context: TestContext, refuseTicketWrite: boolean, platform?: "win32", observeBeforeReceipt = false, checkCopy = false) {
   const directory = mkdtempSync(join(tmpdir(), "cairn-lane-ticket-"));
   const store = new StartAttempts(directory, NODE_ID);
   const reader = new LaneTicketReader(directory, NODE_ID);
@@ -2159,16 +2178,20 @@ async function ticketedRelaunch(context: TestContext, refuseTicketWrite: boolean
   client.enqueue("pane.get", { result: { pane: { terminal_id: pane.terminalId } } });
   client.enqueue("agent.list", { result: { type: "agent_list", agents: [] } });
   client.enqueue("agent.start", { result: { type: "agent_started", agent: { terminal_id: pane.terminalId, pane_id: pane.paneId, session_id: "session-a" } } });
+  const copy = checkCopy ? launchCopy(context, directory) : undefined;
   const diagnostics: string[] = [];
   const world = actionWorld(client, {
+    ...(copy === undefined ? {} : { workspaceTrust: { laneCopies: copy.laneCopies } }),
     startAttempts: store, diagnostics, isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
     identities: fileIdentities(identityPath), ...(platform === undefined ? {} : { platform }),
   });
   world.executor.receive(actionRequest("agent.start", {
     paneId: pane.paneId, name: "x-5370", kind: "claude", args: [], cairnAgentId: issuedId, ticket: "CAI-2", attempt,
+    ...(copy === undefined ? {} : { workingDirectory: directory }),
   }, "launch-ticket"), world.link);
   await until(() => replies(world.link).length > 0, context.signal);
+  if (copy !== undefined) assert.equal(copy.used(), true);
   if (observeBeforeReceipt) assert.deepEqual(journalStates, [false, true]);
   if (platform === undefined) store.settleLaunch("launch-ticket", "ready");
   await new Promise<void>(resolve => setImmediate(resolve));
@@ -2187,6 +2210,12 @@ async function ticketedRelaunch(context: TestContext, refuseTicketWrite: boolean
   return { before, outcome: replies(world.link)[0]?.outcome, daemonStarts: client.calls.filter(call => call.method === "agent.start").length,
     after };
 }
+
+void test("an acknowledged unmarked launch records use of its copy", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  assert.equal((await ticketedRelaunch(context, false, "win32", false, true)).outcome, "ok");
+});
 
 void test("an unmarked Windows start reports its ticket before a matching ready listing clears inventory",
   { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
@@ -4927,6 +4956,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
   const cases = [
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
     { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
+    { label: "unserved Helium level", result: current, payload: { attempt, model: "gemini-helium-max", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
@@ -5255,15 +5285,15 @@ function geminiResumeFixture(context: TestContext) {
   return { target, pane, options, queue, cwd };
 }
 
-void test("a Gemini resume journals an unconfirmed launch and clears a disarmed or ready one", {
-  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
-}, async context => {
+async function checkGeminiResumeJournal(context: TestContext, checkCopy = false) {
   const { target, pane, options, queue, cwd } = geminiResumeFixture(context);
   const store = new StartAttempts(cwd, NODE_ID);
   context.after(() => store.close());
   const client = new FakeDaemonClient();
   const settings = join(cwd, "agy.json");
+  const copy = checkCopy ? launchCopy(context, cwd) : undefined;
   const world = actionWorld(client, { ...options, startAttempts: store,
+    ...(copy === undefined ? {} : { workspaceTrust: { laneCopies: copy.laneCopies } }),
     launchRoute: () => ({ accepted: true, flags: ["--settings", settings], managedRoute: { label: "Gemini gateway", revision: "fixture" },
       childEnv: geminiChildEnvironment("http://127.0.0.1:18470"), verify: () => Promise.resolve(undefined) }),
     sessionLister: { list: () => assert.fail(), find: () => Promise.resolve(true) },
@@ -5303,6 +5333,7 @@ void test("a Gemini resume journals an unconfirmed launch and clears a disarmed 
     } });
     if (result === "ready") await world.executor.resumeInPane(target, 3);
     else await assert.rejects(world.executor.resumeInPane(target, 3), { message: "Session resume is unconfirmed." }, result);
+    if (copy !== undefined) assert.equal(copy.used(), result === "ready" || result === "live", result);
     // A launcher that may still run stays journaled, as for any managed start.
     const database = new DatabaseSync(startAttemptsPath(cwd, NODE_ID), { readOnly: true });
     try {
@@ -5314,6 +5345,18 @@ void test("a Gemini resume journals an unconfirmed launch and clears a disarmed 
     } finally { database.close(); }
   }
   assert.equal(client.calls.filter(call => call.method === "pane.send_input" && call.written).length, 4);
+}
+
+void test("a Gemini resume journals an unconfirmed launch and clears a disarmed or ready one", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  await checkGeminiResumeJournal(context);
+});
+
+void test("a sampled marked launch records use of its copy", {
+  skip: process.platform === "win32", timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  await checkGeminiResumeJournal(context, true);
 });
 
 void test("a Gemini resume refuses a rotated gateway key before lookup or the daemon write", {

@@ -221,8 +221,14 @@ When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses t
 reply target if Herdr confirms that the command runs in it. The command says whether the answer
 will be typed in.
 
-At the start of a session, Cairn's MCP server tells an agent when to ask you something.
-`cairn guide` lists the guides for agents, and `cairn guide ask` prints the one about asking.
+At the start of a session, Cairn's MCP server tells an agent when to ask you something, to read
+the plan guide when you want something new built, and to read the review guide before it reviews a
+change. `cairn guide` lists the guides for agents, and
+`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
+from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
+this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
+priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
+`cairn guide review` prints the one about [reviews](reviews.md).
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -490,8 +496,8 @@ The checkout has to contain the pushed head, with no open merge conflict in a wo
 A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
 that isn't UTF-8 are refused.
 
-**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address,
-with your sign-in. A change's page shows the commit message, each file against the branch and the
+**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address
+with your sign-in, and on a host without Cloudflare after `cairn open`, where it can't send yet. A change's page shows the commit message, each file against the branch and the
 default branch, and the other differences under the workflow and action folders. Hidden characters
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
@@ -516,7 +522,15 @@ why. A failed start removes its copy only while the copy holds no work.
 ## Spawning and reopening lanes
 
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
-shows the model and effort Muse itself recorded.
+shows the model and effort Muse itself recorded. For Codex, **effort** offers the levels the chosen model
+accepts on the selected machine. **Automatic** offers the levels shared by the eligible machines
+that have reported model effort levels. All levels are available until effort levels arrive. Once they
+arrive, the field reads `Agent decides` whenever no level is selected. When resuming without a model,
+you can leave effort at the session setting or choose any level.
+
+**role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
+and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
+template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
@@ -531,16 +545,20 @@ shows the model and effort Muse itself recorded.
   templates, and `cairn lane start --template <id>` uses one.
 - Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
-  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
+  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal. Claude, Codex and Gemini conversations that ran while the host was running can appear after they end.
+  The host keeps up to 200 ended agents per machine for 30 days.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- A Muse resume needs the gateway. On Linux and Windows, Cairn cannot tell that a Muse conversation
+  is open: Muse says `that session is already open in another window` in the new pane. `cairn lane
+  reopen` does not take Muse lanes.
 - On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
   `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
   of your own before you resume a conversation of that folder.
 - When a start fails, **Retry start** tries again and **Edit request** goes back to the form.
 
-The home page has a **Stuck starts** section for starts that never finished. It loads by itself,
-reloads every 30 seconds and opens when a start needs attention. Each row shows the reason when one
+**Settings** has a **Stuck starts** section, at `/settings#stuck-starts`, for starts that never
+finished. It loads by itself and reloads every 30 seconds. Each row shows the reason when one
 is known, such as `Start unconfirmed after 3 minutes`, with **Check pane**, **Release** and
 **Cancel**. A row without buttons either reads `Launch slot is still held`, until the slot can be
 freed, or is a start that has ended because its terminal closed. An ended start stays listed for a
@@ -582,9 +600,27 @@ never edits your main checkout. It lies under `paths.spawnRoot` on that machine,
 copy shows its folder, agent, ticket, branch and why it is still there:
 
 - `Its agent runs.`
-- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `No agent runs there.`, then what would be lost if the copy went away, or that its folder is away.
+  Changed, untracked and ignored files count. If an agent started in the copy, Cairn skips ignored
+  files in rebuildable folders such as `node_modules`, `dist`, `build` and `coverage` when the commit
+  contains no files there. It also skips ignored `.DS_Store` and `Thumbs.db` files in those copies.
+  - `It holds another checkout or repository.`
+  - `Merged, nothing would be lost.`: a pull request made after the copy was merged into its base
+    branch and holds its commits.
+  - `It holds commits that exist nowhere else.`: no other branch, tag, remote ref or merged pull
+    request holds them.
+  - `No merged pull request holds it.`
+  - `Merged, but it holds commits that exist nowhere else.`
+  - `Merge not read.`: the merge check could not finish, for example when GitHub had more results
+    for the branch than Cairn read.
 - `Half made: its start did not finish making it.`
+- `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
+  removal was just refused, the line reads `its empty folder is still open in a program:`: close that
+  program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
+
+The list may fetch a merged pull request's head into the main checkout to check its commits. Cairn
+then removes the temporary ref.
 
 An agent that left while its terminal's shell stays open can still read as running.
 
@@ -626,12 +662,15 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.
 - **Text size**: **Chat text size** and **Terminal text size**, 11 to 20.
 - **Providers**: whether each provider runs through its CLI or an API. The Claude and Codex rows also
-  list the gateway's accounts and their use, as on the Usage page.
+  list the gateway's accounts and their sign-in state, and link to the balancer's own page, as the
+  Usage page does.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
 - **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
   on. **Set up** needs a Linear admin's key. Removing a workspace deletes its webhook in Linear.
 - **Fleet settings**: model defaults for the fleet, or for one machine under **Scope**.
+- **Stuck starts**: [starts that never finished](#spawning-and-reopening-lanes), on each machine, at
+  `/settings#stuck-starts`.
 
 The footer reads `Cairn v<version> (<build>)`. Hover it for the full build commit.
 
@@ -652,12 +691,21 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
 
 ## Usage and Fleet Health
 
-- **Usage** (`/usage`) shows each Claude and Codex account with its 5-hour and weekly meters, how
-  much is used, and when each resets. With no shared account set up, the page reads
-  **No shared accounts in use**. Under an account's name it says **Needs sign-in**, **Access
-  refused**, **Turned off** or **State unknown**; an account that is working has no such line. After
-  the gateway's account manager restarts, gets new tokens or ends a hold, an account can look like it
-  is working until its next refused request.
+- **Usage** (`/usage`) links to the own page of each balancer you installed: TeamClaude for Claude,
+  codex-lb for Codex and CLIProxyAPI for Gemini and Muse. See accounts and their use there. Each link
+  says which machine it opens on: it works only in a browser on that machine. For CLIProxyAPI's key,
+  first run `cairn model-gateway open gemini` there. With no shared account set up, the page reads
+  **No shared accounts in use**.
+- `cairn usage` prints one line for each provider and one line for each account. The provider's line
+  says how many accounts can take requests out of those that share the work, the lowest and highest
+  week used, and either when the first full account has room again or, with none full, when the
+  first week resets. While any account is not known, it gives no time for a full one. An account
+  **can take requests** when it is working and both its week and its 5 hours are under 100%; one
+  with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
+  that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
+  does not share the work. A Gemini account or key whose state is not known is counted as such, and
+  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or
@@ -674,3 +722,14 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   (**Codex review**, **Sonnet review**, **Conventions review**, **Muse review**) shows the same for
   review runs, with a **Sign in yourself** section that gives the login steps. Old readings carry a
   `Stale` tag.
+- Each machine also shows the free space of the disk that holds Cairn's data. **Lanes disk** is a
+  second line, shown when lanes work on another disk. **Low** means less than 20 GB or 5 percent
+  of the disk is free, whichever is larger. To change this limit, set `freeGigabytes` and `freePercent` under
+  `sidecar.lowDisk` in the host's config and restart the host. **Not read** means that the machine is
+  offline, sends no reading, or could not read the disk. It never counts as enough space. A virtual
+  machine shows its own disk, not the disk of the computer it runs on. The director reads the same
+  values with the MCP tool `machines_read`. Without a
+  [deploy watchdog](../ARCHITECTURE.md) on another machine, no phone alert is sent for a low disk.
+  With one, each low disk sends one alert with the machine's name and its free space. The next alert
+  for that disk comes only after its free space rises to 10 percent above the limit. An unread disk
+  neither sends an alert nor ends one.

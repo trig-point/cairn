@@ -21,8 +21,8 @@ type SiteRole =
   | "automatic answer, vetoed unless the feed shows a parsed question"
   | "automatic first-prompt Enter, sessionless only"
   | "operator input under the session lease"
-  | "a saved switch's end on Windows: /exit into the checked agy at an empty input box"
-  | "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit"
+  | "a saved switch's end: /exit into an empty Codex or Windows agy input box"
+  | "a saved switch's end: Enter only once the box is read holding exactly /exit"
   | "operator input under the occurrence lease"
   | "operator input into a plain terminal, under the operator's grant and no lease"
   | "sidecar to connector forwarder"
@@ -88,6 +88,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: submitPrompt :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",
+  // Test contract corrected because: CAI-7733 adds the host's retry of a turn that ended on an API error.
+  "packages/sidecar/src/input/remote-port.ts :: #submitRetry :: this.#dispatch :: agent.prompt":
+    "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: #submitSessionCommand :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",
   "packages/sidecar/src/answer/remote-port.ts :: sendKeys :: this.#write :: pane.keys":
@@ -135,10 +138,10 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
   "packages/connector/src/actions/executor.ts :: clearClaudeImageDraft :: this.requestDaemon :: pane.send_keys":
     "connector to daemon write",
   // Test contract corrected because: CAI-7068 types agy's exit for a saved switch on Windows.
-  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_text":
-    "a saved switch's end on Windows: /exit into the checked agy at an empty input box",
-  "packages/connector/src/actions/executor.ts :: askSwitchGeminiToLeave :: this.requestDaemon :: pane.send_keys":
-    "a saved switch's end on Windows: Enter only once the box is read holding exactly /exit",
+  "packages/connector/src/actions/executor.ts :: askSwitchToExit :: this.requestDaemon :: pane.send_text":
+    "a saved switch's end: /exit into an empty Codex or Windows agy input box",
+  "packages/connector/src/actions/executor.ts :: askSwitchToExit :: this.requestDaemon :: pane.send_keys":
+    "a saved switch's end: Enter only once the box is read holding exactly /exit",
   "packages/connector/src/actions/executor.ts :: pressCtrlCForExit :: this.requestDaemon :: pane.send_keys":
     "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves",
   // Test contract corrected because: CAI-7062 answers Claude's question about background work, which holds its exit on Windows.

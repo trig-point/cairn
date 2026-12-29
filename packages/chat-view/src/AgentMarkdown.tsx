@@ -71,6 +71,14 @@ function InlineCode({ className, children, node }: ComponentProps<"code"> & Extr
   return <GlossaryTerm context={mark.context} source={source} term={mark.term}>{children}</GlossaryTerm>;
 }
 
+// The leading words of a Cairn command whose line also holds links.
+function MarkedSpan({ children, node, ...rest }: ComponentProps<"span"> & ExtraProps): React.JSX.Element {
+  const source = useContext(GlossaryInMessage);
+  const mark = (node?.data as { glossary?: { term: string; context: string } } | undefined)?.glossary;
+  if (source === null || mark === undefined) return <span {...rest}>{children}</span>;
+  return <GlossaryTerm context={mark.context} element="span" source={source} term={mark.term}>{children}</GlossaryTerm>;
+}
+
 const TicketFactsInMessage = createContext<TicketFactsSource | null>(null);
 
 // A link gets a hover only for the mark a text rule left, never for what its address looks like.
@@ -112,6 +120,7 @@ function rehypePluginsFor(facts: ReferenceFacts): Options["rehypePlugins"] {
 const COMPONENTS: Components = {
   pre: CodeBlockWithCopy,
   code: InlineCode,
+  span: MarkedSpan,
   a: Anchor,
   table: ({ children }) => (
     <div className="my-2 max-w-full overflow-x-auto" data-chat-table-scroll>

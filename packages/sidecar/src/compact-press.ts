@@ -17,9 +17,7 @@ import type { SenderIdentityStore } from "./sender-identity.ts";
 export const PROOF_POLL_MILLISECONDS = 2_000;
 export const HANDOFF_LIMIT_MILLISECONDS = 15 * 60_000;
 export const COMPACTION_LIMIT_MILLISECONDS = 10 * 60_000;
-/** How long an idle agent with nothing new is waited for before its press ends. */
 export const QUIET_WAIT_MILLISECONDS = 10_000;
-/** How long an ended press stays on the agent's row. */
 export const ENDED_SHOWN_MILLISECONDS = 10 * 60_000;
 const PROOF_DEADLINE_MILLISECONDS = 30_000;
 const CALLER_PANE = "agent.compact";
@@ -43,6 +41,7 @@ const ENDINGS: Readonly<Record<EndReason, "done" | "refused" | "not-confirmed">>
   "host-restarted": "refused",
   "not-compacted": "not-confirmed",
   "compaction-unconfirmed": "not-confirmed",
+  "compact-sent": "not-confirmed",
 };
 
 export type CompactPressOptions = Readonly<{
@@ -78,11 +77,6 @@ type Sent = Readonly<{ mark: number | undefined; refused: string | undefined }>;
 
 const keyOf = ({ nodeId, sessionId }: CompactTarget): string => JSON.stringify([nodeId, sessionId]);
 
-/**
- * Runs Compact behind a confirmed handoff: asks the agent for its handoff, waits for the line that confirms
- * it, and only then sends /compact. A press lives in this process; the store keeps a second one out and
- * says afterwards how it ended.
- */
 export class CompactPresses {
   readonly #options: CompactPressOptions;
   readonly #clock: RetryClock;
@@ -103,7 +97,7 @@ export class CompactPresses {
   public settleAfterRestart(): void {
     try {
       for (const press of this.#options.identities.settleCompactPresses()) {
-        this.#show(press, { view: { step: "ended", reason: press.sent ? "compaction-unconfirmed" : "host-restarted" } });
+        this.#showEnded(press, { view: { step: "ended", reason: press.sent ? "compaction-unconfirmed" : "host-restarted" } });
       }
     } catch (error: unknown) {
       this.#options.diagnostics(new Error("Open Compact presses could not be ended", { cause: error }));
@@ -155,17 +149,16 @@ export class CompactPresses {
     if (!anyway) {
       const asked = await this.#send(run, handoffQuestion(run.pressId), { handoffAsk: true });
       if (this.#ended(run)) return;
-      if (asked.mark === undefined) return this.#end(run, "send-refused", asked.refused);
+      if (asked.refused !== undefined || asked.mark === undefined) return this.#end(run, "send-refused", asked.refused);
       confirmed = { pressId: run.pressId, from: asked.mark };
       if (!await this.#awaitConfirmation(run, confirmed)) return;
     }
     if (this.#ended(run)) return;
-    // Saved first: from here a restart must not say nothing was compacted.
-    this.#options.identities.markCompactSending(run.pressId);
     this.#show(run, run, { step: "compacting" });
     const sent = await this.#send(run, "/compact", { sessionCommand: true, compact: confirmed === undefined ? {} : { confirmed } });
     if (this.#ended(run)) return;
-    if (sent.mark === undefined) return this.#end(run, run.sent ? "compaction-unconfirmed" : "send-refused", sent.refused);
+    if (sent.refused !== undefined) return this.#end(run, run.sent ? "compaction-unconfirmed" : "send-refused", sent.refused);
+    if (sent.mark === undefined) return this.#end(run, anyway ? "compact-sent" : "compaction-unconfirmed");
     await this.#awaitCompaction(run, sent.mark);
   }
 
@@ -175,7 +168,7 @@ export class CompactPresses {
     let quietSince: number | undefined;
     let gone = 0;
     while (await this.#pause(run)) {
-      if (this.#clock.now() >= until) { this.#end(run, "not-confirmed"); break; }
+      if (this.#handoffExpired(run, until)) break;
       const found = this.#agent(run);
       // Twice in a row, since a machine that just reconnected may not have listed the agent yet.
       gone = found === "changed" ? gone + 1 : 0;
@@ -183,6 +176,7 @@ export class CompactPresses {
       if (found === "changed" || found === "away") { quietSince = undefined; continue; }
       const state = await this.#proof(run, from, pressId);
       if (this.#ended(run)) break;
+      if (this.#handoffExpired(run, until)) break;
       if (state === "confirmed") return true;
       const refusal = confirmationRefusal(state);
       if (refusal !== undefined) { this.#end(run, refusal); break; }
@@ -191,6 +185,12 @@ export class CompactPresses {
       if (this.#quietExpired(quietSince)) { this.#end(run, "not-confirmed"); break; }
     }
     return false;
+  }
+
+  #handoffExpired(run: Run, until: number): boolean {
+    if (this.#clock.now() < until) return false;
+    this.#end(run, "not-confirmed");
+    return true;
   }
 
   #confirmationQuietSince(state: AgentCompactProof["state"] | undefined, agent: AgentStateMessage, since?: number): number | undefined {
@@ -244,9 +244,10 @@ export class CompactPresses {
       const answer = await this.#options.input.handleClientMessage(
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId: found.entry.message.occurrenceId!, epoch: 0, prompt },
         ownerId, undefined, undefined, run.abort.signal, "operator", claim, () => { if (compacting) run.sent = true; }, undefined,
-        { receiptOnly: true, sender: run.sender, current: () => !this.#closing.signal.aborted,
+        { receiptOnly: true, observeWireSend: true, sender: run.sender, current: () => !this.#closing.signal.aborted,
           // Read again at the write: a cancel may have come while this waited its turn.
           canDispatch: () => !this.#ended(run), expectedTerminalId: run.terminalId,
+          ...(compacting ? { beforeDispatch: () => this.#options.identities.markCompactSending(run.pressId) } : {}),
           idleEmpty: { claudeSessionId: sessionId, onMark: (transcriptMark: number) => { mark = transcriptMark; }, ...guard } });
       if (answer.type !== "error") return { mark, refused: undefined };
       // These are answered only when nothing was typed, so the press is not "sent".
@@ -306,12 +307,19 @@ export class CompactPresses {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
-    this.#show(run, run, { step: "ended", reason, ...(detail === undefined ? {} : { detail }) });
+    run.view = { step: "ended", reason, ...(detail === undefined ? {} : { detail }) };
     run.abort.abort();
+    this.#showEnded(run, run);
+  }
+
+  #showEnded({ nodeId, sessionId }: CompactTarget, press: { readonly view: Press }): void {
+    const target = { nodeId, sessionId };
+    const key = keyOf(target);
+    this.#show(target, press);
     void this.#clock.wait(ENDED_SHOWN_MILLISECONDS, this.#closing.signal).then(() => {
-      if (this.#closing.signal.aborted || this.#presses.get(keyOf(run)) !== run) return;
-      this.#presses.delete(keyOf(run));
-      this.#options.feed.restateCompactPress(run.nodeId, run.sessionId);
+      if (this.#closing.signal.aborted || this.#presses.get(key) !== press) return;
+      this.#presses.delete(key);
+      this.#options.feed.restateCompactPress(nodeId, sessionId);
     }).catch(this.#options.diagnostics);
   }
 }

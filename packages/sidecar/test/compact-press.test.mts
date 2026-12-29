@@ -21,6 +21,7 @@ type World = {
   /** The error each send is answered with, by its text. */
   refuse: (text: string) => string | undefined;
   onSend: (text: string) => void;
+  noCompactMark?: true;
 };
 
 const idleAgent = () => ({ type: "agent.state", agentKind: "claude", sessionId: TARGET.sessionId, occurrenceId: "occurrence-1",
@@ -73,7 +74,7 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
       const { onMark, ...guard } = dispatch.idleEmpty;
       delete guard.claudeSessionId;
       typed.push({ prompt, guard });
-      onMark(prompt === "/compact" ? 200 : 100);
+      if (prompt !== "/compact" || !state.noCompactMark) onMark(prompt === "/compact" ? 200 : 100);
       return { type: "prompt.delivered" };
     } },
     authority: { dispatch: (...args: unknown[]) => {
@@ -110,7 +111,7 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   return { presses, identities, state, typed, commands, ended, view, stored };
 }
 
-type Ending = Readonly<{ name: string; world: () => Partial<World>; reason: string; typed: string[] }>;
+type Ending = Readonly<{ name: string; anyway?: true; world: () => Partial<World>; reason: string; typed: string[] }>;
 
 const ENDINGS: readonly Ending[] = [
   { name: "confirmed then compacted", world: () => ({}), reason: "compacted", typed: ["question", "compact"] },
@@ -126,16 +127,18 @@ const ENDINGS: readonly Ending[] = [
     return world;
   } },
   { name: "the question refused", world: () => ({ refuse: () => "Agent is busy" }), reason: "send-refused", typed: [] },
+  { name: "Compact anyway without a transcript mark ends as sent", anyway: true, world: () => ({ noCompactMark: true }),
+    reason: "compact-sent", typed: ["compact"] },
   { name: "/compact refused", world: () => ({ refuse: (text) => text === "/compact" ? "Handoff out of date" : undefined }),
     reason: "send-refused", typed: ["question"] },
 ];
 
 void test("a press ends by what the conversation and the agent show", async (context) => {
-  for (const { name, world, reason, typed } of ENDINGS) {
+  for (const { name, world, reason, typed, anyway } of ENDINGS) {
     await context.test(name, async (nested) => {
       const shared = world();
       const press = host(nested, await storePath(nested), shared);
-      assert.equal(press.presses.start("press-1", TARGET, SENDER), undefined);
+      assert.equal(press.presses.start("press-1", TARGET, SENDER, anyway), undefined);
       await press.ended;
       assert.equal(press.view()?.reason, reason);
       assert.deepEqual(press.commands(), typed);
@@ -185,7 +188,7 @@ void test("an agent that is working, asking or running background work gets noth
 
 void test("a second press cancels before /compact is sent and is too late after", async (context) => {
   await context.test("before", async (nested) => {
-    const press = host(nested, await storePath(nested), { handoff: [() => { press.presses.cancel(TARGET); return "confirmed"; }] });
+    const press = host(nested, await storePath(nested), { onSend: (text) => { if (text === "/compact") press.presses.cancel(TARGET); } });
     press.presses.start("press-1", TARGET, SENDER);
     await press.ended;
     assert.equal(press.view()?.reason, "cancelled");

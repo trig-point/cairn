@@ -8,7 +8,7 @@ import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } fr
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
-import { canonicalReviewSeatId } from "./round/payload.ts";
+import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { countHead } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
@@ -112,8 +112,6 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-/** Starts the seat ID of the caller's own review, which is no panel seat. */
-const callerSeat = "caller:";
 const neonSeat = "neon-agy";
 // Terra votes only where its company is alone, so only a round that marks it counts it.
 const markedVoteSeat = "codex-gpt-6.1-terra";
@@ -142,14 +140,26 @@ function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: 
 const selectedSeats = (payload: StoredPayload): string[] =>
   (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId);
 
+/** The seat whose model changed under one ID; the report keeps its models apart. */
+const renewedSeat = "glm-gw";
+
+/** The seat's name in the report. A failed answer names its model only in the reason, and some name none. */
+function reportName(seat: string, census: StoredPayload["census"]): string {
+  if (seat !== renewedSeat) return seat;
+  const { observedModel, reason } = census?.find((entry) => canonicalReviewSeatId(entry.seatId) === seat)?.outcome ?? {};
+  const named = typeof observedModel === "string" ? observedModel : /\bmodel (\S*glm-[\w.-]*\w)/iu.exec(String(reason))?.[1];
+  return `${seat} (${named ?? "model not recorded"})`;
+}
+
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
   const selected = selectedSeats(payload);
+  const named = (seat: string) => reportName(seat, payload.census);
   return {
-    selected,
-    runs: tokenRuns(payload, selected, judges),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
+    selected: selected.map(named),
+    runs: tokenRuns(payload, selected, judges).map((run) => ({ ...run, seat: named(run.seat) })),
+    seats: new Map((payload.census ?? []).map((entry) => [named(canonicalReviewSeatId(entry.seatId)), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
     findings: (payload.findings ?? []).map((finding) => ({
-      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
+      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map((seat) => named(canonicalReviewSeatId(seat)))),
       assessment: finding.assessment ?? "unadjudicated",
     })),
     timeMs,

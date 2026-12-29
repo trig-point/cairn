@@ -9,7 +9,7 @@ const ALLOWED_TEMPLATE_FIELDS: ReadonlySet<string> = new Set(["machine", "kind",
 const CONTROL_CHAR = /\p{Cc}/u;
 const INVALID_ID_CHAR = /[\s\p{Cc}]/u;
 
-type MutableLaneTemplate = { machine?: string; kind?: string; folder?: string; model?: string; effort?: string; bypass?: true };
+type MutableLaneTemplate = { machine?: string; kind?: string; folder?: string; model?: string; effort?: string; bypass?: true; orchestrator?: true };
 export type LaneTemplate = Readonly<MutableLaneTemplate>;
 
 export const savedLaneTemplateSchema = z.strictObject({
@@ -21,6 +21,8 @@ export const savedLaneTemplateSchema = z.strictObject({
   effort: z.enum(AGENT_EFFORT_LEVELS).optional(),
   // Only true is stored; the web still asks for one confirmation before a bypass start.
   bypass: z.literal(true).optional(),
+  // Only true is stored; absent is a lane.
+  orchestrator: z.literal(true).optional(),
 });
 
 export const laneTemplatesResponseSchema = z.strictObject({
@@ -72,9 +74,9 @@ function parseTemplateEntry(id: string, raw: unknown, filePath: string): LaneTem
   if (entries.length === 0) throw new LaneTemplateError(`malformed lane templates file ${filePath}: template "${id}" has no fields`);
   const parsed: MutableLaneTemplate = {};
   for (const [key, value] of entries) {
-    if (key === "bypass") {
-      if (value !== true) throw new LaneTemplateError(`malformed lane templates file ${filePath}: template "${id}" field "bypass" must be true when present`);
-      parsed.bypass = true;
+    if (key === "bypass" || key === "orchestrator") {
+      if (value !== true) throw new LaneTemplateError(`malformed lane templates file ${filePath}: template "${id}" field "${key}" must be true when present`);
+      parsed[key] = true;
       continue;
     }
     if (!ALLOWED_TEMPLATE_FIELDS.has(key)) throw new LaneTemplateError(`lane templates file ${filePath}: template "${id}" has unknown field "${key}"`);
@@ -116,6 +118,7 @@ export function toSavedLaneTemplates(templates: ReadonlyMap<string, LaneTemplate
       ...(template.model === undefined ? {} : { model: template.model }),
       ...(effort === undefined ? {} : { effort }),
       ...(template.bypass === true ? { bypass: true as const } : {}),
+      ...(template.orchestrator === true ? { orchestrator: true as const } : {}),
     });
   }
   return rows;

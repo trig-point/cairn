@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { ESLint } from "eslint";
 import typescriptEslint from "typescript-eslint";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { changedPaths, readPackages, selectPackages, IGNORED_ROOT_DATA_FILES, type WorkspacePackage } from "./ci-package-selection.mts";
@@ -71,26 +71,74 @@ export async function lintUnit(unit: LintUnit, root: string): Promise<UnitResult
   return { typed, full };
 }
 
-export function runLintUnits(units: LintUnit[], root: string): UnitResults {
+// Two, never three: the largest child and two of the next size together leave too little of a 16 GB machine.
+const CHILDREN_AT_ONCE = 2;
+
+const unitName = (unit: LintUnit) => (unit.typed.length > 0 ? unit.typed : unit.full).join(" ");
+
+function sourceBytes(path: string, skipped: ReadonlySet<string>): number {
+  if (skipped.has(path) || !existsSync(path)) return 0;
+  const entry = statSync(path);
+  if (!entry.isDirectory()) return /\.(?:[cm]?[jt]sx?)$/u.test(path) ? entry.size : 0;
+  return readdirSync(path).filter((name) => name !== "node_modules" && name !== "dist" && !name.startsWith("."))
+    .reduce((total, name) => total + sourceBytes(join(path, name), skipped), 0);
+}
+
+/** Largest first, so the longest child does not start last and run alone. */
+function startOrder(units: LintUnit[], root: string): number[] {
+  const bytes = units.map((unit) => {
+    const skipped = new Set(unit.ignores.map((pattern) => resolve(root, pattern.replace(/\/\*\*$/u, ""))));
+    return [...new Set([...unit.typed, ...unit.full])].reduce((total, path) => total + sourceBytes(resolve(root, path), skipped), 0);
+  });
+  return units.map((_unit, index) => index).sort((left, right) => bytes[right]! - bytes[left]!);
+}
+
+export async function runLintUnits(units: LintUnit[], root: string): Promise<UnitResults> {
   const directory = mkdtempSync(join(tmpdir(), "cairn-ci-lint-units-"));
-  const merged: UnitResults = { typed: [], full: [] };
-  try {
-    for (const [index, unit] of units.entries()) {
-      const output = join(directory, `${index}.json`);
-      const child = spawnSync(process.execPath, [...process.execArgv, resolve(root, "scripts/ci-lint.mts"), "--unit", JSON.stringify(unit), output], { cwd: root, stdio: "inherit", windowsHide: true });
-      if (child.error) throw child.error;
-      if (child.status !== 0) throw new Error(`ESLint child failed for ${JSON.stringify([...unit.typed, ...unit.full])}: ${child.status ?? child.signal}`);
-      const results = JSON.parse(readFileSync(output, "utf8")) as UnitResults;
-      merged.typed.push(...results.typed);
-      merged.full.push(...results.full);
+  const results: UnitResults[] = [];
+  const printed = units.map(() => [] as [NodeJS.WriteStream, Buffer][]);
+  const running = new Set<ChildProcess>();
+  const waiting = startOrder(units, root);
+  let failure: Error | undefined;
+  const fail = (error: Error) => {
+    failure ??= error;
+    for (const child of running) child.kill("SIGKILL");
+  };
+  const runUnit = async (index: number) => {
+    const unit = units[index]!, output = join(directory, `${index}.json`);
+    const child = spawn(process.execPath, [...process.execArgv, resolve(root, "scripts/ci-lint.mts"), "--unit", JSON.stringify(unit), output], { cwd: root, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    running.add(child);
+    // Said at once: a child that hangs would otherwise not be named in the log.
+    process.stdout.write(`unit ${unitName(unit)}: started\n`);
+    child.stdout.on("data", (chunk: Buffer) => printed[index]!.push([process.stdout, chunk]));
+    child.stderr.on("data", (chunk: Buffer) => printed[index]!.push([process.stderr, chunk]));
+    try {
+      const ended = await new Promise<number | string | null>((done, broken) => {
+        child.on("error", broken);
+        child.on("close", (code, signal) => done(code ?? signal));
+      });
+      if (ended !== 0) throw new Error(`ESLint child failed for ${unitName(unit)}: ${ended}`);
+      try { results[index] = JSON.parse(readFileSync(output, "utf8")) as UnitResults; }
+      catch (cause) { throw new Error(`ESLint child wrote no result for ${unitName(unit)}`, { cause }); }
+    } finally { running.delete(child); }
+  };
+  const worker = async () => {
+    for (let index = waiting.shift(); index !== undefined && failure === undefined; index = waiting.shift()) {
+      await runUnit(index).catch((error: unknown) => fail(error as Error));
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-  return merged;
+  };
+  try { await Promise.all(Array.from({ length: CHILDREN_AT_ONCE }, worker)); }
+  finally {
+    for (const [stream, chunk] of printed.flat()) stream.write(chunk);
+    rmSync(directory, { recursive: true, force: true });
+  }
+  if (failure !== undefined) throw failure;
+  return { typed: results.flatMap((result) => result.typed), full: results.flatMap((result) => result.full) };
 }
 
 export async function runLint(selection: ReturnType<typeof lintSelection>, root = process.cwd()): Promise<number> {
   process.stdout.write(`ESLint mode: ${selection.full ? "full" : "affected"}\n${JSON.stringify(selection)}\n`);
-  const units = runLintUnits(lintUnits(selection, readPackages(root), root), root);
+  const units = await runLintUnits(lintUnits(selection, readPackages(root), root), root);
   if (selection.full && units.full.length === 0) throw new Error("ESLint returned no report for full pass");
   const results = [...units.typed, ...units.full];
   const warningResults = selection.full ? undefined : units.full;
@@ -120,12 +168,14 @@ export async function runLint(selection: ReturnType<typeof lintSelection>, root 
 async function unitMain() {
   const [spec, output] = process.argv.slice(3);
   if (spec === undefined || output === undefined) throw new Error("Usage: ci-lint.mts --unit <unit json> <output path>");
-  writeFileSync(output, JSON.stringify(await lintUnit(JSON.parse(spec) as LintUnit, process.cwd())));
+  const unit = JSON.parse(spec) as LintUnit, started = performance.now();
+  writeFileSync(output, JSON.stringify(await lintUnit(unit, process.cwd())));
+  process.stdout.write(`unit ${unitName(unit)}: peak ${Math.round(process.resourceUsage().maxRSS / 1024)} MB, ${Math.round((performance.now() - started) / 1000)} s\n`);
 }
 async function main() {
   if (process.argv[2] === "--unit") return unitMain();
   const root = process.cwd();
-  const selection = lintSelection(process.argv.includes("--full") ? null : changedPaths(root, process.env.GITHUB_EVENT_NAME), readPackages(root));
+  const selection = lintSelection(process.argv.includes("--full") ? null : changedPaths(root, process.env.GITHUB_EVENT_NAME, process.env.CI_DIFF_BASE), readPackages(root));
   process.exitCode = await runLint(selection, root);
 }
 if (isMainModule(process.argv[1], import.meta.url)) {

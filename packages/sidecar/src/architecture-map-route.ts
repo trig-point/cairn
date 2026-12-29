@@ -3,11 +3,11 @@ import {
   normalizeRepositoryKey, REPOSITORY_LAYOUT_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH,
   repositoryLayoutSaveSchema, repositoryOnboardingReleaseSchema, repositoryOnboardingStartSchema, type RepositoryMapResponse,
 } from "@cairn/contract";
-import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
+import type { CairnConfig } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { OpenedMap, RepositoryMaps } from "./architecture-maps.ts";
 import type { OnboardingStartAnswer, OnboardingStarts } from "./architecture-onboarding.ts";
-import { readSettingsJson, verifySettingsOperator } from "./settings-http.ts";
+import { readSettingsJson, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 
 export type RepositoryMapRead = (repository: string) => Promise<OpenedMap | Readonly<{ kind: "unavailable" }>>;
 
@@ -88,8 +88,7 @@ async function operatorPost<Body>(
   const live = await verifySettingsOperator(request, config, verifier);
   if (!live()) return refuse(403, SIGNED_OUT);
   if (request.method !== "POST") return refuse(405, "Method not allowed");
-  const origin = request.headers.origin;
-  if (origin === undefined || !config.allowedOrigins.some(allowed => canonicalBrowserOrigin(allowed) === origin)) return refuse(403, refusals.origin);
+  if (!await savesFromPage(request, config.allowedOrigins, verifier)) return refuse(403, refusals.origin);
   const parsed = schema.safeParse(await readSettingsJson(request));
   if (!parsed.success) return refuse(400, refusals.body);
   return live() ? { body: parsed.data, live } : refuse(403, SIGNED_OUT);

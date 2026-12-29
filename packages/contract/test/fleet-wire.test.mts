@@ -30,6 +30,8 @@ import {
 
 import fc from "fast-check";
 import { GITHUB_WEB_ORIGIN } from "../src/config-values.ts";
+import { diskSpaceText, judgeDisk } from "../src/machine-disk.ts";
+import { parseMachineLoad } from "../src/fleet/machine-load.ts";
 import { MAX_PANE_RESIZE_DIMENSION, MIN_PANE_RESIZE_DIMENSION } from "../src/config.ts";
 import {
   newestPaneReadRows,
@@ -398,7 +400,7 @@ void test("review history validates direction, wire size and mutation IDs", () =
 void test("history keeps the established review identities and leaves research on its existing route", () => {
   const expectedTools = [
     "approach_record", "review_backfill", "review_disposition_family_labels", "review_disposition_query", "review_disposition_record",
-    "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_report", "review_risk_read", "review_risk_wrong",
+    "review_findings_record", "review_judge_round", "review_query", "review_record", "review_recurrence_query", "review_recurrence_report", "review_repair_record", "review_repair_start", "review_report", "review_risk_read", "review_risk_wrong",
     "review_run_read", "review_run_record",
     "review_scorecard", "review_scorecard_markdown", "review_scorecard_verify",
   ];
@@ -2080,6 +2082,7 @@ const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
   "connector.corpus.serve.reply": true,
   "connector.revoke.self": true,
   "connector.github-token.request": true,
+  "connector.merged-pulls.request": true,
   "connector.lane-attempts.read": true,
   "connector.agent-profile.request": true,
 };
@@ -2099,6 +2102,7 @@ const SIDECAR_FRAME_TYPES: Record<SidecarToConnectorFrame["type"], true> = {
   "connector.corpus.serve": true,
   "connector.revoke.self.reply": true,
   "connector.github-token.reply": true,
+  "connector.merged-pulls.reply": true,
   "connector.lane-attempts.reply": true,
   "connector.agent-profile.reply": true,
 };
@@ -2218,6 +2222,34 @@ void test("machine load preserves valid fields without invalidating a heartbeat"
     ...heartbeat, machineLoad: { ...machineLoad, cpuBusy: null, loadAverage: null },
   });
   assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...heartbeat, machineLoad: { sequence: -1 } })), heartbeat);
+});
+
+void test("a machine's disks arrive with its load, and a wrong disk is unread without costing the load", () => {
+  const load = { sequence: 1, cpuBusy: 0.5, cpuCount: 4, loadAverage: [0, 0, 0], loadAverageUnsupported: false, memory: null };
+  const space = { freeBytes: 5, totalBytes: 100 };
+  for (const [sent, read] of [
+    [{ state: space }, { state: space }],
+    [{ state: space, lanes: { freeBytes: 101, totalBytes: 100 } }, { state: space, lanes: null }],
+    [{ state: { freeBytes: 0, totalBytes: 0 } }, { state: null }],
+    [{ state: { freeBytes: 0.5, totalBytes: 100 }, lanes: null }, { state: null, lanes: null }],
+    [{}, { state: null }],
+  ]) assert.deepEqual(parseMachineLoad({ ...load, disks: sent }), { ...load, disks: read });
+  for (const sent of [undefined, null, "full"]) assert.deepEqual(parseMachineLoad({ ...load, disks: sent }), load, "an older connector sends none");
+});
+
+void test("a disk is low below the larger limit and recovered only a tenth above it", () => {
+  const limit = { freeGigabytes: 20, freePercent: 5 };
+  const judged = (free: number, total: number) => {
+    const { limitBytes, low, recovered } = judgeDisk({ freeBytes: free * 1e9, totalBytes: total * 1e9 }, limit);
+    return [limitBytes / 1e9, low, recovered];
+  };
+  assert.deepEqual(judged(19, 100), [20, true, false]);
+  assert.deepEqual(judged(20, 100), [20, false, false]);
+  assert.deepEqual(judged(21, 100), [20, false, false]);
+  assert.deepEqual(judged(22, 100), [20, false, true]);
+  assert.deepEqual(judged(49, 1000), [50, true, false]);
+  assert.deepEqual(judged(55, 1000), [50, false, true]);
+  assert.equal(diskSpaceText({ freeBytes: 291_900_000, totalBytes: 994_700_000_000 }), "291 MB free of 994 GB");
 });
 
 void test("the echo reader claims a well-formed echo and nothing else", () => {
@@ -2783,6 +2815,19 @@ void test("a missing GitHub token reply keeps only a bare HTTPS origin", () => {
   assert.equal(read("https://cairn-host"), "https://cairn-host");
   for (const bad of ["https://user:pw@cairn-host", "https://cairn-host/?key=1", "https://cairn-host/#t",
     "https://cairn-host/", "http://cairn-host", "cairn"]) assert.equal(read(bad), undefined, bad);
+});
+
+void test("a merged pull requests question and its answer cross the wire, and a bad one is refused", () => {
+  const requestId = randomUUID();
+  const request = { type: "connector.merged-pulls.request", requestId, repository: "owner/repo", branches: ["agent/x"] };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(request)), request);
+  assert.throws(() => parseConnectorFrame(JSON.stringify({ ...request, branches: [] })), UplinkWireError);
+  const reply = { type: "connector.merged-pulls.reply", requestId, result: { kind: "unread" } };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(reply)), reply);
+  assert.throws(() => parseSidecarFrame(JSON.stringify({ ...reply, result: { kind: "none" } })), UplinkWireError);
+  const read = { ...reply, result: { kind: "read", pulls: [], truncatedBranches: ["agent/x"] } };
+  assert.deepEqual(parseSidecarFrame(JSON.stringify(read)), read);
+  assert.throws(() => parseSidecarFrame(JSON.stringify({ ...reply, result: { kind: "read", pulls: [] } })), UplinkWireError);
 });
 
 void test("a lane copy request and its answers cross the wire, and a bad one is refused", () => {

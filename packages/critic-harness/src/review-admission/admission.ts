@@ -8,7 +8,7 @@ import { reviewCapacitySampleForWire, type ReviewActivity, type ReviewCalibratio
 import { reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
 import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
-import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform } from "./platform.ts";
+import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform, type ProcessEvidence } from "./platform.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
 import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses,
   retryIncompleteCensus, signalCalibrationProcess, stopRecordedReviewer,
@@ -18,6 +18,21 @@ import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type 
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 import { apiStageBudgetMs, reviewReservationMarginMs, reviewSlotWaitMs } from "../review-time-limits.ts";
+
+export function cacheOwnDarwinBirth(inspect: typeof platform.inspect): typeof platform.inspect {
+  let ownBirth: ProcessEvidence | undefined;
+  return (pid, remainingMs) => {
+    if (process.platform !== "darwin" || pid !== process.pid) return inspect(pid, remainingMs);
+    if (remainingMs !== undefined && !(Math.floor(remainingMs) >= 1)) return "unknown";
+    // This process keeps the same birth for as long as the cache can be read.
+    if (ownBirth !== undefined) return ownBirth;
+    const observed = inspect(pid, remainingMs);
+    if (observed.startsWith("darwin:")) ownBirth = observed;
+    return observed;
+  };
+}
+
+const inspectAdmissionProcess = cacheOwnDarwinBirth(platform.inspect);
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -281,7 +296,7 @@ export class ReviewAdmission {
         throw new Error(unknownOwnership);
       }
       if (node !== undefined && install.node !== node) throw new AdmissionRefusal(`Review authority belongs to node ${install.node}, not ${node}`);
-      const evidence = host ?? { boot: platform.boot(), now: monotonicMs, wall: Date.now, inspect: platform.inspect,
+      const evidence = host ?? { boot: platform.boot(), now: monotonicMs, wall: Date.now, inspect: inspectAdmissionProcess,
         launchIdentity: inspectCalibrationLaunch, observeLaunches: observeCalibrationProcesses };
       const { DatabaseSync } = await import("node:sqlite");
       const database = new DatabaseSync(path, { readOnly });
@@ -314,6 +329,17 @@ export class ReviewAdmission {
     if (version() === 2 && mode !== "read") this.locked(() => migrateReservations(database));
     if (version() !== 3 && !(mode === "read" && version() === 2)) throw new Error(unknownOwnership);
     database.prepare("SELECT * FROM requests LIMIT 0").all();
+    // No version step: an older build keeps opening a database that has this table.
+    if (mode === "normal") database.exec("CREATE TABLE IF NOT EXISTS request_notes (id TEXT NOT NULL, fingerprint TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (id, fingerprint)) STRICT");
+  }
+
+  /** What the first caller of a request learned before it queued; it outlives that caller. */
+  note(id: string, fingerprint: string): string | undefined {
+    return (this.database.prepare("SELECT note FROM request_notes WHERE id=? AND fingerprint=?").get(id, fingerprint) as { note: string } | undefined)?.note;
+  }
+
+  keepNote(id: string, fingerprint: string, note: string): void {
+    this.database.prepare("INSERT OR IGNORE INTO request_notes VALUES (?, ?, ?)").run(id, fingerprint, note);
   }
 
   static async runPaid<TResult>(service: ReviewAdmissionService, id: string, profile: string, window: PaidReviewWindow,

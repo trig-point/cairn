@@ -59,13 +59,10 @@ void test("each Map view gets its own diagram key, so a view change remounts the
   assert.equal(viewKey({ kind: "folded" }), viewKey({ kind: "folded" }));
 });
 
-void test("the map's boxes scale with every zoom setting, with one line of chips and with two", () => {
-  const sizes = (twoChipLines: boolean) => UI_ZOOM_PERCENTS.map((percent) => {
-    const { nodeWidth, nodeHeight } = mapPreset(twoChipLines, percent);
-    return `${percent}: ${nodeWidth} by ${nodeHeight}`;
-  });
-  assert.deepEqual(sizes(false), ["80: 176 by 51", "90: 198 by 58", "100: 220 by 64", "110: 242 by 70", "125: 275 by 80", "150: 330 by 96"]);
-  assert.deepEqual(sizes(true), ["80: 176 by 64", "90: 198 by 72", "100: 220 by 80", "110: 242 by 88", "125: 275 by 100", "150: 330 by 120"]);
+void test("the map's boxes scale their width with every zoom setting, a naming box wider", () => {
+  const widths = (naming: boolean) => UI_ZOOM_PERCENTS.map((percent) => `${percent}: ${mapPreset(percent, naming).nodeWidth}`);
+  assert.deepEqual(widths(false), ["80: 176", "90: 198", "100: 220", "110: 242", "125: 275", "150: 330"]);
+  assert.deepEqual(widths(true), ["80: 240", "90: 270", "100: 300", "110: 330", "125: 375", "150: 450"]);
 });
 
 void test("the project view keeps the task panel outside both tabs, and the Map tab shows only its own view", () => {
@@ -136,10 +133,27 @@ void test("the view of everything has no Not linked list, and says so when every
   assert.match(done, /tracked-map__canvas/u);
 });
 
-void test("the map's boxes grow by the lines of open tasks they name", () => {
-  const { nodeWidth, nodeHeight } = mapPreset(false, 100, 5);
-  assert.deepEqual([nodeWidth, nodeHeight], [300, 141]);
-  assert.deepEqual([false, true].map((stacked) => mapPreset(false, 100, 5, stacked ? 390 : undefined).elkOptions["elk.direction"]), ["RIGHT", "DOWN"]);
+void test("a stacked box is no wider than the map and the waves run downwards", () => {
+  const stacked = mapPreset(150, true, 390);
+  assert.deepEqual([stacked.nodeWidth, stacked.elkOptions["elk.direction"], mapPreset(150, true).elkOptions["elk.direction"]], [415, "DOWN", "RIGHT"]);
+});
+
+void test("CAI-7813: a task's name drops its own ticket key, and keeps another ticket's key", () => {
+  const mapping = detail.taskMapping[0] ?? assert.fail("the sample maps tasks");
+  const key = detail.members!.find((member) => member.issueRef.externalId === mapping.issueRef.externalId)!.identifier;
+  const name = (title: string, number = mapping.task) =>
+    tasksOf({ ...detail, keel: { ...detail.keel!, tasks: detail.keel!.tasks.map((task) => (task.task === number ? { ...task, title } : task)) } }).find((task) => task.task === number)?.name;
+  assert.deepEqual([name(`${key}: ship the form`), name("OTHER-9: ship the form"), name("ship the form")], ["ship the form", "OTHER-9: ship the form", "ship the form"]);
+});
+
+void test("CAI-7813: the header keeps every warning in one counted line and folds the rest into Details", () => {
+  const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
+  const notes = { noAccess: ["No access to acme on GitHub"], failedReads: ["PR other/app#1 not read: rate-limited"], notes: ["A note"] };
+  const markup = renderToStaticMarkup(createElement(ProjectView, { entry, notes, mapUnavailable: null, record: "Added by: operator" }));
+  assert.match(markup, /<p class="tracked-work-project__warnings" title="No access to acme on GitHub\nPR other\/app#1 not read: rate-limited"><span class="tracked-work-project__warnings-count">2 warnings<\/span><span class="tracked-work-project__warnings-text">: No access to acme on GitHub; PR other\/app#1 not read: rate-limited<\/span><\/p>/u);
+  const [shown, folded] = markup.split(/<div id="[^"]*" class="tracked-work-project__details" hidden="">/u);
+  assert.doesNotMatch(shown!, /Added by|A note/u);
+  assert.match(folded ?? "", /Added by: operator[^]*A note/u);
 });
 
 void test("a keel with no links says there is nothing to draw and still lists its tasks", () => {

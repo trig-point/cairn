@@ -7,6 +7,7 @@ import type { StartRefusalCause } from "@cairn/contract/fleet";
 import type { ProcessReadBounds } from "./agent-process-reader.ts";
 
 const run = promisify(execFile);
+const ENVIRONMENT_READ_LIMIT_MS = 2_000;
 
 export function geminiChildEnvironment(baseUrl: string) {
   return {
@@ -57,9 +58,17 @@ async function readDarwinEnvironment(pid: number, timeout: number, signal: Abort
 
 /** A process's environment as entries. It can hold keys: never log it, and a failed read's error carries it too. */
 export async function readProcessEnvironment(pid: number, timeout: number, signal?: AbortSignal): Promise<string[]> {
+  const budget = Math.min(ENVIRONMENT_READ_LIMIT_MS, Math.floor(timeout));
+  if (!Number.isFinite(budget) || budget < 1 || signal?.aborted) return [];
+  const bounded = AbortSignal.timeout(budget);
+  const readSignal = signal === undefined ? bounded : AbortSignal.any([signal, bounded]);
   return process.platform === "linux"
-    ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal })).split("\0")
-    : (await readDarwinEnvironment(pid, timeout, signal)).trim().split(/\s+/u);
+    ? (await readFile(`/proc/${pid}/environ`, { encoding: "utf8", signal: readSignal })).split("\0")
+    : splitDarwinProcessEnvironment(await readDarwinEnvironment(pid, budget, readSignal));
+}
+
+export function splitDarwinProcessEnvironment(output: string): string[] {
+  return output.trimEnd().split(/\s+(?=[A-Za-z_][A-Za-z_0-9]*=)/u);
 }
 
 export function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnvironment, bounds?: ProcessReadBounds): Promise<boolean | undefined> {
@@ -69,8 +78,7 @@ export function readGeminiChildEnvironment(pid: number, expected: GeminiChildEnv
 async function environmentMatches(
   pid: number, expected: Readonly<{ set: Readonly<Record<string, string>>; unset: readonly string[] }>, bounds?: ProcessReadBounds,
 ): Promise<boolean | undefined> {
-  const timeout = Math.min(2_000, Math.floor(bounds?.timeoutMs ?? 2_000));
-  if (timeout < 1 || bounds?.signal?.aborted) return undefined;
+  const timeout = bounds?.timeoutMs ?? ENVIRONMENT_READ_LIMIT_MS;
   try {
     const entries = await readProcessEnvironment(pid, timeout, bounds?.signal);
     const environmentVisible = process.platform === "linux" ? entries.some(entry => entry.includes("="))
