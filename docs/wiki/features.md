@@ -666,6 +666,10 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
 - **Agent documents**: the switch that holds agent documents in the corpus inbox for your approval, on
   a macOS, Linux or Windows host. With it off, the section counts any documents still waiting. If Cairn
   can't confirm the setting, documents keep waiting and the section says why.
+- **Starts that have to wait**: the switch that refuses new agent starts and resumes into a new pane
+  when the ticket still has to wait. It shows who switched it last and when, the condition for turning
+  it on, and what it covers. It does not cover `cairn lane resume` on a machine or agents returning
+  after a Herdr restart.
 - **Theme**: `System`, `Light` or `Dark`.
 - **Interface zoom**: `80%` to `150%`, for everything except the terminal.
 - **Chat refresh interval**: how often an open chat checks for new items, `500 ms` to `5 s`.

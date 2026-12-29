@@ -390,12 +390,12 @@ void test("refused writes refused_starts and outcome not-sent as one job, retrie
   assert.deepEqual(query("SELECT start_id, attempt_id, cause FROM refused_starts"), [{ start_id: "refused-1", attempt_id: "att-1", cause: "ticket-waits" }]);
   assert.deepEqual(store.waitingTickets(0).rows.map(({ ticket, refused }) => ({ ticket, refused })), [{ ticket: "CAI-1", refused: true }]);
 
-  // Newer unread start of the same ticket keeps it in the list, but the older refusal no longer marks it refused.
+  // Newer unread start of the same ticket keeps it in the list, takes its outcome, and clears the older refusal.
   store.accepted({ ...FACTS, startId: "unread-2", attemptId: "att-u", ticket: "CAI-1" }).ended("started");
   store.drain();
   store.judged({ startId: "unread-2", attemptId: "att-u" }, { answer: "not-read", wouldRefuse: null, factsAt: 1_010, reasons: [], unread: [{ kind: "plan" }] });
   store.drain();
-  assert.deepEqual(store.waitingTickets(0).rows.map(({ ticket, refused }) => ({ ticket, refused })), [{ ticket: "CAI-1", refused: false }]);
+  assert.deepEqual(store.waitingTickets(0).rows.map(({ ticket, outcome, refused }) => ({ ticket, outcome, refused })), [{ ticket: "CAI-1", outcome: "started", refused: false }]);
 
   // Two attempts of one start ID where only the earlier attempt was refused: the retry is not refused.
   const firstAttempt = store.accepted({ ...FACTS, startId: "retry-refuse", attemptId: "att-1", ticket: "CAI-2" });
@@ -463,5 +463,22 @@ void test("judgment waits end at once when no answer can come and ignore an earl
   store.judged({ startId: "retry-row", attemptId: "attempt-2" }, { answer: "clear", wouldRefuse: false, factsAt: 2_001, reasons: [], unread: [] });
   store.drain();
   assert.equal((await secondWait)?.judgment.answer, "clear");
+  store.close();
+});
+
+void test("waitingTickets marks workBegan only when a waiting start would not have refused", async context => {
+  const { open } = await world(context);
+  const store = open();
+  for (const [ticket, wouldRefuse] of [["CAI-10", false], ["CAI-11", true]] as const) {
+    store.accepted({ ...FACTS, startId: ticket, attemptId: ticket, ticket }).ended("started");
+    store.drain();
+    store.judged({ startId: ticket, attemptId: ticket }, {
+      answer: "waits", wouldRefuse, factsAt: 2_000, reasons: [{ kind: "blocker", ticket: "CAI-9" }], unread: [],
+    });
+  }
+  assert.deepEqual(
+    store.waitingTickets(0).rows.map(({ ticket, workBegan }) => [ticket, workBegan]),
+    [["CAI-11", false], ["CAI-10", true]],
+  );
   store.close();
 });

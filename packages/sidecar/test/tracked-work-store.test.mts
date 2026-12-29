@@ -1892,3 +1892,15 @@ void test("CAI-7434: a part's failure is kept for a branch without a list, until
   assert.equal(release(), "never-read");
   store.close();
 });
+
+void test("CAI-7895: recentRequiredCheckRepositories returns repositories with a read or failure younger than the cutoff", (context) => {
+  const store = openStore(scratch(context));
+  const empty = new Map([["main", { checks: [] }]]);
+  assert.equal(store.saveRequiredChecks("trig-point/stale", { branches: empty }, "2026-12-08T00:00:00.000Z").kind, "saved");
+  assert.equal(store.saveRequiredChecks("trig-point/boundary", { branches: empty }, "2026-12-08T01:00:00.000Z").kind, "saved");
+  assert.equal(store.saveRequiredChecks("trig-point/fresh-read", { branches: empty }, "2026-12-08T01:00:00.001Z").kind, "saved");
+  assert.equal(store.saveRequiredChecks("trig-point/fresh-read", { branches: new Map([["release", { checks: [] }]]) }, "2026-12-08T01:30:00.000Z").kind, "saved");
+  assert.equal(store.saveRequiredChecks("trig-point/fresh-fail", { failure: "http-503", branches: new Map() }, "2026-12-08T01:05:00.000Z").kind, "saved");
+  assert.deepEqual(store.recentRequiredCheckRepositories("2026-12-08T01:00:00.000Z"), ["trig-point/fresh-fail", "trig-point/fresh-read"]);
+  store.close();
+});

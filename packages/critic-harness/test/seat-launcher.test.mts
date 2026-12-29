@@ -39,7 +39,8 @@ import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceReques
 import { pageablePath, PAGE_BYTES, readPage, safeResolve, RepoReadFailure } from "../src/seat-repo-tools.ts";
 import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
-import { openSeatTransport, providerEndpoint, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
+import { gatewayConnectionBroke } from "../src/core/rate-limit-retry.ts";
+import { openSeatTransport, providerEndpoint, SeatConnectionClosedBeforeSend, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
@@ -2366,6 +2367,77 @@ void test("credential receipt patrol runs before writing a header or receipt", {
     });
   assert.throws(() => publish(), /Fixture refused final receipt/u);
   assert.deepEqual(readdirSync(directory), ["authorization.header"]);
+});
+
+void test("the guarded transport identifies gateway resets before and after sending", { skip: unsupportedCredentialPlatform }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-reset-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const frames = [
+    ["on accept", "", true],
+    ["after request", "", true],
+    ["partial response", "HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\npartial", true],
+    ["partial 403", "HTTP/1.1 403 Forbidden\r\nContent-Length: 120\r\n\r\nrefused", false],
+    ["partial 401 body", "HTTP/1.1 401 Unauthorized\r\nContent-Length: 120\r\n\r\nrefused", false],
+    ["gateway error event", 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 120\r\n\r\ndata: {"error":{"code":"fixture"}}\n\n', false],
+    ["completed stream", "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 120\r\n\r\ndata: [DONE]\n\n", false],
+  ] as const;
+  for (const [mode, frame, broken] of frames) {
+    const sockets = new Set<Socket>();
+    let bytes = 0;
+    let onAccept: (() => void) | undefined;
+    const server = createSocketServer(socket => {
+      onAccept?.();
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+      socket.on("error", () => {});
+      if (mode === "on accept") socket.resetAndDestroy();
+      else socket.once("data", chunk => {
+        bytes += chunk.length;
+        if (frame) socket.end(frame);
+        else socket.resetAndDestroy();
+      });
+    }).listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      const endpoint = new URL("/v1/chat/completions", baseUrl);
+      const credentialHeaderFile = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only");
+      const fetch = openSeatTransport({ kind: "gateway", baseUrl, credentialHeaderFile }, endpoint, context.signal);
+      const request = fetch(endpoint.href, { method: "POST", body: "{}" });
+      if (mode === "completed stream") {
+        assert.equal(await (await request).text(), "data: [DONE]\n\n");
+      } else {
+        await assert.rejects(request, (error: unknown) => {
+          assert.ok(error instanceof SeatRouteUnavailable);
+          assert.equal(gatewayConnectionBroke in error && error[gatewayConnectionBroke] === true, broken, mode);
+          assert.equal(error instanceof SeatConnectionClosedBeforeSend, mode === "on accept");
+          return true;
+        });
+      }
+      if (mode === "on accept") {
+        const repo = join(scratch, "review");
+        const head = checkout(repo);
+        const timeoutMs = 60_000;
+        const startedAt = Date.now();
+        let now = startedAt;
+        const clock = context.mock.method(Date, "now", () => now);
+        onAccept = () => { now = startedAt + timeoutMs - 2_000; };
+        const result = await launchReviewSeat({
+          repo, head, baseRef: "HEAD", input: { prompt: "Review fixture" },
+          provider: "fixture", model: "fixture", providerUrls: { gateway: new URL(baseUrl) },
+          route: { kind: "gateway", baseUrl, credentialHeaderFile }, reasoningEffort: "default", maxCompletionTokens: 2000,
+          timeoutMs,
+        }).finally(() => clock.mock.restore());
+        assert.equal(result.status === "unavailable" && result.reason, "Gateway connection broke, asked 1 times");
+      }
+      assert.equal(bytes > 0, mode !== "on accept");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
 });
 
 void test("launches a pinned seat and isolates credential and route failures", { skip: unsupportedCredentialPlatform }, async (context) => {
