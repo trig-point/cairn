@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
-import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, operatorAskRequestSchema, type ServerMessage, type ReviewRoundWrite, PROTOCOL_VERSION_MIN as version, PROTOCOL_VERSION_MAX, fleetRailGroupsSnapshotSchema, parseServerMessage,
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, operatorAskRequestSchema, type ServerMessage, type ReviewRoundWrite, PROTOCOL_VERSION_MIN as version, PROTOCOL_VERSION_MAX, fleetRailGroupsSnapshotSchema, parseServerMessage,
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation, type AskResult, type FleetRailGroupsRequestMessage } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
@@ -1701,6 +1701,36 @@ const askPost = (pane?: string) => ({ action: "post" as const, id: randomUUID(),
   ...(pane === undefined ? {} : { pane }) });
 const answerPost = (pane?: string) => ({ action: "post-answer" as const, id: randomUUID(), crew: "build", title: "Status", question: "Where?", body: "See #157",
   ...(pane === undefined ? {} : { pane }) });
+
+void test("ask and answer links use localhost only for the host lane", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "operator-asks-address-"));
+  const path = join(directory, "asks.sqlite");
+  const localOrigin = "http://localhost:5186";
+  const publicOrigin = "https://127.0.0.1";
+  let disposition = operatorAskDisposition(path, { origin: publicOrigin, hostNodeId: "host" });
+  context.after(() => { disposition.close(); return rm(directory, { recursive: true, force: true }); });
+  const send = async (nodeId: string, operation: AskOperation) => {
+    const sent: ServerMessage[] = [];
+    await disposition.handle({ type: operatorAskRequestSchema.shape.type.value, requestId: "r", operation },
+      { nodeIdDefault: "host", version, laneNodeId: nodeId, laneAskOwner: `${nodeId}-owner`,
+        revoked: { aborted: false }, laneCredentialCurrent: () => true, send: (reply: ServerMessage) => sent.push(reply) } as unknown as RouterHandlerContext);
+    const [reply] = sent;
+    if (reply?.type !== "operator.ask.result" || (reply.result.kind !== "detail" && reply.result.kind !== "answer")) return assert.fail(JSON.stringify(reply));
+    return reply.result.link;
+  };
+  const ask = askPost();
+  const hostAnswer = answerPost();
+  const memberAnswer = answerPost();
+  assert.equal(await send("host", ask), `${publicOrigin}${OPERATOR_ASKS_PATH}/${ask.id}`);
+  assert.equal(await send("member", memberAnswer), `${publicOrigin}${OPERATOR_ANSWERS_PATH}/${memberAnswer.id}`);
+  disposition.close();
+  disposition = operatorAskDisposition(path, { origin: localOrigin, hostNodeId: "host" });
+
+  assert.equal(await send("host", { action: "get", id: ask.id }), `${localOrigin}${OPERATOR_ASKS_PATH}/${ask.id}`);
+  assert.equal(await send("member", { action: "get", id: ask.id }), null);
+  assert.equal(await send("host", hostAnswer), `${localOrigin}${OPERATOR_ANSWERS_PATH}/${hostAnswer.id}`);
+  assert.equal(await send("member", { action: "get-answer", id: memberAnswer.id }), null);
+});
 
 void test("an ask and an answer keep the repository of the posting agent after it moves", async context => {
   const { source, disposition, send } = await repositoryHost(context, [rawAgent("poster", { github_repo: "Owner/Name" })]);

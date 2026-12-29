@@ -468,7 +468,13 @@ function mergeHostConfig(existing: CairnConfigInput | undefined, desired: CairnC
   if (request.accessOperatorEmail !== undefined) {
     setOwned(result, ["sidecar", "access", "operatorEmail"], request.accessOperatorEmail.trim(), request.overwrite, problems);
   }
-  setPath(result, ["sidecar", "allowedOrigins"], [...new Set([...existing.sidecar.allowedOrigins, ...desired.sidecar.allowedOrigins])]);
+  const desiredHttpsOrigins = new Map(desired.sidecar.allowedOrigins.map(origin => new URL(origin))
+    .filter(origin => origin.protocol === "https:").map(origin => [origin.hostname, origin.origin]));
+  const retainedOrigins = existing.sidecar.allowedOrigins.map(origin => {
+    const url = URL.parse(origin);
+    return url?.protocol === "https:" ? desiredHttpsOrigins.get(url.hostname) ?? origin : origin;
+  });
+  setPath(result, ["sidecar", "allowedOrigins"], [...new Set([...retainedOrigins, ...desired.sidecar.allowedOrigins])]);
   const members = new Map(existing.sidecar.fleet?.machines.map((row) => [row.nodeId, row]) ?? []);
   for (const row of desired.sidecar.fleet?.machines ?? []) {
     const previous = members.get(row.nodeId);

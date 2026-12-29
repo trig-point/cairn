@@ -380,6 +380,22 @@ void test("reruns preserve later corpus, member, Access, routes, passphrase and 
   });
 });
 
+void test("the installer replaces the HTTPS origin for its browser hostname and keeps other origins", async () => {
+  await sandbox(async (fixture) => {
+    await installed(fixture);
+    const config = await rawConfig(fixture);
+    const alternate = `https://another.${DOMAIN}`;
+    config.sidecar.allowedOrigins.push(alternate);
+    await writeFile(fixture.paths.configPath, JSON.stringify(config, null, 2) + "\n");
+    const browser = new URL(request.browserOrigin!);
+    browser.port = "8443";
+    await installed(fixture, { ...rerun, browserOrigin: browser.origin, overwrite: true });
+    const next = await rawConfig(fixture);
+    assert.deepEqual(next.sidecar.allowedOrigins, [browser.origin, alternate]);
+    assert.equal(next.tunnel.browserHostname, browser.hostname);
+  });
+});
+
 /** A copy of the installed release at a new folder, as a deploy unpacks the next release beside the old one. */
 async function nextRelease(fixture: Fixture): Promise<InstallContext> {
   const repositoryRoot = join(fixture.root, "next-release");

@@ -92,7 +92,7 @@ import {
   type FakeObservation,
   type ResourceRegistrar,
 } from "./connector-uplink-harness.mts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeWebSocket, localPageCredentials, openLocalPage, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { pinDirectory } from "./pinned-workspace.mts";
@@ -324,7 +324,7 @@ async function openProgram(port: number, helloRequestId: string, protocols: stri
   const socket = new WebSocket(url.toString(), protocols, {
     origin: ALLOWED_ORIGIN,
   });
-  register?.(() => socket.terminate());
+  register(() => socket.terminate());
   await withTestDeadline(
     new Promise<void>((resolveOpen, reject) => {
       socket.once("open", () => resolveOpen());
@@ -350,11 +350,7 @@ async function finishBrowserHello(socket: WebSocket, helloRequestId: string, reg
   return {
     socket,
     messages,
-    close: async () => {
-      const closed = once(socket, "close");
-      socket.close();
-      await closed;
-    },
+    close: () => closeWebSocket(socket),
   };
 }
 
@@ -2612,6 +2608,7 @@ void nodeTest("published managed web spawn sends the approved identity and prese
         { type: "lease.rejected" });
       assert.partialDeepStrictEqual(await sendSetup({ type: "lease.release", requestId: "setup-release", ...key, epoch: claim.epoch }),
         { type: "lease.released", epoch: claim.epoch });
+      await Promise.all([host.close(), secondHost.close()]);
       const creates = frames.map(parseSidecarFrame).flatMap(frame =>
         frame.type === "connector.action.request" && frame.action === "workspace.create" ? [frame.payload.profile] : []);
       assert.deepEqual(creates, [{ harness: "codex", identity }, null, null]);

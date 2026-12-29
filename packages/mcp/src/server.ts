@@ -13,7 +13,7 @@ import {CORPUS_READER_MCP_CLIENT_NAME, corpusDocumentHref} from "@cairn/contract
 import {agentInstructions} from "@cairn/contract/guides";
 import type {Transport} from "@modelcontextprotocol/sdk/shared/transport.js";
 import {withReaderMemory} from "./reader-memory.ts";
-import {canonicalBrowserOrigin, configuredPageOrigin, loadConfig} from "@cairn/contract/config";
+import {canonicalBrowserOrigin, configuredPageOrigin, configuredPublicBrowserOrigin, loadConfig} from "@cairn/contract/config";
 import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus-home-policy";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -64,11 +64,12 @@ async function resolveDocumentUrl(relativePath: string): Promise<string | undefi
 	if (process.env.CAIRN_PUBLISHER_LIFETIME_FD !== undefined || server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME) return undefined;
 	try {
 		const config = await loadConfig({onWarning: warnOncePerProcess});
-		const memberUplink = config.sidecar.fleet === undefined ? config.connector?.uplink : undefined;
-		const memberOrigin = canonicalBrowserOrigin(memberUplink?.browserOrigin ?? "");
-		const origin = memberUplink === undefined
-			? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
-			: memberOrigin?.startsWith("https:") === true ? memberOrigin : undefined;
+		const standaloneHost = config.connector === undefined && config.daemon.nodeId === config.corpus.canonicalNodeId;
+		const host = config.sidecar.fleet !== undefined || standaloneHost;
+		const memberOrigin = canonicalBrowserOrigin(config.connector?.uplink.browserOrigin ?? "");
+		const origin = host ? configuredPageOrigin(config.sidecar, config.tunnel.browserHostname)
+			: memberOrigin?.startsWith("https:") === true ? memberOrigin
+			: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel.browserHostname);
 		return origin === undefined ? undefined : `${origin}${corpusDocumentHref(sanitizeReadPath(relativePath))}`;
 	} catch {
 		return undefined;

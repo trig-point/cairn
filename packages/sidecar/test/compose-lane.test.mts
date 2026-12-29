@@ -2254,6 +2254,27 @@ async function profileReview(world: World) {
   return { base, call, assertion, headers, stage, confirm, propose };
 }
 
+void test("profile confirmation checks the signed-in page origin", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, { separation: () => Promise.resolve("accepted-gap") });
+  const { headers, stage, propose, confirm } = await profileReview(world);
+  const { url, confirmation } = await stage("publish", await propose("Review the profile."));
+  const refused = await fetch(url, { method: "POST", headers: { ...headers, origin: "null", "content-type": "application/json" },
+    body: JSON.stringify({ confirmation }) });
+  assert.equal(refused.status, 403);
+  assert.equal((await confirm({ url, confirmation })).status, 200);
+}));
+
+void test("profile confirmation takes JSON from the signed-in page", (context) => withSharedPowerShell(async () => {
+  const world = await startWorld(context, { separation: () => Promise.resolve("accepted-gap") });
+  const { headers, stage, propose, confirm } = await profileReview(world);
+  const { url, confirmation } = await stage("publish", await propose("Review the profile."));
+  const refused = await fetch(url, { method: "POST", headers: { ...headers, origin: ALLOWED_ORIGIN, "content-type": "text/plain" },
+    body: JSON.stringify({ confirmation }) });
+  assert.equal(refused.status, 409);
+  assert.equal((await profileReply(refused)).error, "Profile confirmation refused.");
+  assert.equal((await confirm({ url, confirmation })).status, 200);
+}));
+
 void test("operator confirmation binds action, head and backup bytes", (context) => withSharedPowerShell(async () => {
   let separated = true;
   const world = await startWorld(context, {

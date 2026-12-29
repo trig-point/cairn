@@ -5,6 +5,29 @@ import { getRouteApi } from "@tanstack/react-router";
 const route = getRouteApi(`/_authenticated${PROFILE_PAGE_PATH}/$reviewId`);
 
 type Review = { preview: unknown; confirmation?: string };
+type ProfileReply = Partial<Review> & { head?: unknown; error?: unknown };
+
+const PROFILE_REQUEST_TIMEOUT_MILLISECONDS = 8_000;
+
+class ProfileReviewProblem extends Error {}
+
+async function sendReviewRequest(path: string, fallback: string, signal?: AbortSignal, confirmation?: string): Promise<ProfileReply> {
+  const timeout = AbortSignal.timeout(PROFILE_REQUEST_TIMEOUT_MILLISECONDS);
+  const response = await fetch(path, {
+    cache: "no-store", mode: "same-origin", redirect: "manual",
+    signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+    ...(confirmation === undefined ? {} : {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmation }),
+    }),
+  });
+  if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) {
+    throw new ProfileReviewProblem("Your sign-in ended");
+  }
+  if (response.headers.get("content-type")?.includes("json") !== true) throw new ProfileReviewProblem(fallback);
+  const reply = await response.json() as ProfileReply;
+  if (!response.ok) throw new ProfileReviewProblem(typeof reply.error === "string" ? reply.error : fallback);
+  return reply;
+}
 
 export function ProfileReviewPage() {
   const { reviewId } = route.useParams();
@@ -16,50 +39,35 @@ export function ProfileReviewPage() {
 function ProfileReview({ path }: { path: string }) {
   const [review, setReview] = useState<Review>();
   const [problem, setProblem] = useState<string>();
-  const [state, setState] = useState<"ready" | "sending" | "confirmed" | "failed">("ready");
+  const [state, setState] = useState<"ready" | "sending" | "confirmed">("ready");
 
   useEffect(() => {
     const request = new AbortController();
-    void fetch(path, { signal: request.signal, cache: "no-store", redirect: "error" })
-      .then(async (response) => {
+    void sendReviewRequest(path, "Review unavailable", request.signal)
+      .then((reply) => {
         if (request.signal.aborted) return;
-        if (!response.ok) {
-          setProblem(response.status === 403 ? "Operator sign-in required" : "Review unavailable");
-          return;
-        }
-        const data = await response.json() as Review;
-        if (!request.signal.aborted) {
-          if (data.preview === undefined) setProblem("Review unavailable");
-          else setReview(data);
-        }
+        if (reply.preview === undefined) setProblem("Review unavailable");
+        else setReview({ preview: reply.preview, ...(typeof reply.confirmation === "string" ? { confirmation: reply.confirmation } : {}) });
       })
       .catch((error: unknown) => {
-        if (!request.signal.aborted) {
-          console.warn("Profile review unavailable", error);
-          setProblem("Review unavailable");
-        }
+        if (request.signal.aborted) return;
+        if (!(error instanceof ProfileReviewProblem)) console.warn("Profile review unavailable", error);
+        setProblem(error instanceof ProfileReviewProblem ? error.message : "Review unavailable");
       });
     return () => request.abort();
   }, [path]);
 
   async function confirm(confirmation: string) {
     setState("sending");
+    setProblem(undefined);
     try {
-      const response = await fetch(path, {
-        method: "POST", redirect: "error", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirmation }),
-      });
-      const reply = await response.json() as { head?: unknown; error?: string };
-      if (response.ok && reply.head !== undefined) {
-        setState("confirmed");
-      } else {
-        setProblem(typeof reply.error === "string" ? reply.error : "Confirmation could not be verified");
-        setState("failed");
-      }
+      const reply = await sendReviewRequest(path, "Confirmation could not be verified", undefined, confirmation);
+      if (reply.head === undefined) throw new ProfileReviewProblem("Confirmation could not be verified");
+      setState("confirmed");
     } catch (error) {
-      console.warn("Profile confirmation result unavailable", error);
-      setProblem("Confirmation could not be verified");
-      setState("failed");
+      if (!(error instanceof ProfileReviewProblem)) console.warn("Profile confirmation result unavailable", error);
+      setProblem(error instanceof ProfileReviewProblem ? error.message : "Confirmation could not be verified");
+      setState("ready");
     }
   }
 

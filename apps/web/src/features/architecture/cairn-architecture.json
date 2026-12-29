@@ -1064,12 +1064,8 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Page, health, settings, moves and profile review",
+      "label": "Page, health, settings, tickets, GitHub, maps, images, moves",
       "pointers": [
-        {
-          "path": "apps/web/src/app/pages/ProfileReviewPage.tsx",
-          "symbol": "void fetch(path, { signal: request.signal"
-        },
         {
           "path": "apps/web/src/features/move/moveRequests.ts",
           "symbol": "const response = await fetch(path"
@@ -1101,6 +1097,23 @@
         {
           "path": "apps/web/src/features/settings/github-access/GitHubAccessSection.tsx",
           "symbol": "queryFn: async ("
+        }
+      ]
+    },
+    {
+      "id": "web-profile-review",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Reads and confirms an agent profile review",
+      "pointers": [
+        {
+          "path": "apps/web/src/app/pages/ProfileReviewPage.tsx",
+          "symbol": "async function sendReviewRequest("
+        },
+        {
+          "path": "packages/sidecar/src/agent-profile.ts",
+          "symbol": "async #handleOperator("
         }
       ]
     },

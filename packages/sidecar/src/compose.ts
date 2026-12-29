@@ -2068,7 +2068,7 @@ async function composeStartedSidecar(
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
-  const asks = operatorAskDisposition(asksPath, pageOrigin, configuredUplink !== undefined,
+  const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, () => asks.readDirectedCrews()),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
