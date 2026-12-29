@@ -101,7 +101,7 @@ Run a bundle with quick PR checks still off before activating them. Set `MERGE_Q
 
 ### Quick checks in `route`
 
-After the selection, `route` installs the packages and runs four checks. Together they take about a minute, and each runs even if an earlier one fails, so one run shows every finding.
+After the selection, `route` installs the packages and runs five checks. Together they take about a minute, and each runs even if an earlier one fails, so one run shows every finding.
 
 | Step | Command | On a docs-only PR |
 | --- | --- | --- |
@@ -109,6 +109,9 @@ After the selection, `route` installs the packages and runs four checks. Togethe
 | Dependency-cruiser shrink-only baseline | `pnpm depcruise:baseline` | Skipped |
 | Knip shrink-only baseline | `pnpm knip:baseline` | Skipped |
 | Cross-package source-import fence | `pnpm depcruise:cross-package` | Skipped |
+| Source list tests | `pnpm check:source-lists` | Skipped |
+
+`pnpm check:source-lists` runs the source-only list tests from `scripts/source-list-tests.mts` once on Linux, and PR package and platform jobs leave them out (local and nightly runs keep them). A red run means code added or changed a guarded call site without updating its written list, so `route` fails and no test job starts.
 
 Nothing is built in `route`. `tsconfig.depcruise.json` maps every package name to its source file, so a package that exports a new name adds it there; `scripts/depcruise-report.test.mts` fails when one is missing.
 

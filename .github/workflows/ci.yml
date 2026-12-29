@@ -110,6 +110,11 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.selection.outputs.docs_only == 'false' }}
         run: pnpm depcruise:cross-package
 
+      - name: Source list tests
+        id: source_list_tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.selection.outputs.docs_only == 'false' }}
+        run: pnpm check:source-lists
+
   build-test-cli:
     if: ${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.cli_test == 'true' }}
     needs: route
