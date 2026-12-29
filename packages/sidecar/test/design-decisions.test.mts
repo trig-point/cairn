@@ -875,7 +875,7 @@ void test("a pivot proposal's words give same while the entry is in force", { ti
 });
 
 void test("typed words with End it are saved once, the old passage stays refused, and a thumb is not treated as typed words", { timeout }, async (context) => {
-  const { add, ask, answer, delivered } = await fixture(context);
+  const { add, ask, answer, delivered, identities } = await fixture(context);
   const first = await add({ words: "Use the gateway." });
   const ended = await ask(pivotOfId(first.id, { covers: undefined, proof: undefined, end: true }), "asked");
   assert.equal(await answer(ended.askId, "End it", "Drop the gateway"), undefined);
@@ -883,12 +883,16 @@ void test("typed words with End it are saved once, the old passage stays refused
   assert.notEqual(saved.decision.id, first.id);
   assert.equal((await ask({ ...NO_RECEIPT, words: "Drop the gateway", ask: ended.askId }, "same")).decision.id, saved.decision.id);
 
-  const second = await add({ words: "Keep logs local." });
+  const msgSecond = "b".repeat(32);
+  const msgThird = "c".repeat(32);
+  identities.recordDelivery({ deliveryId: msgSecond, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
+  identities.recordDelivery({ deliveryId: msgThird, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
+  const second = await add({ words: "Keep logs local.", message: msgSecond });
   const repeated = await ask(pivotOfId(second.id, { covers: undefined, proof: undefined, end: true }), "asked");
   assert.equal(await answer(repeated.askId, "End it", "Keep logs local."), undefined);
   assert.match((await ask({ ...NO_RECEIPT, words: "Keep logs local.", saidAt: "2030-01-01T00:00:00Z", ask: repeated.askId }, "error")).detail, /ended on /u);
 
-  const third = await add({ words: "Stay on port 4000." });
+  const third = await add({ words: "Stay on port 4000.", message: msgThird });
   const keptThumb = await ask(pivotOfId(third.id), "asked");
   assert.equal(await answer(keptThumb.askId, "Keep it", "👍"), undefined);
   assert.ok(delivered.at(-1)!.endsWith(`Design decision ${third.id} stays in force. Nothing to add.`), delivered.at(-1));
