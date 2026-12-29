@@ -236,7 +236,7 @@ void test("a connector that is not running answers connector-relay-down, nothing
 	const outcome = await forwardWrite("aidb_write", {relative_path: "x.md", content: "x"});
 	assert.ok(outcome.outcome === "failed");
 	assert.equal(outcome.code, "connector-relay-down");
-	assert.equal(outcome.message, "This machine's connector is not running. Nothing was sent.");
+	assert.equal(outcome.message, "The connector on gpu-box is not running. Nothing was sent.");
 	assert.equal(outcome.reply?.operationId, "caller:operation-001");
 });
 
@@ -324,7 +324,7 @@ void test("a request the connector took but never answered is reported as sent a
 	const stepped = steppedTimer();
 	const before = relay.requests.length;
 	const request = {relay: 1, operationId: "caller:operation-002", canonicalNodeId: "silent", payload: {kind: "write", relativePath: "x.md", content: "x"}} as CorpusRelayLocalRequest;
-	const pending = exchangeCorpusRelay({socketPath: relay.socketPath, canonicalNodeId: "silent", replyTimeoutMilliseconds: 30_000}, request, stepped.timer);
+	const pending = exchangeCorpusRelay({socketPath: relay.socketPath, nodeId: "member-node", canonicalNodeId: "silent", replyTimeoutMilliseconds: 30_000}, request, stepped.timer);
 	await waitUntil(() => relay.requests.length > before && stepped.armed(), "the relayed request");
 	stepped.fire();
 	assert.deepEqual(await pending, {ok: false, sent: true, message: "no reply from this machine's connector within 30000 ms"});
@@ -333,14 +333,14 @@ void test("a request the connector took but never answered is reported as sent a
 void test("a connection the connector never accepts ends at the reply timeout as unsent", async () => {
 	const stepped = steppedTimer();
 	const request = {relay: 1, operationId: "caller:operation-003", canonicalNodeId: "mac", payload: {kind: "write", relativePath: "x.md", content: "x"}} as CorpusRelayLocalRequest;
-	const pending = exchangeCorpusRelay({socketPath: relay.socketPath, canonicalNodeId: "mac", replyTimeoutMilliseconds: 30_000}, request, stepped.timer, () => new Socket());
+	const pending = exchangeCorpusRelay({socketPath: relay.socketPath, nodeId: "member-node", canonicalNodeId: "mac", replyTimeoutMilliseconds: 30_000}, request, stepped.timer, () => new Socket());
 	assert.equal(stepped.armed(), true, "the reply timer is not armed before the connection completes");
 	stepped.fire();
-	assert.deepEqual(await pending, {ok: false, sent: false, code: "connector-relay-down", message: "This machine's connector did not accept the connection. Nothing was sent."});
+	assert.deepEqual(await pending, {ok: false, sent: false, code: "connector-relay-down", message: "The connector on member-node did not accept the connection. Nothing was sent."});
 });
 
 void test("a read the connector refused is sent again once it accepts, and a read it took is never resent", async () => {
-	const target = {socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
+	const target = {socketPath: "unused", nodeId: "member-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
 	const request: CorpusReadLocalRequest = {relay: 1,
 		type: "connector.corpus.read", requestId: "read-retry", canonicalNodeId: target.canonicalNodeId, tool: "aidb_get", arguments: {relative_path: "x.md"}};
 	const answer = {relay: 1,
@@ -367,7 +367,7 @@ void test("a read the connector refused is sent again once it accepts, and a rea
 	waits.length = 0;
 	const dropping = connector((_attempt, socket) => { socket.emit("connect"); socket.emit("close"); });
 	assert.deepEqual(await exchangeCorpusReadRelay(target, request, () => () => undefined, dropping.connectTo, clock),
-		{ok: false, sent: true, message: "this machine's connector closed the relay before replying"});
+		{ok: false, sent: true, code: "connector-relay-down", message: "The connection to the connector on member-node was lost during the read"});
 	assert.deepEqual([dropping.attempts(), waits], [1, []]);
 });
 
@@ -395,7 +395,7 @@ function busyConnector(refusals: number, answer?: unknown) {
 	};
 }
 
-const BUSY_TARGET = {socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
+const BUSY_TARGET = {socketPath: "unused", nodeId: "member-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
 const BUSY_READ: CorpusReadLocalRequest = {relay: 1,
 	type: "connector.corpus.read", requestId: "read-busy", canonicalNodeId: "canonical-node", tool: "aidb_get", arguments: {relative_path: "x.md"}};
 
@@ -410,7 +410,7 @@ void test("a read refused because every connection is taken waits and then answe
 void test("a read still refused when its time ends fails with the refusal's message", async () => {
 	const busy = busyConnector(Number.POSITIVE_INFINITY);
 	assert.deepEqual(await exchangeCorpusReadRelay(BUSY_TARGET, BUSY_READ, () => () => undefined, busy.connectTo, busy.clock),
-		{ok: false, sent: false, code: "input-overloaded", message: "This machine's connector stayed full while the read waited. Nothing was sent."});
+		{ok: false, sent: false, code: "input-overloaded", message: "The connector on member-node stayed full while the read waited. Nothing was sent."});
 	assert.equal(busy.elapsed(), 15_000);
 	assert.equal(busy.attempts(), busy.waits.length + 1);
 });
@@ -441,7 +441,7 @@ void test("a refusal that was read is not sent although the connection then fail
 });
 
 void test("local read failures retain refusal codes, enforce the final byte cap and redact socket paths", async () => {
-	const target = {socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
+	const target = {socketPath: "unused", nodeId: "member-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 30_000};
 	const request: CorpusReadLocalRequest = {relay: 1,
 		type: "connector.corpus.read", requestId: "read-fixture", canonicalNodeId: target.canonicalNodeId, tool: "aidb_get", arguments: {relative_path: "x.md"}};
 	const localError = {code: "validation-failed", message: "local validation-failed"};
@@ -467,7 +467,7 @@ void test("local read failures retain refusal codes, enforce the final byte cap 
 	}
 	const namedForward = createForwardRead(() => Promise.resolve({route: "forward", target}), () => Promise.resolve({ok: true, reply: named}));
 	assert.deepEqual(await namedForward("aidb_get", {}), {outcome: "forward", result: {isError: true, content: [{type: "text", text: `[host-unreachable] ${named.message}`}]}});
-	const down = "This machine's connector is not running. Nothing was sent.";
+	const down = "The connector on member-node is not running. Nothing was sent.";
 	for (const {message, code, expected} of [
 		{message: "connect EACCES /private/member-secret/socket", expected: "[corpus-read-failed] connect EACCES [path redacted]"},
 		{message: "EACCES: connect /private/member-secret/socket", expected: "[corpus-read-failed] Filesystem operation failed."},
@@ -508,7 +508,7 @@ void test("an older connector on this machine turns a knowledge read into an upg
 		message: "Uplink corpus read frame field tool is not one of aidb_backlinks, aidb_conventions. Nothing was sent."}};
 	const socket = new Socket();
 	socket.write = () => true;
-	const pending = exchangeCorpusReadRelay({socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
+	const pending = exchangeCorpusReadRelay({socketPath: "unused", nodeId: "member-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
 		() => () => undefined, () => socket);
 	socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
 	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-read-upgrade-required",
@@ -524,7 +524,7 @@ void test("an older connector on this machine turns a topic naming into an upgra
 		const older = {relay: 1, sent: false, result: {outcome: "error", code: "validation-failed", message}};
 		const socket = new Socket();
 		socket.write = () => true;
-		const pending = exchangeCorpusRelay({socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
+		const pending = exchangeCorpusRelay({socketPath: "unused", nodeId: "member-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
 			() => () => undefined, () => socket);
 		socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
 		assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-record-upgrade-required",
@@ -542,7 +542,7 @@ void test("an older connector on this machine turns a quiz answer into an upgrad
 		message: "Invalid knowledge statement. Nothing was sent."}};
 	const socket = new Socket();
 	socket.write = () => true;
-	const pending = exchangeCorpusRelay({socketPath: "unused", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
+	const pending = exchangeCorpusRelay({socketPath: "unused", nodeId: "member-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 1}, request,
 		() => () => undefined, () => socket);
 	socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
 	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-record-upgrade-required",

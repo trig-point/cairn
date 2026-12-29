@@ -17,9 +17,9 @@ export function createMoveRecordRoute(environment: ConfigEnvironment): MoveRecor
     if (reading.kind !== "run" || isMoveReplaced(reading.run.id, await readRecordEntries(environment))) return nothingAsked;
     const asked = await readMoveQuestion(environment);
     if (asked?.machine !== nodeId || (await readMoveAnswer(environment))?.question === asked.question) return nothingAsked;
-    const { question, save } = asked;
+    const { question, save, makeKey } = asked;
     return {
-      message: save === null ? { question, save } : { question, save: { role: save.role, number: save.number }, entries: save.entries },
+      message: save === null ? { question, save, ...makeKey && { makeKey } } : { question, save: { role: save.role, number: save.number }, entries: save.entries },
       async take(answer) {
         const parsed = moveAnswerMessageSchema.parse(JSON.parse(answer));
         if (parsed.question !== question) throw new Error("The answer is to another question.");

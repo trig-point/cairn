@@ -12,3 +12,4 @@
 - 2026-12-28 | 7.3, 7.4 | renumbered | operator | Setting a role is its own work, not a part of the inbox; they were 3.4 and 3.9.
 - 2026-12-28 | 4.2 | dependency | operator | Its trigger is a field now, not a word in the title.
 - 2026-12-28 | 1.3c, 1.4, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 3.8, 4.1, 4.2 | removed | operator | Waits for an event, for the operator to ask again or for version 1.0.0: only in Known issues now, order kept as blocked-by relations.
+- 2026-12-28 | 7.5, 7.6 | added | operator | The operator could not restart an agent for its new role; the note itself is the button, for Codex in its own pull request.

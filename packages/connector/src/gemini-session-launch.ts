@@ -13,8 +13,8 @@ import {
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DEFAULT_TAIL_BYTES = 256 * 1024;
 const SOURCE_DEADLINE_MILLISECONDS = 2_000;
-const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|low|medium|high|xhigh|max)\)\s*$/iu;
-const SLUG_EFFORT_PATTERN = /^(.+)-(none|low|medium|high|xhigh|max)$/iu;
+const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|max)\)\s*$/iu;
+const SLUG_EFFORT_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/iu;
 
 /** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
 export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;

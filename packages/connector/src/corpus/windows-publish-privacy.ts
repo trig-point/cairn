@@ -9,11 +9,13 @@ import { withWindowsScriptSignal } from "@cairn/host-service/windows-powershell"
 
 
 /** Owner and mode bits say nothing on Windows, so the rights are read from each access list, in one batch. */
-export function windowsPublishPrivacy(limit = () => AbortSignal.timeout(RIGHTS_CHECK_MILLISECONDS)): PublishPrivacy {
+export function windowsPublishPrivacy(limit = () => AbortSignal.timeout(RIGHTS_CHECK_MILLISECONDS),
+  // Exact numbers: Windows file numbers do not fit a number, and rounding makes two folders look like one.
+  readEntry = (path: string) => lstat(path, { bigint: true })): PublishPrivacy {
   return {
     async assertDirectory(directory, corpus) {
       for (let ancestor = directory; ; ancestor = dirname(ancestor)) {
-        const access = await lstat(ancestor);
+        const access = await readEntry(ancestor);
         if (!access.isDirectory() || (access.dev === corpus.dev && access.ino === corpus.ino)) {
           throw new Error(`The policy directory is unsafe: ${ancestor}`);
         }
