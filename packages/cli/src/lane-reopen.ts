@@ -6,7 +6,7 @@ import type { AttemptRow, OpenAttempt } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
 import { readLiveHerdrAgents, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
-import { reopenAgentName } from "@cairn/connector";
+import { laneCopiesPath, readLaneCopyRemoval, reopenAgentName } from "@cairn/connector";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--one-shot]\n"
@@ -88,6 +88,14 @@ function chooseClosedLane(ended: readonly AttemptRow[], open: readonly OpenAttem
 // Another machine's folder and liveness are checked by its own start.
 async function localRefusal(lane: ReopenableLane, config: CairnConfig, options: LaneReopenOptions): Promise<Refusal | undefined> {
   if (lane.machine !== config.daemon.nodeId) return undefined;
+  if (config.connector !== undefined) {
+    try {
+      const line = readLaneCopyRemoval(laneCopiesPath(config.connector.paths.stateRoot, lane.machine), lane.workingDirectory);
+      if (line !== undefined) return { refusal: `cairn: ${line}` };
+    } catch (error) {
+      options.warn(`cairn: could not read local lane copies: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   if (!existsSync(lane.workingDirectory)) return { refusal: `cairn: folder not found: ${lane.workingDirectory}` };
   let live: LiveHerdrAgents;
   try { live = await installWait(options, "checking live lanes", options.clock ?? admissionClock, () => (options.readLiveAgents ?? readLiveHerdrAgents)(config)); }

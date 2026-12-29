@@ -2700,7 +2700,7 @@ export class FleetConnector {
       return reason;
     };
     const unresolvedStart = (copy: LaneCopy) =>
-      attempts.unconfirmedStartInCopy(copy.attemptId, copy.root) || this.actionExecutor?.hasStartInCopy(copy.root) === true;
+      attempts.unconfirmedStartInCopy(copy.root) || this.actionExecutor?.hasStartInCopy(copy.root) === true;
     const read = async () => {
       await agentIdentities.hintWriter.idle();
       const identities = await agentIdentities.port.read();
@@ -2723,8 +2723,11 @@ export class FleetConnector {
     void (async () => {
       const observed = await read();
       const within = (root: string, folders: readonly string[]) => folders.some(folder => isInsideRoot(root, folder));
-      if (typeof observed !== "string") laneCopies.recordAgentEnds(observed.active, now, copy =>
-        unresolvedStart(copy) || within(copy.root, observed.open));
+      laneCopies.recordAgentEnds(typeof observed === "string" ? [] : observed.active, now, copy => {
+        if (typeof observed === "string") return observed;
+        if (unresolvedStart(copy)) return "A start has not been confirmed.";
+        return within(copy.root, observed.open) ? "An agent has not returned or has an open permission switch." : undefined;
+      });
       if (!laneCopies.claimSweep(now)) return;
       await laneCopies.sweepAfterMerge({
         move: moveCopy,
@@ -2739,7 +2742,7 @@ export class FleetConnector {
           const result = await daemonClient.request(this.options.credential.nodeId, "pane.list", {}, "pane_list",
             { expectedGeneration: generation }).catch((error: unknown) => ({ panes: undefined, error }));
           if (!Array.isArray(result.panes)) return unread("The connector could not read the terminals.");
-          const hold = await terminalInCopy(folder, result.panes);
+          const hold = await terminalInCopy(folder, result.panes, check);
           if (hold !== undefined) return hold.kind === "unread" ? unread(hold.reason) : hold.reason;
           const outside = await outsideTerminal(folder, check).catch((error: unknown) => ({ error }));
           if (typeof outside !== "boolean") return unread("External process folders could not be read.");

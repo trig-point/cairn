@@ -458,7 +458,7 @@ const DEFAULT_BUSY_RETRY_BACKOFF_MS = 10;
 function workingDirectoryFailureMessage(
   failure: Readonly<{ reason: string; detail?: string }>,
 ): string {
-  const detail = failure.detail === undefined ? "" : ` ${failure.detail}.`;
+  const detail = failure.detail === undefined ? "" : ` ${failure.detail.replace(/\.$/u, "")}.`;
   return `The working directory is invalid: ${failure.reason}.${detail} Nothing was created.`;
 }
 

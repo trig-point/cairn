@@ -23,7 +23,7 @@ type Machine = ListLimits & Readonly<{ panes: readonly PaneFolder[] | undefined;
 /** Where the terminals are; `proved` only if each agent has a folder and each of an agent's was resolved. */
 type Places = Readonly<{ agents: readonly string[]; all: readonly string[]; proved: boolean }>;
 
-const COPY_LOOK_MILLISECONDS = 5_000;
+export const COPY_LOOK_MILLISECONDS = 5_000;
 export const MERGE_QUESTION_MILLISECONDS = 10_000;
 const FOLDER_WALK_MILLISECONDS = 20_000;
 const REF_DELETE_MILLISECONDS = 5_000;
@@ -43,7 +43,7 @@ function readLimit({ signal, until, limit }: Machine): AbortSignal {
 }
 
 /** A file read on a dead volume takes no signal, so the read is raced against its limit too. */
-async function within<Result>(ends: AbortSignal, read: () => Promise<Result>): Promise<Result> {
+export async function within<Result>(ends: AbortSignal, read: () => Promise<Result>): Promise<Result> {
   let release = (): void => undefined;
   const ended = new Promise<never>((_resolve, reject) => {
     const abort = (): void => { reject(ends.reason as Error); };
@@ -188,6 +188,8 @@ function pushLine(copy: LaneCopy, branch: string, windows: boolean): string {
   return `git -C ${quote(copy.mainCheckout)} push origin ${/^[\w./-]+$/u.test(branch) ? branch : quote(branch)}`;
 }
 
+export const OTHER_BRANCH = "Its recorded branch is not checked out.";
+
 type Described = Readonly<{ line?: LaneCopyListed; waiting?: Omit<Waiting, "index"> }>;
 
 async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined, machine: Machine): Promise<Described> {
@@ -211,6 +213,8 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   if (gone === true) return { line: { ...listed, why: `${why}${kept}` } };
   const line = { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
+  if (unproved !== undefined && branch !== copy.branch) return { line: { ...line, why: `${line.why} ${OTHER_BRANCH}` } };
+  if (copy.cleanupChecked === true && copy.kept !== undefined) return { line };
   // An open terminal keeps it here, so GitHub is not asked.
   if (unproved === undefined || terminal !== "") return { line };
   const branches = [...new Set([copy.branch, ...(branch === undefined ? [] : [branch])])];

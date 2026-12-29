@@ -20,10 +20,12 @@ export type LaneCopy = Readonly<{
   lane: string;
   ticket: string;
   /** Why a copy that should have gone is still there. */
-  kept?: string;
+  kept?: string | undefined;
+  cleanupChecked?: true;
   used?: boolean;
   lastAgentEndedAt?: number | undefined;
-  removal?: LaneCopyRemoval;
+  removal?: LaneCopyRemoval | undefined;
+  removedAfterMerge?: true;
 }>;
 
 export type LaneCopyRemoval = Readonly<{
@@ -93,19 +95,35 @@ export class LaneCopyStore {
   }
 
   public removalAt(folder: string): string | undefined {
-    if (this.database === undefined && this.missing()) return undefined;
-    const rows = this.open().prepare("SELECT state FROM lane_copies WHERE json_type(state, '$.removal') = 'object'").all();
-    for (const row of rows) {
-      const copy = JSON.parse(String(row.state)) as LaneCopy;
-      if (isInsideRoot(copy.root, folder) || isInsideRoot(copy.removal!.aside, folder)) {
-        return copy.phase === "removed" ? LANE_COPY_REFUSALS.removed : LANE_COPY_REFUSALS.removing;
-      }
-    }
-    return undefined;
+    return this.database === undefined ? readLaneCopyRemoval(this.path, folder) : removalAt(this.database, folder);
   }
 
   public close(): void {
     this.database?.close();
     this.database = undefined;
   }
+}
+
+
+export function readLaneCopyRemoval(path: string, folder: string): string | undefined {
+  try { statSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const database = new DatabaseSync(path, { readOnly: true });
+  try { return removalAt(database, folder); }
+  finally { database.close(); }
+}
+
+function removalAt(database: DatabaseSync, folder: string): string | undefined {
+  const rows = database.prepare("SELECT state FROM lane_copies WHERE json_type(state, '$.removal') = 'object' OR json_extract(state, '$.removedAfterMerge') = 1").all();
+  for (const row of rows) {
+    const copy = JSON.parse(String(row.state)) as LaneCopy;
+    if (isInsideRoot(copy.root, folder) || (copy.removal !== undefined && isInsideRoot(copy.removal.aside, folder))) {
+      return copy.phase === "removed" ? LANE_COPY_REFUSALS.removed : LANE_COPY_REFUSALS.removing;
+    }
+  }
+  return undefined;
 }

@@ -303,3 +303,5 @@ export { requireWindowsGitLongPaths } from "./lane-git-prerequisites.ts";
 export { recordedPaidKey, paidConversationsPath } from "./paid-conversations.ts";
 export { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 export { GIT_RELAY_PATH } from "./github-git-relay.ts";
+
+export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";

@@ -500,8 +500,7 @@ export class StartAttempts {
     }
   }
 
-  public unconfirmedStartInCopy(attemptId: string, root: string): boolean {
-    if (this.launchMayBeWritten(attemptId) && this.readyProof(attemptId) === undefined) return true;
+  public unconfirmedStartInCopy(root: string): boolean {
     const rows = this.open().prepare("SELECT folder FROM unresolved_launches WHERE folder IS NOT NULL").all();
     return rows.some(({ folder }) => typeof folder === "string" && isInsideRoot(root, folder));
   }

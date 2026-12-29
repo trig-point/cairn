@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { lstat, readdir, readlink, realpath, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { HERDR_SIGNING_OSASCRIPT_PROGRAM } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
+import { COPY_LOOK_MILLISECONDS, within } from "./list.ts";
 
 const run = promisify(execFile);
 const RENAME_EXCLUSIVE = [
@@ -17,27 +18,28 @@ export async function moveCopy(from: string, to: string): Promise<void> {
   const options = { windowsHide: true, timeout: 5_000 };
   if (process.platform === "darwin") {
     await run(HERDR_SIGNING_OSASCRIPT_PROGRAM, ["-l", "JavaScript", "-e", RENAME_EXCLUSIVE, from, to], options);
-  } else if (process.platform === "linux") {
-    await run("mv", ["--no-copy", "--no-clobber", "--no-target-directory", "--", from, to], options);
-  } else if (process.platform === "win32") {
+  } else if (process.platform === "linux" || process.platform === "win32") {
+    if (dirname(from) !== dirname(to)) throw new Error("Move crosses parent folders.");
+    await lstat(to).then(() => { throw new Error("Destination exists."); }, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
     await rename(from, to);
   } else throw new Error("Exclusive directory moves are unavailable.");
   const moved = await lstat(to, { bigint: true });
   if (moved.ino !== source.ino || moved.dev !== source.dev) throw new Error("The move could not be confirmed.");
 }
 
-async function linuxProcessFolders(signal: AbortSignal): Promise<string[]> {
-  const owner = process.getuid?.();
+export async function linuxProcessFolders(signal: AbortSignal, proc = "/proc", owner = process.getuid?.(), cwdOf: (path: string) => Promise<string> = readlink): Promise<string[]> {
   if (owner === undefined) throw new Error("Process ownership could not be read.");
   const folders: string[] = [];
-  for (const pid of await readdir("/proc")) {
+  for (const pid of await readdir(proc)) {
     if (!/^\d+$/u.test(pid)) continue;
     signal.throwIfAborted();
-    const path = join("/proc", pid);
+    const path = join(proc, pid);
     try {
-      if ((await lstat(path)).uid === owner) folders.push(await readlink(join(path, "cwd")));
+      if ((await lstat(path)).uid === owner) folders.push(await cwdOf(join(path, "cwd")));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
     }
   }
   return folders;
@@ -59,20 +61,28 @@ export async function outsideTerminal(root: string, signal: AbortSignal, platfor
   return folders.some(folder => isInsideRoot(root, folder));
 }
 
-export async function terminalInCopy(root: string, panes: readonly unknown[]): Promise<{ kind: "unread" | "held"; reason: string } | undefined> {
+export async function terminalInCopy(root: string, panes: readonly unknown[], signal: AbortSignal,
+  resolveFolder = realpath): Promise<{ kind: "unread" | "held"; reason: string } | undefined> {
+  const folders = new Map<string, boolean>();
+  let unread = false;
   for (const pane of panes) {
-    if (typeof pane !== "object" || pane === null) return { kind: "unread", reason: "A terminal's folder is unknown." };
-    const { cwd, foreground_cwd: foreground } = pane as { cwd?: unknown; foreground_cwd?: unknown };
-    if (typeof cwd !== "string" || cwd === "") return { kind: "unread", reason: "A terminal's folder is unknown." };
-    for (const path of [cwd, foreground]) {
-      if (typeof path !== "string" || path === "") continue;
+    const entry = pane as { cwd?: unknown; foreground_cwd?: unknown; agent?: unknown } | null | undefined;
+    const paths = [entry?.cwd, entry?.foreground_cwd].filter((path): path is string => typeof path === "string" && path !== "");
+    if (paths.length === 0) unread = true;
+    for (const path of paths) {
       if (isInsideRoot(root, path)) return { kind: "held", reason: "A terminal is still open there." };
-      const resolved = await realpath(path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return path;
-        throw error;
-      });
-      if (isInsideRoot(root, resolved)) return { kind: "held", reason: "A terminal is still open there." };
+      folders.set(path, folders.get(path) === true || (typeof entry?.agent === "string" && entry.agent !== ""));
     }
   }
-  return undefined;
+  const ends = AbortSignal.any([signal, AbortSignal.timeout(COPY_LOOK_MILLISECONDS)]);
+  const resolved = await Promise.all([...folders].map(async ([path, agent]) => {
+    try { return await within(ends, () => resolveFolder(path)); }
+    catch (error) {
+      signal.throwIfAborted();
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && agent) unread = true;
+      return path;
+    }
+  }));
+  if (resolved.some(path => isInsideRoot(root, path))) return { kind: "held", reason: "A terminal is still open there." };
+  return unread ? { kind: "unread", reason: "A terminal's folder is unknown." } : undefined;
 }

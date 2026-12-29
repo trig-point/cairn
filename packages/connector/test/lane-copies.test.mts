@@ -13,7 +13,7 @@ import { startGitHubGitRelay } from "../src/github-git-relay.ts";
 import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
-import { moveCopy, outsideTerminal } from "../src/lane-copies/native.ts";
+import { linuxProcessFolders, moveCopy, outsideTerminal, terminalInCopy } from "../src/lane-copies/native.ts";
 import { folderIdentity, LANE_COPY_SWEEP_INTERVAL_MS, LaneCopies } from "../src/lane-copies/lane-copies.ts";
 import { describeCopies, type Merges } from "../src/lane-copies/list.ts";
 import { mergedPullHolding } from "../src/lane-copies/merge-proof.ts";
@@ -887,7 +887,7 @@ async function reclaimable(context: { after(run: () => Promise<void>): void }) {
     lookups++;
     return Promise.resolve({ kind: "read", pulls, truncatedBranches: [] });
   } });
-  copies.recordAgentEnds([], ended, () => false);
+  copies.recordAgentEnds([], ended, () => undefined);
   const beside = join(copy.root, "..", `.cairn-removing-${copy.id}`);
   const move = async (from: string, to: string) => {
     if (existsSync(to)) throw new Error("Destination exists");
@@ -999,7 +999,7 @@ void describe("post-merge copy cleanup", () => {
       const bootstrap = createCopies();
       const other = await made(bootstrap, main, "other-attempt");
       bootstrap.markUsed(other.root);
-      bootstrap.recordAgentEnds([], ended, () => false);
+      bootstrap.recordAgentEnds([], ended, () => undefined);
       git(other.root, "commit", "--allow-empty", "-qm", "other work");
       const otherPull = pull({ branch: other.branch, head: git(other.root, "rev-parse", "HEAD") });
       assert.equal(attempts.journalLaunch("other-start", 1, "pane", "lane", undefined, undefined, other.root), "ok");
@@ -1007,7 +1007,7 @@ void describe("post-merge copy cleanup", () => {
       const copies = createCopies(undefined, undefined, { ...unread, pulls: () =>
         Promise.resolve({ kind: "read", pulls: [pull(), otherPull], truncatedBranches: [] }) });
       await copies.sweepAfterMerge({ move, log: () => undefined, inUse: record => Promise.resolve(
-        attempts.unconfirmedStartInCopy(record.attemptId, record.root) ? "Start unconfirmed" : undefined) }, due, running());
+        attempts.unconfirmedStartInCopy(record.root) ? "Start unconfirmed" : undefined) }, due, running());
       assert.equal(existsSync(copy.root), false);
       assert.equal(existsSync(other.root), true);
     } finally { attempts.close(); }
@@ -1016,6 +1016,87 @@ void describe("post-merge copy cleanup", () => {
   void test("uses lsof folders even when it prints a warning", async () => {
     const lsof = () => Promise.resolve({ stdout: "p12\0fcwd\0n/copy/sub\0", stderr: "lsof: WARNING: cannot stat mount" });
     assert.equal(await outsideTerminal("/copy", running(), "darwin", lsof), true);
+  });
+
+  void test("an unread repository cannot block cleanup in another repository", async context => {
+    const { base, copy, store, createCopies, due, move, pull } = await reclaimable(context);
+    const unreadCopy = { ...store.read(copy.attemptId)!, attemptId: "unread", repository: "Owner/Unavailable", root: join(base, "unavailable") };
+    const saved = store.read(copy.attemptId)!;
+    store.write({ ...saved, phase: "removed" });
+    store.write(unreadCopy);
+    store.write({ ...saved, attemptId: "readable" });
+    const copies = createCopies(undefined, undefined, { ...unread, pulls: repository => Promise.resolve(
+      repository === unreadCopy.repository ? { kind: "unread" } : { kind: "read", pulls: [pull()], truncatedBranches: [] }) });
+    await copies.sweepAfterMerge({ move, log: () => undefined, inUse: free }, due, running());
+    assert.equal(existsSync(copy.root), false);
+    assert.match(store.read("unread")?.kept ?? "", /merges could not be read/u);
+  });
+
+  void test("Linux process discovery skips an inaccessible working directory", { skip: process.getuid === undefined }, async context => {
+    const { base } = await fixture(context);
+    await mkdir(join(base, "101"));
+    await mkdir(join(base, "102"));
+    const folders = await linuxProcessFolders(running(), base, process.getuid?.() ?? 0, async path => {
+      if (path === join(base, "101", "cwd")) throw Object.assign(new Error("Denied"), { code: "EACCES" });
+      return "/held";
+    });
+    assert.deepEqual(folders, ["/held"]);
+  });
+
+  void test("a terminal with an unreadable unrelated folder does not hide a held folder", async () => {
+    const root = join(tmpdir(), "held-copy");
+    const denied = () => Promise.reject(Object.assign(new Error("Denied"), { code: "EACCES" }));
+    const unrelated = { cwd: join(tmpdir(), "unrelated") };
+    assert.equal(await terminalInCopy(root, [unrelated], running(), denied), undefined);
+    assert.equal((await terminalInCopy(root, [unrelated, { cwd: root }], running(), denied))?.kind, "held");
+    assert.equal((await terminalInCopy(root, [{ ...unrelated, agent: "claude" }], running(), denied))?.kind, "unread");
+  });
+
+  void test("a merged copy on another branch records why it stays", async context => {
+    const { copy, copies, store, sweep } = await reclaimable(context);
+    git(copy.root, "switch", "-qc", "other");
+    assert.match((await copies.list([], running()))[0]!.why, /recorded branch/u);
+    await sweep();
+    assert.match(store.read(copy.attemptId)?.kept ?? "", /recorded branch/u);
+    git(copy.root, "switch", "-q", copy.branch);
+    await sweep();
+    assert.equal(store.read(copy.attemptId)?.kept, undefined);
+    assert.equal(store.read(copy.attemptId)?.removal, undefined);
+  });
+
+  void test("saves a blocked agent end and replaces the hold when the agent ends", async context => {
+    const { copy, copies, store, ended } = await reclaimable(context);
+    copies.markUsed(copy.root);
+    const reason = "An agent has not returned.";
+    copies.recordAgentEnds([], ended, () => reason);
+    assert.equal(store.read(copy.attemptId)?.lastAgentEndedAt, undefined);
+    assert.equal(store.read(copy.attemptId)?.kept, reason);
+    copies.recordAgentEnds([], ended, () => undefined);
+    assert.equal(store.read(copy.attemptId)?.lastAgentEndedAt, ended);
+    assert.match(store.read(copy.attemptId)?.kept ?? "", /Waiting an hour/u);
+  });
+
+  void test("records why approved cleanup cannot unregister an occupied original path", async context => {
+    const { copy, store, sweep, move, beside } = await reclaimable(context);
+    const identity = await folderIdentity(copy.root);
+    await move(copy.root, beside);
+    await mkdir(copy.root);
+    store.write({ ...store.read(copy.attemptId)!, removal: { aside: beside, identity, tip: copy.commit, pull: 7, step: "unregistering" } });
+    await sweep();
+    assert.equal(store.read(copy.attemptId)?.kept, "The original folder is occupied.");
+  });
+
+  void test("reports a locked file as open and keeps the merged copy", async context => {
+    const { main, copy, store, pull, due, move } = await reclaimable(context);
+    const real = copyGit("git", environment);
+    const copies = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: process.platform === "win32",
+      fetchBase: () => Promise.reject(new Error("unused")), merges: { ...unread,
+        pulls: () => Promise.resolve({ kind: "read", pulls: [pull()], truncatedBranches: [] }) },
+      git: (cwd, args, options) => args.includes("status")
+        ? Promise.reject(Object.assign(new Error("Locked file"), { code: "EBUSY" })) : real(cwd, args, options) });
+    await copies.sweepAfterMerge({ inUse: free, move, log: () => undefined }, due, running());
+    assert.equal(store.read(copy.attemptId)?.kept, "A program has a file open.");
+    assert.equal(existsSync(copy.root), true);
   });
 
   void test("clears the removal intent when a move fails with the original folder intact", async context => {
