@@ -10,6 +10,9 @@ void test("Mergify queues only by restricted command and requires the third resu
   assert.throws(() => checkMergifyConfig(source.replace("^(?!(?:", "^(?:(?:")), /exclusions must match mergeTogether/u);
   const config = parse(source) as { queue_rules: Record<string, unknown>[]; merge_queue: { max_parallel_checks: number } };
   const queue = config.queue_rules[0]!;
+  for (const mode of ["merge", "queue"]) {
+    assert.doesNotThrow(() => checkMergifyConfig(stringify({ ...config, queue_rules: [{ ...queue, branch_protection_injection_mode: mode }] })));
+  }
   for (const [changed, message] of [
     [{ ...config, pull_request_rules: [{ actions: { queue: {} } }] }, /restricted queue command/u],
     [{ ...config, queue_rules: [{ ...queue, auto_merge_conditions: ["base = main"] }] }, /without automatic queueing/u],
@@ -19,7 +22,7 @@ void test("Mergify queues only by restricted command and requires the third resu
     [{ ...config, queue_rules: [{ ...queue, merge_conditions: ["check-success = ci-result", "check-success = guardrails"] }] }, /require full CI on the bundle/u],
     [{ ...config, queue_rules: [{ ...queue, merge_conditions: ["check-success = ci-result", "check-success = queue-result"] }] }, /guardrails/u],
     [{ ...config, queue_rules: [{ ...queue, queue_conditions: (queue.queue_conditions as unknown[]).slice(0, -1) }] }, /exclusions must match/u],
-    [{ ...config, queue_rules: [{ ...queue, branch_protection_injection_mode: "queue" }] }, /squash from the main queue/u],
+    [{ ...config, queue_rules: [{ ...queue, branch_protection_injection_mode: "none" }] }, /squash from the main queue/u],
   ] as const) assert.throws(() => checkMergifyConfig(stringify(changed)), message);
 });
 
