@@ -6204,15 +6204,19 @@ export class ActionExecutor {
     if (await this.readShellState(info) !== "left") throw new ActionRefusalError("busy", "Lane shell changed.");
   }
 
+  private checkMuseBypass(payload: AgentStartActionPayload): void {
+    // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
+    if (payload.kind === "muse" && payload.permissionMode === "bypass" && !this.museRead) {
+      throw new ActionRefusalError("bypass-unrecorded", `agent.start ${payload.name} refused: Muse can't run in bypass on this machine yet`);
+    }
+  }
+
   private async executeAgentStart(entry: PendingAction): Promise<AgentStartActionResult> {
     if (entry.request.action !== "agent.start") {
       throw new ActionRefusalError("internal", "agent.start received the wrong action");
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
-    // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
-    if (request.payload.kind === "muse" && request.payload.permissionMode === "bypass" && !this.museRead) {
-      throw new ActionRefusalError("bypass-unrecorded", `agent.start ${request.payload.name} refused: Muse can't run in bypass on this machine yet`);
-    }
+    this.checkMuseBypass(request.payload);
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);

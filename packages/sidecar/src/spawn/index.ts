@@ -1777,28 +1777,9 @@ export class SpawnHandler {
     }
     const permissionMode = message.permissionMode ?? "default";
     // The connector refuses too; checking here first means a refused bypass never creates a pane.
-    if (permissionMode === "bypass") {
-      const bypass = this.#bypassFor?.(message.nodeId);
-      if (bypass !== "allowed") {
-        return {
-          kind: "error",
-          response: this.preSendError(
-            message,
-            "validation-failed",
-            bypass === "not-allowed"
-              ? `Bypass is not allowed on ${message.nodeId}.`
-              : `Update Cairn on ${message.nodeId} to use bypass.`,
-            "permissionMode",
-          ),
-        };
-      }
-    }
-    if (permissionMode === "bypass" && this.lacksMuseMark(message)) {
-      return {
-        kind: "error",
-        response: this.preSendError(message, "validation-failed",
-          `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`, "permissionMode"),
-      };
+    const bypassRefusal = this.bypassRefusal(message, permissionMode);
+    if (bypassRefusal !== undefined) {
+      return { kind: "error", response: this.preSendError(message, "validation-failed", bypassRefusal, "permissionMode") };
     }
     const resumeRefusal = this.resumeRefusal(message);
     if (resumeRefusal !== undefined) {
@@ -1858,6 +1839,17 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private bypassRefusal(message: AgentSpawnMessage, permissionMode: NonNullable<AgentSpawnMessage["permissionMode"]>): string | undefined {
+    if (permissionMode !== "bypass") return undefined;
+    const bypass = this.#bypassFor?.(message.nodeId);
+    if (bypass === "not-allowed") return `Bypass is not allowed on ${message.nodeId}.`;
+    if (bypass !== "allowed") return `Update Cairn on ${message.nodeId} to use bypass.`;
+    if (this.lacksMuseMark(message)) {
+      return `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`;
+    }
+    return undefined;
   }
 
   private lacksMuseMark(message: AgentSpawnMessage): boolean {

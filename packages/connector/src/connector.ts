@@ -552,6 +552,10 @@ function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOpt
     claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader };
 }
 
+function museReadHello(options: FleetConnectorOptions): { museRead?: true } {
+  return options.livePermissionMode?.readsMuse === true ? { museRead: true } : {};
+}
+
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "museRead" | "laneHiddenSkills"> {
   return {
     museRead: options.livePermissionMode?.readsMuse === true,
@@ -2348,7 +2352,7 @@ export class FleetConnector {
       ...this.sessionTokensHello(),
       ...this.commandProofHello(),
       ...bypass,
-      ...(this.options.livePermissionMode?.readsMuse === true ? { museRead: true as const } : {}),
+      ...museReadHello(this.options),
       ...resume,
       ...launchModels,
       ...launchStatus,
