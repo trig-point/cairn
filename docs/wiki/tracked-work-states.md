@@ -140,7 +140,7 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 | `not-read` | The host could not read the pull request (including repositories Cairn is not connected to, connection failures and GitHub limits), and `reason` says why. |
 
 - **Exit code.** 75 for `changed` and `not-read` (no reading, ask again). 0 only for `reading`.
-- **Hourly limit.** Fresh reads draw from the lookups' share of GitHub's hourly points (about ten readings an hour, shared with other single lookups). Use it for one pull request at a decision, not for watching; when the share is used up, both say so without retrying automatically.
+- **Hourly limit.** Fresh reads get their own share of GitHub's hourly points (5 percent, 250 of 5,000), separate from the board and single lookups. About ten readings an hour are always available, and more when the host's open pull request list uses less than its 200-point budget. Use it for one pull request at a decision, not for watching; when the share is used up, both say so without retrying automatically.
 
 ## Recorded agent starts
 
