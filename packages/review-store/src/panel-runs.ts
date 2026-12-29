@@ -218,12 +218,13 @@ function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counte
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
   if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
-  const { at } = ordered.at(-1)!;
+  const setUpAt = ordered.at(-1)!.at;
+  const at = asked.targetBranch === undefined ? setUpAt : newest.at;
   const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
   const named = new Set(rounds.flatMap((round) => round.runs.map((run) => JSON.stringify([run.machine, run.runId]))));
   return { at, rounds, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
     count: countReview({ runs: runs.filter(group), others: runs.filter((run) => !group(run)), rounds,
-      setUp: setUpReports(database, at), required, at }) };
+      setUp: setUpReports(database, setUpAt), required, at: setUpAt }) };
 }
 
 /** The count of one head commit, for the board's read. */

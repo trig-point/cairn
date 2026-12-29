@@ -31,20 +31,39 @@ export type StartFacts = Readonly<{
 type ResumeTicket = Readonly<{ kind: "ticket"; key: string; from: "session" | "attempt" }>
   | Readonly<{ kind: "none" }> | Readonly<{ kind: "not-read"; cause: "session-history" | "attempts" | "conversation-unseen"; error?: unknown }>;
 export type ResumeTicketLookup = (sessionId: string, beforeMs: number) => ResumeTicket;
-export type RecordedStart = Readonly<{ ended(outcome: StartOutcomeName): void }>;
+type RefusedStartCause = "ticket-waits";
+export type StartJudgmentAnswer = Readonly<{ ticket: string; judgment: Judgment }>;
+export type RecordedStart = Readonly<{
+  ended(outcome: StartOutcomeName): void;
+  refused(cause: RefusedStartCause): void;
+  /** Resolves with this acceptance's judgment, or undefined when no answer can come. Undefined when not waiting. */
+  waitForJudgment?: ((cancel: AbortSignal) => Promise<StartJudgmentAnswer | undefined>) | undefined;
+}>;
 
 type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversation-unseen" | "queue-full" | "host-stopped";
-type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null }>;
+type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null; refused: boolean }>;
 function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
   const holding = (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
     .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
-  return { ticket: String(row.ticket), outcome: row.outcome as WaitingTicket["outcome"], holding, unread: (JSON.parse(String(row.unread_causes)) as unknown[]).length > 0 };
+  return {
+    ticket: String(row.ticket),
+    outcome: row.outcome as WaitingTicket["outcome"],
+    holding,
+    unread: (JSON.parse(String(row.unread_causes)) as unknown[]).length > 0,
+    refused: row.refused === 1,
+  };
 }
 type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "attempt" | null; answer: "no-ticket" | "not-read"; cause: UnreadCause | null }>;
+type JudgmentWaiter = {
+  readonly ref: Ref; readonly attemptId: string | undefined; ticket: string | undefined;
+  written: boolean; settled: boolean;
+  readonly promise: Promise<StartJudgmentAnswer | undefined>; readonly resolve: (answer: StartJudgmentAnswer | undefined) => void;
+};
 /** The row a queued start is written to, which is known only once it has been written. */
-type Ref = { id: string; dropped?: true };
+type Ref = { id: string; dropped?: true; wait?: JudgmentWaiter | undefined };
 type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
   | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
+  | Readonly<{ kind: "refuse"; ref: Ref; attemptId: string; cause: RefusedStartCause; atMs: number }>
   | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>
   | { kind: "judged"; start: Pick<StartToJudge, "startId" | "attemptId">; judgment: Judgment };
 
@@ -73,6 +92,9 @@ CREATE INDEX readiness_starts_time ON readiness_starts (started_ms);
 CREATE INDEX readiness_starts_attempt ON readiness_starts (attempt_id);
 CREATE TABLE host_runs (started_ms INTEGER PRIMARY KEY NOT NULL, lost INTEGER NOT NULL) STRICT;
 PRAGMA user_version = ${SCHEMA_VERSION};`;
+
+// Created with IF NOT EXISTS on every open while user_version stays 1 so an update undo still reads the file.
+const REFUSED_STARTS_SCHEMA = `CREATE TABLE IF NOT EXISTS refused_starts (start_id TEXT NOT NULL, attempt_id TEXT NOT NULL, refused_ms INTEGER NOT NULL, cause TEXT NOT NULL, PRIMARY KEY (start_id, attempt_id)) STRICT;`;
 
 // A retry after "not sent" goes on in its row and keeps its time; an ID that comes back for another agent does not.
 const BEGIN = `INSERT INTO readiness_starts (start_id, request_id, attempt_id, started_ms, via, requester_node, requester_name,
@@ -133,8 +155,9 @@ type StoreOptions = Readonly<{
 }>;
 
 /**
- * Records every agent start. A start only puts a job in memory here, so nothing about this store can hold it up: the
- * file is written afterwards, and a file that cannot be opened or written is tried again later.
+ * Records every agent start. A start only puts a job in memory here, so writing the file never holds it up when the
+ * start switch is off; with the switch on, a start can wait for its judgment up to the start-stop limit, and a file
+ * that cannot be opened or written releases the wait and is tried again later.
  */
 export class ReadinessStartStore {
   readonly #options: StoreOptions;
@@ -143,6 +166,7 @@ export class ReadinessStartStore {
   readonly #hostStartedMs: number;
   readonly #jobs: Job[] = [];
   readonly #open = new Set<Ref>();
+  readonly #waiters = new Set<JudgmentWaiter>();
   readonly #reported = new Set<string>();
   #database: DatabaseSync | undefined;
   #judge: ((start: StartToJudge) => void) | undefined;
@@ -167,7 +191,10 @@ export class ReadinessStartStore {
   }
 
   public judged(start: Pick<StartToJudge, "startId" | "attemptId">, judgment: Judgment): void {
-    if (this.#closed || this.#jobs.filter(job => job.kind === "judged").length >= this.#limits.rows) return;
+    if (this.#closed || this.#jobs.filter(job => job.kind === "judged").length >= this.#limits.rows) {
+      this.#settleWaitFor(start, undefined);
+      return;
+    }
     this.#jobs.push({ kind: "judged", start, judgment });
     this.#schedule();
   }
@@ -184,8 +211,35 @@ export class ReadinessStartStore {
       outcome === "unconfirmed" || outcome === "started" && (ended === null || Number(started) < this.#hostStartedMs)) ? "unread" : "no";
   }
 
-  public accepted(facts: StartFacts): RecordedStart {
+  public accepted(facts: StartFacts, waitForJudgment = false): RecordedStart {
     const ref: Ref = { id: facts.startId ?? randomUUID() };
+    const { waiting, lookups } = this.#pendingCounts();
+    let waiter: JudgmentWaiter | undefined;
+    if (this.#closed || waiting >= this.#limits.rows) {
+      this.#lost += 1;
+      ref.dropped = true;
+    } else {
+      const judged = this.#initialJudgment(facts, lookups);
+      if (waitForJudgment) waiter = this.#createWaiter(ref, facts, judged);
+      this.#open.add(ref);
+      this.#jobs.push({ kind: "begin", ref, facts, atMs: this.#now(), judged });
+      this.#schedule();
+    }
+    const closeRef = (job: Job) => {
+      if (ref.dropped === true || !this.#open.delete(ref)) return;
+      if (ref.wait !== undefined) this.#settleWait(ref.wait, undefined);
+      this.#jobs.push(job);
+      this.#schedule();
+    };
+    const awaitJudgment = !waitForJudgment ? undefined : (cancel: AbortSignal) => this.#awaitWaiter(waiter, cancel);
+    return {
+      ended: (outcome) => closeRef({ kind: "end", ref, outcome, atMs: this.#now() }),
+      refused: (cause) => closeRef({ kind: "refuse", ref, attemptId: facts.attemptId ?? "", cause, atMs: this.#now() }),
+      ...(awaitJudgment === undefined ? {} : { waitForJudgment: awaitJudgment }),
+    };
+  }
+
+  #pendingCounts(): Readonly<{ waiting: number; lookups: number }> {
     let waiting = 0;
     let lookups = 0;
     for (const job of this.#jobs) {
@@ -193,22 +247,31 @@ export class ReadinessStartStore {
       waiting += 1;
       if (job.judged === undefined) lookups += 1;
     }
-    if (this.#closed || waiting >= this.#limits.rows) {
-      this.#lost += 1;
-      ref.dropped = true;
-    } else {
-      const judged = facts.ticket !== undefined ? withTicket(facts.ticket, "named")
-        : facts.resumeSessionId === undefined ? NO_TICKET
-          : lookups >= this.#limits.lookups ? unread("queue-full") : undefined;
-      this.#open.add(ref);
-      this.#jobs.push({ kind: "begin", ref, facts, atMs: this.#now(), judged });
-      this.#schedule();
-    }
-    return { ended: (outcome) => {
-      if (ref.dropped === true || !this.#open.delete(ref)) return;
-      this.#jobs.push({ kind: "end", ref, outcome, atMs: this.#now() });
-      this.#schedule();
-    } };
+    return { waiting, lookups };
+  }
+
+  #initialJudgment(facts: StartFacts, lookups: number): Judged | undefined {
+    if (facts.ticket !== undefined) return withTicket(facts.ticket, "named");
+    if (facts.resumeSessionId === undefined) return NO_TICKET;
+    return lookups >= this.#limits.lookups ? unread("queue-full") : undefined;
+  }
+
+  #createWaiter(ref: Ref, facts: StartFacts, judged: Judged | undefined): JudgmentWaiter | undefined {
+    if (this.#judge === undefined || (judged !== undefined && judged.ticket === null)) return undefined;
+    const deferred = Promise.withResolvers<StartJudgmentAnswer | undefined>();
+    const waiter: JudgmentWaiter = { ref, attemptId: facts.attemptId, ticket: judged?.ticket ?? undefined, written: false, settled: false, promise: deferred.promise, resolve: deferred.resolve };
+    ref.wait = waiter;
+    this.#waiters.add(waiter);
+    return waiter;
+  }
+
+  #awaitWaiter(waiter: JudgmentWaiter | undefined, cancel: AbortSignal): Promise<StartJudgmentAnswer | undefined> {
+    if (waiter === undefined) return Promise.resolve(undefined);
+    if (waiter.settled) return waiter.promise;
+    if (cancel.aborted) { this.#settleWait(waiter, undefined); return waiter.promise; }
+    const onAbort = () => { this.#settleWait(waiter, undefined); };
+    cancel.addEventListener("abort", onAbort, { once: true });
+    return waiter.promise.finally(() => { cancel.removeEventListener("abort", onAbort); });
   }
 
   /** A later proof about one attempt. */
@@ -221,9 +284,25 @@ export class ReadinessStartStore {
 
   /** For each ticket whose newest judged start since `sinceMs` waits, returns the holds, their lifts and whether a source was unread. */
   public waitingTickets(sinceMs: number): Readonly<{ state: "read" | "not-read"; rows: readonly WaitingTicket[] }> {
-    const rows = this.#query((database) => database.prepare(`SELECT ticket, answer, outcome, reasons, unread_causes, max(started_ms) AS newest
-      FROM readiness_starts WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ? GROUP BY ticket
-      ORDER BY newest DESC`).all(sinceMs).filter(({ answer }) => answer === "waits").map(waitingOf));
+    const rows = this.#query((database) => database.prepare(`WITH judged AS (
+        SELECT rowid, start_id, attempt_id, started_ms, ticket, answer, outcome, reasons, unread_causes,
+          ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS judged_rank
+        FROM readiness_starts
+        WHERE ticket IS NOT NULL AND answer IN ('clear', 'waits') AND started_ms >= ?1
+      ), latest_any AS (
+        SELECT ticket, start_id, attempt_id,
+          ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY started_ms DESC, rowid DESC) AS any_rank
+        FROM readiness_starts
+        WHERE ticket IS NOT NULL AND started_ms >= ?1
+      )
+      SELECT j.ticket, j.answer, j.outcome, j.reasons, j.unread_causes,
+        (j.start_id = a.start_id
+          AND coalesce(j.attempt_id, '') = coalesce(a.attempt_id, '')
+          AND EXISTS(SELECT 1 FROM refused_starts r WHERE r.start_id = j.start_id AND r.attempt_id = coalesce(j.attempt_id, ''))) AS refused
+      FROM judged j
+      JOIN latest_any a ON a.ticket = j.ticket AND a.any_rank = 1
+      WHERE j.judged_rank = 1 AND j.answer = 'waits'
+      ORDER BY j.started_ms DESC, j.rowid DESC`).all(sinceMs).map(waitingOf));
     return rows === undefined ? { state: "not-read", rows: [] } : { state: "read", rows };
   }
 
@@ -287,6 +366,7 @@ export class ReadinessStartStore {
     for (const ref of this.#open) this.#jobs.push({ kind: "end", ref, outcome: "unconfirmed", atMs: this.#now() });
     this.#open.clear();
     this.drain();
+    for (const waiter of [...this.#waiters]) this.#settleWait(waiter, undefined);
     this.#closed = true;
     this.#database?.close();
     this.#database = undefined;
@@ -296,35 +376,67 @@ export class ReadinessStartStore {
   public drain(): void {
     if (this.#closed) return;
     // Lookups first: they read other stores, which must not happen inside this file's write lock.
-    for (const job of this.#jobs) if (job.kind === "begin") job.judged ??= this.#judgeResume(job.facts.resumeSessionId!, job.atMs);
+    for (const job of this.#jobs) {
+      if (job.kind !== "begin") continue;
+      job.judged ??= this.#judgeResume(job.facts.resumeSessionId!, job.atMs);
+      if (job.judged.ticket === null && job.ref.wait !== undefined) this.#settleWait(job.ref.wait, undefined);
+    }
     const database = this.#openDatabase();
-    if (database === undefined) return;
+    if (database === undefined) { this.#releasePendingWaits(); return; }
     const ids = new Map<Ref, string>();
-    const written: StartToJudge[] = [];
+    const written: { start: StartToJudge; ref: Ref }[] = [];
+    const judgedWritten: { start: Pick<StartToJudge, "startId" | "attemptId">; judgment: Judgment }[] = [];
     try {
       const busy = writeTransaction(database, () => {
         for (const job of this.#jobs) {
           this.#write(database, job, ids);
+          if (job.kind === "judged") judgedWritten.push({ start: job.start, judgment: job.judgment });
           if (job.kind !== "begin" || job.judged!.ticket === null) continue;
-          written.push({
-            startId: ids.get(job.ref) ?? job.ref.id, attemptId: job.facts.attemptId, ticket: job.judged!.ticket,
-            acceptedMs: job.atMs, resumeSessionId: job.facts.resumeSessionId,
-          });
+          written.push({ ref: job.ref, start: { startId: ids.get(job.ref) ?? job.ref.id, attemptId: job.facts.attemptId,
+            ticket: job.judged!.ticket, acceptedMs: job.atMs, resumeSessionId: job.facts.resumeSessionId } });
         }
         if (this.#lost > 0) database.prepare("UPDATE host_runs SET lost = lost + ? WHERE started_ms = ?").run(this.#lost, this.#hostStartedMs);
       });
       if (busy !== undefined) throw new Error("the file is locked");
-    } catch (error: unknown) {
-      this.#report("written", error);
-      return;
-    }
+    } catch (error: unknown) { this.#releasePendingWaits(); this.#report("written", error); return; }
+    this.#afterDrain(ids, written, judgedWritten);
+  }
+
+  #afterDrain(ids: ReadonlyMap<Ref, string>, written: readonly { start: StartToJudge; ref: Ref }[],
+    judgedWritten: readonly { start: Pick<StartToJudge, "startId" | "attemptId">; judgment: Judgment }[]): void {
     for (const [ref, id] of ids) ref.id = id;
     this.#jobs.length = 0;
     this.#lost = 0;
     this.#reported.delete("written");
-    for (const start of written) {
+    for (const { start, ref } of written) if (ref.wait !== undefined) { ref.wait.written = true; ref.wait.ticket = start.ticket; }
+    for (const { start, judgment } of judgedWritten) this.#settleWaitFor(start, judgment);
+    for (const { start, ref } of written) {
       if (this.#judge !== undefined) this.#judge(start);
-      else if (this.#unjudged.length < this.#limits.rows) this.#unjudged.push(start);
+      else {
+        if (ref.wait !== undefined) this.#settleWait(ref.wait, undefined);
+        if (this.#unjudged.length < this.#limits.rows) this.#unjudged.push(start);
+      }
+    }
+  }
+
+  #settleWait(waiter: JudgmentWaiter, answer: StartJudgmentAnswer | undefined): void {
+    if (waiter.settled) return;
+    waiter.settled = true;
+    this.#waiters.delete(waiter);
+    waiter.resolve(answer);
+  }
+
+  #settleWaitFor(start: Pick<StartToJudge, "startId" | "attemptId">, judgment: Judgment | undefined): void {
+    for (const waiter of [...this.#waiters]) {
+      if (!waiter.written || waiter.ref.id !== start.startId || waiter.attemptId !== start.attemptId) continue;
+      this.#settleWait(waiter, judgment === undefined || waiter.ticket === undefined ? undefined : { ticket: waiter.ticket, judgment });
+    }
+  }
+
+  #releasePendingWaits(): void {
+    for (const job of this.#jobs) {
+      if (job.kind === "begin" && job.ref.wait !== undefined) this.#settleWait(job.ref.wait, undefined);
+      if (job.kind === "judged") this.#settleWaitFor(job.start, undefined);
     }
   }
 
@@ -339,6 +451,13 @@ export class ReadinessStartStore {
     }
     if (job.kind === "settle") {
       database.prepare(OUTCOME_OF_ATTEMPT).run(job.outcome, job.atMs, job.attemptId);
+      return;
+    }
+    if (job.kind === "refuse") {
+      const startId = ids.get(job.ref) ?? job.ref.id;
+      database.prepare(OUTCOME_OF_START).run("not-sent", job.atMs, startId);
+      database.prepare("INSERT OR IGNORE INTO refused_starts (start_id, attempt_id, refused_ms, cause) VALUES (?, ?, ?, ?)")
+        .run(startId, job.attemptId, job.atMs, job.cause);
       return;
     }
     if (job.kind === "end") {
@@ -390,6 +509,7 @@ export class ReadinessStartStore {
       const proofs = this.#attemptProofs();
       const busy = writeTransaction(opened, () => {
         if (version === 0) opened.exec(SCHEMA);
+        opened.exec(REFUSED_STARTS_SCHEMA);
         // "Recording since": a host that died shows as a gap before this line.
         opened.prepare("INSERT OR IGNORE INTO host_runs VALUES (?, 0)").run(this.#hostStartedMs);
         opened.prepare(OUTCOME_LEFT_OPEN).run("unconfirmed", null, this.#hostStartedMs);

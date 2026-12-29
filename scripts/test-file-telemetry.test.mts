@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { TEST_FILE_DURATIONS_DIRECTORY } from "./test-file-progress.mts";
-import { sendTestFileDurations, testFileDurationLines } from "./test-file-telemetry.mts";
+import { sendTestFileDurations, testFileDurationLines, vitestFileReport } from "./test-file-telemetry.mts";
 
 const repository = resolve(".");
 const environment = (runnerTemp: string): NodeJS.ProcessEnv => ({
@@ -57,3 +57,11 @@ void test("each recorded file prints one line naming its runner, and unreadable 
   assert.deepEqual(testFileDurationLines(runnerTemp), ["TEST_FILE_DURATION vitest packages/mcp/src/a.test.ts ms=250", "TEST_FILE_DURATION node scripts/a.test.mts ms=5", "TEST_FILE_DURATIONS_UNREADABLE 1"]);
   return Promise.resolve();
 }));
+
+void test("Vitest puts the package's folder in front of its file names", (context) => {
+  context.mock.property(process, "env", { ...process.env, RUNNER_TEMP: tmpdir() });
+  const directory = resolve("packages/core");
+  context.mock.method(process, "cwd", () => directory);
+  const junit = vitestFileReport("unit").reporters?.find((reporter) => Array.isArray(reporter));
+  assert.equal(junit?.[1].classnameTemplate, "packages/core/{filename}");
+});
