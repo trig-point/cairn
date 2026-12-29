@@ -15,7 +15,7 @@ export const LOCAL_SIGN_IN_IDLE_MS = 30 * 24 * 60 * 60 * 1_000;
 export const LOCAL_SIGN_IN_USE_SAVE_MS = 60 * 60 * 1_000;
 export const LOCAL_SIGN_IN_SAVE_RETRY_MS = 30_000;
 
-type Stored = { ownerId: string; tokenHash: string; createdAt: number; usedAt: number; browser?: string };
+type Stored = { ownerId: string; tokenHash: string; createdAt: number; usedAt: number; acceptedAt?: number; browser?: string };
 
 function isStored(value: unknown): value is Stored {
   const record = value as Partial<Stored> | null;
@@ -77,7 +77,7 @@ function knownBrowser(value: unknown): string {
 
 function publicRow(record: Stored | Ended): LocalSignInRow {
   return {
-    ownerId: record.ownerId, browser: knownBrowser(record.browser), createdAt: record.createdAt, usedAt: record.usedAt,
+    ownerId: record.ownerId, browser: knownBrowser(record.browser), createdAt: record.createdAt, usedAt: "tokenHash" in record ? Math.max(record.usedAt, record.acceptedAt ?? record.usedAt) : record.usedAt,
     ...("endedAt" in record ? { endedAt: record.endedAt } : {}),
   };
 }
@@ -128,7 +128,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   const codes = new Map<string, number>();
   const live = new Map<string, { record: Stored; savedUsedAt: number; ended: AbortController; signIn: LocalSignIn }>();
   // Ended here, but the file may still hold them.
-  const unsaved = new Set<string>();
+  const unsaved = new Map<string, string>();
   let { unreadable, readFailed, signIns: found, ended: history = [] } = await readStored(options.path);
   const ended = new Map<string, Ended>();
   const remember = (row: Ended): void => {
@@ -168,7 +168,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   /** `added` becomes live only once the file holds it. */
   const write = async (added?: Stored): Promise<void> => {
     if (!await recover()) throw new Error(LOCAL_SIGN_IN_REPAIR);
-    const ends = [...unsaved];
+    const ends = [...unsaved.keys()];
     const records = [...live.values()].map(entry => entry.record);
     if (added !== undefined) records.push(added);
     try {
@@ -214,7 +214,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       get expiresAt() { return ended.signal.aborted ? 0 : record.usedAt + LOCAL_SIGN_IN_IDLE_MS; },
     };
     const signIn = { ownerId: record.ownerId, operatorAccess, revoked: ended.signal };
-    live.set(record.tokenHash, { record, savedUsedAt: record.usedAt, ended, signIn });
+    live.set(record.tokenHash, { record, savedUsedAt: Math.max(record.usedAt, record.acceptedAt ?? record.usedAt), ended, signIn });
     // An idle sign-in ends on time, also for an open page that asks for nothing.
     const arm = (): void => {
       const stop = timer(() => {
@@ -229,7 +229,9 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   function load(records: readonly Stored[]): void {
     for (const record of records) {
       // A clock that was set back must not stretch the 30 days.
-      add({ ...record, browser: knownBrowser(record.browser), usedAt: Math.min(record.usedAt, now()) });
+      add({ ...record, browser: knownBrowser(record.browser), usedAt: Math.min(record.usedAt, now()),
+        ...(typeof record.acceptedAt === "number" && Number.isFinite(record.acceptedAt)
+          ? { acceptedAt: Math.min(record.acceptedAt, now()) } : { acceptedAt: record.usedAt }) });
     }
   }
   load(found);
@@ -252,7 +254,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (entry !== undefined) {
       live.delete(tokenHash);
       remember({ ...publicRow(entry.record), endedAt: now() });
-      unsaved.add(tokenHash);
+      unsaved.set(tokenHash, entry.record.ownerId);
       entry.ended.abort();
       changed();
     }
@@ -268,17 +270,23 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     return undefined;
   };
   const find = (token: string): LocalSignIn | undefined => findByHash(digest(token));
-  const use = (token: string): void => {
-    if (find(token) === undefined) return;
-    const entry = live.get(digest(token))!;
-    entry.record.usedAt = now();
+  const accept = (token: string, pageUse = false): LocalSignIn | undefined => {
+    const hash = digest(token);
+    const signIn = findByHash(hash);
+    if (signIn === undefined) return undefined;
+    const entry = live.get(hash)!;
+    const acceptedAt = now();
+    entry.record.acceptedAt = Math.max(entry.record.acceptedAt ?? entry.record.usedAt, acceptedAt);
+    if (pageUse) entry.record.usedAt = acceptedAt;
     const saved = entry.savedUsedAt;
-    if (entry.record.usedAt - saved < LOCAL_SIGN_IN_USE_SAVE_MS) return;
-    entry.savedUsedAt = entry.record.usedAt;
-    void save().catch((error: unknown) => {
-      entry.savedUsedAt = saved;
-      reported(error);
-    });
+    if (acceptedAt - saved >= LOCAL_SIGN_IN_USE_SAVE_MS) {
+      entry.savedUsedAt = acceptedAt;
+      void save().catch((error: unknown) => {
+        entry.savedUsedAt = saved;
+        reported(error);
+      });
+    }
+    return signIn;
   };
   const redeem = async (code: string, userAgent: string): Promise<string | undefined> => {
     const expires = codes.get(digest(code));
@@ -321,16 +329,18 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       // Only 401 means that this sign-in ended: with an unreadable file nobody knows.
       return unreadable === undefined ? replySettings(response, 401, { error: LOCAL_SIGN_IN_ENDED_ERROR }) : replySettings(response, 503, { error: unreadable });
     }
-    if (asks) return reading(true);
+    if (asks) { accept(header(request)); return reading(true); }
     if (path !== LOCAL_SIGN_IN_USE_PATH || request.method !== "POST") return replySettings(response, 405, { error: "Method not allowed" });
     if (!fromOwnPage(request)) return replySettings(response, 403, { error: "Sign-in refused" });
-    use(header(request));
+    accept(header(request), true);
     replySettings(response, 200, {});
   };
   const manage = async (request: IncomingMessage, response: ServerResponse, path: string): Promise<void> => {
     if (request.method !== "POST") return replySettings(response, 405, { error: "Method not allowed" });
     if (!fromOwnPage(request) || !directLoopbackRequest(request, { originCheckedSeparately: true })) return replySettings(response, 403, { error: "Sign-in refused" });
-    const person = find(header(request));
+    await recoverForRequest();
+    if (unreadable !== undefined) return replySettings(response, 503, { error: unreadable });
+    const person = accept(header(request));
     if (person === undefined) return replySettings(response, 401, { error: LOCAL_SIGN_IN_ENDED_ERROR });
     if (path === LOCAL_SIGN_IN_LIST_PATH) {
       const signIns = [...live.values()].filter(entry => findByHash(entry.record.tokenHash) !== undefined).map(entry => publicRow(entry.record));
@@ -340,8 +350,10 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (find(header(request)) !== person) return replySettings(response, 401, { error: LOCAL_SIGN_IN_ENDED_ERROR });
     if (typeof body?.ownerId !== "string") return replySettings(response, 400, { error: "Choose a sign-in" });
     const target = [...live.values()].find(entry => entry.record.ownerId === body.ownerId);
-    if (target === undefined) return replySettings(response, 404, { error: "Sign-in unavailable" });
-    return await drop(target.record.tokenHash) ? replySettings(response, 200, {})
+    const hash = target?.record.tokenHash ?? [...unsaved].find(([, ownerId]) => ownerId === body.ownerId)?.[0];
+    if (hash === undefined) return ended.has(body.ownerId) ? replySettings(response, 200, {})
+      : replySettings(response, 404, { error: "Sign-in unavailable" });
+    return await drop(hash) ? replySettings(response, 200, {})
       : replySettings(response, 503, { error: "Signed out here. The host didn't save it." });
   };
   const route = async (request: IncomingMessage, response: ServerResponse, path: string): Promise<void> => {
@@ -368,7 +380,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   };
 
   return {
-    find,
+    find: accept,
     onChange(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -387,7 +399,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       ownAddress: options.address,
       verify(headers) {
         const value = headers[LOCAL_SIGN_IN_HEADER];
-        const signIn = typeof value === "string" ? find(value) : undefined;
+        const signIn = typeof value === "string" ? accept(value) : undefined;
         return Promise.resolve(signIn === undefined ? { kind: "absent" }
           : { kind: "identity", email: signIn.operatorAccess.email, operatorAccess: signIn.operatorAccess });
       },

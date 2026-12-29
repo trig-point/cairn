@@ -323,7 +323,7 @@ void test("the architecture map shows how the page signs in and where it keeps s
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"]]);
 
-function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | undefined, currentOwnerId: string): Promise<void> | undefined {
+function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | undefined, currentOwnerId: string, endStatus = 200): Promise<void> | undefined {
   if (at === `POST ${LOCAL_SIGN_IN_LIST_PATH}`) {
     return list === undefined ? route.fulfill({ status: 404, json: {} })
       : route.fulfill({ json: { currentOwnerId, signIns: list } });
@@ -333,11 +333,11 @@ function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | 
   const index = list.findIndex(row => row.ownerId === ownerId);
   if (index === -1) return route.fulfill({ status: 404, json: {} });
   list[index] = { ...list[index]!, endedAt: 3_000 };
-  return route.fulfill({ json: {} });
+  return route.fulfill({ status: endStatus, json: {} });
 }
 
 /** The built page in one browser, with a played host that signs browsers in itself. */
-async function browserAtHost(context: TestContext, options: { list?: LocalSignInRow[]; replacement?: string } = {}) {
+async function browserAtHost(context: TestContext, options: { list?: LocalSignInRow[]; replacement?: string; endStatus?: number } = {}) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const session = await browser.newContext();
@@ -400,7 +400,7 @@ async function browserAtHost(context: TestContext, options: { list?: LocalSignIn
     }
     if (signIn !== undefined && !live) return route.fulfill({ status: 401, json: { error: "Signed out" } });
     if (at === `GET ${LOCAL_SIGN_IN_PATH}`) return readPlayedSignIn(route, signIn);
-    const managed = managePlayedSignIns(route, at, options.list, signIn === options.replacement ? "replacement" : "own");
+    const managed = managePlayedSignIns(route, at, options.list, signIn === options.replacement ? "replacement" : "own", options.endStatus);
     if (managed !== undefined) return managed;
     if (at === `POST ${LOCAL_SIGN_IN_END_PATH}`) return endPlayedSignIn(route);
     if (path === SIDECAR_HEALTHZ_PATH) return versionHeld ? undefined : route.fulfill({ json: { version: "1.2.3" } });
@@ -417,7 +417,11 @@ async function browserAtHost(context: TestContext, options: { list?: LocalSignIn
     heldReading = { seen: seen.resolve, release: released.promise };
     return { seen: seen.promise, release: released.resolve };
   };
-  return { tab: () => session.newPage(), listChanged: () => {
+  return { tab: () => session.newPage(), closeSignedOut: async () => {
+    assert.ok(activeSocket, "the fleet socket completed its hello");
+    live = false;
+    await activeSocket.close({ code: 1008, reason: "signed-out" });
+  }, listChanged: () => {
     assert.ok(activeSocket, "the fleet socket completed its hello");
     activeSocket.send(JSON.stringify({ type: "local-sign-ins-changed" }));
   }, change, holdReading, setMode: (next: typeof mode) => { mode = next; }, holdVersion: () => { versionHeld = true; }, requests, sockets, sent: (path: string) => requests.filter((request) => request.path === path).length };
@@ -467,6 +471,35 @@ void test("an open page shows a newer local sign-in and keeps an ended row in Se
   await tab.reload();
   await section.getByText("Firefox on Linux").waitFor();
   assert.equal(await notice.count(), 0);
+});
+
+void test("the first list announces another live sign-in and a failed end stays visible", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const list: LocalSignInRow[] = [
+    { ownerId: "own", browser: "Safari on macOS", createdAt: 2_000, usedAt: 2_000 },
+    { ownerId: "other", browser: "Chrome on Windows", createdAt: 1_000, usedAt: 1_000 },
+  ];
+  const played = await browserAtHost(context, { list, endStatus: 503 });
+  const tab = await played.tab();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).click();
+  await tab.getByRole("menuitem", { name: "Settings" }).click();
+  const notice = tab.getByRole("complementary", { name: "New local sign-ins" });
+  await notice.getByText("New sign-in · Chrome on Windows").waitFor({ timeout: 5_000 });
+  await notice.getByRole("button", { name: "End it" }).click();
+  await tab.getByRole("region", { name: "Local sign-ins" }).getByText(/^Ended /u).waitFor();
+  assert.equal(await notice.getByText("Could not confirm sign-in ended").isVisible(), true);
+});
+
+void test("a signed-out socket close sends the page to sign-in", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const list: LocalSignInRow[] = [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }];
+  const played = await browserAtHost(context, { list });
+  const tab = await played.tab();
+  await tab.clock.install();
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  await tab.waitForFunction(() => Boolean(document.querySelector('[data-layout-range]')));
+  await played.closeSignedOut();
+  await signedOut(tab).waitFor({ timeout: 5_000 });
 });
 
 void test("dismissing the newer sign-in leaves the older notice visible", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {

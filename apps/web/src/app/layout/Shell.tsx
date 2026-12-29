@@ -1,3 +1,4 @@
+import { LocalSignInNotice } from "../LocalSignIns.js";
 import { Link, useRouter, type AnyRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
@@ -149,6 +150,7 @@ export function Shell({
       )}
 
       <div className="min-w-0">
+        <LocalSignInNotice />
         {hostUpdateBanner}
         {buildRevisionBanner}
         {chrome.topStrip}

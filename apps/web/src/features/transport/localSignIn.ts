@@ -10,7 +10,7 @@ export const SIGN_OUT_FAILED = "Could not end or save the sign-out.";
 export const SIGN_IN_RETRY_MS = 3_000;
 /** A use is reported this often at most; the host writes it down no more often either. */
 export const USE_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
-const REQUEST_LIMIT_MS = 5_000;
+export const REQUEST_LIMIT_MS = 5_000;
 
 export type SignInStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 

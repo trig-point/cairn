@@ -244,12 +244,44 @@ void test("only a live local sign-in can list and end another sign-in, and the o
     && typeof row.tokenHash === "string" && typeof row.createdAt === "number" && typeof row.usedAt === "number");
   assert.deepEqual(oldReader.map(row => row.ownerId), [operatorPage.hello.ownerId]);
   assert.deepEqual(stored.ended, [history]);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, credentials, { ownerId }), 200);
   world.advance(LOCAL_SIGN_IN_IDLE_MS - 1);
   assert.equal(await world.use(operator), 200);
   assert.ok((await list()).signIns.some(row => row.ownerId === ownerId));
   world.advance(1);
   assert.ok(!(await list()).signIns.some(row => row.ownerId === ownerId));
   operatorPage.socket.close();
+});
+
+void test("ending a listed sign-in again retries an unsaved end and then succeeds", async context => {
+  const world = await host(context, { storage: true });
+  const [operator, target] = [await world.signIn(), await world.signIn()];
+  const page = await openPage(world.handle, target);
+  context.after(() => { page.socket.terminate(); });
+  const end = () => world.save(LOCAL_SIGN_IN_END_OTHER_PATH,
+    { origin: world.local, [LOCAL_SIGN_IN_HEADER]: operator }, { ownerId: page.hello.ownerId });
+  Object.assign(world.broken, { write: true, remove: true });
+  assert.equal(await end(), 503);
+  world.broken.write = false;
+  assert.equal(await end(), 200);
+  assert.equal(await fileHolds(world.path), 1);
+  assert.equal(await end(), 200);
+});
+
+void test("accepting a sign-in updates last use without extending its idle deadline", async context => {
+  const world = await host(context);
+  const [operator, target] = [await world.signIn(), await world.signIn()];
+  const began = world.clock.now;
+  world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
+  const page = await openPage(world.handle, target);
+  context.after(() => { page.socket.terminate(); });
+  const response = await world.call(LOCAL_SIGN_IN_LIST_PATH, {
+    method: "POST", headers: { origin: world.local, [LOCAL_SIGN_IN_HEADER]: operator },
+  });
+  const list = await response.json() as LocalSignInList;
+  assert.equal(list.signIns.find(row => row.ownerId === page.hello.ownerId)?.usedAt, world.clock.now);
+  world.advance(began + LOCAL_SIGN_IN_IDLE_MS - world.clock.now);
+  assert.equal(await withTestDeadline(page.closed, "idle sign-in ends on its original deadline"), 1008);
 });
 
 void test("a sign-in ends after 30 days without use, and only the page's report is use", async context => {
@@ -554,12 +586,16 @@ void test("a file that could not be read at the start is read again before it is
   await world.start(world.handle.address.port);
   assert.ok(world.diagnostics.some(message => message.includes("EACCES")));
   const repair = { status: 503, body: { error: LOCAL_SIGN_IN_REPAIR } };
+  const manageHeaders = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token };
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, manageHeaders), 503);
+  assert.equal(await world.save(LOCAL_SIGN_IN_END_OTHER_PATH, manageHeaders, { ownerId: "missing" }), 503);
   assert.deepEqual(await world.check(token), repair);
   assert.deepEqual(await world.mint(), repair);
   const freshPage = await world.call(LOCAL_SIGN_IN_PATH);
   assert.deepEqual([freshPage.status, await freshPage.json()], [repair.status, repair.body]);
   await chmod(world.path, 0o600);
   const file = await stat(world.path, { bigint: true });
+  assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, manageHeaders), 200);
   const unsigned = await world.call(LOCAL_SIGN_IN_PATH);
   assert.deepEqual([unsigned.status, await unsigned.json()], [200, { mode: "local", person: false }]);
   assert.deepEqual(await world.check(token), { status: 200, body: { mode: "local", person: true } });
