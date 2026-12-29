@@ -235,6 +235,7 @@ async function resumedSession(run: (lane: Readonly<{
     transcript: { claudeHome: root, inlineClipBytes: 1024 }, stateRoot: root, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
     claudeReader: new ClaudeTranscriptReader({ openMask: transcriptMask([]), claudeHome: root, inlineClipBytes: 1024, onDiagnostic: () => {} }),
     claudeProcesses: status, openMask: undefined, codexServer: undefined, readProcessInfo: () => Promise.resolve({}), onDiagnostic: () => {},
+    readMuse: false,
   });
   const event: RawFeedEvent = { event: "agent.list", agents: [{ terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace",
     agent_status: "idle", agent: "claude", permission_mode: "bypass", agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId } }] };

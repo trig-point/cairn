@@ -339,6 +339,7 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
       readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
         foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: ["claude", "--settings", settingsFile], cwd }] }),
       onDiagnostic: () => undefined,
+      readMuse: false,
     });
     const list: RawFeedEvent = { event: "agent.list", agents: [lane({ cwd })] };
     launchReadback.apply(list);
