@@ -1,15 +1,18 @@
 import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
+import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import type { FindingMarks } from "@cairn/contract/review-history-tools";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 2;
+const REVIEW_COUNT_VERSION = 3;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;
+const GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen";
+export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM_MODEL];
 const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   codex: { company: "openai", commit: ["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol"] },
   "codex-terra": { company: "openai", commit: ["codex-gpt-6.1-terra"] },
@@ -18,7 +21,8 @@ const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   // Checks the written rules, not the change: it votes and counts for nothing else.
   conventions: { company: "anthropic", commit: ["conventions"], aside: true },
   "gemini-neon": { company: "google", commit: ["neon-agy"], folder: ["gemini", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
-  "gemini-hydrogen": { company: "google", commit: ["hydrogen-agy", "gemini-4-hydrogen"] },
+  "gemini-hydrogen": { company: "google", commit: ["hydrogen-agy", GEMINI_HYDROGEN_MODEL] },
+  [GEMINI_HELIUM_MODEL]: { company: "google", commit: GEMINI_HELIUM_MODELS },
   glm: { company: "zhipu", folder: ["glm", "glm-5.3", "glm-gw", "glm-5.3-onprem"] },
   deepseek: { company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1214-gw"] },
   kimi: { company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot", "kimi-k3.1-pro-gw"] },
@@ -44,9 +48,11 @@ const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEW
 export function modelName(model: string): string {
   const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
   let name = model.toLowerCase();
+  if (GEMINI_HELIUM_MODELS.some(variant => variant === name)) return GEMINI_HELIUM_MODEL;
   while (mark.test(name)) name = name.replace(mark, "");
   return name;
 }
+
 
 type CountKey = Readonly<{ machine: string; runId: string }>;
 export type CountRun = CountKey & Readonly<{

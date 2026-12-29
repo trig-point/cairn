@@ -2089,6 +2089,7 @@ const counted = (runs: CountRun[], more: Partial<CountInput> = {}) =>
 const reported = (at: string, ...seatIds: string[]) =>
   ({ machine: "one", at, receivedAt: at, reviewers: seatIds.map((seatId) => ({ seatId, state: "set-up" as const })) });
 const sol = "codex-gpt-6.2-sol", glm = "glm-gw";
+const heliumNames = ["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"];
 
 void test("a commit's result is counted from its stored verdicts by companies, models, declines and recorded findings", () => {
   const both = countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]]);
@@ -2117,6 +2118,8 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     ["two companies set up, one answers", counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])],
       { setUp: [reported("2026-12-28T00:00:00.000Z", "sonnet", sol)] }), "no-result"],
     ["a required company is missing", counted([both], { required: ["google"] }), "no-result"],
+    ["all Helium names count as Google", counted([countRun("r1", [[sol, "SHIP"], ...heliumNames.map(model => [model, "SHIP", { askedModel: model }] as const)])],
+      { required: ["google"] }), "passed"],
     ["conventions fills no need", counted([countRun("r1", [["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "no-result"],
     ["conventions breaks a tie", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"], ["conventions", "SHIP"]])]), "passed"],
     ["a later SHIP leaves the HOLD", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "SHIP"]]), countRun("r2", [[sol, "SHIP"]])]), "held"],
@@ -2514,6 +2517,16 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   assert.deepEqual(ready.findings.map(({ id, state }) => [id, state]), [["F-1", "open"], ["F-2", "open"], ["small", "optional"], ["small-key", "open"], ["wrong", "closed"]]);
   assert.deepEqual(start({ authors: ["paid-key/gpt-6.2-sol-high", "person"] }).models, ["claude-opus-5-6", "claude-sonnet-5-6"]);
   assert.deepEqual(start({ authors: ["claude-opus-9"] }).models, ["gpt-6.2-sol"], "an unknown name rules out its company");
+  const googleRepairs = ["gemini-4-neon", "gemini-helium"];
+  const googleAuthors = [
+    ["gemini-helium", heliumNames],
+    ["gemini-4-hydrogen", ["gemini-4-hydrogen"]],
+  ] as const;
+  for (const [model, variants] of googleAuthors) {
+    for (const author of variants) {
+      assert.deepEqual(start({ authors: [author], startable: googleRepairs }).models, googleRepairs.filter(candidate => candidate !== model), author);
+    }
+  }
   assert.match(start({ authors: ["opus"] }).cause, /no full model name\. Known names: .*claude-opus-5-6/u);
   assert.match(start({ startable: ["claude-opus-5-6"] }).cause, /no model that isn't an author/u);
   assert.match(start({ moved: [{ finding: "F-9", ticket: "ABC-1" }] }).cause, /no finding F-9/u);
