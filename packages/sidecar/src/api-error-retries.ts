@@ -15,6 +15,9 @@ const REFUSED_WAIT_MS = MINUTE_MS;
 const KEEP_MS = 7 * 24 * 60 * MINUTE_MS;
 const CONTINUE_TEXT = "Automated notice: your last turn ended on an API error. Go on where you left off.";
 
+/** Keys that put no words into the conversation, so they answer nothing. A scroll wheel sends up and down. */
+const WORDLESS_KEYS: ReadonlySet<string> = new Set(["up", "down", "shift+up", "shift+down", "ctrl+u", "escape"]);
+
 /** One agent's stop on an API error. No text of the conversation belongs here. */
 type Stop = Readonly<{
   /** The newest turn seen; empty for a Stop pressed before any error. */
@@ -76,8 +79,10 @@ function loadStops(path: string, log: ApiErrorRetriesOptions["log"]): Map<string
 
 /** What the newest turn says about the stop: a clean end clears it, real work starts the count again. */
 function after(stop: Stop | undefined, turn: LastTurn, workStarted: number | undefined): Stop | undefined {
-  // Cairn's Stop leaves a turn that reads as a clean end.
-  if (stop?.ended === "stopped") return stop;
+  // Cairn's Stop leaves a turn that reads as a clean end. The newest turn is kept, so a later write answers it.
+  if (stop?.ended === "stopped") {
+    return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error?.code ?? stop.code };
+  }
   if (turn.error === undefined) return undefined;
   const fresh: Stop = { turnId: turn.id, code: turn.error.code, firstAt: Date.parse(turn.at), tries: 0 };
   if (stop === undefined || (stop.ended === "replied" && stop.turnId !== turn.id)) return fresh;
@@ -270,7 +275,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     // A person's input or Stop during the send replaced the record, which then stays.
     if (stops!.get(key) === tried) save(key, stop);
     if (refusal === "failed-turn-changed") otherTurn.set(key, turn.id);
-    refused(key, row, `the machine answered ${answer.code}`);
+    refused(key, row, `the machine answered ${refusal ?? answer.code}`);
   }
 
   const unsubscribe = options.feed.onRosterComplete(nodeId => {
@@ -286,21 +291,19 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   return {
     onWrite: ({ guardedStop: stopped, inputAdmission: { nodeId, sessionId, origin, sender } }, keys) => {
       if (!stopped && origin !== "operator" && sender?.kind !== "operator") return;
-      // A scroll wheel reaches the agent as these keys.
-      if (keys?.every(each => each === "up" || each === "down") === true) return;
+      // A Stop is itself an escape, and is never passed over.
+      if (!stopped && keys?.every(each => WORDLESS_KEYS.has(each)) === true) return;
       const key = keyOf(nodeId, sessionId);
       const stop = stops.get(key);
       if (stopped) {
         const ended: Stop = { turnId: "", code: "", firstAt: now(), tries: 0, ...stop, triedAt: now(), ended: "stopped" };
         save(key, ended);
         options.log(`API error: ${named(nodeId, sessionId)} was stopped by a person`);
-      } else if (stop?.ended === "stopped") {
-        save(key, undefined);
-        options.log(`API error: a person wrote to ${named(nodeId, sessionId)}, the stop is over`);
       } else if (stop !== undefined && stop.ended !== "replied") {
         // Once per stop: a person's typing arrives key by key.
         save(key, { turnId: stop.turnId, code: stop.code, firstAt: stop.firstAt, tries: 0, ended: "replied" });
-        options.log(`API error: a person wrote to ${named(nodeId, sessionId)}, the count starts again`);
+        const outcome = stop.ended === "stopped" ? "the stop is over" : "the count starts again";
+        options.log(`API error: a person wrote to ${named(nodeId, sessionId)}, ${outcome}`);
       }
     },
     close: () => {

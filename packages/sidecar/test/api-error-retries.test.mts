@@ -93,7 +93,7 @@ async function fixture(context: TestContext, { enabled = true, saved }: { enable
     /** Time goes by with no list: the agent is at work. */
     wait: (count: number) => { clock += minutes(count); },
     stop: () => retries.onWrite({ guardedStop: true,
-      inputAdmission: { nodeId: node, sessionId: session, paneId: "pane-a", ownerId: "web", epoch: 1, origin: "operator" } }),
+      inputAdmission: { nodeId: node, sessionId: session, paneId: "pane-a", ownerId: "web", epoch: 1, origin: "operator" } }, ["escape"]),
     restart() {
       retries.close();
       retries = open();
@@ -179,6 +179,7 @@ void test("a machine that says another turn is the last one is not asked again f
   agent.port.turnChanged = false;
   await agent.pass(5);
   assert.equal(agent.typed.length, 0);
+  assert.equal(agent.lines.filter(line => line.endsWith("the machine answered failed-turn-changed")).length, 1);
 });
 
 void test("a try that cannot be saved or that fails waits a minute before the next", { timeout }, async context => {
@@ -211,6 +212,29 @@ void test("a Stop holds through the interrupted turn and later errors until a pe
   await agent.ends("turn-3");
   await agent.pass(1);
   assert.deepEqual(agent.typed.map(each => each.turnId), ["turn-3"]);
+});
+
+void test("a person's write after a Stop never retries the turn that had already failed", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.works();
+  agent.stop();
+  await agent.ends("turn-1");
+  agent.write();
+  await agent.pass(1);
+  await agent.pass(5);
+  assert.equal(agent.typed.length, 0);
+  await agent.ends("turn-2");
+  await agent.pass(1);
+  assert.deepEqual(agent.typed.map(each => each.turnId), ["turn-2"]);
+});
+
+void test("keys that put no words into the conversation end no Stop", { timeout }, async context => {
+  const agent = await fixture(context);
+  agent.stop();
+  agent.write(["ctrl+u", "escape", "shift+up", "shift+down"]);
+  await agent.ends("turn-1");
+  await agent.pass(5);
+  assert.deepEqual(agent.typed, []);
 });
 
 void test("an hour idle before short work does not start the count again", { timeout }, async context => {
