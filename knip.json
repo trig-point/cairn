@@ -51,6 +51,7 @@
         "ci/keep-install-build.mts",
         "test-support/fixture-privacy.mts",
         "test-support/private-directory.mts",
+        "test-support/remove-scratch.mts",
         "scripts/assert-web-static-build.mts",
         "scripts/check-config-guard.mts",
         "scripts/check-depcruise-baseline.mts",

@@ -1915,6 +1915,20 @@ export type AgentCommandRequestMessage = {
   };
 };
 
+export type AgentMessageRequestMessage = {
+  type: "agent.message.request";
+  requestId: string;
+  agent?: string | undefined;
+  machine?: string | undefined;
+  parent?: boolean | undefined;
+  question: boolean;
+  text: string;
+  senderRef: {
+    kind: "cairn" | "session" | "pane";
+    value: string;
+  };
+};
+
 export type LaneCopiesRequestMessage = {
   type: "lane.copies.request";
   requestId: string;
@@ -3177,6 +3191,18 @@ export type AgentCommandResultMessage = {
   reason?: string | undefined;
 };
 
+export type AgentMessageResultMessage = {
+  type: "agent.message.result";
+  requestId: string;
+  outcome: "delivered" | "refused" | "pending" | "not-confirmed";
+  reason?: string | undefined;
+  target?: {
+    name: string;
+    machine: string;
+  } | undefined;
+  unsearched?: Array<string> | undefined;
+};
+
 export type LaneCopiesResultMessage = {
   type: "lane.copies.result";
   requestId: string;
@@ -3991,6 +4017,7 @@ export type ClientMessage =
   | PaneDetachMessage
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
+  | AgentMessageRequestMessage
   | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
@@ -4088,6 +4115,7 @@ export type ServerMessage =
   | PaneDetachedMessage
   | PaneRecentMessage
   | AgentCommandResultMessage
+  | AgentMessageResultMessage
   | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
