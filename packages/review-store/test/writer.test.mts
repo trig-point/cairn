@@ -2611,8 +2611,10 @@ void test("a review that waited preserves the setup report made after it read se
       const reply = dispatchReviewHistoryTool({ name, arguments: arguments_, ...(name !== "review_run_read" && { operationId: name }) } as ReviewHistoryOperation,
         { ...reader, write: request => writer.writeWithReceipt({ callerNodeId: "one", operationId: name }, request) });
       if (reply.outcome !== "tool-result") assert.fail(reply.outcome);
-      assert.ok(!reply.result.isError, reply.result.content[0]?.text);
-      return JSON.parse(reply.result.content[0]?.text ?? assert.fail("Missing review history result")) as { companies?: { state: string } };
+      const replyText = reply.result.content[0]?.text;
+      if (typeof replyText !== "string") assert.fail("Missing review history result");
+      assert.ok(!reply.result.isError, replyText);
+      return JSON.parse(replyText) as { companies?: { state: string } };
     };
     const now = Date.now();
     const setUpAt = new Date(now - 2_000).toISOString();
