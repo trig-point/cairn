@@ -380,7 +380,8 @@ void test("a replacement during a kept bridge search drops it so the next ask st
   assert.equal(await waitUntil(() => sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
   sessions[1]!.ready.resolve(); await sessions[1]!.ready.promise;
   const secondAsk = reader.call("aidb_suggest_bridges", {});
-  assert.equal(await waitUntil(() => scans.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  await settle(2);
+  assert.equal(scans.length, 2);
   scans[1]!.resolve({ value: "fresh-bridge-result", corpusId: 1, cacheable: true });
   assert.deepEqual(await secondAsk, { outcome: "answered", isError: false, text: "fresh-bridge-result" });
   sessions[1]!.closed.resolve(); await reader.stop();
