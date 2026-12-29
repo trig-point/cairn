@@ -94,6 +94,8 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "receipt-check.request",
   "pull-request-agent.request",
   "director.startup-asks.request",
+  "tracked-work.lifted-stops.get",
+  "tracked-work.lifted-stops.result",
   "director.gateway.request", // The gateway machine is set in config.
   "lane-model-settings.request",
   "gateway.pause.request", // One answer for the whole fleet.

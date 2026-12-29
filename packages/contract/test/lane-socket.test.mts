@@ -43,6 +43,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "repository.rename.request",
     "session.prompt",
     "tracked-work.director.request",
+    "tracked-work.lifted-stops.get",
     "tracked-work.may-start.get",
     "tracked-work.page.get",
     "tracked-work.slice.get",

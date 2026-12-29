@@ -2049,7 +2049,11 @@ export const wireMessageTable = {
         discriminator: "kind",
         variants: {
           /** `first` is the ticket the page's next step names, when that is not the asked one. */
-          ready: { first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } } },
+          ready: {
+            first: { kind: "object", optional: true, fields: { ticket: nonEmptyStringField, title: nonEmptyStringField } },
+            /** Present when the operator lifted everything that held the ticket. */
+            lifted: { kind: "object", optional: true, fields: { id: nonEmptyStringField, by: nonEmptyStringField } },
+          },
           "already-started": {},
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
@@ -2126,6 +2130,32 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "tracked-work.orchestrator.saved" },
       requestId: usageRequestIdField,
       itemId: nonEmptyStringField,
+    },
+  },
+  "tracked-work.lifted-stops.get": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.lifted-stops.get" },
+      requestId: usageRequestIdField,
+      paneId: requiredIdentifier,
+    },
+  },
+  "tracked-work.lifted-stops.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.lifted-stops.result" },
+      requestId: usageRequestIdField,
+      result: {
+        kind: "union",
+        discriminator: "kind",
+        variants: {
+          /** A `LiftedStops` as JSON. */
+          list: { json: nonEmptyStringField },
+          error: { code: { kind: "enum", values: ["not-allowed", "unavailable"] } },
+        },
+      },
     },
   },
   "director.startup-asks.request": {

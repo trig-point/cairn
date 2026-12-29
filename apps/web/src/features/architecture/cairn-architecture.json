@@ -411,8 +411,8 @@
       "kind": "store",
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
-      "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work, lane attempts and agents seen in rosters, asks and their output, design decisions, the director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
+      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -482,6 +482,10 @@
         {
           "path": "packages/contract/src/host-state-list.ts",
           "symbol": "export const HOST_STATE: readonly HostStateEntry[] = ["
+        },
+        {
+          "path": "packages/sidecar/src/lifted-stops.ts",
+          "symbol": "export class LiftedStopStore {"
         }
       ]
     },
@@ -521,7 +525,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share one port. /healthz reports version, build and readiness: 503 if the host is unready or Access is on without an operator email. Handlers serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists (with a pull request lookup), maps, layouts, onboarding, provider, GitHub and Linear settings, /api/lanes/model-settings, sent images, sign-in, a move's plan and yes, and workflow changes and their press. Other routes serve only files in the built page's folder. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 if the host is unready or Access has no operator email. Routes serve lane templates, recent lanes, team keys, tickets, pull requests, commits, repository lists and PR lookup, maps, layouts, onboarding, provider, GitHub and Linear settings, /api/lanes/model-settings, sent images, sign-in, move plans and approvals, lifted stops, and workflow changes and their approval. Static files come only from the built page's folder. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -539,6 +543,10 @@
         {
           "path": "packages/sidecar/src/workflow-change-route.ts",
           "symbol": "export function createWorkflowChangeRoute("
+        },
+        {
+          "path": "packages/sidecar/src/lifted-stops-route.ts",
+          "symbol": "export function createLiftedStopsRoute("
         }
       ]
     },
@@ -1097,6 +1105,10 @@
         {
           "path": "apps/web/src/features/settings/github-access/GitHubAccessSection.tsx",
           "symbol": "queryFn: async ("
+        },
+        {
+          "path": "apps/web/src/features/lifted-stops/requests.ts",
+          "symbol": "const response = await fetch(path"
         }
       ]
     },

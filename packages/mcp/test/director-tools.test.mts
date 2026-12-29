@@ -44,6 +44,7 @@ const DIRECTOR_TOOLS = [
 	"gateway_keys_read",
 	"lane_copies_read",
 	"lane_model_settings_write",
+	"lifted_stops",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",
@@ -284,6 +285,13 @@ void test("a lost reply says that a change may have been made only after a chang
 	assert.equal(misspelled.isError, true);
 	assert.match(misspelled.text, /projcts/u);
 	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("an internal host error reading lifted stops says the host did not answer", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "detail"}));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({name: "lifted_stops", arguments: {}}),
+		{text: "[no-answer] The host did not answer the request.", isError: true});
 });
 
 void test("a machines or paid-key read that fails says nothing about a change", async context => {

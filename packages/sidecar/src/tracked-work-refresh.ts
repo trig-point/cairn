@@ -12,6 +12,7 @@ import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
+import type { LiftedStopStore } from "./lifted-stops.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
@@ -1785,6 +1786,7 @@ const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
  * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
  */
 export async function startTrackedWork(options: Readonly<{
+  lifts?: Pick<LiftedStopStore, "list"> | undefined;
   config: CairnConfig;
   statePath: string;
   diagnostics: (message: unknown) => void;
@@ -1964,7 +1966,7 @@ export async function startTrackedWork(options: Readonly<{
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
-      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics,
+      ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
         shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
         startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics }),
         startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
