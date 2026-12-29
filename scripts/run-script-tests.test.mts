@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { TEST_REPORTS_DIRECTORY } from "./test-file-junit.mts";
 import { defaultTestConcurrency } from "./run-package-tests.mts";
 const runnerSourcePath = fileURLToPath(new URL("./run-script-tests.mts", import.meta.url));
 const passingTestSource = 'import test from "node:test"; void test("passes", () => {});\n';
@@ -26,7 +27,7 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
   mkdirSync(join(fixtureRoot, "ci"));
   writeFileSync(join(fixtureRoot, "ci/nightly-only.json"), "[]\n");
   writeFileSync(join(fixtureRoot, "ci/targets.json"), '{"testTimeoutMs":150000}\n');
-  for (const filename of ["main-module.mts", "test-process-guard.mts", "test-file-progress.mts", "ci-test-shard.mts"]) cpSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), join(fixtureScriptsDirectory, filename));
+  for (const filename of ["main-module.mts", "test-process-guard.mts", "test-file-progress.mts", "test-file-junit.mts", "ci-test-shard.mts"]) cpSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), join(fixtureScriptsDirectory, filename));
   for (const [relativePath, fileContents] of Object.entries(files)) {
     const fixtureFilePath = join(fixtureScriptsDirectory, relativePath);
     mkdirSync(dirname(fixtureFilePath), { recursive: true });
@@ -46,7 +47,8 @@ function runRunnerFixture(files: Record<string, string>, environment: NodeJS.Pro
       encoding: "utf8",
       windowsHide: true,
     });
-    return { ...result, remainingTempEntries: readdirSync(fixtureTemp) };
+    const reports = join(fixtureRoot, TEST_REPORTS_DIRECTORY);
+    return { ...result, remainingTempEntries: readdirSync(fixtureTemp), reports: existsSync(reports) ? readdirSync(reports) : [] };
   } finally {
     rmSync(fixtureRoot, { force: true, recursive: true });
   }
@@ -71,6 +73,7 @@ void test("runs a nested script test instead of skipping it", () => {
   assert.equal(runnerResult.signal, null);
   assert.equal(runnerResult.status, 1, runnerOutput);
   assert.match(runnerOutput, /nested fixture executed/u);
+  assert.equal(runnerResult.reports.filter(name => name.endsWith(".xml")).length, 1);
   assert.match(runnerOutput, /TEST_FILE_FINISHED scripts\/nested\/failing.test.mts failed ms=\d+/u); assert.match(runnerOutput, /TEST_FILE_FINISHED scripts\/passing.test.mts passed ms=\d+/u);
 });
 const concurrencyProbeSource = 'import test from "node:test"; void test("concurrency probe", () => { process.stdout.write(`CONCURRENCY ${process.execArgv.find((argument) => argument.startsWith("--test-concurrency=")) ?? "none"}\\n`); });\n';

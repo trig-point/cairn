@@ -3,9 +3,9 @@ import { test } from "node:test";
 import fc from "fast-check";
 import {
   decodeProviderUsageUpdate, decodeUsageSnapshot, encodeProviderUsageUpdate, encodeUsageSnapshot,
-  MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_SNAPSHOT_BYTES, parseProviderUsageUpdate, parseUsageSnapshot,
+  MAX_PROVIDER_USAGE_BYTES, MAX_USAGE_REPLY_BYTES, MAX_USAGE_SNAPSHOT_BYTES, parseProviderUsageUpdate, parseUsageSnapshot,
 } from "../src/index.ts";
-import { decodeProviderUsageFrame, encodeProviderUsageFrame, isProviderUsageFrame, parseProviderUsageEnvelope,
+import { decodeProviderUsageFrame, encodeProviderUsageFrame, isProviderUsageFrame, MAX_GEMINI_USAGE_ROWS, parseProviderUsageEnvelope,
   MAX_PROVIDER_USAGE_FRAME_BYTES, PROVIDER_USAGE_FRAME } from "../src/fleet.ts";
 
 const observedAt = "2026-11-22T07:00:00.000Z";
@@ -124,4 +124,45 @@ void test("both usage codecs require a closed account state", () => {
   for (const badRow of [missing, { ...row, accountState: "reauth_required" }, { ...row, accountState: null }]) {
     assert.deepEqual(both(badRow), [undefined, undefined]);
   }
+});
+
+void test("the largest possible usage snapshot with Gemini windows fits both snapshot and reply caps", () => {
+  const maxWindow = { status: "available" as const, percentUsed: 99.99999999999999, resetAt: observedAt, measuredAt: observedAt, stale: false };
+  const maxClaudeRow = {
+    provider: "claude" as const, displayLabel: "😀".repeat(80), observedAt, accountState: "sign-in-required" as const,
+    fiveHour: maxWindow, weekly: maxWindow,
+  };
+  const maxClaude = { status: "fresh" as const, observedAt, accounts: Array.from({ length: 256 }, () => maxClaudeRow) };
+  const maxCodex = { status: "fresh" as const, observedAt, accounts: maxClaude.accounts.map((entry) => ({ ...entry, provider: "codex" as const })) };
+  const maxCounts = {
+    success: Number.MAX_SAFE_INTEGER, failed: Number.MAX_SAFE_INTEGER,
+    recent: { success: Number.MAX_SAFE_INTEGER, failed: Number.MAX_SAFE_INTEGER },
+  };
+  const maxGeminiWindow = { status: "available" as const, percentUsed: 100, resetAt: observedAt, measuredAt: observedAt, stale: false };
+  const maxGeminiAccount = {
+    state: "sign-in-required" as const, pausedUntil: observedAt, counts: maxCounts,
+    fiveHour: maxGeminiWindow, weekly: maxGeminiWindow,
+  };
+  const maxGeminiKey = { fingerprint: "f".repeat(64), state: "unavailable" as const, counts: maxCounts };
+  const full = {
+    version: 2 as const, evaluatedAt: observedAt, nextFreshnessInMs: 180_000,
+    providers: { claude: maxClaude, codex: maxCodex },
+    gemini: {
+      status: "available" as const,
+      accounts: { status: "read" as const, rows: Array.from({ length: MAX_GEMINI_USAGE_ROWS }, () => maxGeminiAccount), readAt: observedAt, stale: false },
+      keys: { status: "read" as const, rows: Array.from({ length: MAX_GEMINI_USAGE_ROWS }, () => maxGeminiKey), readAt: observedAt, stale: false },
+      limitsReading: true as const,
+    },
+  };
+  const encoded = encodeUsageSnapshot(full);
+  assert.ok(encoded !== undefined, "largest possible snapshot must fit MAX_USAGE_SNAPSHOT_BYTES");
+  assert.ok(2 * MAX_PROVIDER_USAGE_BYTES + Buffer.byteLength(JSON.stringify(full.gemini)) < MAX_USAGE_SNAPSHOT_BYTES,
+    "snapshot cap must cover two full provider budgets plus the largest Gemini payload");
+  assert.deepEqual(decodeUsageSnapshot(encoded), full);
+  const longest = { machine: "x".repeat(64) };
+  const frame = JSON.stringify({
+    type: "usage.snapshot", requestId: "x".repeat(64), snapshot: encoded,
+    balancers: { claude: longest, codex: longest, gemini: longest },
+  });
+  assert.ok(Buffer.byteLength(frame) <= MAX_USAGE_REPLY_BYTES, "largest possible frame must fit MAX_USAGE_REPLY_BYTES");
 });
