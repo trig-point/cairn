@@ -213,9 +213,13 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   if (gone === true) return { line: { ...listed, why: `${why}${kept}` } };
   const line = { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
+  return describeMerge(copy, line, { unproved, branch, terminal, why, kept });
+}
+
+function describeMerge(copy: LaneCopy, line: LaneCopyListed, { unproved, branch, terminal, why, kept }:
+  { unproved: Unproved | undefined; branch: string | undefined; terminal: string; why: string; kept: string }): Described {
   if (unproved !== undefined && branch !== copy.branch) return { line: { ...line, why: `${line.why} ${OTHER_BRANCH}` } };
   if (copy.cleanupChecked === true && copy.kept !== undefined) return { line };
-  // An open terminal keeps it here, so GitHub is not asked.
   if (unproved === undefined || terminal !== "") return { line };
   const branches = [...new Set([copy.branch, ...(branch === undefined ? [] : [branch])])];
   return { line, waiting: { copy, branches, lost: unproved, holds: why, kept } };

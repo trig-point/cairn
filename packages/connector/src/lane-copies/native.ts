@@ -79,10 +79,9 @@ export async function terminalInCopy(root: string, panes: readonly unknown[], si
     try { return await within(ends, () => resolveFolder(path)); }
     catch (error) {
       signal.throwIfAborted();
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && agent) unread = true;
-      return path;
+      return { path, unread: (error as NodeJS.ErrnoException).code !== "ENOENT" && agent, error };
     }
   }));
-  if (resolved.some(path => isInsideRoot(root, path))) return { kind: "held", reason: "A terminal is still open there." };
-  return unread ? { kind: "unread", reason: "A terminal's folder is unknown." } : undefined;
+  if (resolved.some(result => isInsideRoot(root, typeof result === "string" ? result : result.path))) return { kind: "held", reason: "A terminal is still open there." };
+  return unread || resolved.some(result => typeof result !== "string" && result.unread) ? { kind: "unread", reason: "A terminal's folder is unknown." } : undefined;
 }

@@ -342,7 +342,7 @@ export class LaneCopies {
   }
 
   public async sweepAfterMerge(cleanup: Cleanup, now: number, signal: AbortSignal): Promise<void> {
-    const { store, merges, report } = this.options;
+    const { store, report } = this.options;
     const attempt = async (copy: LaneCopy, run: (git: CopyGit, check: AbortSignal) => Promise<void>) => {
       signal.throwIfAborted();
       try {
@@ -369,30 +369,36 @@ export class LaneCopies {
     }
     for (const group of Map.groupBy(candidates, copy => copy.repository.toLowerCase()).values()) {
       signal.throwIfAborted();
-      const repository = group[0]!.repository;
-      const answers = new Map<LaneCopy, readonly MergedPullRequest[]>();
-      try {
-        for (let start = 0; start < group.length; start += BRANCHES_PER_QUESTION) {
-          const batch = group.slice(start, start + BRANCHES_PER_QUESTION);
-          const ends = AbortSignal.any([signal, AbortSignal.timeout(MERGE_QUESTION_MILLISECONDS)]);
-          const answer = await within(ends, () => merges.pulls(repository, batch.map(copy => copy.branch), ends));
-          if (answer.kind !== "read") throw new Error("Host returned unread merge evidence.");
-          for (const copy of batch) {
-            if (answer.truncatedBranches.includes(copy.branch)) this.writeCleanupKept(copy, "The merge lookup was incomplete.");
-            else answers.set(copy, answer.pulls.filter(pull => pull.branch === copy.branch));
-          }
-        }
-      } catch (error) {
-        for (const copy of group) this.writeCleanupKept(copy, "The repository's merges could not be read.");
-        report?.(`Lane copy merges could not be read for ${repository}`, error);
-        continue;
-      }
+      const answers = await this.readSweepMerges(group, signal);
       for (const [copy, pulls] of answers) {
         signal.throwIfAborted();
         if (pulls.length === 0) this.writeCleanupKept(copy, "No merged pull request was found for its branch.");
         else await attempt(copy, (git, check) => this.removeMerged(copy, pulls, cleanup, git, check, signal));
       }
     }
+  }
+
+  private async readSweepMerges(group: readonly LaneCopy[], signal: AbortSignal): Promise<ReadonlyMap<LaneCopy, readonly MergedPullRequest[]>> {
+    const { merges, report } = this.options;
+    const repository = group[0]!.repository;
+    const answers = new Map<LaneCopy, readonly MergedPullRequest[]>();
+    try {
+      for (let start = 0; start < group.length; start += BRANCHES_PER_QUESTION) {
+        const batch = group.slice(start, start + BRANCHES_PER_QUESTION);
+        const ends = AbortSignal.any([signal, AbortSignal.timeout(MERGE_QUESTION_MILLISECONDS)]);
+        const answer = await within(ends, () => merges.pulls(repository, batch.map(copy => copy.branch), ends));
+        if (answer.kind !== "read") throw new Error("Host returned unread merge evidence.");
+        for (const copy of batch) {
+          if (answer.truncatedBranches.includes(copy.branch)) this.writeCleanupKept(copy, "The merge lookup was incomplete.");
+          else answers.set(copy, answer.pulls.filter(pull => pull.branch === copy.branch));
+        }
+      }
+    } catch (error) {
+      for (const copy of group) this.writeCleanupKept(copy, "The repository's merges could not be read.");
+      report?.(`Lane copy merges could not be read for ${repository}`, error);
+      return new Map();
+    }
+    return answers;
   }
 
   private async removeMerged(copy: LaneCopy, pulls: readonly MergedPullRequest[], cleanup: Cleanup, git: CopyGit, signal: AbortSignal, sweep: AbortSignal): Promise<void> {
@@ -486,30 +492,43 @@ export class LaneCopies {
     }
     const save = (step: LaneCopyRemoval["step"]) => store.write({ ...copy, kept: undefined, removal: { ...removal, step } });
     if (removal.step === "deleting") {
-      if (await exists(removal.aside)) {
-        if (await folderIdentity(removal.aside) !== removal.identity || !isSameDirectory(await realpath(removal.aside), removal.aside)) return this.noteKept(copy, "The moved folder's identity changed.");
-        const hold = await cleanup.inUse(copy, removal.aside, signal);
-        if (hold !== undefined) return this.noteKept(copy, hold);
-        signal.throwIfAborted();
-        await rm(removal.aside, { recursive: true }).catch((error: unknown) => {
-          throw new Error("The moved folder could not be deleted.", { cause: error });
-        });
-        syncDirectory(dirname(removal.aside), process.platform);
-      }
+      const reason = await this.deleteAside(copy, removal, cleanup, signal);
+      if (reason !== undefined) return this.noteKept(copy, reason);
       save("unregistering");
     }
     if (removal.step !== "branch") {
-      if (await exists(copy.root)) return this.noteKept(copy, "The original folder is occupied.");
-      if (await listedByGit(copy, git)) {
-        if (await exists(copy.root)) return this.noteKept(copy, "The original folder is occupied.");
-        await git(copy.mainCheckout, ["worktree", "remove", copy.root]);
-      }
+      const reason = await this.unregister(copy, git);
+      if (reason !== undefined) return this.noteKept(copy, reason);
       save("branch");
     }
     const removedBranch = await this.deleteBranch(copy, git, removal.tip, false);
     store.write({ ...copy, removal: undefined, kept: undefined, phase: "removed", removedAfterMerge: true,
       ...(removedBranch ? {} : { kept: "Its branch changed or is in another worktree." }) });
     cleanup.log(`Removed ${copy.repository} ${copy.branch} ${removal.tip} (pull request #${removal.pull})${removedBranch ? "" : "; branch kept"}`);
+  }
+
+  private async deleteAside(copy: LaneCopy, removal: LaneCopyRemoval, cleanup: Cleanup, signal: AbortSignal): Promise<string | undefined> {
+    if (!await exists(removal.aside)) return undefined;
+    if (await folderIdentity(removal.aside) !== removal.identity || !isSameDirectory(await realpath(removal.aside), removal.aside)) {
+      return "The moved folder's identity changed.";
+    }
+    const hold = await cleanup.inUse(copy, removal.aside, signal);
+    if (hold !== undefined) return hold;
+    signal.throwIfAborted();
+    await rm(removal.aside, { recursive: true }).catch((error: unknown) => {
+      throw new Error("The moved folder could not be deleted.", { cause: error });
+    });
+    syncDirectory(dirname(removal.aside), process.platform);
+    return undefined;
+  }
+
+  private async unregister(copy: LaneCopy, git: CopyGit): Promise<string | undefined> {
+    if (await exists(copy.root)) return "The original folder is occupied.";
+    if (await listedByGit(copy, git)) {
+      if (await exists(copy.root)) return "The original folder is occupied.";
+      await git(copy.mainCheckout, ["worktree", "remove", copy.root]);
+    }
+    return undefined;
   }
 
   /** Every copy this machine still has, and why each is there. Removes nothing; a merged head Git lacks is fetched. */
