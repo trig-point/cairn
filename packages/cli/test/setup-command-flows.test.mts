@@ -718,7 +718,7 @@ await test("setup refuses under its lock, before it changes a byte, while a move
       let recovered = false;
       assert.equal(await runSetupCommand(["--take-over-herdr"], {
         ...updateSetupOptions(root, environment, lines),
-        recoverHerdr: async () => { recovered = true; return undefined; },
+        recoverHerdr: () => { recovered = true; return Promise.resolve(undefined); },
       }), 1);
       assert.equal(recovered, true);
       assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`]);
