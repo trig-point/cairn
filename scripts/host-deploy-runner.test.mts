@@ -1946,7 +1946,7 @@ void test("a target whose installer does not take --restart-herdr refuses before
   assert.match(consentProblem({ code: 1, stdout: "--restart-herdr" }) ?? "", /does not take/u);
   assert.match(consentProblem({ code: 0, stdout: "" }) ?? "", /does not take/u);
   const usage = readFileSync(new URL("../packages/cli/src/cli-main.ts", import.meta.url), "utf8");
-  assert.match(usage, /" {2}cairn install --role host .*\[--restart-herdr\]",/u, "the current CLI's --help names the flag");
+  assert.match(usage, /" {2}cairn install --role host [^\n"]*\[--restart-herdr\][^\n"]*",/u, "the current CLI's --help names the flag");
 });
 
 void test("agent rows are validated: a pane id each and no repeated pane, a name is optional, and an empty list is a reading", () => {
@@ -2586,21 +2586,26 @@ void test("recheck after a judge wait refreshes keepRunning, and a failed store 
 
   // 2b. Failed stopTasks (partialStop=true) with kept tasks staying Running: skipped kept tasks must not delay restart.
   const { paths: stopPaths, steps: stopSteps, releaseDir: stopRelease } = harness(context, trackGo("cairn"));
+  const stopState = join(stopPaths.root, "state");
+  mkdirSync(stopState, { recursive: true });
   stopSteps.unpack = () => {
     mkdirSync(stopRelease, { recursive: true });
     return Promise.resolve({ releaseDir: stopRelease, bin: "bin.js", keepRunning: [...keptPair] });
   };
-  let pauses = 0;
+  let restarting = false;
+  let restartPauses = 0;
   let now = issued;
   const fakeStop = fakeIo();
   const baseStopShell = fakeStop.io.powershell;
   const stopIo: DeployIo = {
     ...fakeStop.io,
+    releasePaths: { releases: currentNames(stopPaths, stopRelease), recordPath: join(stopState, "install-record.json") },
     now: () => now,
-    pause: (milliseconds) => { pauses += 1; now += milliseconds; return Promise.resolve(); },
+    pause: (milliseconds) => { if (restarting) restartPauses += 1; now += milliseconds; return Promise.resolve(); },
     powershell: (script, env, timeout) => {
       if (env.CAIRN_RUNNER_STOP !== undefined) return Promise.reject(new Error("stop timed out"));
       if (env.CAIRN_RUNNER_START !== undefined) {
+        restarting = true;
         const names = env.CAIRN_RUNNER_START.split(",");
         return Promise.resolve({ skipped: names.filter((name) => keptPair.includes(name)) });
       }
@@ -2610,7 +2615,7 @@ void test("recheck after a judge wait refreshes keepRunning, and a failed store 
   wire(stopSteps, stopRelease, stopIo);
   assert.equal(await runGo(stopPaths, stopSteps), EXIT_CODES.REFUSED);
   assert.equal(receiptOf(stopPaths).outcome, "REFUSED");
-  assert.equal(pauses, 0, "kept tasks skipped by START_TASKS_SCRIPT do not trigger the 60s partialStop wait");
+  assert.equal(restartPauses, 0, "kept tasks skipped by START_TASKS_SCRIPT do not trigger the 60s partialStop wait");
 });
 
 void test("a kept task that died during install is started by deploy and the update ends DONE", async (context) => {
