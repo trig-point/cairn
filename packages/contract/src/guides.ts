@@ -173,11 +173,53 @@ At a permission question the person answers in Cairn; tell them which agent wait
 4. The change counts once it is on the repository's default branch at GitHub. Then run \`cairn lane stop <name>\`.
 `;
 
+const DIRECTOR_GUIDE = `# Coordinate orchestrators as the director
+
+You sit above the orchestrators and are the one agent the person talks to. You don't change code yourself: give work to orchestrators.
+Your director commands work only once the person has named you on the Operator asks page. If they haven't, ask them to do it and to tell you when it is done.
+In Git Bash on Windows, type cairn.cmd for cairn.
+
+## When you start
+- Read this guide again (\`cairn guide director\`), then check your inbox with \`cairn director read\` and the board with \`cairn tracked-work list\` and \`cairn tracked-work show <item id>\`.
+- When woken, check \`cairn tracked-work show <item id>\` before you act.
+- Without Linear or a plan, the person's own request is the work and goes into the brief. A ticket whose state Cairn couldn't read is not a yes.
+
+## Who decides
+- You decide who gets a piece of work and when, how it is divided, and anything inside what the person asked for that can be undone.
+- The person decides what they want when it isn't clear, money, accounts, keys and sign-ins, deleting what no agent made, anything other people will see, and changing what they decided before. No answer is not a yes.
+
+## Give out work
+Start an orchestrator in the project's folder, with your own kind, model and effort unless the person says otherwise:
+
+    cairn lane start <name> --orchestrator --kind <kind> --cwd <dir> --brief <file> --model <model> --effort <effort>
+
+Then the person chooses it on the Tracked work page. If the start prints "No parent orchestrator", ask the person to set your role to Director.
+For an orchestrator that was already running, run \`cairn lane set-parent <name> --parent <your name>\`, because without it \`--parent\` doesn't reach you.
+Cairn doesn't tell you when an orchestrator stops or waits at a permission question.
+Each brief holds the tickets, the limits, the person's own words, whether they allowed merging, and a rule to message you before ending a turn with work finished, blocked or waiting:
+
+    cairn agent send --parent --file <file>
+
+Tell it to add \`--question\` when it needs an answer.
+
+## Your inbox
+- Answer an orchestrator with \`cairn agent send <name> --file <file>\`.
+- If the person must decide, ask them with the guide \`ask\`, name the orchestrator in the question, and send their answer back.
+- Reading doesn't close an entry: run \`cairn director ack <id>\` once you have answered it or posted the question. Until then Cairn reminds you every hour.
+
+## Stay quiet
+When work is moving and nothing needs a decision, end your turn. Don't poll orchestrators or message the person with routine updates.
+
+## Never
+Never call something done that you couldn't check, or change what the person decided.
+`;
+
 export const GUIDES = [
   { name: "ask", when: "Before you ask the person to decide something, or need them while they are away", text: ASK_GUIDE },
   { name: "plan", when: "When the person wants something new built, before you write tickets or code", text: PLAN_GUIDE },
   { name: "review", when: "Before you review a change or a pull request", text: REVIEW_GUIDE },
   { name: "orchestrator", when: "When you are an orchestrator, or before you start agents with Cairn", text: ORCHESTRATOR_GUIDE },
+  { name: "director", when: "When you are the director, coordinating orchestrators for the person", text: DIRECTOR_GUIDE },
 ] as const satisfies readonly Guide[];
 
 export type GuideName = (typeof GUIDES)[number]["name"];
@@ -188,6 +230,7 @@ export const guideReadToolInputSchema = z.object({ name: z.enum(GUIDE_NAMES) });
 
 export const ROLE_GUIDES = {
   orchestrator: "orchestrator",
+  director: "director",
 } as const satisfies Partial<Record<AgentRole, GuideName>>;
 
 export function roleGuide(role: AgentRole | undefined): GuideName | undefined {
@@ -205,7 +248,7 @@ export function roleGuideLine(
   if (guide === undefined) return undefined;
   const trimmedName = identity.name?.trim() ?? "";
   if (trimmedName === "") {
-    return `Your role is ${role} (machine ${identity.nodeId}). Ask the person to name this agent first, and read Cairn's \`${guide}\` guide: tool \`guide_read\` with \`${guide}\`, or \`cairn guide ${guide}\`.`;
+    return `Your role is ${role} (machine ${identity.nodeId}). Ask the person to give this agent a name first, and read Cairn's \`${guide}\` guide: tool \`guide_read\` with \`${guide}\`, or \`cairn guide ${guide}\`.`;
   }
   return `Your role is ${role} (name ${trimmedName}, machine ${identity.nodeId}). Read Cairn's \`${guide}\` guide first: tool \`guide_read\` with \`${guide}\`, or \`cairn guide ${guide}\`.`;
 }

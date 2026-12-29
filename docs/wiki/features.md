@@ -161,10 +161,11 @@ An agent whose starting role Cairn does not know shows no note.
 
 When a running agent gets the saved role **Orchestrator** (from **Set role**, `cairn director role set`
 or `director_role_set`, or by being the one running agent with no saved role named as a project's
-orchestrator on Tracked work), Cairn types one line into it with its role, name, machine and how to
-read the `orchestrator` guide. If that notice does not arrive, choosing **Orchestrator** again sends
-it again; naming a project after an agent with a saved **Lane** role keeps **Lane** and reports the
-role missing.
+orchestrator on Tracked work), or gets the role **Director** (from **Set role** or by being named on
+the **Operator asks** page), Cairn types one line into it with its role, name, machine and how to
+read its guide (`orchestrator` or `director`). If that notice does not arrive, choosing the role or
+naming the director again sends it again; naming a project after an agent with a saved **Lane** role
+keeps **Lane** and reports the role missing.
 
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
@@ -239,7 +240,8 @@ the one that takes an agent from something you want built to a plan and tickets 
 Gemini agent reads it with this command, because Gemini does not have Cairn's tools yet. The guide
 files tickets without a priority. Once Cairn has read them, its notice about ready tickets doesn't
 name them. `cairn guide review` prints the one about [reviews](reviews.md). `cairn guide orchestrator`
-prints the one for an orchestrator that starts and guides other agents. Each guide ends with Cairn's
+prints the one for an orchestrator that starts and guides other agents. `cairn guide director`
+prints the one for the director that coordinates orchestrators for you. Each guide ends with Cairn's
 version.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):

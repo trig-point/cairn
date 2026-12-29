@@ -1117,7 +1117,10 @@ void test("the operator answer to an inbox escalation is sent to the director's 
   const escalated = await exchange(lane, { type: "director.inbox.request", requestId: "escalate", paneId: PANE_ID,
     operation: { action: "escalate", id } });
   assert.ok(escalated?.type === "director.inbox.result" && escalated.result.kind === "entry" && escalated.result.entry.askId);
-  assert.equal(world.actionRequests.filter(frame => frame.action === "agent.prompt").length, 0);
+  const directorGuide = roleGuideLine("director", { name: "lane-target", nodeId: LANE_NODE_ID })!;
+  const isDirectorGuide = (frame: ConnectorActionRequestFrame) =>
+    frame.action === "agent.prompt" && String(frame.payload.text).includes(directorGuide);
+  assert.equal(world.actionRequests.filter(frame => frame.action === "agent.prompt" && !isDirectorGuide(frame)).length, 0);
   const opened = await exchange(browser, { type: "operator.ask.request", requestId: "open-ask", operation: { action: "get", id: escalated.result.entry.askId } });
   assert.ok(opened?.type === "operator.ask.result" && opened.result.kind === "detail");
   const { ask } = opened.result;
@@ -1125,7 +1128,7 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     operation: { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Ship" } });
   assert.ok(answered?.type === "operator.ask.result" && answered.result.kind === "detail");
   assert.equal(answered.result.ask.delivery, "sending");
-  const prompt = () => world.actionRequests.find(frame => frame.action === "agent.prompt");
+  const prompt = () => world.actionRequests.find(frame => frame.action === "agent.prompt" && !isDirectorGuide(frame));
   await waitFor(() => prompt() !== undefined, "the director receives the answer prompt");
   assert.partialDeepStrictEqual(prompt(), { payload: {
     paneId: PANE_ID, expectedAgent: { sessionId: SESSION_ID, terminalId: "lane-target-terminal" },
@@ -2944,7 +2947,7 @@ void test("CAI-7412: a host that can't read who belongs to the fleet says so ins
     { type: "gateway.move.agents.result", requestId: "unread", result: { kind: "fleet-not-read" } });
 });
 
-void test("composed host delivers one orchestrator guide notice through ReportPrompts when a running agent becomes orchestrator", async (context) => {
+void test("composed host delivers role guide notices through ReportPrompts for orchestrator changes and director naming", async (context) => {
   const world = await startWorld(context, {}, { boundPrompt: true, trackedItem: true });
   const lane = await openLane(world);
   const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
@@ -2967,14 +2970,14 @@ void test("composed host delivers one orchestrator guide notice through ReportPr
   const dirTargetRow = rowOf("session-dir")!;
   assert.ok(directorRow.type === "agent.state" && dirTargetRow.type === "agent.state");
 
-  // Designate lane-target as director so it can invoke director.role.request.
-  const directorRef = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
-  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-dir-role", operation: { action: "set", ref: directorRef, role: "director" } }))?.type, "agent.roles.snapshot");
-  const designated = await exchange(browser, { type: "operator.ask.request", requestId: "set-dir", operation: { action: "set-director", ref: directorRef, occurrenceId: directorRow.occurrenceId, expected: null } });
-  assert.ok(designated?.type === "operator.ask.result" && designated.result.kind === "director");
-
   const prompts = () => world.actionRequests.filter(frame => frame.action === "agent.prompt");
   const promptBody = (frame: ConnectorActionRequestFrame) => String(frame.payload.text).split("\n").slice(1).join("\n");
+
+  // 0. Designate lane-target as director without saving a role first: delivers the director guide line.
+  const directorRef = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const designated = await exchange(browser, { type: "operator.ask.request", requestId: "set-dir", operation: { action: "set-director", ref: directorRef, occurrenceId: directorRow.occurrenceId, expected: null } });
+  assert.ok(designated?.type === "operator.ask.result" && designated.result.kind === "director");
+  await waitFor(() => prompts().some(frame => frame.payload.paneId === PANE_ID), "director naming guide notice");
 
   // 1. Web menu promotes web-agent, repeats the same role, then cycles Lane -> Orchestrator on the same session queue.
   const webRef = { kind: "cairn", node: LANE_NODE_ID, value: webCairn } as const;
@@ -2997,10 +3000,15 @@ void test("composed host delivers one orchestrator guide notice through ReportPr
   assert.deepEqual(boardReply, { type: "tracked-work.orchestrator.saved", requestId: "board-set", itemId: "item-1" });
   await waitFor(() => prompts().some(frame => frame.payload.paneId === "pane-board"), "board orchestrator guide notice");
 
-  // Count after all notices settled: two at pane-web (proving the repeat emitted nothing), one at pane-dir, one at pane-board.
+  // Count after all notices settled: one director naming at PANE_ID, two at pane-web, one at pane-dir, one at pane-board.
   const sent = prompts();
+  assert.equal(sent.filter(frame => frame.payload.paneId === PANE_ID).length, 1);
   assert.equal(sent.filter(frame => frame.payload.paneId === "pane-web").length, 2);
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 5);
+  const directorPrompt = sent.find(frame => frame.payload.paneId === PANE_ID);
+  assert.ok(directorPrompt !== undefined);
+  assert.equal(directorPrompt.nodeId, LANE_NODE_ID);
+  assert.equal(promptBody(directorPrompt), roleGuideLine("director", { name: "lane-target", nodeId: LANE_NODE_ID })!);
   for (const [paneId, agentName] of [["pane-web", "web-agent"], ["pane-dir", "dir-agent"], ["pane-board", "board-agent"]] as const) {
     const match = sent.find(frame => frame.payload.paneId === paneId);
     assert.ok(match !== undefined, paneId);
