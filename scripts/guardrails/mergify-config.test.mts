@@ -22,7 +22,7 @@ void test("Mergify queues only by restricted command and requires the third resu
     [{ ...config, queue_rules: [{ ...queue, queue_conditions: (queue.queue_conditions as unknown[]).slice(0, -1) }] }, /exclusions must match/u],
     [{ ...config, queue_rules: [{ ...withoutAccount, branch_protection_injection_mode: "merge" }] }, /squash from the main queue/u],
     [{ ...config, queue_rules: [{ ...queue, branch_protection_injection_mode: "merge" }] }, /squash from the main queue/u],
-    [{ ...config, queue_rules: [{ ...withoutAccount, branch_protection_injection_mode: "queue" }] }, /squash from the main queue/u],
+    [{ ...config, queue_rules: [{ ...queue, branch_protection_injection_mode: "queue" }] }, /squash from the main queue/u],
     [{ ...config, queue_rules: [withoutAccount] }, /squash from the main queue/u],
     [{ ...config, queue_rules: [{ ...queue, merge_bot_account: "other" }] }, /squash from the main queue/u],
     [{ ...config, queue_rules: [{ ...queue, draft_bot_account: "mhaslinsky" }] }, /squash from the main queue/u],
