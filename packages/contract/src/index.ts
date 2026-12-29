@@ -316,6 +316,7 @@ export {
 export {
   AGENT_MESSAGE_ID_CONFLICT,
   AGENT_MESSAGE_MAX_BYTES,
+  agentSendToolInputSchema,
   checkAgentMessageText,
   formatAgentMessageAnswer,
   formatAgentSendCommand,
