@@ -68,6 +68,27 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({ tickets: [],
       pullRequests: [{ repository: REPO, number: 1, round }] }) }] } };
   };
+  const answerHead = async () => {
+    heads++;
+    const final = heads > 1;
+    if (final) {
+      verified.resolve();
+      if (options.holdVerification) await releaseVerification.promise;
+    }
+    return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : HEAD,
+      baseRefName: options.retargeted && final ? "next" : "main" } };
+  };
+  const answerRules = async () => {
+    rulesEntered.resolve();
+    if (options.hangRules) return new Promise<Response>(() => undefined);
+    if (options.rulesDown) return Response.json({}, { status: 503 });
+    const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
+      .map((check) => ({ context: check, integrationId: null }));
+    const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: "main",
+      baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
+        repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
+    return Response.json({ data: { repository } });
+  };
   const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
     access: async () => ({ kind: "ready", generation: "fixture", token: "fixture" }),
     fetchRequest: async (url, init) => {
@@ -80,21 +101,9 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       }
       let repository: object;
       if (query.includes("ReadinessHead")) {
-        heads++;
-        if (heads > 1) {
-          verified.resolve();
-          if (options.holdVerification) await releaseVerification.promise;
-        }
-        repository = { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && heads > 1 ? OTHER : HEAD, baseRefName: options.retargeted && heads > 1 ? "next" : "main" } };
+        repository = await answerHead();
       } else if (query.includes("RequiredChecks")) {
-        rulesEntered.resolve();
-        if (options.hangRules) return new Promise<Response>(() => undefined);
-        if (options.rulesDown) return Response.json({}, { status: 503 });
-        const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
-          .map((check) => ({ context: check, integrationId: null }));
-        repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: "main",
-          baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
-            repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
+        return answerRules();
       } else {
         assert.match(query, /object\(expression: \$head\)/u);
         assert.equal(variables.head, HEAD);
