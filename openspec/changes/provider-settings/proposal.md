@@ -9,7 +9,7 @@ The operator's goal of Dec 22, 2026 gives Settings three optional places, all fe
 This is the full design. "Not scheduled" below names the parts that nobody builds now.
 
 - Add a Providers section for accounts and keys, with no saved CLI or API choice. A new Gemini lane uses the gateway whenever its machine's gateway serves Gemini.
-- Use one agent adapter interface for all four kinds. Move the existing Claude and Codex CLI routes behind it and deliver Antigravity before managed Muse. The operator chose Meta plan sign-in through CLIProxyAPI for the Muse gateway on Dec 26, 2026; CAI-7311 still has to verify the signed-in route and billing.
+- Use one agent adapter interface for all four kinds. Move the existing Claude and Codex CLI routes behind it with managed placement for Gemini and Muse. The operator chose Meta plan sign-in through CLIProxyAPI for the Muse gateway on Dec 26, 2026; CAI-7311 still has to verify the signed-in route and billing.
 - For keyed routes other than Gemini and the paid keys that a balancer keeps, the gateway owner accepts encrypted key writes from Settings and authorizes each request for its lane or enrolled caller. Key replacement or removal closes connections using the previous generation.
 - Add CLIProxyAPI v8.1.23 as the third balancer for Gemini and Antigravity CLI (`agy`), following codex-lb's install pattern. It authenticates members with machine keys and keeps its production pool, upstream Gemini API keys or the operator's Google account, in its own named Docker volume. Turning it on in the live gateway is a separate operator step.
 - Once the Gemini balancer is finished, use the Claude and Codex rows to list, add, remove and re-login accounts in TeamClaude and codex-lb. The balancers own their accounts. Muse keeps one active account. Gemini pool keys are managed through CLIProxyAPI's gateway-local management API.
@@ -32,7 +32,7 @@ The sidecar and connector use the same route, billing and launch checks. The CAI
 
 ## Not scheduled
 
-Paid API keys for Claude and OpenAI through a key store, request grants and a forwarder of Cairn's own (design decisions 1 and 3) are not scheduled. The operator wants such keys, and the tasks of section 15 keep them in TeamClaude and the Gemini balancer instead. Fleet-wide provider policy, the shared adapter interface and launch authorization (tasks 3.1 and 3.2), and managed Muse wait as well. `tasks.md` says for what.
+Paid API keys for Claude and OpenAI through a key store, request grants and a forwarder of Cairn's own (design decisions 1 and 3) are not scheduled. The operator wants such keys, and the tasks of section 15 keep them in TeamClaude and the Gemini balancer instead. Fleet-wide provider policy, the shared adapter interface and launch authorization (tasks 3.1 and 3.2) also remain unscheduled. Managed Muse placement uses machines that report a Muse gateway and have Muse installed. `tasks.md` says for what.
 
 ## Out of scope
 

@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup can confirm saved answers on update. It installs and uninstalls host and member services, admits and revokes machines, and starts lanes via the local connector. An install or revoke reports a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review-panel process runs the listeners pool Claude and Codex seats and the Gemini seat send model requests through.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the local connector. Install and revoke can report a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command and send, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, reads like ready tickets.",
+      "details": "Setup registers it; the connector passes it to Codex lanes. The host reads the corpus; a member goes through its connector and sidecar, but not for aidb_conventions. Writes need the host the operator's record names, pass a secret scan, then wait for approval or go live. Agents can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, ready-ticket reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -2377,6 +2377,23 @@
         {
           "path": "packages/connector/src/github-token-kind.ts",
           "symbol": "readGitHubTokenViaRelay("
+        }
+      ]
+    },
+    {
+      "id": "cli-agent-send",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn agent send: a message, and whether it arrived",
+      "pointers": [
+        {
+          "path": "packages/cli/src/agent-send.ts",
+          "symbol": "async function requestAgentMessage("
+        },
+        {
+          "path": "packages/sidecar/src/agent-message.ts",
+          "symbol": "export function agentMessageDisposition("
         }
       ]
     },
