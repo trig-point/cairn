@@ -627,7 +627,7 @@ function bareUninstall(root: string, home: string, output: string[], { platform 
     print: (line) => output.push(line), docker: ABSENT_DOCKER, userPath: EMPTY_USER_PATH, git: { checkEditable: () => Promise.resolve(), read: () => Promise.resolve([]), replace: () => Promise.resolve() }, ...extra };
 }
 
-async function uninstallWithWindowsDocker(wslDiagnostic: string, check: (result: { code: number; output: string[]; record: string; receipt: string }) => Promise<void>) {
+async function uninstallWithWindowsDocker(wslDiagnostic: string, check: (result: { code: number; output: string[]; record: string; receipt: string; rerun: () => Promise<number> }) => Promise<void>) {
   await bareHome(async (root, home) => {
     const output: string[] = [], context = bareUninstall(root, home, output, { platform: "win32" });
     const { environment, platform } = context;
@@ -643,23 +643,27 @@ async function uninstallWithWindowsDocker(wslDiagnostic: string, check: (result:
         ? String.raw`open \\.\pipe\dockerDesktopLinuxEngine: The system cannot find the file specified.` : wslDiagnostic });
     });
     const code = await runUninstallCommand(["--yes"], { ...context, docker });
-    await check({ code, output, record, receipt });
+    await check({ code, output, record, receipt, rerun: () => { output.length = 0; return runUninstallCommand(["--yes"], { ...context, docker }); } });
   });
 }
 
-void test("Windows uninstall clears its records and reports leftovers when Docker Desktop is stopped", () =>
-  uninstallWithWindowsDocker("Windows Subsystem for Linux has no installed distributions.", async ({ code, output, record, receipt }) => {
-    assert.equal(code, 0, output.join("\n"));
-    assert.deepEqual(await Promise.all([record, receipt].map(exists)), [false, false]);
-    const leftovers = ["container teamclaude", `image ${TEAMCLAUDE_IMAGE}`, "volume teamclaude-data"];
-    assert.deepEqual(output.filter((line) => line.startsWith("Left Docker ")), leftovers.map((item) => `Left Docker ${item}: server unreachable.`));
-  }));
-
-void test("Windows uninstall keeps its records when the Docker pipe is missing and WSL denies access", () =>
-  uninstallWithWindowsDocker("Access is denied.", async ({ code, output, record, receipt }) => {
+for (const [name, wslDiagnostic] of [
+  ["Docker Desktop is stopped", "Windows Subsystem for Linux has no installed distributions."],
+  ["the Docker pipe is missing and WSL denies access", "Access is denied."],
+] as const) void test(`Windows uninstall removes nothing when ${name}`, () =>
+  uninstallWithWindowsDocker(wslDiagnostic, async ({ code, output, record, receipt, rerun }) => {
     assert.equal(code, 1, output.join("\n"));
-    assert.match(output.join("\n"), /Docker is unavailable.*Access is denied/u);
+    assert.ok(output.includes("Nothing removed. Docker did not answer. Start it, then run: cairn uninstall"), output.join("\n"));
+    assert.ok(output.some((line) => line.includes(wslDiagnostic)), output.join("\n"));
     assert.deepEqual(await Promise.all([record, receipt].map(exists)), [true, true]);
+    if (wslDiagnostic === "Access is denied.") return;
+    // Docker is gone for good: the edit the line above names lets the uninstall through.
+    const saved = JSON.parse(await readFile(record, "utf8")) as Record<string, unknown>;
+    delete saved.modelGateway;
+    await writeFile(record, JSON.stringify(saved));
+    assert.equal(await rerun(), 0, output.join("\n"));
+    assert.deepEqual(output.filter((line) => line.startsWith("Left Docker ")), ["Left Docker volume teamclaude-data: server unreachable."]);
+    assert.deepEqual(await Promise.all([record, receipt].map(exists)), [false, false]);
   }));
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
