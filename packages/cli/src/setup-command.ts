@@ -510,6 +510,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     const jobs = adoptJobs(values["adopt-connector"], values["adopt-herdr"]);
     if (jobs !== undefined) requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
+    if (jobs !== undefined) await refuseKeptGateways(options);
     const adopted = jobs === undefined ? undefined : await adoptConnector(jobs, selected, values, options, prompt, signal);
     if (typeof adopted === "number") return adopted;
     if (adopted === undefined) await requireNoMemberHandoff(options.environment);
@@ -519,6 +520,8 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     if (values["add-gateway"] === true && gatewayAlreadyChosen(selected, values, previous, options)) return 0;
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
     if (answered !== undefined) return answered;
+    // Before the first question.
+    if (selected !== "check") await refuseKeptGateways(options);
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       let readError: unknown;
@@ -539,6 +542,11 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
+}
+
+async function refuseKeptGateways({ environment }: SetupCommandOptions): Promise<void> {
+  const kept = await keptGatewaysRefusal(environment);
+  requireSetup(kept === undefined, kept ?? "");
 }
 
 /** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */
@@ -663,8 +671,6 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
     await preflightLegacyCorpus(options, legacySetup);
-    const kept = await keptGatewaysRefusal(options.environment);
-    requireSetup(kept === undefined, kept ?? "");
     await requireOpenGateway(answers, options.environment);
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
       () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),

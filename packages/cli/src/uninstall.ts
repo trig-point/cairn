@@ -811,7 +811,7 @@ async function discoverUninstall(argumentsList: readonly string[], context: Unin
   const receiptPaths = (loaded.receipt?.entries ?? []).flatMap((entry) =>
     (entry.kind === "file" || entry.kind === "folder") && entry.ownership === "created" ? [entry.path] : []);
   const decided = await decideKeeping({ requested: argumentsList.includes(KEEP_OPTION), home: paths.home, cairnState: paths.cairnState, configPath: paths.configPath,
-    platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker, address: ownAddress(context.docker) });
+    platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker, address: ownAddress(context.docker), environment: context.environment });
   if ("refusal" in decided) return decided;
   context = { ...context, keeping: decided.keeping };
   const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);
@@ -894,7 +894,8 @@ async function uninstallWithCommands(argumentsList: readonly string[], context: 
     }
     const unreadable = await installWait(context, "Checking Docker", context.clock ?? admissionClock, async () => {
       const { engines, state } = await gatewayEvidence(record, paths.cairnState, initial, context);
-      return unreadableGateways(engines, { record: paths.recordPath, receipt: loaded.receipt?.entries.some((entry) => entry.kind === "docker") === true ? loaded.path : undefined, state },
+      return unreadableGateways(engines, { record: paths.recordPath, receipt: loaded.receipt?.entries.some((entry) => entry.kind === "docker") === true ? loaded.path : undefined, state,
+        receiptAddress: ownAddress(context.docker), config: paths.configPath, environment: context.environment },
         argumentsList.includes(KEEP_OPTION) ? `cairn uninstall ${KEEP_OPTION}` : "cairn uninstall");
     });
     if (unreadable.length > 0) { unreadable.forEach(context.print); return 1; }
