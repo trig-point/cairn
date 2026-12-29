@@ -162,7 +162,7 @@ export function AgentTopBar({
           tabIndex={-1}
         >
           {/* Stop stays when the header collapses: it has no other place while the message box is out of sight. */}
-          <div className={collapsed ? "flex shrink-0 items-center [&>:not([data-walk=agent-stop])]:hidden" : "flex min-w-0 flex-wrap items-center gap-1"}>
+          <div className={collapsed ? "flex shrink-0 items-center [&>:not([data-walk=agent-stop])]:hidden" : "flex min-w-0 flex-wrap items-center gap-1 in-data-[agent-surface-layout=phone]:has-[[data-walk=agent-stop]]:flex-nowrap"}>
             {commands}
             <div className="contents" ref={setRenameTarget} />
             {kill}

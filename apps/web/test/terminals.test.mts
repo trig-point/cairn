@@ -722,7 +722,18 @@ void test("at phone width an open or collapsed header shows one Stop in either v
     const header = async () => (await page.locator("[data-agent-top-bar]").boundingBox())!.height;
     await page.getByRole("tab", { name: "Terminal" }).click();
     const idle = await header();
-    assert.ok(idle <= 97, "the idle header stays within its height before Stop was added");
+    const withoutStop = await page.locator("[data-agent-top-bar]").evaluate((bar) => {
+      const button = bar.querySelector<HTMLButtonElement>('[data-walk="agent-stop"]');
+      if (button === null) throw new Error("Missing reserved Stop button");
+      const display = button.style.display;
+      button.style.display = "none";
+      try {
+        return bar.getBoundingClientRect().height;
+      } finally {
+        button.style.display = display;
+      }
+    });
+    assert.equal(idle, withoutStop, "reserving Stop adds no height to the open terminal header");
     await page.getByRole("button", { name: "Collapse agent header" }).click();
     assert.equal(await header(), 28, "the collapsed terminal header stays short while idle");
     await page.getByRole("button", { name: "Expand agent header" }).click();
