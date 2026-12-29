@@ -159,6 +159,7 @@ class SteppedTime {
 }
 
 type SendOptions = Readonly<{
+  codexSkills?: ActionExecutorOptions["codexSkills"];
   attachments?: PromptAttachmentPort; platform?: NodeJS.Platform; firstBrief?: string; clock?: () => number; frames?: string[]; diagnostics?: string[];
   causes?: unknown[];
   budgetMs?: number; time?: SteppedTime; resizePane?: ActionExecutorOptions["resizePane"];
@@ -176,6 +177,7 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
   const time = options.clock === undefined ? options.time ?? new SteppedTime() : undefined;
   const executor = new ActionExecutor({
     nodeId: NODE_ID,
+    codexSkills: options.codexSkills,
     platform: options.platform ?? "linux",
     ...(options.clock === undefined ? {} : { clock: options.clock }),
     ...(time === undefined ? {} : { clock: time.clock, timer: time.timer }),
@@ -219,6 +221,23 @@ async function sendPrompt(daemon: ActionDaemonRequestClient, guarded: boolean, o
   assert.ok(reply !== undefined, "the action replied");
   return reply;
 }
+
+void test("the prompt writer expands only leading Codex skills and preserves arguments", async () => {
+  for (const [kind, typed, delivered] of [
+    ["codex", "/watch", "$watch"],
+    ["codex", "/logbook  with details", "$logbook  with details"],
+    ["codex", "/status", "/status"],
+    ["codex", "/unknown", "/unknown"],
+    ["codex", "$watch", "$watch"],
+    ["codex", "/watch/path", "/watch/path"],
+    ["claude", "/watch", "/watch"],
+  ] as const) {
+    const daemon = new GuardDaemon(kind, IDLE_SCREEN);
+    const reply = await sendPrompt(daemon, false, { sessionCommand: typed, codexSkills: () => ["/watch", "/logbook", "/status"] });
+    assert.equal(reply.outcome, "ok");
+    assert.equal(daemon.calls.find((call) => call.method === "agent.prompt")?.params.text, delivered, `${kind} ${typed}`);
+  }
+});
 
 void test("a bound prompt refuses a replacement terminal or session before typing", async () => {
   for (const expectedAgent of [{ terminalId: "old", sessionId: SESSION_ID }, { terminalId: "term_fixture", sessionId: "old" }]) {

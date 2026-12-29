@@ -929,6 +929,7 @@ export async function buildConnector(
     transcript: {
       readers: {
         codex: new CodexTranscriptReader({
+          displaySkillSend: (sessionId, itemId, startedAt, text) => slashCommands.codexSends.display(sessionId, itemId, startedAt, text),
           server: sharedCodexAppServer,
           threadListed: threadListedThroughDaemon(
             (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),

@@ -8,7 +8,7 @@ import test from "node:test";
 import { discoverSlashCommands, SlashCommandReader } from "../src/slash-commands.ts";
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 
-void test("discovery reads commands, nested names, invocable skills, scoped plugins and excludes Codex custom invocations", async () => {
+void test("discovery reads Claude commands and scoped plugins and lists Codex skills as slash commands", async () => {
   const root = await mkdtemp(join(tmpdir(), "slash-commands-"));
   const claudeHome = join(root, "claude");
   const codexHome = join(root, "codex");
@@ -25,6 +25,9 @@ void test("discovery reads commands, nested names, invocable skills, scoped plug
     await write(join(claudeHome, "skills", "hidden", "SKILL.md"), "---\nname: hidden\nuser-invocable: false\n---\nsecret");
     await write(join(claudeHome, "commands", "broken.md"), "---\ndescription: [unterminated\n---");
     await write(join(codexHome, "prompts", "draft.md"), "---\ndescription: Draft a PR\n---\nsecret");
+    await write(join(codexHome, "skills", "watch", "SKILL.md"), "---\nname: watch\ndescription: Watch the lane\n---");
+    await write(join(root, ".agents", "skills", "status", "SKILL.md"), "---\nname: status\ndescription: Status skill\n---");
+    await write(join(cwd, ".agents", "skills", "logbook", "SKILL.md"), "---\nname: logbook\ndescription: Write the logbook\n---");
     await write(join(cwd, ".claude", "commands", "local.md"), "---\ndescription: Project command\n---");
     await write(join(plugin, "commands", "review.md"), "---\ndescription: Review changes\n---");
     await write(join(claudeHome, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: {
@@ -41,7 +44,8 @@ void test("discovery reads commands, nested names, invocable skills, scoped plug
     assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "claude", cwd, projectOnly: true }), [
       { name: "/local", description: "Project command" },
     ]);
-    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex" }), []);
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex" }), [{ name: "/watch", description: "Watch the lane" }]);
+    assert.deepEqual(await discoverSlashCommands({ ...options, agentKind: "codex", cwd, projectOnly: true }), [{ name: "/logbook", description: "Write the logbook" }]);
     assert.ok(diagnostics.some((message) => message.includes("broken.md")));
     assert.equal(JSON.stringify(await discoverSlashCommands({ ...options, agentKind: "claude" })).includes("secret"), false);
   } finally { await rm(root, { recursive: true, force: true }); }

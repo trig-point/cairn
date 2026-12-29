@@ -51,6 +51,7 @@ const VENDOR_KIND_SHAPE = /^[A-Za-z][A-Za-z0-9]{0,39}$/u;
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "declined"]);
 
 export type CodexTranscriptReaderOptions = Readonly<{
+  displaySkillSend?: (sessionId: string, itemId: string, startedAt: unknown, text: string) => string;
   server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
@@ -514,7 +515,9 @@ export class CodexTranscriptReader implements TranscriptReader {
       remainingMs: () => context.deadline - this.#now(),
       signal: context.signal,
     });
-    return parseVendorPage(result, from, context.mask);
+    const display = this.#options.displaySkillSend;
+    return parseVendorPage(result, from, context.mask, display === undefined ? undefined
+      : (entry, text) => display(context.threadId, entry.itemId, entry.startedAtMs, text));
   }
 
   async #notSupportedYet(context: ReadContext): Promise<TranscriptReaderPage> {
@@ -583,9 +586,10 @@ export function agentListNamesThread(result: Readonly<Record<string, unknown>>, 
 }
 
 type MappedEntry = Readonly<{ item?: MaskedItem; unknownKind?: string }>;
+type UserTextDisplay = (entry: Omit<RawEntry, "mapped">, text: string) => string;
 
 /** One vendor entry as a transcript item, or nothing; an unknown kind is named so it can be counted. */
-function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedEntry {
+function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask, display?: UserTextDisplay): MappedEntry {
   const { item } = entry;
   const base = {
     itemId: entry.itemId,
@@ -593,7 +597,8 @@ function mapCodexEntry(entry: Omit<RawEntry, "mapped">, mask: TextMask): MappedE
   };
   switch (entry.kind) {
     case "userMessage": {
-      const text = mask(userText(item.content));
+      const rawText = userText(item.content);
+      const text = mask(display === undefined ? rawText : display(entry, rawText));
       if (text.trim() === CAIRN_CODEX_SESSION_LINE) {
         return {};
       }
@@ -773,7 +778,7 @@ function codexItemId(vendorId: string): string {
   return `cx-${createHash("sha256").update(vendorId, "utf8").digest("base64url").slice(0, 32)}`;
 }
 
-function parseVendorPage(result: unknown, from: string | null, mask: TextMask): VendorPage {
+function parseVendorPage(result: unknown, from: string | null, mask: TextMask, display?: UserTextDisplay): VendorPage {
   if (!isRecord(result) || !Array.isArray(result.data)) {
     throw new Error("codex thread/items/list reply had no data list");
   }
@@ -797,7 +802,7 @@ function parseVendorPage(result: unknown, from: string | null, mask: TextMask): 
       startedAtMs: value.startedAtMs,
       completedAtMs: value.completedAtMs,
       position: { from, skip: index },
-      mapped: () => mapped ??= mapCodexEntry(entry, mask),
+      mapped: () => mapped ??= mapCodexEntry(entry, mask, display),
     };
     return entry;
   });

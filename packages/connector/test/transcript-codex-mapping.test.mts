@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { CodexSkillSends } from "../src/slash-commands.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -100,13 +101,14 @@ class FakeThread {
 
 type Listing = (threadId: string, bound: ListingBound) => Promise<boolean>;
 
-function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true)) {
+function readerOver(thread: FakeThread, threadListed: Listing = () => Promise.resolve(true), skillSends?: CodexSkillSends) {
   const diagnostics: string[] = [];
   const reader = new CodexTranscriptReader({
     openMask: transcriptMask([]),
     server: { call: thread.call, codexVersion: "0.159.0" },
     threadListed,
     onDiagnostic: (message) => diagnostics.push(message),
+    ...(skillSends === undefined ? {} : { displaySkillSend: skillSends.display.bind(skillSends) }),
     now: () => 0,
   });
   return { reader, diagnostics };
@@ -142,6 +144,21 @@ function messageEntry(type: "userMessage" | "agentMessage", id: string, text: st
     : { type, id, text, phase: "final_answer", memoryCitation: null, delivery: null, questions: null };
   return { turnId: "00000000-0000-4000-8000-0000000000f1", item, startedAtMs, completedAtMs: startedAtMs };
 }
+
+void test("Codex transcript displays the slash from a Cairn skill send", async () => {
+  const sends = new CodexSkillSends();
+  const sentAt = 1_790_737_624_129;
+  sends.record(THREAD_ID, "$watch  this lane", sentAt);
+  const thread = new FakeThread([
+    messageEntry("userMessage", "earlier", "$watch  this lane", sentAt - 1),
+    messageEntry("userMessage", "sent", "$watch  this lane", sentAt),
+  ]);
+  const { reader } = readerOver(thread, undefined, sends);
+  const texts = async () => items(await reader.read(request())).flatMap((item) => item.kind === "you" ? [item.text] : []);
+  assert.deepEqual(await texts(), ["/watch  this lane", "$watch  this lane"]);
+  thread.entries.push(messageEntry("userMessage", "later", "$watch  this lane", sentAt + 1));
+  assert.deepEqual(await texts(), ["$watch  this lane", "/watch  this lane", "$watch  this lane"]);
+});
 
 function executorBudget(inlineClipBytes: number, replyFrameBytes: number) {
   return {

@@ -22,6 +22,26 @@ type DiscoveryOptions = Readonly<{
   onDiagnostic: (message: string, diagnostic?: SlashDiagnostic) => void;
 }>;
 type Metadata = Readonly<{ name?: string; description: string; invocable: boolean }>;
+
+// Codex owns these names in codex-rs/tui/src/slash_command.rs (rust-v0.177.3), including aliases.
+const CODEX_COMMANDS = new Set([
+  "/model", "/presets", "/daybreak", "/ide", "/permissions", "/keymap", "/vim", "/setup-default-sandbox",
+  "/experimental", "/approve", "/memories", "/skills", "/import", "/hooks", "/review", "/rename", "/new",
+  "/archive", "/delete", "/resume", "/fork", "/worktree", "/app", "/init", "/compact", "/config", "/recap",
+  "/plan", "/voice", "/goal", "/agents", "/dot", "/side", "/btw", "/copy", "/export", "/raw", "/tui",
+  "/diff", "/mention", "/status", "/daemon", "/rc", "/remote", "/warnings", "/cd", "/pwd", "/cwd", "/usage",
+  "/debug-config", "/title", "/statusline", "/theme", "/pets", "/pet", "/mcp", "/apps", "/plugins", "/logout",
+  "/quit", "/exit", "/feedback", "/rollout", "/ps", "/stop", "/clean", "/clear", "/test-approval", "/subagents",
+  "/debug-m-drop", "/debug-m-update", "/approvals",
+]);
+
+const commandName = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
+
+export function codexSkillCandidate(text: string): string | undefined {
+  if (!text.startsWith("/")) return undefined;
+  const [name] = text.split(/\s/u, 1);
+  return name !== undefined && commandName.test(name) && !CODEX_COMMANDS.has(name) ? name : undefined;
+}
 type Scan = Readonly<{
   options: DiscoveryOptions;
   resolver: LinkResolver;
@@ -132,7 +152,7 @@ async function directory(path: string, root: RootScan, label: string): Promise<s
 
 function addCommand(found: Map<string, SlashCommand>, name: string, info: Metadata | undefined, root: RootScan, label: string): void {
   if (info === undefined || !info.invocable) return;
-  if (!new RegExp(SLASH_COMMAND_NAME_PATTERN, "u").test(name)) {
+  if (!commandName.test(name)) {
     rootProblem(root, label, "invalid name");
     return;
   }
@@ -357,6 +377,15 @@ export async function discoverSlashCommands(options: DiscoveryOptions): Promise<
       await scanRoot(entries, scan, "project", ".claude/skills", join(project, ".claude", "skills"), (root, found) => skills(root, "", found));
     }
     await scanRoot(entries, scan, "plugin", "plugins/installed_plugins.json", join(options.claudeHome, "plugins", "installed_plugins.json"), plugins);
+  } else if (options.agentKind === "codex") {
+    const homeSkills = join(scan.home.logical, ".agents", "skills");
+    if (!options.projectOnly) {
+      await scanRoot(entries, scan, "user", ".agents/skills", homeSkills, (root, found) => skills(root, "", found));
+      await scanRoot(entries, scan, "user", "codex/skills", join(options.codexHome, "skills"), (root, found) => skills(root, "", found));
+    } else if (cwd !== undefined && !(await aliased(scan, ".agents", ".agents", join(scan.home.logical, ".agents")))) {
+      await scanRoot(entries, scan, "project", ".agents/skills", join(scan.project?.real ?? cwd, ".agents", "skills"), (root, found) => skills(root, "", found));
+    }
+    for (const name of CODEX_COMMANDS) entries.delete(name);
   } else if (options.agentKind === "gemini") {
     const home = scan.home.logical;
     if (!options.projectOnly) {
@@ -401,12 +430,12 @@ class ProblemLog {
   }
 }
 
-type ProjectCommandKind = "claude" | "gemini";
+type ProjectCommandKind = "claude" | "codex" | "gemini";
 
 // Herdr reports a Gemini lane as `agy`; resolve aliases to the contract kind first.
 function projectCommandKind(agent: string | undefined): ProjectCommandKind | undefined {
   const kind = supportedAgentKindFor(agent);
-  return kind === "claude" || kind === "gemini" ? kind : undefined;
+  return kind === "claude" || kind === "codex" || kind === "gemini" ? kind : undefined;
 }
 
 function projectKey(agentKind: ProjectCommandKind, cwd: string): string {
@@ -414,8 +443,30 @@ function projectKey(agentKind: ProjectCommandKind, cwd: string): string {
 }
 
 const MACHINE_OWNER = "";
+const MAX_CODEX_SKILL_SENDS = 256;
+
+export class CodexSkillSends {
+  readonly #recent: { sessionId: string; hash: string; sentAt: number; itemId?: string }[] = [];
+
+  public record(sessionId: string, text: string, sentAt: number): void {
+    if (this.#recent.length === MAX_CODEX_SKILL_SENDS) this.#recent.shift();
+    this.#recent.push({ sessionId: sessionId.toLowerCase(), hash: createHash("sha256").update(text).digest("hex"), sentAt });
+  }
+
+  public display(sessionId: string, itemId: string, startedAt: unknown, text: string): string {
+    if (!text.startsWith("$")) return text;
+    const hash = createHash("sha256").update(text).digest("hex");
+    const send = this.#recent.find((record) => record.sessionId === sessionId && record.hash === hash && record.itemId === itemId)
+      ?? this.#recent.find((record) => record.sessionId === sessionId && record.hash === hash && record.itemId === undefined
+        && typeof startedAt === "number" && record.sentAt <= startedAt);
+    if (send === undefined) return text;
+    send.itemId = itemId;
+    return `/${text.slice(1)}`;
+  }
+}
 
 export class SlashCommandReader {
+  public readonly codexSends = new CodexSkillSends();
   readonly #options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">;
   readonly #problems: ProblemLog;
   readonly #machineRoots = new Map<string, RootRecord>();
@@ -436,6 +487,11 @@ export class SlashCommandReader {
     return () => { this.#listeners.delete(listener); };
   }
   public current(): MachineSlashCommands | undefined { return this.#current; }
+
+  public codexSkillNames(cwd: string | undefined): readonly string[] {
+    const project = cwd === undefined ? undefined : this.#projects.get(projectKey("codex", cwd));
+    return [...(this.#current?.codex ?? []), ...(project ?? [])].map((command) => command.name);
+  }
   public start(): void {
     this.#timer = setInterval(() => { void this.refresh(); }, REFRESH_MS);
     this.#timer.unref();

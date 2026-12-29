@@ -839,6 +839,8 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
+          codexSkills: options.slashCommands === undefined ? undefined : (cwd) => options.slashCommands!.codexSkillNames(cwd),
+          recordCodexSkillSend: (sessionId, text, sentAt) => options.slashCommands?.codexSends.record(sessionId, text, sentAt),
           ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
           reviewRoundWrite: options.reviewRoundWrite,

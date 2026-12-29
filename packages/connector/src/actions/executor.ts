@@ -217,6 +217,7 @@ import {
 } from "../launch-identity.ts";
 import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
+import { codexSkillCandidate } from "../slash-commands.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
 import { PaneResizeNotAdmittedError, sameOccupant } from "./pane-resize.ts";
 import {
@@ -372,6 +373,8 @@ type ConfiguredDirectoryResolverPort = DirectoryResolverPort & Readonly<{
 }>;
 
 export type ActionExecutorOptions = Readonly<{
+  codexSkills?: ((cwd: string | undefined) => readonly string[]) | undefined;
+  recordCodexSkillSend?: ((sessionId: string, text: string, sentAt: number) => void) | undefined;
   workspaceEnvironment?: typeof prepareWindowsLaneEnvironment;
   githubLaneCommands?: string | undefined;
   githubLaneReady?: (() => boolean) | undefined;
@@ -1331,6 +1334,8 @@ export class ActionExecutor {
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
+  private readonly codexSkills: ActionExecutorOptions["codexSkills"];
+  private readonly recordCodexSkillSend: ActionExecutorOptions["recordCodexSkillSend"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
   private readonly laneHiddenSkills: LaneHiddenSkillsConfig | undefined;
@@ -1466,6 +1471,8 @@ export class ActionExecutor {
     this.claudePermissionMode = options.claudePermissionMode;
     this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
+    this.codexSkills = options.codexSkills;
+    this.recordCodexSkillSend = options.recordCodexSkillSend;
     this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
     this.laneHiddenSkills = options.laneHiddenSkills;
@@ -3644,7 +3651,16 @@ export class ActionExecutor {
         verifyText = true;
         textBaseline = await this.textPromptBaseline(entry, payload.paneId);
       }
-      prompted = await this.writePromptDelivery(entry, payload.paneId, images?.text ?? payload.text, deliveryTarget);
+      const text = images?.text ?? payload.text;
+      const skill = this.codexSkills === undefined ? undefined : codexSkillCandidate(text);
+      const target = skill === undefined ? undefined : agent ?? asOptionalRecord(await this.paneAgent(entry, payload.paneId, { readOnly: true }));
+      const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
+      const expanded = skill !== undefined && deliveryKindOfAgent(target) === "codex" && this.codexSkills?.(cwd).includes(skill);
+      const delivered = expanded ? `$${text.slice(1)}` : text;
+      const sentAt = Date.now();
+      prompted = await this.writePromptDelivery(entry, payload.paneId, delivered, deliveryTarget);
+      const sessionId = asOptionalRecord(target?.agent_session)?.value;
+      if (expanded && typeof sessionId === "string") this.recordCodexSkillSend?.(sessionId, delivered, sentAt);
     } catch (error: unknown) {
       await images?.afterFailure();
       throw error;
