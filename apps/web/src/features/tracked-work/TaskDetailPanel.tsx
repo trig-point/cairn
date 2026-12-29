@@ -134,6 +134,7 @@ export function TaskDetailPanel({ detail, request, onClose, onOpen, onOpenProjec
     <Dialog open={view !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         aria-describedby={undefined}
+        data-side-drawer=""
         className="top-0 right-0 left-auto h-full max-h-none w-full max-w-[min(36rem,100%)] translate-x-0 translate-y-0 content-start overflow-y-auto rounded-none border-y-0 border-r-0 bg-surface p-5 sm:max-w-[36rem]"
       >
         {view && <TaskDetailBody key={view.key} view={view} onOpen={onOpen} onOpenProjectTicket={onOpenProjectTicket} renderTitle={title} />}
