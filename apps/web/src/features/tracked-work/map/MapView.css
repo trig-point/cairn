@@ -148,6 +148,12 @@ main:has(.tracked-map__canvas),
 }
 
 .tracked-map .diagram-card-title,
+.tracked-map .diagram-card-line {
+  display: block;
+  overflow: visible;
+}
+
+.tracked-map .diagram-card-title,
 .tracked-map .diagram-card-line,
 .tracked-map .diagram-chip {
   overflow-wrap: anywhere;

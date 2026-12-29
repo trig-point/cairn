@@ -279,10 +279,6 @@
   min-width: 0;
 }
 
-[data-layout-range="desktop"] .tracked-work-project__orchestrator > span {
-  flex: none;
-}
-
 .tracked-work-project__warnings {
   flex: 1 1 7rem;
   min-width: 7rem;

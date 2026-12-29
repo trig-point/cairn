@@ -316,7 +316,7 @@ void test("CAI-7813: finishing the last task preserves the map viewport with fin
     const viewport = page.locator(".react-flow__viewport");
     const transform = () => viewport.evaluate((element) => (element as HTMLElement).style.transform);
     const beforeZoom = await transform();
-    await page.getByRole("button", { name: "Zoom In" }).click();
+    await page.getByRole("button", { name: /^zoom in$/iu }).click();
     await page.waitForFunction((before) => document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform !== before, beforeZoom);
     const zoomed = await transform();
     await page.evaluate((next) => window.refreshTrackedWork!(next), {
@@ -324,8 +324,39 @@ void test("CAI-7813: finishing the last task preserves the map viewport with fin
     });
     await page.getByText("All 5 tasks done").waitFor();
     await page.getByRole("button", { name: "Fold 5 done" }).waitFor();
-    await page.locator(".react-flow__node").nth(1).waitFor();
+    await page.locator(".react-flow__node .diagram-chip").getByText("4 of 4 done", { exact: true }).waitFor();
     assert.equal(await transform(), zoomed);
+    await closeDashboardPage(page);
+  });
+});
+
+void test("CAI-7813: the map wraps task chips and fits them inside the measured card", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const base = unevenKeel();
+    const keel = base.keel!;
+    const waitsFor = "The operator to confirm the recorded ticket details and choose which of the outstanding work items can proceed";
+    const detail: ProjectDetail = {
+      ...base, keel: { ...keel, tasks: keel.tasks.map((task) => task.task === "2.1" ? { ...task, waitsFor } : task) },
+    };
+    const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+      trackedWork: true, route: "/tracked-work?project=antigravity", trackedWorkDetail: detail,
+    });
+    await page.getByRole("tab", { name: "Map" }).click();
+    await page.getByLabel("Show", { exact: true }).selectOption({ label: "1. Build" });
+    const card = page.locator(".react-flow__node[data-id='task:2.1'] .diagram-card");
+    const dimensions = await card.evaluate((element) => {
+      const drawn = element as HTMLElement;
+      const chip = drawn.querySelector<HTMLElement>(".diagram-chip:last-child")!;
+      const measured = [...document.querySelectorAll<HTMLElement>(".diagram-measure .diagram-card")]
+        .find((candidate) => candidate.textContent === drawn.textContent)!;
+      return {
+        cuts: [drawn, chip].some((part) => part.scrollHeight > part.clientHeight + 1 || part.scrollWidth > part.clientWidth + 1),
+        drawnHeight: drawn.offsetHeight,
+        measuredHeight: measured.offsetHeight,
+      };
+    });
+    assert.equal(dimensions.cuts, false);
+    assert.equal(dimensions.drawnHeight, dimensions.measuredHeight);
     await closeDashboardPage(page);
   });
 });

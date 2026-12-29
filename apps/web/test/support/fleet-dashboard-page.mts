@@ -95,8 +95,9 @@ declare global {
     storyRoles?: StoryRoles;
     /** The real-size host behind tracked work, when the page was opened with `realSize`. */
     realSizeHost?: import("./tracked-work-real-size.mts").RealSizeHost;
-    /** Once set, the tracked work host keeps each page read here until the test answers or fails it. */
+    /** Serves revised detail on the next refresh. */
     refreshTrackedWork?: (detail: ProjectDetail) => Promise<void>;
+    /** Once set, the tracked work host keeps each page read here until the test answers or fails it. */
     heldReads?: { readonly project: string | null; readonly answer: () => Promise<void>; readonly fail: () => Promise<void> }[];
     /** While true, the tracked work host keeps the reply to a removal or an orchestrator choice until `releaseReply` runs. */
     holdReply?: boolean;
