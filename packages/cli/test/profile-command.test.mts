@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { PROFILE_CONTROL_PATH } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { MAX_PROFILE_FRAME_BYTES } from "@cairn/contract/fleet";
 import { buildInstallConfig } from "@cairn/contract/install-config";
@@ -203,4 +206,29 @@ void test("profile requests show elapsed time off a terminal", async (context) =
   });
   assert.equal(result, 1);
   assert.equal(progress[0], "cairn: profile history (0s)\n");
+});
+
+void test("host profile history posts the program passphrase to the numeric sidecar", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "cairn-profile-control-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const authToken = randomBytes(32).toString("base64url");
+  const history = { revisions: [] };
+  const server = createServer((request, response) => {
+    const target = new URL(request.url ?? "/", "http://127.0.0.1");
+    const allowed = request.method === "POST" && request.headers.authorization === `Bearer ${authToken}`
+      && target.pathname === PROFILE_CONTROL_PATH && target.searchParams.get("action") === "history";
+    response.writeHead(allowed ? 200 : 403, { "content-type": "application/json" });
+    response.end(JSON.stringify(allowed ? history : { error: "Profile control request refused" }));
+  });
+  context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const environment = { HOME: home, USERPROFILE: home, APPDATA: join(home, "appdata"), LOCALAPPDATA: join(home, "localappdata") };
+  const configPath = resolveConfigFilePath(environment);
+  const config = buildInstallConfig({ role: "member", nodeId: "fixture-host", uplinkUrl: "wss://127.0.0.1", environment });
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(configPath, JSON.stringify({ ...config, sidecar: { ...config.sidecar, authToken, port: (server.address() as { port: number }).port } }));
+  const output: string[] = [];
+  const result = await runProfileCommand(["--host", "history"], { environment, print: line => output.push(line), warn: () => undefined });
+  assert.deepEqual([result, output], [0, [JSON.stringify(history)]]);
 });

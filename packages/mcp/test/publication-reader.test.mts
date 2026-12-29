@@ -68,7 +68,7 @@ void test("publication asks the numeric IPv6 sidecar with the program credential
 	assert.equal((await read("/snapshot")).state, "current");
 	assert.equal(sidecar.connections.length, 1);
 	assert.equal(sidecar.connections[0]?.origin, SIDECAR_ORIGIN);
-	assert.ok(sidecar.connections[0]?.protocols.split(",").map(value => value.trim()).includes(targetFor(sidecar.port).protocols[1]!), "The publication read presents the configured passphrase");
+	assert.ok(sidecar.connections[0]?.protocols.split(",").map(value => value.trim()).includes(targetFor(sidecar.port).protocols[1]), "The publication read presents the configured passphrase");
 });
 
 void test("a change of canonical node, sidecar target or token drops the stored reply", async () => {

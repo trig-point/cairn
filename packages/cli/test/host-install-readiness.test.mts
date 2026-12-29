@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { parseServerMessage, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
+import { decodeSocketText } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
 import { serviceName, type ServiceSpec } from "@cairn/host-service";
@@ -134,11 +135,11 @@ void test("host readiness uses the numeric IPv6 authority and passphrase for its
     sockets.on("connection", (socket, request) => {
       upgrade.resolve({ host: request.headers.host, protocols: request.headers["sec-websocket-protocol"] });
       socket.once("message", (bytes) => {
-        const hello = JSON.parse(String(bytes)) as { type: string; requestId: string };
+        const hello = JSON.parse(decodeSocketText(bytes)) as { type: string; requestId: string };
         assert.equal(hello.type, "hello");
         socket.send(JSON.stringify({ type: "hello.ack", requestId: hello.requestId, protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [], ownerId: "readiness-program" }));
         socket.once("message", (subscription) => {
-          assert.equal((JSON.parse(String(subscription)) as { type: string }).type, "agent.feed.subscribe");
+          assert.equal((JSON.parse(decodeSocketText(subscription)) as { type: string }).type, "agent.feed.subscribe");
           socket.send(JSON.stringify(hostReporting({ claude: "present", codex: "present" })));
         });
       });
