@@ -363,6 +363,7 @@ export {
   cliVersionAtLeast,
   cliVersionParts,
   codexVersionRefusalLine,
+  geminiModelMismatchLine,
   isCodexSemVer,
   isSupportedManagedCodexVersion,
 } from "./managed-cli.ts";

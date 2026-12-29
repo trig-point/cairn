@@ -59,3 +59,10 @@ export function codexVersionRefusalLine(requiredVersion: string, found: string):
   const shown = found === CODEX_VERSION_UNREADABLE ? "an unreadable version" : found;
   return `Codex ${requiredVersion} or newer required, found ${shown}.`;
 }
+
+/** The one caller line when agy reports running another model than the one asked for. */
+export function geminiModelMismatchLine(requestedModel: string, actualModel: string, agentEnded: boolean): string {
+  return agentEnded
+    ? `agy ran ${actualModel} instead of ${requestedModel}.`
+    : `agy ran ${actualModel} instead of ${requestedModel}, and the process could not be proved so it was left running.`;
+}

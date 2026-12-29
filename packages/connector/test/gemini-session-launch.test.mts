@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 
 import {
+  geminiModelMismatch,
   parseGeminiModelAndEffort,
   readGeminiNewestAnswer,
+  readGeminiSubstitutedModel,
   sameGeminiPair,
   readGeminiSessionLaunch,
   readGeminiSessionVersion,
@@ -79,4 +81,70 @@ void test("the newest answer's model is read with its time, and without a time t
   assert.deepEqual(await read(), { pair: { model: "gemini-4-neon", effort: "high" }, atMs: Date.parse("2026-12-01T11:00:00Z") });
   await write({ model: "gemini-4-neon-high" });
   assert.equal(await read(), undefined);
+});
+
+void test("gemini model mismatch flags the captured wrapped warning, ignores harmless not-recognized text, and passes clean starts", () => {
+  const capturedMismatch = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "     ▀▀▀▀▀▀       Gemini API key",
+    "    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)",
+    "   ▄▀▀    ▀▀▄     /private/tmp/work",
+    "  ▄▀▀      ▀▀▄",
+    "⚠ Warning",
+    '  ⎿  model gemini-3.1-flash-lite-preview is not recognized as a known model or custom model in settings. Using "Gemini',
+    '     4 Neon (High)" instead.',
+    "───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                                    Gemini 4 Neon · high",
+  ].join("\n");
+  assert.equal(readGeminiSubstitutedModel(capturedMismatch), "Gemini 4 Neon (High)");
+  assert.deepEqual(geminiModelMismatch(capturedMismatch, { model: "gemini-3.1-flash-lite-preview" }), {
+    requestedModel: "gemini-3.1-flash-lite-preview",
+    actualModel: "Gemini 4 Neon (High)",
+  });
+  assert.deepEqual(geminiModelMismatch(capturedMismatch, { model: "gemini-4-neon", effort: "medium" }), {
+    requestedModel: "gemini-4-neon (medium)",
+    actualModel: "Gemini 4 Neon (High)",
+  });
+
+  // Harmless "not recognized" text when the right model runs must not fail the start.
+  const harmlessWithoutSubstitute = [
+    "⚠ Warning",
+    "  ⎿  failed to resolve model: model gemini-4-hydrogen-high is not recognized",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+  ].join("\n");
+  assert.equal(readGeminiSubstitutedModel(harmlessWithoutSubstitute), undefined);
+  assert.equal(geminiModelMismatch(harmlessWithoutSubstitute, { model: "gemini-4-hydrogen", effort: "high" }), undefined);
+
+  const harmlessSameModel = [
+    "⚠ Warning",
+    '  ⎿  model gemini-4-neon-high is not recognized as a known model. Using "Gemini 4 Neon (High)" instead.',
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+  ].join("\n");
+  assert.equal(geminiModelMismatch(harmlessSameModel, { model: "gemini-4-neon", effort: "high" }), undefined);
+  assert.equal(geminiModelMismatch(harmlessSameModel, { model: "gemini-4-neon-high" }), undefined);
+
+  const cleanNeonMedium = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "     ▀▀▀▀▀▀       Gemini API key",
+    "    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (Medium)",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                           Gemini 4 Neon · medium",
+  ].join("\n");
+  const cleanHeliumLow = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "     ▀▀▀▀▀▀       Gemini API key",
+    "    ▀▀▀▀▀▀▀▀      gemini-helium-low",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                gemini-helium-low",
+  ].join("\n");
+  assert.equal(geminiModelMismatch(cleanNeonMedium, { model: "gemini-4-neon", effort: "medium" }), undefined);
+  assert.equal(geminiModelMismatch(cleanHeliumLow, { model: "gemini-helium", effort: "low" }), undefined);
 });

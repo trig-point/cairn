@@ -480,6 +480,7 @@ export const UPLINK_REFUSAL_CODES = [
   "claude-home-folder",
   // A Codex start whose pane runs a different Codex than the release requires, refused before the launch write.
   "codex-version-mismatch",
+  "gemini-model-mismatch",
   // A resume of a conversation already running in a pane, refused before any daemon call.
   "session-live",
   // A resume of a conversation this machine does not hold; only Claude's may be filed under another folder.
@@ -684,12 +685,13 @@ export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnTy
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
-type FieldRefusalCode = "node-version-unavailable" | "codex-version-mismatch";
+type FieldRefusalCode = "node-version-unavailable" | "codex-version-mismatch" | "gemini-model-mismatch";
 
 export type UplinkRefusalReason =
   | Readonly<{ code: Exclude<UplinkRefusalCode, FieldRefusalCode>; cause?: StartRefusalCause }>
   | Readonly<{ code: "node-version-unavailable"; requiredNodeVersion: string }>
   | Readonly<{ code: "codex-version-mismatch"; requiredVersion: string; found: string }>
+  | Readonly<{ code: "gemini-model-mismatch"; requestedModel: string; actualModel: string; agentEnded: boolean }>
   /** The rows in the input line, sent only to a sender that set inputLineCheck. */
   | Readonly<{ code: "prompt-draft-present"; inputLine?: InputLineRows }>
   // The one refusal that carries a path: a resume has to name the folder that holds the conversation.
@@ -743,7 +745,8 @@ export type StartLaunchProof = ManagedStartForeground & Readonly<{
 /** A ready start reports whether its proven process still leads the pane or has provably exited. */
 export type ManagedStartSettlement = Readonly<{ attemptId: string; kind: "fenced" | "no-write" }>
   | Readonly<{ attemptId: string; kind: "ready"; process: "exited" }>
-  | Readonly<{ attemptId: string; kind: "ready"; process: "running"; sequence: number; name: string | null }>;
+  | Readonly<{ attemptId: string; kind: "ready"; process: "running"; sequence: number; name: string | null }>
+  | Readonly<{ attemptId: string; kind: "model-mismatch"; requestedModel: string; actualModel: string; agentEnded: boolean }>;
 
 export function managedStartForeground(agent: RawAgentSnapshot): ManagedStartForeground | undefined {
   const kind = supportedAgentKindFor(agent.agent);
@@ -3172,10 +3175,22 @@ function parseStartLaunchProof(value: unknown, pane: WorkspaceCreateActionResult
   }
 }
 
+function isBoundedModelLabel(value: string): boolean {
+  return value.length >= 1 && value.length <= 160 && !/\p{Cc}/u.test(value);
+}
+
 function parseManagedStartSettlement(value: unknown): ManagedStartSettlement {
   const settlement = asRecord(value, "Managed start settlement");
-  const kind = requiredMember(settlement, "kind", ["fenced", "no-write", "ready"], "Managed start settlement");
+  const kind = requiredMember(settlement, "kind", ["fenced", "no-write", "ready", "model-mismatch"], "Managed start settlement");
   const attemptId = requiredString(settlement, "attemptId");
+  if (kind === "model-mismatch") {
+    const requestedModel = requiredString(settlement, "requestedModel");
+    const actualModel = requiredString(settlement, "actualModel");
+    if (!isBoundedModelLabel(requestedModel) || !isBoundedModelLabel(actualModel) || typeof settlement.agentEnded !== "boolean") {
+      throw new UplinkWireError("Managed start model-mismatch settlement must carry bounded model labels and agentEnded");
+    }
+    return { kind, attemptId, requestedModel, actualModel, agentEnded: settlement.agentEnded };
+  }
   if (kind !== "ready") return { kind, attemptId };
   const process = requiredMember(settlement, "process", ["running", "exited"], "Managed start settlement");
   if (process === "exited") return { kind, attemptId, process };
@@ -5451,23 +5466,7 @@ function replyOutcomeOf(record: Record<string, unknown>): UplinkReplyOutcome {
   return outcome as UplinkReplyOutcome;
 }
 
-function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionName): UplinkRefusalReason {
-  const reason = asRecord(record.reason, "Uplink refusal reason");
-  const reasonFields = Object.keys(reason);
-  const code = requiredString(reason, "code");
-  if (reasonFields.some((fieldName) => fieldName !== "code"
-    && !((action === "agent.start" || action === "agent.switch" || action === "agent.forget") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
-    && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
-    && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
-    && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))
-    && !(code === "session-not-found" && action === "agent.start" && record.outcome === "refused" && fieldName === "lastFolder"))) {
-    throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
-  }
-  for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
-    if (fieldName in record) {
-      throw new UplinkWireError(`Uplink refusal must not carry ${fieldName}`);
-    }
-  }
+function parseStructuredRefusalReason(code: string, reason: Record<string, unknown>): UplinkRefusalReason | undefined {
   if (code === "node-version-unavailable") {
     const requiredNodeVersion = requiredString(reason, "requiredNodeVersion");
     if (/^(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})$/u.exec(requiredNodeVersion)?.[0] !== requiredNodeVersion
@@ -5485,7 +5484,44 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
     }
     return { code, requiredVersion, found };
   }
+  if (code === "gemini-model-mismatch") {
+    const requestedModel = requiredString(reason, "requestedModel");
+    const actualModel = requiredString(reason, "actualModel");
+    if (!isBoundedModelLabel(requestedModel) || !isBoundedModelLabel(actualModel) || typeof reason.agentEnded !== "boolean") {
+      throw new UplinkWireError("Uplink Gemini model mismatch refusal must carry bounded model labels and agentEnded");
+    }
+    return { code, requestedModel, actualModel, agentEnded: reason.agentEnded };
+  }
   if (code === "prompt-draft-present") return "inputLine" in reason ? { code, inputLine: parseInputLine(reason.inputLine) } : { code };
+  return undefined;
+}
+
+function isAllowedRefusalField(fieldName: string, action: UplinkActionName, code: string, outcome: unknown): boolean {
+  if (fieldName === "code") return true;
+  if (fieldName === "cause") {
+    return (action === "agent.start" || action === "agent.switch" || action === "agent.forget")
+      && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && code !== "gemini-model-mismatch";
+  }
+  if (code === "node-version-unavailable") return fieldName === "requiredNodeVersion";
+  if (code === "prompt-draft-present") return action === "agent.prompt" && fieldName === "inputLine";
+  if (code === "codex-version-mismatch") return fieldName === "requiredVersion" || fieldName === "found";
+  if (code === "gemini-model-mismatch") return fieldName === "requestedModel" || fieldName === "actualModel" || fieldName === "agentEnded";
+  return code === "session-not-found" && action === "agent.start" && outcome === "refused" && fieldName === "lastFolder";
+}
+
+function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionName): UplinkRefusalReason {
+  const reason = asRecord(record.reason, "Uplink refusal reason");
+  const code = requiredString(reason, "code");
+  if (Object.keys(reason).some((fieldName) => !isAllowedRefusalField(fieldName, action, code, record.outcome))) {
+    throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
+  }
+  for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
+    if (fieldName in record) {
+      throw new UplinkWireError(`Uplink refusal must not carry ${fieldName}`);
+    }
+  }
+  const structured = parseStructuredRefusalReason(code, reason);
+  if (structured !== undefined) return structured;
   const knownCode = (UPLINK_REFUSAL_CODES as readonly string[]).includes(code) ? code as Exclude<UplinkRefusalCode, FieldRefusalCode> : "internal";
   const cause = "cause" in reason ? requiredString(reason, "cause") : undefined;
   if (cause !== undefined && !isStartRefusalCause(cause)) throw new UplinkWireError("Invalid agent start refusal cause");

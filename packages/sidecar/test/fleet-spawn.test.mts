@@ -14,7 +14,7 @@ import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
+import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
 import {
   SpawnAdapterFailure,
   SpawnHandler,
@@ -2253,3 +2253,83 @@ for (const [title, mode, refusedTeam] of [
     }
   });
 }
+
+void test("a Gemini model mismatch refuses the start with both models, closes only when ended, and replays after a restart", async () => {
+  const makeHarness = () => {
+    const harness = spawnHarness(SPAWN_NODE_ID, {
+      protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
+      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }),
+    });
+    for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+    return harness;
+  };
+  const makeHandler = (harness: ReturnType<typeof spawnHarness>) => new SpawnHandler({
+    accountRefusalFor: () => undefined,
+    machines: { isConnected: () => true },
+    port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+    parentRoster: () => [{
+      nodeId: SPAWN_NODE_ID, agentId: "parent-agent", name: "parent-orch", parentAgentId: null, role: "orchestrator",
+    }],
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+  });
+  const geminiRequester = {
+    ...SPAWN_REQUESTER,
+    profile: null,
+    profileException: "gemini" as const,
+    expectedRoute: { kind: "gemini" as const, route: { label: "Gemini gateway", revision: "fixture" } },
+  };
+
+  for (const agentEnded of [true, false]) {
+    const harness = makeHarness();
+    harness.dispatcher.queue("agent.start", {
+      outcome: "refused",
+      reason: {
+        code: "gemini-model-mismatch",
+        requestedModel: "gemini-3.1-flash-lite-preview",
+        actualModel: "Gemini 4 Neon (High)",
+        agentEnded,
+      },
+    });
+    const response = await makeHandler(harness).handleClientMessage(
+      { ...spawnMessage(), kind: "gemini", parentAgentId: null, model: "gemini-3.1-flash-lite-preview" },
+      geminiRequester,
+    );
+    assert.equal(response.type, "error", JSON.stringify(response));
+    assert.equal(response.daemonCode, GEMINI_MODEL_MISMATCH_FAILURE, JSON.stringify(response));
+    assert.match(response.message, /Gemini 4 Neon \(High\)/u);
+    assert.match(response.message, /gemini-3\.1-flash-lite-preview/u);
+    assert.equal(harness.dispatcher.actions.includes("pane.close"), agentEnded);
+    if (!agentEnded) assert.match(response.message, /left running/u);
+  }
+
+  // Connector restart between agent.start and its reply recovers the recorded mismatch refusal, never "started".
+  const restarted = makeHarness();
+  restarted.dispatcher.queue("agent.start", { outcome: "unknown", cause: "connector restarted" });
+  restarted.dispatcher.queue("agent.start.attempt", {
+    outcome: "ok",
+    result: {
+      kind: "bound", start: "consumed",
+      pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+      receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+      settlement: {
+        kind: "model-mismatch", attemptId: "attempt-1",
+        requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+      },
+    },
+  });
+  const reservation: LaneReservation = {
+    id: "attempt-1", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
+    bind: () => undefined, beforeStart: () => undefined, delivered: () => undefined,
+    canClose: () => true, closed: () => undefined, finish: () => undefined, failure: () => undefined,
+  };
+  const recovered = await makeHandler(restarted).handleClientMessage(
+    { ...spawnMessage(), kind: "gemini", parentAgentId: null, model: "gemini-3.1-flash-lite-preview" },
+    { ...geminiRequester, reservation },
+  );
+  assert.equal(recovered.type, "error");
+  assert.equal(recovered.daemonCode, GEMINI_MODEL_MISMATCH_FAILURE);
+  assert.match(recovered.message, /Gemini 4 Neon \(High\)/u);
+  assert.match(recovered.message, /gemini-3\.1-flash-lite-preview/u);
+});

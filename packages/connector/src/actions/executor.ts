@@ -15,7 +15,7 @@ import type { defaultModelReader } from "../model-switch.ts";
 import { switchModel } from "./model-switch-action.ts";
 import { type AgentEffortLevel, type AgentRole, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import { normalizeRepositoryKey } from "@cairn/contract";
-import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
+import { geminiModelMismatch, parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
@@ -127,6 +127,7 @@ import {
   CODEX_VERSION_UNREADABLE,
   MANAGED_CODEX_VERSION,
   codexVersionRefusalLine,
+  geminiModelMismatchLine,
   isHarnessVersion,
   isRefusalLastFolder,
   isSupportedManagedCodexVersion,
@@ -989,6 +990,15 @@ class CodexVersionRefusalError extends ActionRefusalError {
   }
 }
 
+class GeminiModelMismatchError extends ActionRefusalError {
+  public readonly reason: Extract<UplinkRefusalReason, { code: "gemini-model-mismatch" }>;
+
+  public constructor(requestedModel: string, actualModel: string, agentEnded: boolean) {
+    super("gemini-model-mismatch", geminiModelMismatchLine(requestedModel, actualModel, agentEnded));
+    this.reason = { code: "gemini-model-mismatch", requestedModel, actualModel, agentEnded };
+  }
+}
+
 class RecordedFolderRefusalError extends ActionRefusalError {
   public readonly lastFolder: string;
 
@@ -1011,7 +1021,7 @@ function sessionFindFailure(error: unknown): unknown {
 const CODEX_VERSION_PROBE_MS = 5_000;
 
 function codeOnlyRefusalReason(code: UplinkRefusalCode) {
-  return { code: code === "node-version-unavailable" || code === "codex-version-mismatch" ? "internal" as const : code };
+  return { code: code === "node-version-unavailable" || code === "codex-version-mismatch" || code === "gemini-model-mismatch" ? "internal" as const : code };
 }
 
 const RECOGNIZED_SHELL_NAMES = new Set([
@@ -1176,6 +1186,7 @@ const PAID_START_UNROUTED = "A paid Codex agent needs its launch route.";
 
 function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorActionReplyFrame, { reason: unknown }>["reason"]): string {
   if (reason.code === "codex-version-mismatch") return codexVersionRefusalLine(reason.requiredVersion, reason.found);
+  if (reason.code === "gemini-model-mismatch") return geminiModelMismatchLine(reason.requestedModel, reason.actualModel, reason.agentEnded);
   if ("cause" in reason && (reason.cause === SWITCH_WORDS.open || reason.cause === GATEWAYS_MOVING)) return reason.cause;
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
     || reason.cause?.startsWith("Paid key "))) return reason.cause;
@@ -4813,6 +4824,8 @@ export class ActionExecutor {
         abortedOrSettled(entry.abort.signal, limit).then(() => undefined),
       ]);
       if (settlement !== undefined) return { ...receipt, settlement, ...snapshot?.read() };
+      const mismatch = await this.checkSavedGeminiMismatch(entry, attempts, attemptId, receipt.pane);
+      if (mismatch !== undefined) return { ...receipt, settlement: mismatch };
     }
     if (receipt.kind === "bound" && receipt.start === "consumed") {
       const leg = this.managedLaunchLegs.get(entry.link);
@@ -4875,6 +4888,40 @@ export class ActionExecutor {
     return { agent, proof: { ...sample.process, sequence: agent.state_change_seq!, argvDigest } };
   }
 
+  private async checkSavedGeminiMismatch(
+    entry: PendingAction,
+    attempts: StartAttempts,
+    attemptId: string,
+    pane: WorkspaceCreateActionResult,
+  ): Promise<ManagedStartSettlement | undefined> {
+    const saved = attempts.geminiRequestedLaunch(attemptId);
+    if (saved === undefined) return undefined;
+    const mismatch = await this.checkGeminiStartModel(entry, pane.paneId, pane.terminalId, saved.marker, saved.process, {
+      model: saved.requestedModel,
+      ...(saved.requestedEffort === undefined ? {} : { effort: saved.requestedEffort }),
+    });
+    if (mismatch === undefined) return undefined;
+    attempts.settleModelMismatch(attemptId, saved.marker, mismatch);
+    return { kind: "model-mismatch", attemptId, ...mismatch };
+  }
+
+  private async checkSampledGeminiMismatch(
+    entry: PendingAction,
+    attempts: StartAttempts,
+    attemptId: string,
+    pane: WorkspaceCreateActionResult,
+    sample: NonNullable<ReturnType<StartAttempts["verifiedSample"]>>,
+  ): Promise<ManagedStartSettlement | undefined> {
+    if (sample.marker.runtime?.kind !== "gemini" || sample.marker.requestedModel === undefined) return undefined;
+    const mismatch = await this.checkGeminiStartModel(entry, pane.paneId, pane.terminalId, sample.marker, sample.process, {
+      model: sample.marker.requestedModel,
+      ...(sample.marker.requestedEffort === undefined ? {} : { effort: sample.marker.requestedEffort }),
+    });
+    if (mismatch === undefined) return undefined;
+    attempts.settleModelMismatch(attemptId, sample.marker, mismatch);
+    return { kind: "model-mismatch", attemptId, ...mismatch };
+  }
+
   private async reportReadyStart(entry: PendingAction, attempts: StartAttempts, attemptId: string,
     pane: WorkspaceCreateActionResult, generation: number, snapshot?: ReturnType<ActionExecutor["captureLaunchSnapshot"]>): Promise<ManagedStartSettlement | undefined> {
     try {
@@ -4884,7 +4931,11 @@ export class ActionExecutor {
       let proof = attempts.readyProof(attemptId);
       if (proof === undefined && sample !== undefined && await matches()) {
         const ready = this.readyAgent(await this.listStartAgents(entry), sample, pane, true);
-        if (ready !== undefined && await matches()) proof = attempts.settleReadyLaunch(attemptId, sample.marker, ready.proof);
+        if (ready !== undefined && await matches()) {
+          const mismatch = await this.checkSampledGeminiMismatch(entry, attempts, attemptId, pane, sample);
+          if (mismatch !== undefined) return mismatch;
+          proof = attempts.settleReadyLaunch(attemptId, sample.marker, ready.proof);
+        }
       }
       if (proof === undefined) return undefined;
       const state = await this.provenProcessState(proof);
@@ -8198,7 +8249,7 @@ export class ActionExecutor {
       while (!entry.deadline.expired() && await matches()) {
         const listed = await this.listStartAgents(entry);
         const agent = listed.find(row => row.pane_id === paneId && row.terminal_id === terminalId && row.agent === daemonKind);
-        const confirmed = await this.confirmMarkedAgent(request, listed, agent, readySample, matches);
+        const confirmed = await this.confirmMarkedAgent(entry, request, listed, agent, readySample, matches, launcher.marker, process);
         if (confirmed !== undefined) return { agent: confirmed };
         if (agent !== undefined && agent.name !== name && !renamed && await matches()) {
           renamed = true;
@@ -8235,20 +8286,108 @@ export class ActionExecutor {
     return { matches, observation: () => ({ outcome, expectedPid: process.pid, expectedBirthMs: process.startedAtMs, reading }) };
   }
 
-  private async confirmMarkedAgent(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+  private async assertGeminiStartModel(
+    entry: PendingAction,
+    request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    terminalId: string,
+    marker: LaunchMarker,
+    launched: ProcessIdentity,
+  ): Promise<void> {
+    const { paneId, attempt, kind, model, effort } = request.payload;
+    if (kind !== "gemini" || model === undefined) return;
+    const mismatch = await this.checkGeminiStartModel(entry, paneId, terminalId, marker, launched,
+      { model, ...(effort === undefined ? {} : { effort }) });
+    if (mismatch === undefined) return;
+    if (attempt !== undefined) this.startAttempts?.settleModelMismatch(attempt.id, marker, mismatch);
+    throw new GeminiModelMismatchError(mismatch.requestedModel, mismatch.actualModel, mismatch.agentEnded);
+  }
+
+  private async confirmMarkedAgent(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     listed: readonly RawAgentSnapshot[], agent: RawAgentSnapshot | undefined,
-    readySample: ReturnType<StartAttempts["verifiedSample"]>, matches: () => Promise<boolean>): Promise<RawAgentSnapshot | undefined> {
+    readySample: ReturnType<StartAttempts["verifiedSample"]>, matches: () => Promise<boolean>,
+    marker: LaunchMarker, launched: ProcessIdentity): Promise<RawAgentSnapshot | undefined> {
     const { paneId, name, attempt } = request.payload;
     if (readySample?.marker.ready !== undefined && attempt !== undefined) {
       const pane = { paneId, terminalId: attempt.terminalId, workspaceId: readySample.marker.runtime?.workspaceId ?? "" };
       const ready = this.readyAgent(listed, readySample, pane, false);
-      return ready !== undefined && await matches()
-        && this.startAttempts?.settleReadyLaunch(attempt.id, readySample.marker, ready.proof) !== undefined ? ready.agent : undefined;
+      if (ready === undefined || !await matches()) return undefined;
+      await this.assertGeminiStartModel(entry, request, attempt.terminalId, readySample.marker, readySample.process);
+      return this.startAttempts?.settleReadyLaunch(attempt.id, readySample.marker, ready.proof) !== undefined ? ready.agent : undefined;
     }
     // Without a ready marker (an older peer or an unreadable baseline) only Herdr's own flag confirms.
     if (agent?.name !== name || agent.interactive_ready !== true || !await matches()) return undefined;
+    await this.assertGeminiStartModel(entry, request, agent.terminal_id, marker, launched);
     this.startAttempts?.settleLaunch(request.requestId, "ready");
     return agent;
+  }
+
+  /** Checks agy's visible startup screen for a substituted model; unreadable screens do not refuse. */
+  private async checkGeminiStartModel(
+    entry: PendingAction,
+    paneId: string,
+    terminalId: string,
+    marker: LaunchMarker,
+    launched: ProcessIdentity | undefined,
+    requested: Readonly<{ model: string; effort?: AgentEffortLevel }>,
+  ): Promise<Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }> | undefined> {
+    let screen: string;
+    try {
+      const reply = await this.requestDaemon(entry, "pane.read", {
+        pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "text",
+      }, "pane_read", undefined, { readOnly: true });
+      screen = requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not read Gemini startup screen", safeErrorName(error));
+      return undefined;
+    }
+    const mismatch = geminiModelMismatch(screen, requested);
+    if (mismatch === undefined) return undefined;
+    const agentEnded = launched === undefined ? false
+      : await this.endProvenGeminiStart(entry, paneId, terminalId, marker, launched);
+    return { ...mismatch, agentEnded };
+  }
+
+  /** Ends only the process this start created, after proving both terminal and process identity. */
+  private async endProvenGeminiStart(
+    entry: PendingAction,
+    paneId: string,
+    terminalId: string,
+    marker: LaunchMarker,
+    target: ProcessIdentity,
+  ): Promise<boolean> {
+    if (this.platform !== "darwin" && this.platform !== "linux" && this.platform !== "win32") return false;
+    try {
+      if (await this.readPaneTerminalId(entry, paneId) !== terminalId) return false;
+      const current = await this.readMarkedProcess(entry, paneId, marker);
+      if (!sameLaunchProcess(current, target)) return false;
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not prove Gemini process before ending", safeErrorName(error));
+      return false;
+    }
+    const proof: ReadyProof = { ...target, sequence: 0, argvDigest: marker.argvDigest };
+    const endDeadline = Deadline.after(Math.min(2_000, Math.max(0, entry.deadline.remainingMs())), this.clock);
+    if (this.platform === "win32") {
+      try {
+        await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+c"] }, "ok", endDeadline, { readOnly: true });
+        await this.requestDaemon(entry, "pane.send_keys", { pane_id: paneId, keys: ["ctrl+c"] }, "ok", endDeadline, { readOnly: true });
+      } catch (error: unknown) {
+        this.onDiagnostic("Could not ask Gemini to exit", safeErrorName(error));
+        return false;
+      }
+    } else {
+      try {
+        process.kill(target.pid, "SIGTERM");
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+        this.onDiagnostic("Could not signal Gemini process", safeErrorName(error));
+        return false;
+      }
+    }
+    while (!endDeadline.expired()) {
+      if (await this.provenProcessState(proof) === "exited") return true;
+      await this.waitForLaunchPoll(endDeadline);
+    }
+    return await this.provenProcessState(proof) === "exited";
   }
 
   private async finishMarkedLaunch(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -8304,6 +8443,8 @@ export class ActionExecutor {
         params: { pane_id: receipt.result.paneId, text: launcher.command, keys: ["Enter"] },
         terminalId: receipt.result.agentId, receipt: { ...receipt, launch: { ...launcher.marker, notBeforeMs, leg,
           ...(launcher.marker.childEnv === undefined || folder === undefined ? {} : { folder }),
+          ...(kind === "gemini" && request.payload.model !== undefined ? { requestedModel: request.payload.model,
+            ...(request.payload.effort === undefined ? {} : { requestedEffort: request.payload.effort }) } : {}),
           ...(runtime === undefined ? {} : { runtime }),
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
         admitProfile, beforeWrite,
@@ -9536,6 +9677,14 @@ export class ActionExecutor {
       else if (error instanceof HerdrDaemonResponseError) {
         entry.startFailureDetail = loggableId(`HerdrDaemonResponseError:${error.daemonError.code}`);
       } else entry.startInternalFailure ??= redactedStartFailure(error);
+    }
+    if (error instanceof GeminiModelMismatchError) {
+      this.settle(entry, {
+        type: "connector.action.reply", requestId: entry.request.requestId, action: entry.request.action,
+        outcome: "refused", reason: error.reason,
+        ...this.replyTiming(entry),
+      });
+      return;
     }
     if ((error instanceof NodeVersionRefusalError || error instanceof CodexVersionRefusalError || error instanceof InputLineRefusalError) && !entry.sent) {
       this.settle(entry, {

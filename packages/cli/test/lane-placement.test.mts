@@ -145,6 +145,22 @@ void test("a confirmed capacity refusal or new route allows a fresh preview", pl
   const attempts = requests.slice(before).map(request => "placement" in request && request.placement.startId);
   // The machine-not-connected start sends its one confirmation 11 times under the same start ID.
   assert.deepEqual([attempts.length, new Set(attempts).size], [24, 7]);
+  refusal = {
+    relay: 1, outcome: "refused", code: "gemini-model-mismatch",
+    message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)",
+  };
+  const geminiMismatch = await callCli(managed, command);
+  const geminiMismatchId = lastPlacement().placement.startId;
+  refusal = undefined;
+  assert.match((await callCli(managed, command)).stderr, /Launch route changed/u);
+  await placementContext.test("the CLI exits non-zero and prints both models on a Gemini model mismatch", () => {
+    assert.deepEqual([
+      geminiMismatch.exit,
+      geminiMismatch.stderr.split("\n").includes(
+        "cairn: gemini-model-mismatch: agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)"),
+      requests.slice(-2).map(request => "placement" in request && request.placement.startId !== geminiMismatchId),
+    ], [1, true, [true, true]]);
+  });
   await placementContext.test("a guarded start refused with stale-fence starts again from a fresh offer, or names the refusal", async () => {
     const fenceRefusal: SpawnRelayReply = { relay: 1, outcome: "refused", code: "stale-fence", message: "Pane w1:p1 was closed." };
     const relayHook = hooks.onRelay;

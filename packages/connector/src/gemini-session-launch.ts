@@ -1,5 +1,6 @@
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
 import type { ModelPair } from "@cairn/contract/fleet";
 
@@ -15,6 +16,8 @@ const DEFAULT_TAIL_BYTES = 256 * 1024;
 const SOURCE_DEADLINE_MILLISECONDS = 2_000;
 const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|max)\)\s*$/iu;
 const SLUG_EFFORT_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/iu;
+const HORIZONTAL_RULE_PATTERN = /^[─━═]{8,}$/u;
+const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
 
 /** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
 export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
@@ -74,6 +77,78 @@ export function sameGeminiPair(one: ModelPair, other: ModelPair): boolean {
     return `${named.model ?? model} ${effort ?? named.effort ?? ""}`;
   };
   return spelled(one) === spelled(other);
+}
+
+function parseWarningModel(label: string): ModelPair | undefined {
+  const direct = geminiPair(parseGeminiModelAndEffort(label));
+  if (direct !== undefined) return direct;
+  if (!/^[A-Za-z0-9][A-Za-z0-9 .-]*$/u.test(label)) return undefined;
+  return geminiPair(parseGeminiModelAndEffort(label.trim().toLowerCase().replace(/\s+/gu, "-")));
+}
+
+function formatRequestedGeminiModel(requested: Readonly<{ model: string; effort?: AgentEffortLevel | undefined }>): string {
+  const parsed = parseGeminiModelAndEffort(requested.model);
+  if (requested.effort !== undefined && parsed.effort === undefined) return `${requested.model} (${requested.effort})`;
+  return requested.model;
+}
+
+function collectWarningBlock(rows: readonly string[], startIndex: number, fromBranch: boolean): Readonly<{ text: string; nextIndex: number }> {
+  const parts: string[] = [];
+  const firstBranch = /^\s*⎿\s+(.+)$/u.exec(rows[startIndex] ?? "");
+  if (firstBranch !== null) parts.push((firstBranch[1] ?? "").trim());
+  let cursor = startIndex + 1;
+  while (cursor < rows.length) {
+    const next = rows[cursor] ?? "";
+    const trimmed = next.trim();
+    if (trimmed.length === 0 || HORIZONTAL_RULE_PATTERN.test(trimmed) || /^⚠\s*Warning\b/iu.test(trimmed) || trimmed.startsWith(">")) break;
+    const branch = /^\s*⎿\s+(.+)$/u.exec(next);
+    if (branch !== null) {
+      if (fromBranch) break;
+      parts.push((branch[1] ?? "").trim());
+    } else if (/^\s+\S/u.test(next)) {
+      parts.push(trimmed);
+    } else {
+      break;
+    }
+    cursor += 1;
+  }
+  return { text: parts.join(" ").replace(/\s+/gu, " ").trim(), nextIndex: cursor - 1 };
+}
+
+/** The model agy's startup warning states it used instead, or undefined when none was stated. */
+export function readGeminiSubstitutedModel(screen: string): string | undefined {
+  const rows = stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n");
+  let substituted: string | undefined;
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index] ?? "";
+    const trimmed = row.trim();
+    if (HORIZONTAL_RULE_PATTERN.test(trimmed)) break;
+    const fromBranch = /^\s*⎿\s+(.+)$/u.test(row);
+    if (!/^⚠\s*Warning\b/iu.test(trimmed) && !fromBranch) continue;
+    const block = collectWarningBlock(rows, index, fromBranch);
+    index = block.nextIndex;
+    const actual = SUBSTITUTED_MODEL_PATTERN.exec(block.text)?.[1]?.trim();
+    if (actual !== undefined && actual.length > 0) substituted = actual;
+  }
+  return substituted;
+}
+
+/** Whether agy's startup warning states it ran another model than the one asked for. */
+export function geminiModelMismatch(
+  screen: string,
+  requested: Readonly<{ model?: string | undefined; effort?: AgentEffortLevel | undefined }>,
+): Readonly<{ requestedModel: string; actualModel: string }> | undefined {
+  if (requested.model === undefined || requested.model.trim().length === 0) return undefined;
+  const actualModel = readGeminiSubstitutedModel(screen);
+  if (actualModel === undefined) return undefined;
+  const requestedParsed = parseGeminiModelAndEffort(requested.model);
+  const requestedPair = geminiPair({
+    model: requestedParsed.model ?? requested.model.trim(),
+    effort: requested.effort ?? requestedParsed.effort,
+  });
+  const actualPair = parseWarningModel(actualModel);
+  if (requestedPair !== undefined && actualPair !== undefined && sameGeminiPair(requestedPair, actualPair)) return undefined;
+  return { requestedModel: formatRequestedGeminiModel({ model: requested.model.trim(), effort: requested.effort }), actualModel };
 }
 
 export function geminiSettingsLaunch(settings: unknown): SettingsLaunch {

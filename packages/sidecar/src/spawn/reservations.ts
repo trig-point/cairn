@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
-import { isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
+import { geminiModelMismatchLine, isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
@@ -1462,6 +1462,23 @@ export class LaneReservations {
     }
   }
 
+  private terminalSettlementProof(
+    outcome: Extract<StartAttemptActionResult, { kind: "bound" }>,
+    settlement: ManagedStartSettlement | undefined,
+  ): ReplayProof | undefined {
+    if (settlement?.kind === "model-mismatch") {
+      return outcome.start !== "consumed" ? { kind: "conflict" }
+        : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, settlement.agentEnded) },
+          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+    }
+    if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
+      return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
+        : { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" },
+          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+    }
+    return undefined;
+  }
+
   private settlementProof(row: Row, proof: RecoveredAttempt): ReplayProof | undefined {
     const { outcome } = proof;
     if (proof.isCurrent?.() !== true) return unversionedRelease(row, proof);
@@ -1472,11 +1489,8 @@ export class LaneReservations {
     }
     if (outcome.kind !== "bound" || row.binding !== undefined && !sameBinding(row.binding, outcome.pane)) return undefined;
     const settlement = ownSettlement(row, outcome);
-    if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
-      return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
-        : { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" },
-          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
-    }
+    const terminal = this.terminalSettlementProof(outcome, settlement);
+    if (terminal !== undefined) return terminal;
     if (settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true) {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
     }

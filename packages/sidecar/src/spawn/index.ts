@@ -47,7 +47,7 @@ import type {
   SpawnStartupReason,
   TrustSeedOutcome,
 } from "@cairn/contract/fleet";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { roleForAgentName, startOnlyFailure, type StartOnlyReply } from "@cairn/connector";
 import { parentPlacement, placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { isNoAccountRefusal, NO_PAID_GATEWAY } from "../gateway-accounts.ts";
@@ -2200,12 +2200,8 @@ export class SpawnHandler {
       // The code says nothing is left behind, so a pane that did not close never carries it.
       return closeOutcome.kind === "closed" ? { ...reply, daemonCode: failure.code } : reply;
     }
-    if (failure.code === GEMINI_REFUSED_FAILURE) {
-      return await this.geminiRefused(message, createdPane, requester, failure.message, dispatch);
-    }
-    if (failure.code === GATEWAY_UNREACHABLE_FAILURE) {
-      return await this.gatewayUnreachable(message, createdPane, requester, dispatch);
-    }
+    const gatewayReply = await this.handleGatewayOrModelFailure(message, createdPane, requester, failure, dispatch);
+    if (gatewayReply !== undefined) return gatewayReply;
     if (failure.code === "stale-fence") {
       return await this.staleFenceStart(message, createdPane, requester, failure.message, dispatch);
     }
@@ -2387,20 +2383,9 @@ export class SpawnHandler {
         }
         proof = fencedStart;
       } else if (reservation?.canClose() === false) {
-        proof = await this.#readStartAttempt?.(nodeId, reservation.id, true);
-        const outcome = proof?.outcome;
-        if (proof?.isCurrent?.() !== true || outcome?.kind !== "bound" || outcome.pane.paneId !== pane.paneId
-          || outcome.pane.terminalId !== pane.terminalId || outcome.pane.workspaceId !== pane.workspaceId
-          || !(outcome.settlement?.kind === "no-write" && outcome.settlement.attemptId === reservation.id
-            || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true)) {
-          throw new Error("Managed start is unconfirmed");
-        }
-        if (outcome.settlement?.kind === "no-write") {
-          if (outcome.refusal === "source-held" || outcome.refusal === "busy") return { kind: "retained" } as const;
-          const occupancy = await this.readPaneOccupancy(nodeId, pane, requester);
-          if (occupancy.status !== "empty") throw new Error(`Pane occupancy is ${describePaneOccupancy(occupancy)}`);
-          if (!proof.isCurrent()) throw new Error("Managed start is unconfirmed");
-        }
+        const checked = await this.verifyManagedCloseProof(nodeId, pane, requester, reservation.id);
+        if (checked.kind === "retained") return { kind: "retained" } as const;
+        proof = checked.proof;
       }
       if (closeDeadline.expired()) return { kind: "timed-out", dispatch: NOT_DISPATCHED } as const;
       await this.#port.closePane(nodeId, pane, requester, requireEmpty || proof !== undefined,
@@ -2497,6 +2482,51 @@ export class SpawnHandler {
     };
   }
 
+  private async handleGatewayOrModelFailure(
+    message: AgentSpawnMessage,
+    createdPane: CreatedPane,
+    requester: SpawnRequester,
+    failure: SpawnFailureDetails,
+    dispatch: string,
+  ): Promise<ErrorMessage | undefined> {
+    if (failure.code === GEMINI_REFUSED_FAILURE) {
+      return await this.geminiRefused(message, createdPane, requester, failure.message, dispatch);
+    }
+    if (failure.code === GEMINI_MODEL_MISMATCH_FAILURE) {
+      return await this.geminiModelMismatch(message, createdPane, requester, failure.message, failure.agentPresent === false, dispatch);
+    }
+    if (failure.code === GATEWAY_UNREACHABLE_FAILURE) {
+      return await this.gatewayUnreachable(message, createdPane, requester, dispatch);
+    }
+    return undefined;
+  }
+
+  private async verifyManagedCloseProof(
+    nodeId: string,
+    pane: CreatedPane,
+    requester: SpawnRequester,
+    reservationId: string,
+  ): Promise<Readonly<{ kind: "retained" }> | Readonly<{ kind: "close"; proof: RecoveredAttempt }>> {
+    const proof = await this.#readStartAttempt?.(nodeId, reservationId, true);
+    const outcome = proof?.outcome;
+    const settlement = outcome?.kind === "bound" ? outcome.settlement : undefined;
+    const settledEmpty = (settlement?.kind === "no-write" || (settlement?.kind === "model-mismatch" && settlement.agentEnded))
+      && settlement.attemptId === reservationId;
+    const revokedEmpty = outcome?.kind === "bound" && outcome.start === "revoked" && proof?.startRevokedAndPaneEmpty === true;
+    if (proof?.isCurrent?.() !== true || outcome?.kind !== "bound" || outcome.pane.paneId !== pane.paneId
+      || outcome.pane.terminalId !== pane.terminalId || outcome.pane.workspaceId !== pane.workspaceId
+      || !(settledEmpty || revokedEmpty)) {
+      throw new Error("Managed start is unconfirmed");
+    }
+    if (settledEmpty) {
+      if (outcome.refusal === "source-held" || outcome.refusal === "busy") return { kind: "retained" };
+      const occupancy = await this.readPaneOccupancy(nodeId, pane, requester);
+      if (occupancy.status !== "empty") throw new Error(`Pane occupancy is ${describePaneOccupancy(occupancy)}`);
+      if (!proof.isCurrent()) throw new Error("Managed start is unconfirmed");
+    }
+    return { kind: "close", proof };
+  }
+
   private async geminiRefused(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
     failure: string, dispatch: string): Promise<ErrorMessage> {
     // The adapter appends the dispatch to every message, and it has its own field.
@@ -2508,6 +2538,21 @@ export class SpawnHandler {
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
     // Setup checks need the code to tell a clean gateway refusal from an open pane.
     return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GEMINI_REFUSED_FAILURE } : reply;
+  }
+
+  private async geminiModelMismatch(message: AgentSpawnMessage, createdPane: CreatedPane, requester: SpawnRequester,
+    failure: string, agentEnded: boolean, dispatch: string): Promise<ErrorMessage> {
+    const sentence = failure.replace(` (${dispatch})`, "");
+    this.#onDiagnostic(`Gemini model mismatch on ${message.nodeId}, pane ${createdPane.paneId}: ${sentence}`);
+    if (!agentEnded) {
+      return { ...this.errorMessage(message, "spawn-failed", sentence, dispatch), daemonCode: GEMINI_MODEL_MISMATCH_FAILURE };
+    }
+    requester.onStartRefused?.(GEMINI_MODEL_MISMATCH_FAILURE);
+    const closeOutcome = await this.closePaneWithTimeout(message.nodeId, createdPane, requester);
+    const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
+      ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
+      dispatch, undefined, { action: "agent.start", close: closeOutcome });
+    return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GEMINI_MODEL_MISMATCH_FAILURE } : reply;
   }
 
   /** The connector refused before its daemon write, so the pane is empty and the form gets one line. */

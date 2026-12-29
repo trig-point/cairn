@@ -803,3 +803,44 @@ void test("the connector records a moved pane's conversation on its lane, and re
   assert.equal(attempts.rememberOwnGeminiConversation(sighted), false);
   assert.equal(attempts.geminiConversationRoute(sighted, "w1:p1"), "unrecorded");
 });
+
+void test("StartAttempts keeps a Gemini model mismatch refusal across a connector restart and never settles ready", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-mismatch-restart-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const first = new StartAttempts(root, NODE_ID);
+  const pane = { workspaceId: "w1", paneId: "w1:p1", terminalId: "term-1" };
+  const marker = {
+    link: join(root, "agy"), script: join(root, "launch"), argvDigest: "digest-1",
+    notBeforeMs: 100, leg: "leg-1",
+    requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high" as const,
+    runtime: { workspaceId: "w1", shell: { pid: 10, startedAtMs: 50 }, kind: "gemini" as const },
+  };
+  first.consumeCreate("attempt-settled", 1);
+  first.bind("attempt-settled", 1, pane);
+  assert.equal(first.journalLaunch("req-settled", 1, pane.paneId, "worker", () => first.consumeStart(
+    "attempt-settled", 1, pane.paneId, pane.terminalId,
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "attempt-settled"), "ok");
+  assert.equal(first.settleModelMismatch("attempt-settled", marker, {
+    requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+  }), true);
+
+  first.consumeCreate("attempt-unsettled", 1);
+  first.bind("attempt-unsettled", 1, pane);
+  assert.equal(first.journalLaunch("req-unsettled", 1, pane.paneId, "worker", () => first.consumeStart(
+    "attempt-unsettled", 1, pane.paneId, pane.terminalId,
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "attempt-unsettled"), "ok");
+  first.close();
+
+  const restarted = new StartAttempts(root, NODE_ID);
+  context.after(() => restarted.close());
+  assert.deepEqual(restarted.launchSettlement("attempt-settled"), {
+    kind: "model-mismatch", attemptId: "attempt-settled",
+    requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+  });
+  assert.equal(restarted.settleReadyLaunch("attempt-settled", marker, { pid: 20, startedAtMs: 200, sequence: 1, argvDigest: marker.argvDigest }), undefined);
+  assert.partialDeepStrictEqual(restarted.geminiRequestedLaunch("attempt-unsettled"), {
+    requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high",
+  });
+});

@@ -220,7 +220,7 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
 // Reported as a refusal even when the pane stays: no launch was written, or the agent has since exited.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "codex-sign-in-expired"]);
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.

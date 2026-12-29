@@ -5,6 +5,7 @@ import { configureDurability, syncDirectory } from "../sqlite-durability.ts";
 import { writeFileDurablyExclusive } from "../durable-write.ts";
 import { endGeminiLaunch, GEMINI_RECHECK_MS } from "../gemini-windows-launcher.ts";
 import type { DatabaseSync } from "node:sqlite";
+import type { AgentEffortLevel } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 import type { MarkedAgentKind, AgentProfileIdentity, BulkMoveHoldResult, ManagedStartSettlement, RawAgentSnapshot, StartAttemptActionResult, StartResultReceipt, UplinkRefusalCode, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { ProcessIdentity } from "../agent-identities.ts";
@@ -14,6 +15,8 @@ type LaunchEvidence = LaunchMarker & Readonly<{
   notBeforeMs: number; leg: string;
   /** Saved for gateway launches, so one that never saved its conversation can be matched by folder. */
   folder?: string;
+  requestedModel?: string;
+  requestedEffort?: AgentEffortLevel;
   runtime?: Readonly<{ workspaceId: string; shell: ProcessIdentity; kind: MarkedAgentKind }>;
   ready?: Readonly<{ name: string; baseline: number | null }>;
 }>;
@@ -196,6 +199,7 @@ export class StartAttempts {
       `);
       const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
       if (!columns.some(column => column.name === "proof")) database.exec("ALTER TABLE launch_settlements ADD COLUMN proof TEXT");
+      if (!columns.some(column => column.name === "model_mismatch")) database.exec("ALTER TABLE launch_settlements ADD COLUMN model_mismatch TEXT");
       syncDirectory(dirname(this.path), process.platform);
       const instancePrefix = `${this.instance}:`;
       database.prepare("DELETE FROM unresolved_launches WHERE substr(generation, 1, length(?)) IS NOT ?")
@@ -348,9 +352,33 @@ export class StartAttempts {
   }
 
   public launchSettlement(id: string): ManagedStartSettlement | undefined {
-    const { outcome } = this.open().prepare("SELECT outcome FROM launch_settlements WHERE attempt = ?").get(id) ?? {};
-    if (outcome === "fenced" || outcome === "no-write") return { kind: outcome, attemptId: id };
+    const row = this.open().prepare("SELECT outcome, model_mismatch FROM launch_settlements WHERE attempt = ?").get(id);
+    if (typeof row?.model_mismatch === "string") {
+      const saved = JSON.parse(row.model_mismatch) as Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>;
+      return { kind: "model-mismatch", attemptId: id, ...saved };
+    }
+    if (row?.outcome === "fenced" || row?.outcome === "no-write") return { kind: row.outcome, attemptId: id };
     return undefined;
+  }
+
+  /** Records that agy reported running another model, so retries and restarts never report ready. */
+  public settleModelMismatch(
+    attemptId: string,
+    marker: LaunchMarker,
+    mismatch: Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>,
+  ): boolean {
+    return this.writeReceipt(database => {
+      const row = database.prepare(`
+        SELECT request, outcome FROM launch_settlements JOIN start_receipts ON attempt = id
+        WHERE attempt = ? AND json_extract(result, '$.launch.link') = ? AND json_extract(result, '$.launch.script') = ?
+          AND json_extract(result, '$.launch.argvDigest') = ?
+      `).get(attemptId, marker.link, marker.script, marker.argvDigest);
+      if (row === undefined || row.outcome !== null) return false;
+      database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(String(row.request));
+      database.prepare("UPDATE launch_settlements SET outcome = 'fenced', model_mismatch = ? WHERE attempt = ?")
+        .run(JSON.stringify(mismatch), attemptId);
+      return true;
+    });
   }
 
   /** True once an agent.start was consumed and nothing has proved it was never written. */
@@ -793,6 +821,33 @@ export class StartAttempts {
     if (marker?.leg !== leg || sample.launchIdentity !== "verified" || sample.process === undefined
       || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
     return { marker, process: sample.process, ...(sample.sampledAtMs === undefined ? {} : { sampledAtMs: sample.sampledAtMs }) };
+  }
+
+  /** Saved Gemini launch request for an attempt across connector restarts, with its sampled process if recorded. */
+  public geminiRequestedLaunch(id: string): Readonly<{
+    marker: LaunchEvidence;
+    requestedModel: string;
+    requestedEffort?: AgentEffortLevel;
+    process?: ProcessIdentity;
+  }> | undefined {
+    const row = this.open().prepare(`
+      SELECT result, sample FROM start_receipts JOIN start_attempts USING (id)
+      WHERE id = ? AND started = 1 AND refusal IS NULL AND result IS NOT NULL
+    `).get(id);
+    if (typeof row?.result !== "string") return undefined;
+    const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
+    if (marker?.runtime?.kind !== "gemini" || typeof marker.requestedModel !== "string") return undefined;
+    const sample = typeof row.sample === "string"
+      ? JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity }
+      : undefined;
+    const process = sample?.launchIdentity === "verified" && sample.process !== undefined
+      && sample.process.startedAtMs >= marker.notBeforeMs ? sample.process : undefined;
+    return {
+      marker,
+      requestedModel: marker.requestedModel,
+      ...(marker.requestedEffort === undefined ? {} : { requestedEffort: marker.requestedEffort }),
+      ...(process === undefined ? {} : { process }),
+    };
   }
 
   public refuse(id: string, generation: number, create: boolean, code: UplinkRefusalCode, noWriteRequest?: string): void {
