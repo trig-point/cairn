@@ -18,7 +18,7 @@ import {CorpusHomePolicyError, preflightCorpusHome} from "@cairn/contract/corpus
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import {readDirectPublishAdmission, registerCorpusTools, searchHealthcheck, SERVER_VERSION} from "@cairn/corpus-core";
+import {createKeptSearchStore, readDirectPublishAdmission, registerCorpusTools, searchHealthcheck, SERVER_VERSION, type SuggestBridgesResult} from "@cairn/corpus-core";
 import {windowsPublishPrivacy} from "@cairn/connector/windows-publish-privacy";
 import {sanitizeReadPath} from "@cairn/corpus-core/read-path";
 
@@ -87,6 +87,13 @@ async function resolveDocumentUrl(relativePath: string): Promise<string | undefi
 	}
 }
 
+const keptBridgeSearches = createKeptSearchStore<SuggestBridgesResult>({
+	onBackgroundError: (error, source) => {
+		const label = source === "freshness-check" ? "bridge corpus-change check failed" : "background bridge search failed";
+		console.error(`[cairn-mcp] ${label}:`, error);
+	},
+});
+
 registerCorpusTools(server, {
 	buildHash: BUILD_HASH,
 	buildTime: BUILD_TIME,
@@ -99,6 +106,7 @@ registerCorpusTools(server, {
 	resolveReadRoot: async () => ({...await resolveReadRoot(), forceFresh: server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME}),
 	resolveDocumentUrl,
 	publisherEnvironment: process.env,
+	keptBridgeSearch: () => (server.server.getClientVersion()?.name === CORPUS_READER_MCP_CLIENT_NAME ? keptBridgeSearches : undefined),
 });
 
 registerDirectorTools(registrar, {environment: process.env});

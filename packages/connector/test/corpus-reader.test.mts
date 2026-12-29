@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
 import { parseConnectorFrame, serializeFrame, type CorpusReadResult } from "@cairn/contract/fleet";
+import { createKeptSearchStore } from "@cairn/corpus-core";
 import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { edgeShapedPeer, closePeer } from "./support/edge-shaped-peer.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
@@ -337,4 +338,51 @@ void test("a helper over its limit for an hour waits for the last of two reads",
   helper.calls[2]!.resolve({ isError: false, text: "two", residentBytes: OVER }); await two;
   await helper.closeRequested.promise;
   helper.closed.resolve(); await world.reader.stop();
+});
+
+void test("a replacement during a kept bridge search drops it so the next ask starts a new one", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  let now = 0;
+  const readerTimer = new ManualTimer();
+  const helperTimer = new ManualTimer();
+  const sessions: { ready: ReturnType<typeof deferred<void>>; closed: ReturnType<typeof deferred<void>>; closeRequested: ReturnType<typeof deferred<void>> }[] = [];
+  const scans: ReturnType<typeof deferred<{ value: string; corpusId: number; cacheable: boolean }>>[] = [];
+  const reader = new CorpusReader({
+    nodeId: "host", canonicalNodeId: "host", command: { nodePath: "unused", serverPath: "unused" }, timer: readerTimer, now: () => now,
+    createSession: () => {
+      const ready = deferred<void>(), closed = deferred<void>(), closeRequested = deferred<void>();
+      // Each helper process owns its own in-memory kept searches; replacement drops them.
+      const kept = createKeptSearchStore<string>({ now: () => now, timer: helperTimer });
+      sessions.push({ ready, closed, closeRequested });
+      return {
+        pid: sessions.length, initialize: () => ready.promise, ping: () => Promise.resolve(),
+        call: async (tool, arguments_, signal) => {
+          const outcome = await kept.call({
+            corpusRoot: "/corpus", tool, args: arguments_, ...(signal === undefined ? {} : { signal }), checkCorpusId: () => Promise.resolve(1),
+            run: () => { const scan = deferred<{ value: string; corpusId: number; cacheable: boolean }>(); scans.push(scan); return scan.promise; },
+          });
+          const text = outcome.status === "searching" ? "Still searching. Ask again in a few minutes." : outcome.status === "result" ? outcome.value : "queue-full";
+          return { isError: false, text, residentBytes: OVER };
+        },
+        close: () => { closeRequested.resolve(); return closed.promise; }, onExit: () => undefined,
+      };
+    },
+  });
+  reader.start();
+  sessions[0]!.ready.resolve(); await sessions[0]!.ready.promise;
+  const firstAsk = reader.call("aidb_suggest_bridges", {});
+  assert.equal(await waitUntil(() => scans.length === 1 && helperTimer.countDelay(20_000) === 1, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  now += 20_000; helperTimer.runDelay(20_000);
+  assert.deepEqual(await firstAsk, { outcome: "answered", isError: false, text: "Still searching. Ask again in a few minutes." });
+  // First search is still unfinished, yet it holds no read open so the quiet-minute replacement runs.
+  assert.equal(readerTimer.countDelay(CORPUS_READER_REPLACE_QUIET_MS), 1);
+  now += CORPUS_READER_REPLACE_QUIET_MS; readerTimer.runDelay(CORPUS_READER_REPLACE_QUIET_MS);
+  await sessions[0]!.closeRequested.promise; sessions[0]!.closed.resolve();
+  assert.equal(await waitUntil(() => sessions.length === 2, CONNECTOR_TEST_HANG_CEILING_MS), true);
+  sessions[1]!.ready.resolve(); await sessions[1]!.ready.promise;
+  const secondAsk = reader.call("aidb_suggest_bridges", {});
+  await settle(2);
+  assert.equal(scans.length, 2);
+  scans[1]!.resolve({ value: "fresh-bridge-result", corpusId: 1, cacheable: true });
+  assert.deepEqual(await secondAsk, { outcome: "answered", isError: false, text: "fresh-bridge-result" });
+  sessions[1]!.closed.resolve(); await reader.stop();
 });
