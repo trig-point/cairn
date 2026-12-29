@@ -70,5 +70,44 @@ export const laneModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
 ]);
 export const laneModelSettingsWriteSchema = z.strictObject({ revision, document: laneModelSettingsSchema.nullable() });
+export type LaneModelSettings = z.infer<typeof laneModelSettingsSchema>;
+export type LaneModelProviderLine = z.infer<typeof line>;
+export type LaneModelStep = z.infer<typeof step>;
+export type LaneModelStartRole = keyof LaneModelProviderLine["starts"];
 export type LaneModelSettingsAnswer = z.infer<typeof laneModelSettingsAnswerSchema>;
 export type LaneModelSettingsWrite = z.infer<typeof laneModelSettingsWriteSchema>;
+
+// Starting values shown in Settings before anything is saved on the host.
+export const DEFAULT_LANE_MODEL_SETTINGS: LaneModelSettings = laneModelSettingsSchema.parse({
+  version: 1,
+  providers: {
+    claude: {
+      steps: [
+        { model: "claude-sonnet-5-6", effort: "low" }, { model: "claude-sonnet-5-6", effort: "medium" },
+        { model: "claude-opus-5-6", effort: "low" }, { model: "claude-opus-5-6", effort: "medium" },
+        { model: "claude-opus-5-6", effort: "high" }, { model: "claude-opus-5-6", effort: "xhigh" },
+      ],
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 4 }, workerRetryThrough: 5,
+    },
+    codex: {
+      steps: [
+        { model: "gpt-6.2-sol", effort: "low" }, { model: "gpt-6.2-sol", effort: "medium" },
+        { model: "gpt-6.2-sol", effort: "high" }, { model: "gpt-6.2-sol", effort: "xhigh" }, { model: "gpt-6.2-sol", effort: "max" },
+      ],
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 2 }, workerRetryThrough: 4,
+    },
+    gemini: {
+      steps: [
+        { model: "gemini-helium", effort: "minimal" }, { model: "gemini-helium", effort: "low" },
+        { model: "gemini-helium", effort: "medium" }, { model: "gemini-helium", effort: "high" }, { model: "gemini-helium", effort: "xhigh" },
+        { model: "gemini-4-neon", effort: "high" }, { model: "gemini-4-neon", effort: "xhigh", neverByItself: true },
+      ],
+      starts: { helper: 2, normal: 3, hard: 4, orchestrator: 5 }, workerRetryThrough: 4,
+    },
+    muse: {
+      steps: [{ model: "muse-wonder-full-1.0", effort: "high" }],
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 }, workerRetryThrough: 0,
+    },
+  },
+  newLanes: { providers: ["codex", "claude", "gemini", "muse"] },
+});

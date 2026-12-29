@@ -21,6 +21,7 @@ import { GitHubAccessSection } from "../../features/settings/github-access/GitHu
 import { GitHubAppsSection } from "../../features/settings/github-apps/GitHubAppsSection.tsx";
 import { LinearAccessSection } from "../../features/settings/linear-access/LinearAccessSection.tsx";
 import { FleetSettingsSection } from "../../features/settings/fleet/FleetSettingsSection.tsx";
+import { LaneModelSettingsSection } from "../../features/settings/models/LaneModelSettingsSection.tsx";
 import { ProviderSettingsSection } from "../../features/settings/providers/ProviderSettingsSection.tsx";
 import {
   applyFeeds,
@@ -41,6 +42,7 @@ import {
 } from "../../features/fleet/index.ts";
 import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
+import type { MachineFeed } from "../../shared/fleet/model.ts";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { loginRedirectTarget, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
@@ -139,6 +141,7 @@ export interface SettingsPageContentProps {
   readonly linearAccess?: React.JSX.Element | undefined;
   readonly stuckStarts?: React.JSX.Element | undefined;
   readonly providers?: React.JSX.Element | undefined;
+  readonly models?: React.JSX.Element | undefined;
   readonly versionFooter?: React.JSX.Element | undefined;
 }
 
@@ -160,6 +163,7 @@ export function SettingsPageContent({
   linearAccess,
   stuckStarts,
   providers,
+  models,
   versionFooter,
 }: SettingsPageContentProps): React.JSX.Element {
   return (
@@ -277,6 +281,7 @@ export function SettingsPageContent({
         </section>
         <TextSizeSettings />
         {providers}
+        {models}
         {githubAccess}
         {githubApps}
         {linearAccess}
@@ -303,16 +308,17 @@ export function SettingsPage(): React.JSX.Element {
   const railGroups = useRailGroups();
   useNewGroupClosesWithPage();
   const railWidthControls = useRailWidthControls();
-  const settingsContent = (fleetSettings?: FleetSettingsView, machines: readonly { machine: string }[] = []): React.JSX.Element => (
+  const settingsContent = (fleetSettings?: FleetSettingsView, feeds: readonly MachineFeed[] = []): React.JSX.Element => (
     <SettingsPageContent
       publishApproval={publishApproval}
       waitingDocuments={<WaitingDocuments />}
       fleetSettings={fleetSettings}
-      stuckStarts={<StuckStarts machines={machines} atAddress={location.hash === STUCK_STARTS_SECTION_ID} />}
+      stuckStarts={<StuckStarts machines={feeds} atAddress={location.hash === STUCK_STARTS_SECTION_ID} />}
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
       githubApps={auth === null ? undefined : <GitHubAppsSection accessToken={accessToken} />}
       linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
       providers={auth === null ? undefined : <ProviderSettingsSection accessSession={auth.accessSession === true} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
+      models={auth === null ? undefined : <LaneModelSettingsSection accessToken={accessToken} feeds={feeds} />}
       versionFooter={<VersionFooter />}
       interval={interval}
       storageAvailable={storageAvailable}
