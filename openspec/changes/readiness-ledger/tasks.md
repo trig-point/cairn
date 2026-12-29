@@ -13,7 +13,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 ## 2. Required checks, read fresh and by name
 
 - [x] 2.1 CAI-7434: the host reads which checks a branch requires, and from which app (learning-orch)
-- [ ] 2.2 CAI-7437: each required check is judged by name, on its newest run for the exact commit, without the ledger's own. The last 200 merges run through it once, and every stop is sorted by hand into right or wrong (learning-orch)
+- [x] 2.2 CAI-7437: each required check is judged by name, on its newest run for the exact commit, without the ledger's own. The last 200 merges run through it once, and every stop is sorted by hand into right or wrong (learning-orch)
 - [x] 2.3 CAI-7440: the host reads one pull request fresh when asked, and says when each fact was read (learning-orch)
 - [ ] 2.4 CAI-7652: that reading as the command `cairn tracked-work pr-read` and an MCP tool (learning-orch)
 
