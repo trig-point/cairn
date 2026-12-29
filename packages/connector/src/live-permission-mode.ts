@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { open, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, sep, win32 } from "node:path";
+import { open } from "node:fs/promises";
+import { win32 } from "node:path";
 import { agentKindAcceptsEffort, supportedAgentKindFor, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { RawAgentSnapshot, RawFeedEvent, RawLiveLaunch } from "@cairn/contract/fleet";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
@@ -10,6 +10,7 @@ import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./laun
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
 import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, withWork, workFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
+import { codexRolloutPath, scanCodexRollout, SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 import { SessionLocks } from "./transcript/indexed-paging.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 
@@ -25,7 +26,12 @@ export function isPermissionModeRecord(harness: string, value: unknown): boolean
   const record = object(value);
   return harness === "claude"
     ? record?.isSidechain !== true && (record?.type === "permission-mode" || (record?.type === "user" && Object.hasOwn(record, "permissionMode")))
-    : harness === "codex" && record?.type === "turn_context";
+    : harness === "codex" && (record?.type === "turn_context" || isCodexSettingsEvent(record));
+}
+
+// Codex writes this for a change of its permissions that no turn has followed yet.
+function isCodexSettingsEvent(record: Record<string, unknown> | undefined): boolean {
+  return record?.type === "event_msg" && object(record.payload)?.type === "thread_settings_applied";
 }
 
 export function permissionModeFromRecord(harness: string, value: unknown): LivePermissionMode | undefined {
@@ -36,12 +42,27 @@ export function permissionModeFromRecord(harness: string, value: unknown): LiveP
     return typeof mode === "string" && Object.hasOwn(CLAUDE_PERMISSION_MODES, mode)
       ? CLAUDE_PERMISSION_MODES[mode as keyof typeof CLAUDE_PERMISSION_MODES] : undefined;
   }
-  const payload = object(record.payload);
+  return isCodexSettingsEvent(record) ? codexSettingsMode(object(object(record.payload)?.thread_settings)) : codexTurnMode(object(record.payload));
+}
+
+// "granular" is written as an object that says what is asked about.
+function isCodexApproval(approval: unknown): boolean {
+  return ["never", "on-request", "on-failure", "untrusted"].includes(String(approval)) || object(object(approval)?.granular) !== undefined;
+}
+
+function codexTurnMode(payload: Record<string, unknown> | undefined): LivePermissionMode | undefined {
   const sandbox = object(payload?.sandbox_policy)?.type;
   const approval = payload?.approval_policy;
-  if (!["never", "on-request", "on-failure", "untrusted"].includes(String(approval))
-    || !["danger-full-access", "workspace-write", "read-only", "external-sandbox"].includes(String(sandbox))) return undefined;
+  if (!isCodexApproval(approval) || !["danger-full-access", "workspace-write", "read-only", "external-sandbox"].includes(String(sandbox))) return undefined;
   return approval === "never" && sandbox === "danger-full-access" ? "bypass" : "default";
+}
+
+// A "disabled" permission profile is no sandbox at all.
+function codexSettingsMode(settings: Record<string, unknown> | undefined): LivePermissionMode | undefined {
+  const profile = object(settings?.permission_profile)?.type;
+  const approval = settings?.approval_policy;
+  if (!isCodexApproval(approval) || !["disabled", "managed", "external"].includes(String(profile))) return undefined;
+  return approval === "never" && profile === "disabled" ? "bypass" : "default";
 }
 
 const MAX_READ_BYTES = 1024 * 1024;
@@ -57,25 +78,6 @@ function turnLaunch(value: unknown): RawLiveLaunch | undefined {
   };
 }
 
-/** The thread's rollout file, only when it is this session's own file inside the Codex sessions folder. */
-export async function codexRolloutPath(server: CodexAppServerClient, codexHome: string, sessionId: string,
-  signal?: AbortSignal): Promise<string | undefined> {
-  const deadline = performance.now() + 5_000;
-  const limit = AbortSignal.timeout(5_000);
-  const reply = object(await server.call({
-    method: "thread/read",
-    params: { threadId: sessionId, includeTurns: false },
-    remainingMs: () => Math.max(0, deadline - performance.now()),
-    signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
-  }));
-  const thread = object(reply?.thread);
-  if (thread?.id !== sessionId || typeof thread.path !== "string") return undefined;
-  const root = await realpath(join(codexHome, "sessions"));
-  const path = await realpath(thread.path);
-  const within = relative(root, path);
-  if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
-  return path;
-}
 type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined; workedAt?: string | undefined; asked?: number | undefined; pendingAsked?: number | undefined };
 
 /** Moves the state's launch and turn along the records, and returns the mode after the last one. */
@@ -95,6 +97,7 @@ function followRecords(state: RolloutState, lines: readonly string[], before: Li
     }
     if (!isPermissionModeRecord("codex", record)) continue;
     mode = permissionModeFromRecord("codex", record);
+    if (object(record)?.type !== "turn_context") continue;
     state.pending = turnLaunch(record);
     state.pendingAsked = Date.parse(String(object(record)?.timestamp)) || undefined;
   }
@@ -126,6 +129,23 @@ export class CodexPermissionModeReader {
 
   public async read(sessionId: string): Promise<LivePermissionMode | undefined> {
     return (await this.readLive(sessionId)).permissionMode;
+  }
+
+  /** A restart needs the latest mode even when it predates the feed reader's window. */
+  public async readFresh(sessionId: string): Promise<LivePermissionMode | undefined> {
+    if (!/^[0-9a-f-]{36}$/iu.test(sessionId)) return undefined;
+    const signal = AbortSignal.timeout(SESSION_READ_LIMIT_MS);
+    const path = await (this.#server === undefined ? codexSessionFile(this.#home, sessionId)
+      : codexRolloutPath(this.#server, this.#home, sessionId, signal));
+    if (path === undefined) return undefined;
+    let mode: LivePermissionMode | undefined;
+    await scanCodexRollout(path, this.#home, sessionId, signal, record => {
+      if (record === undefined) return true;
+      if (!isPermissionModeRecord("codex", record)) return false;
+      mode = permissionModeFromRecord("codex", record);
+      return true;
+    });
+    return mode;
   }
 
   /** One read of a session at a time: two that cross can hand out a turn that is over. */
@@ -359,6 +379,11 @@ export class LivePermissionModeReader {
   /** Read now, for a caller that cannot wait for a list. */
   public async claude(sessionId: string, processStartedAt?: number): Promise<LivePermissionMode | undefined> {
     return (await this.#options.readClaude(sessionId, processStartedAt)).permissionMode;
+  }
+
+  /** Throws where the session's file does not read. */
+  public async codex(sessionId: string): Promise<LivePermissionMode | undefined> {
+    return await this.#options.codex?.readFresh(sessionId);
   }
 
   public async claudeSettingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass> {

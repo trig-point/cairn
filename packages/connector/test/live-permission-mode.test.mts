@@ -467,3 +467,31 @@ void test("a Muse mode the time limit cut off is no reading, not the one read be
   const cut = await read({ sessionId: MUSE_SESSION });
   assert.deepEqual([cut.cutOff, cut.mode], [true, undefined]);
 });
+
+void test("a Codex permission change no turn has followed counts, and a granular approval is read", () => {
+  const settings = (approval: unknown, profile: string) => ({ type: "event_msg",
+    payload: { type: "thread_settings_applied", thread_settings: { approval_policy: approval, permission_profile: { type: profile } } } });
+  const granular = { granular: { sandbox_approval: false } };
+  for (const [record, mode] of [[settings("never", "disabled"), "bypass"], [settings("on-request", "managed"), "default"],
+    [settings("never", "managed"), "default"], [settings(granular, "managed"), "default"], [settings("never", "later"), undefined],
+    [{ type: "turn_context", payload: { approval_policy: granular, sandbox_policy: { type: "workspace-write" } } }, "default"],
+    [{ type: "event_msg", payload: { type: "task_complete" } }, undefined]] as const) {
+    assert.equal(permissionModeFromRecord("codex", record), mode, JSON.stringify(record));
+  }
+});
+
+void test("Codex reads a mode record more than two MiB from the end", async context => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "permission-codex-")));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
+  const tail = JSON.stringify({ type: "response_item", payload: "x".repeat(2 * 1024 * 1024) }) + "\n";
+  await writeFile(path, tail);
+  assert.equal(await reader.codex(sessionId), undefined);
+  const records = await readFile(new URL("./fixtures/permission-mode/codex-context.jsonl", import.meta.url), "utf8");
+  await writeFile(path, records.trimEnd() + "\n" + tail);
+  assert.equal(await reader.codex(sessionId), "bypass");
+});

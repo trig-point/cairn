@@ -1,10 +1,8 @@
-import { runScriptInvocation, systemPowerShell } from "@cairn/host-service";
-import { execFile, spawn, type ExecFileException } from "node:child_process";
-import { ACCESS_ALLOWED_ACE_TYPE, keyDescriptorInvocation, readKeyDescriptor, type AccessEntry, type KeyDescriptor, type KeyDescriptorReading } from "@cairn/host-service";
+import { spawn } from "node:child_process";
+import { ACCESS_ALLOWED_ACE_TYPE, type AccessEntry, type KeyDescriptor, type KeyDescriptorReading } from "@cairn/host-service";
 import { firstLine, isolatedGitEnvironment } from "./git.ts";
 
 const SYSTEM_SID = "S-1-5-18";
-const DESCRIPTOR_READ_CEILING_MILLISECONDS = 60_000;
 const ADMINISTRATORS_SID = "S-1-5-32-544";
 /** FILE_READ_DATA, GENERIC_ALL and GENERIC_READ: any one of them lets an allow entry read the key's bytes. */
 const READ_DATA_BITS = [0x1, 0x1000_0000, 0x8000_0000] as const;
@@ -129,36 +127,4 @@ export function gitShellKeyLoads(environment: NodeJS.ProcessEnv): (keyPath: stri
         settle(code === 0 ? { loads: true } : { loads: false, detail: detail === "" ? `ssh-keygen exited ${String(code)}` : detail });
       });
     });
-}
-
-/** Runs the descriptor script; defaults to `execFile` under the read ceiling. */
-type DescriptorProcess = (
-  executable: string,
-  argumentList: readonly string[],
-  finished: (error: ExecFileException | null, stdout: string, stderr: string) => void,
-) => void;
-
-const runDescriptorProcess: DescriptorProcess = (executable, argumentList, finished) => {
-  let program: string;
-  try { program = executable === "powershell.exe" ? systemPowerShell() : executable; }
-  catch (error) { finished(Object.assign(new Error("PowerShell not started"), { code: 1 }), "", error instanceof Error ? error.message : String(error)); return; }
-  execFile(program, [...argumentList], { encoding: "utf8", windowsHide: true, timeout: DESCRIPTOR_READ_CEILING_MILLISECONDS }, finished);
-};
-
-// Keep process errors short enough that the refusal's repair remains visible.
-function exitCause(error: ExecFileException): string {
-  const exit = typeof error.code === "number" ? `exit code ${String(error.code)}` : error.signal ? `signal ${error.signal}` : "no exit code";
-  return typeof error.code === "string" ? `${exit}, error ${error.code}` : exit;
-}
-
-/** Reads the key's owner, DACL and label through PowerShell, never its contents; any failure is `unreadable`. */
-export function readWindowsKeyDescriptor(keyPath: string, runProcess: DescriptorProcess = runDescriptorProcess): Promise<KeyDescriptorReading> {
-  const invocation = keyDescriptorInvocation(keyPath);
-  if ("failure" in invocation) return Promise.resolve({ kind: "unreadable", message: invocation.failure.message });
-  return runScriptInvocation(invocation, (executable, argumentList) => new Promise((settle) => {
-    runProcess(executable, argumentList, (error, stdout, stderr) => {
-      const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
-      settle({ exitCode, stdout, stderr: error !== null && stderr === "" ? exitCause(error) : stderr });
-    });
-  })).then(readKeyDescriptor);
 }

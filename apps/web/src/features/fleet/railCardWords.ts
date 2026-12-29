@@ -1,25 +1,52 @@
 import { waitingOnRun } from "@cairn/contract";
 
-import { isInReview, statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
+import { formatQuietAge } from "../../shared/chromeFormat.ts";
+import { statusWord, type StatusTone, type StatusWord, type StatusWordRow } from "../../shared/fleet/statusWord.ts";
 import type { AgentRow } from "./types.ts";
 import { needsHumanInputUnknown } from "../../shared/fleet/model.ts";
 
-/** The word for an agent in the rail: its row, its card and the card's counts all read it here. */
-export function railWord(row: StatusWordRow): StatusWord {
-  if (row.feed !== "live") {
-    return { word: "stale", tone: "caution", title: "stale: the feed stopped" };
+export const WAITING_ON_RUN_WORD = "waiting on run";
+
+export interface AgentWord extends StatusWord {
+  readonly run?: { readonly label: string; readonly age: string };
+}
+
+/**
+ * The word every page shows for an agent. `ownCard` is true where the agent heads lanes of its own
+ * (see `headsCard`): it then speaks only of itself.
+ */
+export function agentWord(row: StatusWordRow, ownCard: boolean): AgentWord {
+  return ownCard ? ownWord(row) : railWord(row);
+}
+
+/** The detail a screen reader needs beside the visible status. */
+export function unsaidText(status: AgentWord, runAgeShown = false): string | null {
+  if (status.run !== undefined && runAgeShown) return status.run.label;
+  if (status.title === status.word) return null;
+  for (const separator of [": ", ", "]) {
+    const prefix = status.word + separator;
+    if (status.title.startsWith(prefix)) return status.title.slice(prefix.length);
   }
-  if (isInReview(row)) {
-    return { word: "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
+  return status.title;
+}
+
+/** The word for an agent in the rail: its row, its card and the card's counts all read it here. */
+export function railWord(row: StatusWordRow): AgentWord {
+  if (row.feed !== "live") {
+    // A stopped feed must not hide what may still be waiting on the operator.
+    const seen = statusWord({ ...row, feed: "live" }).word;
+    return { word: "stale", tone: "caution", title: `stale: the feed stopped, last seen: ${seen}` };
   }
   const read = statusWord(row);
-  return waitingOnRun(read.word === "idle", row.activeRun) === undefined
-    ? read
-    : { word: "waiting on run", tone: read.tone, title: "waiting on run" };
+  const run = waitingOnRun(read.word === "idle", row.activeRun);
+  if (run === undefined) return read;
+  const age = run.elapsedSeconds === null ? "" : formatQuietAge(run.elapsedSeconds);
+  const detail = [run.label, age].filter(Boolean).join(", ");
+  return { word: WAITING_ON_RUN_WORD, tone: read.tone, title: `${WAITING_ON_RUN_WORD}: ${detail}`, run: { label: run.label, age } };
 }
 
 /** An orchestrator's card speaks only of itself: a turn or a shell of its own is "working". */
-export function ownWord(row: StatusWordRow): StatusWord {
+export function ownWord(row: StatusWordRow): AgentWord {
   const read = railWord(row);
   if (read.word === "working") return { word: "working", tone: "ok", title: "working: a turn is running" };
   if (read.word === "background") return { word: "working", tone: "ok", title: "working: its own shell is running" };
@@ -42,7 +69,7 @@ const countOrder = ["question", "blocked", "stale", "live", "idle", "in PR", "st
 function countedWord(lane: AgentRow): string {
   const word = railWord(lane).word;
   // A run goes on by itself, so a lane waiting on one is live.
-  return word === "working" || word === "background" || word === "waiting on run" ? "live" : word;
+  return word === "working" || word === "background" || word === WAITING_ON_RUN_WORD ? "live" : word;
 }
 
 /** A state whose count never leaves a line: a lost feed, a question, a block, or a screen that may hide one. */

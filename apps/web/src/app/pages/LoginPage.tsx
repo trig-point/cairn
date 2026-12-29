@@ -1,10 +1,12 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import { LOCAL_SIGN_IN_COMMAND } from "@cairn/contract";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 
 import { Panel } from "../../shared/index.ts";
 import {
   clearAccessRefusal,
+  loginRedirectTarget,
   prepareLoginSubmission,
   readAccessRefusal,
   storeAuthToken,
@@ -88,6 +90,46 @@ function AccessSignInPanel({ lede, passphraseFallback, refusal }: {
   );
 }
 
+/** For a host that signs browsers in itself. */
+function CodeSignInPanel({ notice, enterCode, passphraseForm }: {
+  readonly notice: string | undefined;
+  readonly enterCode: (code: string) => Promise<string | undefined>;
+  readonly passphraseForm: React.ReactNode;
+}): React.JSX.Element {
+  const [problem, setProblem] = useState(notice);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  useEffect(() => { setProblem(notice); }, [notice]);
+  const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
+    submitEvent.preventDefault();
+    const typed = new FormData(submitEvent.currentTarget).get("code");
+    const code = typeof typed === "string" ? typed.trim() : "";
+    if (isSigningIn || code === "") return;
+    setProblem(undefined);
+    setIsSigningIn(true);
+    void enterCode(code).then(setProblem).finally(() => setIsSigningIn(false));
+  };
+  return (
+    <main className="page-shell">
+      <Panel>
+        <h1>Sign in</h1>
+        <p className="lede">Run {LOCAL_SIGN_IN_COMMAND} on the host computer</p>
+        <form className="grid gap-4" onSubmit={handleSubmit} aria-busy={isSigningIn}>
+          <label className="grid gap-2 text-step--1 text-ink-2">
+            Code
+            <input className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent" name="code" autoComplete="off" autoCapitalize="none" spellCheck={false} required disabled={isSigningIn} />
+          </label>
+          {problem === undefined ? null : <p className="m-0 text-step--1 text-caution" role="alert">{problem}</p>}
+          <button className="justify-self-start bg-accent text-surface" type="submit" disabled={isSigningIn}>{isSigningIn ? "Signing in..." : "Sign in"}</button>
+        </form>
+        <details className="mt-6 text-step--1 text-ink-2">
+          <summary className="cursor-pointer">Sign in with a passphrase instead</summary>
+          {passphraseForm}
+        </details>
+      </Panel>
+    </main>
+  );
+}
+
 export interface LoginPageProps {
   readonly servedLocation?: ServedLocation | undefined;
   readonly configuredTunnelOrigin?: string | undefined;
@@ -111,7 +153,14 @@ export function LoginPage({
     }
   }, [hasAccessRefusal]);
 
-  const tunnelReading: TunnelOriginReading = servedLocation === undefined
+  // Also when another tab of this browser signed in.
+  const signedInLocally = auth?.localSignIn !== undefined;
+  useEffect(() => {
+    if (signedInLocally) void navigate({ to: loginRedirectTarget(redirect ?? "/") as never, replace: true });
+  }, [navigate, redirect, signedInLocally]);
+
+  const saysNotAccess = auth?.signInMode !== undefined && auth.signInMode !== "access";
+  const tunnelReading: TunnelOriginReading = servedLocation === undefined || saysNotAccess
     ? "not-tunnel"
     : readTunnelServedOrigin(servedLocation, configuredTunnelOrigin);
 
@@ -199,6 +248,10 @@ export function LoginPage({
     </form>
   );
 
+  if (auth?.enterCode !== undefined) {
+    return <CodeSignInPanel notice={auth.signInNotice} enterCode={auth.enterCode} passphraseForm={passphraseForm} />;
+  }
+
   if (tunnelReading === "pinned") {
     return hasAccessRefusal ? (
       <AccessSignInPanel
@@ -229,6 +282,7 @@ export function LoginPage({
         <p className="eyebrow">{PRODUCT_NAME} access</p>
         <h1>Sign in to {PRODUCT_NAME}</h1>
         <p className="lede">Enter your passphrase.</p>
+        {auth?.signInNotice === undefined ? null : <p role="alert">{auth.signInNotice}</p>}
         {passphraseForm}
         <p className="mt-4 text-step--1 text-ink-3">Your passphrase stays in this browser session only.</p>
       </Panel>

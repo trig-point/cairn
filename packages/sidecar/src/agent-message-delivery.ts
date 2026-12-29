@@ -41,7 +41,8 @@ export type MessageAgent = Readonly<{
 /** `wait` says the fleet can't be read now; `refused` ends the message. */
 export type MayWrite = "yes" | "wait" | Readonly<{ refused: string }>;
 
-export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused" | "differs"; reason?: string }>;
+export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused"; reason?: string }>
+  | Readonly<{ state: "differs"; sameSender: boolean }>;
 
 type Options = Readonly<{
   store: AgentMessageStore;
@@ -145,7 +146,7 @@ export class AgentMessageDelivery {
   public async submit(message: NewAgentMessage): Promise<AgentMessageOutcome> {
     const { store } = this.#options;
     const accepted = store.accept(message);
-    if (accepted.kind === "differs") return { state: "differs" };
+    if (accepted.kind === "differs") return { state: "differs", sameSender: accepted.sameSender };
     if (accepted.kind === "full") return { state: "refused", reason: accepted.reason };
     if (accepted.kind === "held") {
       // Behind a try that is already running, this one only waits its turn.
@@ -155,7 +156,7 @@ export class AgentMessageDelivery {
     }
     const heard = store.hear(message);
     if (heard === undefined) return { state: "unconfirmed", reason: NOT_CONFIRMED };
-    if (heard.kind === "differs") return { state: "differs" };
+    if (heard.kind === "differs") return { state: "differs", sameSender: heard.sameSender };
     return { state: heard.state, ...(heard.reason === undefined ? {} : { reason: heard.reason }) };
   }
 

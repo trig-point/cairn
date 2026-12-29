@@ -913,14 +913,14 @@ function buildCountsText(row: BuildTokenRow): string {
 }
 
 /** What the review line and the build line share; `counted` is what only one of them says. */
-function tokensText(name: string, number: ReviewTokens | BuildTokens, rest: readonly string[], counted: readonly string[], formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+function tokensText(name: string, number: ReviewTokens | BuildTokens, rest: readonly string[], counted: readonly string[], formatTime: (timestamp: string) => string): BoardNumberText {
   const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
   // New input is a lower bound whenever one of the others is, so the word stands once, before it.
   const value = number.state === "measured"
     ? `, median: ${atLeastText(number.newInput.median, number.newInput.atLeast)} new, ${tokenText(number.cachedInput.median)} cached, ${tokenText(number.output.median)} out${coverage}`
     : number.state === "too-few" ? `: too few to tell${coverage}` : number.state === "none-merged" ? ": none merged" : ": not read";
   const unknown = ([[number.mergeNoAccess, "in a repository without access"], [number.mergeNotRead, "not read"]] as const).flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
-  return { line: `${name}${value}`, detail: [
+  return { line: `${name}${value}`, ...notReadMark(number.state), detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days, merged pull requests linked to a ticket`,
     ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
     ...(unknown.length === 0 ? [] : [`Merge not known: ${unknown.join(", ")}`]),
@@ -930,7 +930,7 @@ function tokensText(name: string, number: ReviewTokens | BuildTokens, rest: read
   ].join(". ") };
 }
 
-function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) => string): BoardNumberText {
   const counts = { "repository-not-known": number.repositoryNotKnown, "no-round": number.noRound, "no-counts": number.noCounts, "no-pool": number.noPool, "not-read": number.notRead };
   return tokensText("Review tokens", number, REVIEW_TOKEN_GAPS.flatMap((gap) => counts[gap] === 0 ? [] : [`${counts[gap]} ${GAP_WORDS[gap]}`]), [
     `Counted ${number.runsCounted} of ${number.runs} seat runs`,
@@ -939,7 +939,7 @@ function reviewTokensText(number: ReviewTokens, formatTime: (timestamp: string) 
   ], formatTime);
 }
 
-function buildTokensText(number: BuildTokens, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+function buildTokensText(number: BuildTokens, formatTime: (timestamp: string) => string): BoardNumberText {
   return tokensText("Build tokens", number, number.leftOut.map(({ gap, pullRequests }) => `${pullRequests} ${BUILD_GAP_WORDS[gap]}`), [
     `Counted in full: ${number.inFull} of ${number.sessions} sessions`,
     ...(number.notInFull.length === 0 ? [] : [`Not in full: ${number.notInFull.map(({ gap, sessions }) => `${sessions} ${SESSION_GAP_WORDS[gap]}`).join(", ")}`]),
@@ -975,13 +975,17 @@ function durationText(duration: number, rounding: "nearest" | "down" = "nearest"
   return hours < 48 ? `${tenths(hours)} h` : `${tenths(hours / 24)} d`;
 }
 
-function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) => string): Readonly<{ line: string; detail: string }> {
+/** One number's words; `notRead` marks a number that could not be read, so a page can count those without reading the words. */
+type BoardNumberText = Readonly<{ line: string; detail: string; notRead?: true }>;
+const notReadMark = (state: string): Readonly<{ notRead?: true }> => (state === "not-read" ? { notRead: true } : {});
+
+function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) => string): BoardNumberText {
   const coverage = ` (${number.measured} of ${number.total}${number.incomplete ? ", incomplete" : ""})`;
   const value = number.state === "measured" ? `${durationText(number.medianMs)} median, ${durationText(number.slowestTenthMs)} slowest tenth${coverage}`
     : number.state === "too-few" ? `too few to tell${coverage}` : number.state === "none-merged" ? "none merged" : "not read";
   const rest = ([[number.noOpeningTime, "with no opening time"], [number.timesNotKnown, "with times not known"], [number.noAccess, "in a repository without access"], [number.notRead, "not read"]] as const)
     .flatMap(([left, reason]) => left === 0 ? [] : [`${left} ${reason}`]);
-  return { line: `Opening to merge: ${value}`, detail: [
+  return { line: `Opening to merge: ${value}`, ...notReadMark(number.state), detail: [
     `Last ${NUMBERS_WINDOW_DAYS} days, pull requests linked to a ticket`,
     ...(rest.length === 0 ? [] : [`Left out: ${rest.join(", ")}`]),
     ...(number.incomplete ? ["Some reads are missing or old"] : []),
@@ -989,10 +993,10 @@ function openToMergeText(number: OpenToMerge, formatTime: (timestamp: string) =>
   ].join(". ") };
 }
 
-function directorWaitText(number: DirectorWait, formatTime: FormatTime): Readonly<{ line: string; detail: string }> {
+function directorWaitText(number: DirectorWait, formatTime: FormatTime): BoardNumberText {
   const name = "Director waits";
   if (number.state !== "read") return number.state === "no-director" ? { line: `${name}: no director`, detail: "No director is named" }
-    : { line: `${name}: not read`, detail: "The stored messages could not be read" };
+    : { line: `${name}: not read`, ...notReadMark(number.state), detail: "The stored messages could not be read" };
   const { markedSince, answered, medianMs, longestMs, open, oldestOpenMs, notJudged } = number;
   const parts = [
     ...(answered === 0 ? [] : [`${answered} answered`]),
@@ -1010,7 +1014,7 @@ function directorWaitText(number: DirectorWait, formatTime: FormatTime): Readonl
   ].join(". ") };
 }
 
-function reviewedAtMergeText(number: ReviewedAtMerge): Readonly<{ line: string; detail: string }> {
+function reviewedAtMergeText(number: ReviewedAtMerge): BoardNumberText {
   const gaps = number.noAccess + number.notRead > 0 || number.incomplete;
   const rest = number.state === "read" ? [`Commit not known: ${number.commitNotKnown}`, `Result not recorded: ${number.resultNotRecorded}`] : [];
   const detail = [
@@ -1020,7 +1024,7 @@ function reviewedAtMergeText(number: ReviewedAtMerge): Readonly<{ line: string; 
     ...(number.notRead === 0 ? [] : [`Not read: ${number.notRead}`]),
     ...(number.incomplete ? ["Some reads are missing or old"] : []),
   ].join(". ");
-  if (number.state === "not-read") return { line: "Reviewed at merge: not read", detail };
+  if (number.state === "not-read") return { line: "Reviewed at merge: not read", ...notReadMark(number.state), detail };
   const { atReviewed, atOther, neverReviewed, commitNotKnown, resultNotRecorded } = number;
   const unknown = commitNotKnown + resultNotRecorded;
   const total = atReviewed + atOther + neverReviewed + unknown;
@@ -1032,7 +1036,7 @@ function reviewedAtMergeText(number: ReviewedAtMerge): Readonly<{ line: string; 
 }
 
 /** One line for each number, in the words the page and the command share; `detail` is what the page shows when the line is opened, and the command's second line. */
-export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly Readonly<{ line: string; detail: string }>[] =>
+export const boardNumberLines = (numbers: BoardNumbers | undefined, formatTime: (timestamp: string) => string): readonly BoardNumberText[] =>
   [...(numbers?.openToMerge === undefined ? [] : [openToMergeText(numbers.openToMerge, formatTime)]),
     ...(numbers?.reviewTokens === undefined ? [] : [reviewTokensText(numbers.reviewTokens, formatTime)]),
     ...(numbers?.buildTokens === undefined ? [] : [buildTokensText(numbers.buildTokens, formatTime)]),
