@@ -7,7 +7,7 @@ import { Button } from "../../shared/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../shared/ui/dialog.tsx";
 import { Input } from "../../shared/ui/input.tsx";
 import { Textarea } from "../../shared/ui/textarea.tsx";
-import { liftKeys, liftStop, readLiftedStops, readTicketStops, takeBackLift } from "./requests.ts";
+import { START_STOPS_UNREADABLE_TEXT, liftKeys, liftStop, readLiftedStops, readTicketStops, takeBackLift } from "./requests.ts";
 
 const POLL_MILLISECONDS = 30_000;
 
@@ -26,7 +26,7 @@ function switchStatusText(state: LiftedStops["startStops"]["state"]): string {
   switch (state) {
     case "on": return "Starts that have to wait are refused";
     case "off": return "Starts that have to wait aren't refused";
-    case "not-read": return "Can't tell whether starts are refused";
+    case "not-read": return START_STOPS_UNREADABLE_TEXT;
   }
 }
 

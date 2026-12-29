@@ -2,10 +2,10 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tansta
 import type { LiftedStops, StartStopsSwitch } from "@cairn/contract/lifted-stops";
 
 import { formatEastern } from "../../shared/easternTime.ts";
-import { liftKeys, readLiftedStops, setStartStops } from "./requests.ts";
+import { START_STOPS_UNREADABLE_TEXT, liftKeys, readLiftedStops, setStartStops } from "./requests.ts";
 
 function switchHistoryText(startStops: StartStopsSwitch): string {
-  if (startStops.state === "not-read") return "The switch can't be read, so starts aren't refused";
+  if (startStops.state === "not-read") return START_STOPS_UNREADABLE_TEXT;
   if (startStops.by !== null && startStops.at !== null) {
     const label = startStops.state === "on" ? "Switched on" : "Switched off";
     return `${label} by ${startStops.by}, ${formatEastern(startStops.at)}`;
@@ -61,7 +61,7 @@ export function StartStopsSectionView({
               role="switch"
               aria-label="Refuse starts that have to wait"
               checked={startStops.state === "on"}
-              disabled={startStops.state === "not-read" || pending}
+              disabled={startStops.state === "not-read" || pending || listError !== undefined}
               onChange={(event) => onToggle(event.currentTarget.checked)}
             />
             <span>Refuse them</span>
@@ -74,6 +74,9 @@ export function StartStopsSectionView({
           </p>
           {changeError !== undefined && (
             <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{changeError}</p>
+          )}
+          {listError !== undefined && (
+            <p className="m-0 break-words text-step--1 text-ink-2" role="alert">{listError}</p>
           )}
         </>
       )}

@@ -6,6 +6,9 @@ import {
 
 export const liftKeys = { all: () => ["lifted-stops"] as const, ticket: (ticket: string) => ["lifted-stops", "ticket", ticket] as const };
 
+/** Shown in both Settings and Stops when the host could not read the start switch. */
+export const START_STOPS_UNREADABLE_TEXT = "The switch can't be read, so starts aren't refused";
+
 const REQUEST_TIMEOUT_MILLISECONDS = 20_000;
 
 /** `manual` keeps a redirect to the sign-in page apart from a host that doesn't answer. */

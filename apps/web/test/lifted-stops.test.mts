@@ -76,12 +76,12 @@ void test("Stops names the switch state above the list in each of its three stat
   const cases: readonly (readonly [StartStopsSwitch["state"], RegExp, boolean])[] = [
     ["on", /Starts that have to wait are refused/u, false],
     ["off", /Starts that have to wait aren(?:&#x27;|')t refused/u, false],
-    ["not-read", /Can(?:&#x27;|')t tell whether starts are refused/u, true],
+    ["not-read", /The switch can(?:&#x27;|')t be read, so starts aren(?:&#x27;|')t refused/u, true],
   ];
   for (const [state, text, alert] of cases) {
     const markup = renderWithStops(renderStops, stopsPayload({ startStops: { state, by: null, at: null } }));
     assert.match(markup, text, state);
-    assert.equal(/<p[^>]*role="alert"[^>]*>Can(?:&#x27;|')t tell whether starts are refused<\/p>/u.test(markup), alert, state);
+    assert.equal(/<p[^>]*role="alert"[^>]*>The switch can(?:&#x27;|')t be read, so starts aren(?:&#x27;|')t refused<\/p>/u.test(markup), alert, state);
   }
 });
 
@@ -180,14 +180,15 @@ void test("setStartStops and its mutation save confirmed changes and keep the ol
   assert.match(renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(renderStops))), /Starts that have to wait are refused/u);
 
   // Refused and unconfirmed changes keep the old state and report the host's sentence or "Change not confirmed".
-  const failures: readonly (readonly [string, () => Promise<Response>, string])[] = [
-    ["host 403 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Operator sign-in required" }), { status: 403 })), "Operator sign-in required"],
-    ["host 503 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Stops can't be read" }), { status: 503 })), "Stops can't be read"],
-    ["server error without JSON", () => Promise.resolve(new Response("bad gateway", { status: 502 })), "Change not confirmed"],
-    ["401 without JSON", () => Promise.resolve(new Response("unauthorized", { status: 401 })), "Sign in again"],
-    ["network failure", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed"],
+  const failures: readonly (readonly [string, () => Promise<Response>, string, string | undefined])[] = [
+    ["host 403 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Operator sign-in required" }), { status: 403 })), "Operator sign-in required", undefined],
+    ["host 503 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Stops can't be read" }), { status: 503 })), "Stops can't be read", undefined],
+    ["server error without JSON", () => Promise.resolve(new Response("bad gateway", { status: 502 })), "Change not confirmed", undefined],
+    ["401 without JSON", () => Promise.resolve(new Response("unauthorized", { status: 401 })), "Sign in again", undefined],
+    ["network failure", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed", undefined],
+    ["failed change when list cannot be read", () => Promise.reject(new TypeError("fetch failed")), "Change not confirmed", "Stops can't be read"],
   ];
-  for (const [label, respond, expectedError] of failures) {
+  for (const [label, respond, expectedError, listError] of failures) {
     globalThis.fetch = () => respond();
     const failClient = new QueryClient();
     try {
@@ -198,14 +199,18 @@ void test("setStartStops and its mutation save confirmed changes and keep the ol
       assert.equal(current?.state, "off", `${label}: old state kept`);
       const markup = renderToStaticMarkup(createElement(renderSectionView, {
         startStops: current,
-        listError: undefined,
+        listError,
         pending: false,
         changeError: failObserver.getCurrentResult().error?.message,
         onToggle: () => undefined,
       }));
       const switchTag = /<input[^>]*role="switch"[^>]*>/u.exec(markup)?.[0] ?? "";
       assert.equal(switchTag.includes('checked=""'), false, `${label}: switch stays off`);
+      assert.equal(switchTag.includes('disabled=""'), listError !== undefined, `${label}: disabled when list failed`);
       assert.match(markup, new RegExp(`<p[^>]*role="alert"[^>]*>${expectedError.replace("'", "(?:&#x27;|')")}</p>`, "u"), `${label}: reason shown`);
+      if (listError !== undefined) {
+        assert.match(markup, new RegExp(`<p[^>]*role="alert"[^>]*>${listError.replace("'", "(?:&#x27;|')")}</p>`, "u"), `${label}: list error shown`);
+      }
     } finally {
       failClient.clear();
     }
