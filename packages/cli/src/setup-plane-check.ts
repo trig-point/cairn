@@ -252,6 +252,10 @@ async function readGeminiAgain(statuses: Map<string, AgentFeedStatusMessage>, ma
   }
 }
 
+function reportRefreshFailure(report: SetupPlaneReport, machine: string, failure: Error | undefined): void {
+  if (failure !== undefined) addNotice(report, `${machine}: ${failure.message}`);
+}
+
 // Expectations are held against the one named machine.
 function namedExpectation({ only, expect }: Runtime): SetupCheckExpectation {
   return only === undefined || expect === undefined ? {} : expect;
@@ -359,8 +363,8 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
         machine = target.nodeId; kind = agentKind;
         signal.throwIfAborted();
         if (kind === "gemini") {
-          const refreshFailure = await readGeminiAgain(statuses, machine, until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime.clock);
-          if (refreshFailure !== undefined) addNotice(report, `${machine}: ${refreshFailure.message}`);
+          await readGeminiAgain(statuses, machine, until => readFleetSnapshot(endpoint, open, expected[0]!, until), signal, runtime.clock)
+            .then(refreshFailure => reportRefreshFailure(report, machine, refreshFailure));
           signal.throwIfAborted();
         }
         const nonce = randomUUID();
