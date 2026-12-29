@@ -1808,19 +1808,9 @@ export class SpawnHandler {
         response: this.preSendError(message, "validation-failed", launchArgs.reason),
       };
     }
-    // The connector refuses it too, but only after workspace.create has opened a pane.
-    const route = this.#launchRouteFor?.(message.nodeId, message.kind);
+    const launchRefusal = this.launchRefusal(message, requester);
+    if (launchRefusal !== undefined) return { kind: "error", response: launchRefusal };
     // Only a paid start waits here: an await on every start would move the reservation's ordering.
-    const ownRefusal = ownRouteRefusal(message, route, requester);
-    const gatewayRefusal = ownRefusal === undefined
-      ? this.#gatewayStartRefusal?.(message.nodeId, message.kind, message.paidKey !== undefined) : undefined;
-    const localRefusal = ownRefusal ?? gatewayRefusal
-      ?? (message.paidKey === undefined ? this.routeRefusal(message, route) : undefined);
-    if (localRefusal !== undefined) {
-      const response = this.startRefusal(message, localRefusal, gatewayRefusal === undefined);
-      return { kind: "error", response: message.kind === "gemini" && localRefusal === unusableRoute(message, route)
-        ? { ...response, daemonCode: GEMINI_ROUTE_UNUSABLE_FAILURE } : response };
-    }
     const checked = message.paidKey === undefined ? undefined : await this.paidLaunch(message, message.paidKey, requester, placed);
     if (checked !== undefined && "message" in checked) {
       return { kind: "error", response: this.startRefusal(message, checked.message, checked.scope === "machine") };
@@ -1856,6 +1846,22 @@ export class SpawnHandler {
             "workingDirectory",
           ),
         };
+  }
+
+  private launchRefusal(message: AgentSpawnMessage, requester: SpawnRequester): ErrorMessage | undefined {
+    // The connector refuses it too, but only after workspace.create has opened a pane.
+    const route = this.#launchRouteFor?.(message.nodeId, message.kind);
+    const ownRefusal = ownRouteRefusal(message, route, requester);
+    const gatewayRefusal = ownRefusal === undefined
+      ? this.#gatewayStartRefusal?.(message.nodeId, message.kind, message.paidKey !== undefined) : undefined;
+    const localRefusal = ownRefusal ?? gatewayRefusal
+      ?? (message.paidKey === undefined ? this.routeRefusal(message, route) : undefined);
+    if (localRefusal !== undefined) {
+      const response = this.startRefusal(message, localRefusal, gatewayRefusal === undefined);
+      return message.kind === "gemini" && localRefusal === unusableRoute(message, route)
+        ? { ...response, daemonCode: GEMINI_ROUTE_UNUSABLE_FAILURE } : response;
+    }
+    return undefined;
   }
 
   private startRefusal(message: AgentSpawnMessage, refusal: string, thisMachine: boolean): ErrorMessage {
