@@ -1,10 +1,10 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { LaneCopyListed } from "@cairn/contract/fleet";
+import { LANE_COPY_REFUSALS, type LaneCopyListed } from "@cairn/contract/fleet";
 import { isInsideRoot } from "@cairn/herdr-client";
 import { quotePowerShell } from "@cairn/host-service";
 import { quoteForPosixShell } from "../environment-probe.ts";
-import { EMPTIED_LEFT, onlyEmptied } from "./emptied.ts";
+import { EMPTIED_LEFT, listedByGit, onlyEmptied } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { whatWouldBeLost, type Limits, type Loss } from "./holds-nothing.ts";
 import { mergedPullHolding, type FetchPull, type MergedPulls } from "./merge-proof.ts";
@@ -89,7 +89,8 @@ const readingOnly = (git: CopyGit, signal: AbortSignal): CopyGit =>
 async function contents(copy: LaneCopy, git: CopyGit, signal: AbortSignal, limits: Limits): Promise<Contents> {
   const reading = readingOnly(git, signal);
   const found = await limits.read(async () => {
-    if (await missing(copy.root)) return { why: "Its folder is away." };
+    if (await missing(copy.root)) return await listedByGit(copy, reading)
+      ? { why: "Its folder is away." } : { why: "Its folder is gone.", gone: true as const };
     // Without this, Git would answer for a repository above the folder.
     if (await missing(join(copy.root, ".git"))) {
       return await onlyEmptied(copy, reading) ? { why: `${EMPTIED_LEFT} ${copy.root}`, gone: true as const } : { why: "Its folder is no longer a checkout." };
@@ -187,10 +188,13 @@ function pushLine(copy: LaneCopy, branch: string, windows: boolean): string {
   return `git -C ${quote(copy.mainCheckout)} push origin ${/^[\w./-]+$/u.test(branch) ? branch : quote(branch)}`;
 }
 
-type Described = Readonly<{ line: LaneCopyListed; waiting?: Omit<Waiting, "index"> }>;
+type Described = Readonly<{ line?: LaneCopyListed; waiting?: Omit<Waiting, "index"> }>;
 
 async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined, machine: Machine): Promise<Described> {
   const listed = { folder: copy.root, agent: copy.lane, ticket: copy.ticket, branch: copy.branch };
+  if (copy.removal !== undefined) {
+    return { line: { ...listed, folder: copy.removal.aside, why: copy.kept ?? LANE_COPY_REFUSALS.removing } };
+  }
   const inside = (folder: string) => isInsideRoot(copy.root, folder);
   if (places?.agents.some(inside) === true) return { line: { ...listed, why: "Its agent runs." } };
   if (places?.proved !== true) return { line: { ...listed, why: UNTOLD } };
@@ -203,6 +207,7 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   }
   const terminal = places.all.some(inside) ? " A terminal is still open there." : "";
   const { why, branch, unproved, gone } = await lookInto(copy, git, machine);
+  if (gone === true && why === "Its folder is gone.") return {};
   if (gone === true) return { line: { ...listed, why: `${why}${kept}` } };
   const line = { ...listed, why: `No agent runs there. ${why}${terminal}${kept}`,
     ...(branch === undefined ? {} : { push: pushLine(copy, branch, machine.windows) }) };
@@ -222,7 +227,7 @@ async function fourAtATime(count: number, run: (index: number) => Promise<void>)
 export async function describeCopies(copies: readonly LaneCopy[], git: CopyGit, machine: Machine): Promise<readonly LaneCopyListed[]> {
   if (copies.length === 0) return [];
   const places = await placesOf(machine);
-  const listed: LaneCopyListed[] = [];
+  const listed: (LaneCopyListed | undefined)[] = [];
   const waiting: Waiting[] = [];
   await fourAtATime(copies.length, async index => {
     const { line, waiting: merge } = await describe(copies[index]!, git, places, machine);
@@ -235,5 +240,5 @@ export async function describeCopies(copies: readonly LaneCopy[], git: CopyGit, 
     const words = await mergeWords(each, answers.get(each)!, git, machine);
     listed[each.index] = { ...listed[each.index]!, why: `No agent runs there. ${words}${each.kept}` };
   });
-  return listed;
+  return listed.filter(line => line !== undefined);
 }

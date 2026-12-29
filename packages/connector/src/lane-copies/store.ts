@@ -1,3 +1,5 @@
+import { LANE_COPY_REFUSALS } from "@cairn/contract/fleet";
+import { isInsideRoot } from "@cairn/herdr-client";
 import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -20,6 +22,16 @@ export type LaneCopy = Readonly<{
   /** Why a copy that should have gone is still there. */
   kept?: string;
   used?: boolean;
+  lastAgentEndedAt?: number;
+  removal?: LaneCopyRemoval;
+}>;
+
+export type LaneCopyRemoval = Readonly<{
+  aside: string;
+  tip: string;
+  identity: string;
+  pull: number;
+  step: "moving" | "deleting" | "unregistering" | "branch";
 }>;
 
 export const laneCopiesPath = (stateRoot: string, nodeId: string): string =>
@@ -69,6 +81,27 @@ export class LaneCopyStore {
     if (this.database === undefined && this.missing()) return [];
     return this.open().prepare("SELECT state FROM lane_copies ORDER BY rowid").all()
       .map(row => JSON.parse(String(row.state)) as LaneCopy).filter(copy => copy.phase !== "removed");
+  }
+
+  public claimSweep(now: number, interval: number): boolean {
+    if (this.database === undefined && this.missing()) return false;
+    const database = this.open();
+    database.exec("CREATE TABLE IF NOT EXISTS lane_copy_sweep (id INTEGER PRIMARY KEY CHECK (id = 1), next INTEGER NOT NULL) STRICT");
+    return database.prepare(`INSERT INTO lane_copy_sweep (id, next) VALUES (1, ?)
+      ON CONFLICT(id) DO UPDATE SET next = excluded.next WHERE lane_copy_sweep.next <= ?`)
+      .run(now + interval, now).changes === 1;
+  }
+
+  public removalAt(folder: string): string | undefined {
+    if (this.database === undefined && this.missing()) return undefined;
+    const rows = this.open().prepare("SELECT state FROM lane_copies WHERE json_type(state, '$.removal') = 'object'").all();
+    for (const row of rows) {
+      const copy = JSON.parse(String(row.state)) as LaneCopy;
+      if (isInsideRoot(copy.root, folder) || isInsideRoot(copy.removal!.aside, folder)) {
+        return copy.phase === "removed" ? LANE_COPY_REFUSALS.removed : LANE_COPY_REFUSALS.removing;
+      }
+    }
+    return undefined;
   }
 
   public close(): void {

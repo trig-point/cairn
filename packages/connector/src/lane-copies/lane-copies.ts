@@ -1,21 +1,33 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { isInsideRoot } from "@cairn/herdr-client";
-import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE, type LaneCopyListed } from "@cairn/contract/fleet";
+import { GIT_IDENTITY_UNSET_CAUSE, GIT_LONG_PATHS_OFF_CAUSE, LANE_COPY_REFUSALS, type LaneCopyListed, type MergedPullRequest } from "@cairn/contract/fleet";
 import { githubRepositoryOwner } from "../github-git-relay.ts";
 import { originUrlKey } from "../github-lane-environment.ts";
 import { requireLaneGitIdentity, requireWindowsGitLongPaths } from "../lane-git-prerequisites.ts";
+import { syncDirectory } from "../sqlite-durability.ts";
 import { isSameDirectory } from "../trust/shared.ts";
 import type { FetchBase } from "./fetch-base.ts";
 import { EMPTIED_HELD, holdsNoFile, listedByGit, onlyEmptied, removeEmptyFolders } from "./emptied.ts";
 import type { CopyGit } from "./git.ts";
 import { keptForHistory, whatWouldBeLost } from "./holds-nothing.ts";
 import { describeCopies, type ListLimits, type Merges, type PaneFolder } from "./list.ts";
-import type { LaneCopy, LaneCopyStore } from "./store.ts";
+import { mergedPullHolding } from "./merge-proof.ts";
+import type { LaneCopy, LaneCopyRemoval, LaneCopyStore } from "./store.ts";
 
 const COPIES_FOLDER = "cairn-copies";
+export const LANE_COPY_SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
+const MERGE_BATCH = 50;
+const MERGE_LOOKUP_TIMEOUT_MS = 10_000;
+
+type Cleanup = Readonly<{
+  inUse: (copy: LaneCopy, folder: string) => Promise<string | undefined>;
+  move: (from: string, to: string) => Promise<void>;
+  log: (line: string) => void;
+}>;
+
 const AWAY = "Its folder is away.";
 const MARKER = "cairn-copy.json";
 const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -38,6 +50,12 @@ const exists = async (path: string): Promise<boolean> => lstat(path).then(() => 
   if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
   throw error;
 });
+
+export async function folderIdentity(path: string): Promise<string> {
+  const metadata = await lstat(path, { bigint: true });
+  if (!metadata.isDirectory()) throw new Error("The recorded copy is not a directory.");
+  return `${metadata.dev}:${metadata.ino}`;
+}
 
 function githubRepository(origin: string): string | undefined {
   const host = GITHUB_HOST.replaceAll(".", "[.]");
@@ -229,6 +247,7 @@ export class LaneCopies {
   /** The same start asking again gets the same copy; a half-made one is taken away and made new. */
   private async again(attemptId: string, signal: AbortSignal, inUse: InUse): Promise<LaneCopy> {
     const record = this.options.store.read(attemptId)!;
+    if (record.removal !== undefined) throw new LaneCopyRefusal(record.phase === "removed" ? LANE_COPY_REFUSALS.removed : LANE_COPY_REFUSALS.removing);
     await this.dropFetchRef(record.mainCheckout, record.id);
     if (record.phase === "ready") {
       if (await this.markedId(record.root) !== record.id) throw new LaneCopyRefusal("The copy made for this start is gone.");
@@ -259,16 +278,188 @@ export class LaneCopies {
     return await this.queued(`attempt ${attemptId}`, async () => {
       const record = this.options.store.read(attemptId);
       if (record === undefined || record.phase === "removed") return { removed: true };
+      if (record.removal !== undefined) return { removed: false, kept: LANE_COPY_REFUSALS.removing, root: record.root };
       return await this.inTurn(record.mainCheckout, () => this.discard(record, inUse, git), git);
     });
   }
 
   public markUsed(folder: string): void {
     for (const copy of this.options.store.list()) {
-      if (copy.phase === "ready" && copy.used !== true && isInsideRoot(copy.root, folder)) {
-        this.options.store.write({ ...copy, used: true });
+      if (copy.phase === "ready" && copy.removal === undefined && isInsideRoot(copy.root, folder) && (copy.used !== true || copy.lastAgentEndedAt !== undefined)) {
+        this.writeActive(copy);
       }
     }
+  }
+
+  private writeActive(copy: LaneCopy): void {
+    const { lastAgentEndedAt: _ended, ...active } = copy;
+    this.options.store.write({ ...active, used: true });
+  }
+
+  public startRefusal(folder: string): string | undefined {
+    return this.options.store.removalAt(resolve(this.options.spawnRoot ?? ".", folder));
+  }
+
+  public recordAgentEnds(active: readonly string[], now: number, unresolved: (copy: LaneCopy) => boolean): void {
+    for (const copy of this.options.store.list()) {
+      if (copy.phase !== "ready" || copy.removal !== undefined) continue;
+      if (active.some(folder => isInsideRoot(copy.root, folder))) {
+        if (copy.used !== true || copy.lastAgentEndedAt !== undefined) this.writeActive(copy);
+      } else if (copy.used === true && copy.lastAgentEndedAt === undefined && !unresolved(copy)) {
+        this.options.store.write({ ...copy, lastAgentEndedAt: now });
+      }
+    }
+  }
+
+  private async eligible(copy: LaneCopy, path: string, cleanup: Cleanup, git: CopyGit) {
+    if (!await exists(path) || !isSameDirectory(await realpath(path), path)
+      || this.options.spawnRoot === undefined
+      || !isInsideRoot(join(await realpath(this.options.spawnRoot), COPIES_FOLDER), path)
+      || await this.markedId(path, git) !== copy.id) return undefined;
+    const [tip, branch] = (await git(path, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"])).trim().split(/\r?\n/u);
+    if (branch !== copy.branch || tip === undefined || tip !== await this.branchCommit(copy, git)) return undefined;
+    const loss = await whatWouldBeLost(git, path, { commit: copy.commit, branch: copy.branch, halfMade: false, used: true });
+    if (loss.why !== undefined || await cleanup.inUse(copy, path) !== undefined) return undefined;
+    return { loss, tip };
+  }
+
+  public claimSweep(now: number): boolean {
+    return this.options.store.claimSweep(now, LANE_COPY_SWEEP_INTERVAL_MS);
+  }
+
+  public async sweepAfterMerge(cleanup: Cleanup, now: number, signal: AbortSignal): Promise<void> {
+    const { store, merges, report } = this.options;
+    const git = this.limited(signal);
+    const attempt = async (copy: LaneCopy, run: () => Promise<void>) => {
+      try {
+        await this.queued(`attempt ${copy.attemptId}`, () => this.inTurn(copy.mainCheckout, run, git));
+      } catch (error) { report?.(`Could not clean up lane copy ${copy.root}`, error); }
+    };
+    const candidates: LaneCopy[] = [];
+    for (const copy of store.list()) {
+      signal.throwIfAborted();
+      if (copy.phase !== "ready") continue;
+      if (copy.removal !== undefined) {
+        await attempt(copy, () => this.resumeRemoval(copy, cleanup, git));
+      } else if (copy.lastAgentEndedAt !== undefined && now - copy.lastAgentEndedAt >= LANE_COPY_SWEEP_INTERVAL_MS) {
+        await attempt(copy, async () => { if (await this.eligible(copy, copy.root, cleanup, git)) candidates.push(copy); });
+      }
+    }
+    const answers = new Map<LaneCopy, readonly MergedPullRequest[]>();
+    for (const group of Map.groupBy(candidates, copy => copy.repository.toLowerCase()).values()) {
+      for (let start = 0; start < group.length; start += MERGE_BATCH) {
+        const batch = group.slice(start, start + MERGE_BATCH);
+        const answer = await merges.pulls(batch[0]!.repository, batch.map(copy => copy.branch),
+          AbortSignal.any([signal, AbortSignal.timeout(MERGE_LOOKUP_TIMEOUT_MS)])).catch((error: unknown) => {
+          return { kind: "unread" as const, cause: error };
+        });
+        if (answer.kind !== "read") return;
+        for (const copy of batch) answers.set(copy, answer.pulls.filter(pull => pull.branch === copy.branch));
+      }
+    }
+    for (const [copy, pulls] of answers) {
+      if (pulls.length > 0) await attempt(copy, () => this.removeMerged(copy, pulls, cleanup, git, signal));
+    }
+  }
+
+  private async removeMerged(copy: LaneCopy, pulls: readonly MergedPullRequest[], cleanup: Cleanup, git: CopyGit, signal: AbortSignal): Promise<void> {
+    if (this.options.store.read(copy.attemptId)?.lastAgentEndedAt !== copy.lastAgentEndedAt) return;
+    const prove = async (path: string) => {
+      const found = await this.eligible(copy, path, cleanup, git);
+      if (found === undefined) return undefined;
+      const proof = await mergedPullHolding(git, this.options.git, copy, pulls, [...found.loss.needed, ...found.loss.unsaved],
+        this.options.merges.fetchPull, signal, this.options.report);
+      return proof === undefined ? undefined : { tip: found.tip, pull: proof.pull.number };
+    };
+    const identity = await folderIdentity(copy.root);
+    const proof = await prove(copy.root);
+    if (proof === undefined || await cleanup.inUse(copy, copy.root) !== undefined) return;
+    const aside = this.asidePath(copy);
+    if (await exists(aside)) return;
+    const removal: LaneCopyRemoval = { ...proof, identity, aside, step: "moving" };
+    const moving = { ...copy, removal };
+    this.options.store.write(moving);
+    try {
+      await cleanup.move(copy.root, aside);
+    } catch (error) {
+      if (!this.options.windows || !await exists(copy.root) || await exists(aside)) throw error;
+      this.options.store.write({ ...copy, kept: "Its folder could not be moved. A program may have it open." });
+      return;
+    }
+    try {
+      const again = await folderIdentity(aside) === identity ? await prove(aside) : undefined;
+      const reason = await cleanup.inUse(copy, aside) ?? await cleanup.inUse(copy, copy.root);
+      signal.throwIfAborted();
+      if (again?.tip !== proof.tip || again.pull !== proof.pull || reason !== undefined) {
+        await this.restoreMoved(moving, cleanup, reason ?? "The second check could not prove the copy safe.");
+        return;
+      }
+    } catch (error) {
+      this.options.report?.(`The moved lane copy could not be checked: ${aside}`, error);
+      await this.restoreMoved(moving, cleanup, "The moved copy could not be checked.");
+      return;
+    }
+    syncDirectory(dirname(aside), process.platform);
+    const approved = { ...moving, removal: { ...removal, step: "deleting" as const } };
+    this.options.store.write(approved);
+    await this.resumeRemoval(approved, cleanup, git);
+  }
+
+  private asidePath(copy: LaneCopy): string {
+    return join(dirname(copy.root), `.cairn-removing-${copy.id}`);
+  }
+
+  private async restoreMoved(copy: LaneCopy, cleanup: Cleanup, reason: string): Promise<void> {
+    const { removal, ...restored } = copy;
+    if (removal === undefined) return;
+    const { aside } = removal;
+    if (await exists(aside)) {
+      try {
+        if (await folderIdentity(aside) !== removal.identity) throw new Error("The moved folder's identity changed.");
+        await cleanup.move(aside, copy.root);
+        syncDirectory(dirname(aside), process.platform);
+      } catch (error) {
+        const kept = `${reason} Could not put it back. Its copy is at ${aside}.`;
+        this.writeKept(copy, kept);
+        cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${kept}`);
+        if (!await exists(copy.root)) throw error;
+        return;
+      }
+    } else if (!await exists(copy.root) || await folderIdentity(copy.root) !== removal.identity) return;
+    this.options.store.write({ ...restored, kept: reason });
+    cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${reason}`);
+  }
+
+  private async resumeRemoval(copy: LaneCopy, cleanup: Cleanup, git: CopyGit): Promise<void> {
+    const { store } = this.options;
+    const removal = copy.removal;
+    if (removal === undefined) return;
+    if (!/^[a-f0-9]{32}$/u.test(copy.id) || removal.aside !== this.asidePath(copy)) return;
+    if (removal.step === "moving") {
+      await this.restoreMoved(copy, cleanup, "The connector stopped before it could approve deletion.");
+      return;
+    }
+    const save = (step: LaneCopyRemoval["step"]) => store.write({ ...copy, removal: { ...removal, step } });
+    if (removal.step === "deleting") {
+      if (await exists(removal.aside)) {
+        if (await folderIdentity(removal.aside) !== removal.identity || !isSameDirectory(await realpath(removal.aside), removal.aside)
+          || await cleanup.inUse(copy, removal.aside) !== undefined) return;
+        await rm(removal.aside, { recursive: true });
+        syncDirectory(dirname(removal.aside), process.platform);
+      }
+      save("unregistering");
+    }
+    if (removal.step !== "branch") {
+      if (await exists(copy.root)) return;
+      if (await listedByGit(copy, git)) {
+        if (await exists(copy.root)) return;
+        await git(copy.mainCheckout, ["worktree", "remove", copy.root]);
+      }
+      save("branch");
+    }
+    const removedBranch = await this.deleteBranch(copy, git, removal.tip, false);
+    store.write({ ...copy, phase: "removed", ...(removedBranch ? {} : { kept: "Its branch changed or is in another worktree." }) });
+    cleanup.log(`Removed ${copy.repository} ${copy.branch} ${removal.tip} (pull request #${removal.pull})${removedBranch ? "" : "; branch kept"}`);
   }
 
   /** Every copy this machine still has, and why each is there. Removes nothing; a merged head Git lacks is fetched. */
@@ -367,16 +558,32 @@ export class LaneCopies {
    * Deletes the branch only while it still points at the starting commit and no other folder holds it.
    * Git's prune would also drop the person's own worktrees whose folder is away, so only ours is named.
    */
-  private async deleteBranch(record: LaneCopy, git: CopyGit): Promise<void> {
+  private async deleteBranch(record: LaneCopy, git: CopyGit, expected = record.commit, failedStart = true): Promise<boolean> {
     const ref = `refs/heads/${record.branch}`;
     const listed = await git(record.mainCheckout, ["worktree", "list", "--porcelain", "-z"]);
     for (const entry of listed.split("\0\0")) {
       const [first = "", ...fields] = entry.split("\0");
       if (!fields.includes(`branch ${ref}`)) continue;
       const folder = first.slice("worktree ".length);
-      if (!isSameDirectory(folder, record.root) || await exists(record.root)) return;
+      if (!failedStart || !isSameDirectory(folder, record.root) || await exists(record.root)) return false;
       await git(record.mainCheckout, ["worktree", "remove", "--force", "--force", folder]);
     }
-    if (await this.branchCommit(record, git) === record.commit) await git(record.mainCheckout, ["update-ref", "-d", ref, record.commit]);
+    const tip = await this.branchCommit(record, git);
+    if (tip !== "" && tip !== expected) return false;
+    if (tip === expected) {
+      try { await git(record.mainCheckout, ["update-ref", "-d", ref, expected]); }
+      catch (error) {
+        if (await this.branchCommit(record, git) !== expected) return false;
+        throw error;
+      }
+    }
+    if (!failedStart && await this.branchCommit(record, git) === "") {
+      const section = `branch.${record.branch}`;
+      const keys = await git(record.mainCheckout, ["config", "--local", "--null", "--name-only", "--list"]);
+      if (keys.split("\0").some(key => key.startsWith(`${section}.`))) {
+        await git(record.mainCheckout, ["config", "--local", "--remove-section", section]);
+      }
+    }
+    return true;
   }
 }

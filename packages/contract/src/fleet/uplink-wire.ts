@@ -635,7 +635,13 @@ export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
   resume: "Could not check whether that Muse conversation is running",
 } as const);
 
+export const LANE_COPY_REFUSALS = Object.freeze({
+  removing: "Its copy is being removed after the merge.",
+  removed: "Its copy was removed after the merge.",
+} as const);
+
 const START_REFUSAL_CAUSES = Object.freeze([
+  ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
@@ -5527,6 +5533,8 @@ function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionNa
   const code = requiredString(reason, "code");
   if (reasonFields.some((fieldName) => fieldName !== "code"
     && !((action === "agent.start" || action === "agent.switch" || action === "agent.forget") && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && fieldName === "cause")
+    && !(code === "source-held" && (action === "directory.resolve" || action === "workspace.create")
+      && fieldName === "cause" && Object.values(LANE_COPY_REFUSALS).some(line => line === reason.cause))
     && !(code === "node-version-unavailable" && fieldName === "requiredNodeVersion")
     && !(code === "prompt-draft-present" && action === "agent.prompt" && fieldName === "inputLine")
     && !(code === "codex-version-mismatch" && (fieldName === "requiredVersion" || fieldName === "found"))

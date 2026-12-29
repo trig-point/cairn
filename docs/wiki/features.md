@@ -591,6 +591,11 @@ A copy is a separate Git worktree that Cairn makes for one lane, on its own `age
 never edits your main checkout. It lies under `paths.spawnRoot` on that machine, in
 `cairn-copies/<owner>/<repository>/`.
 
+Cairn checks its own copies hourly after their agents end. It removes a copy only after a merged pull
+request accounts for its work and at least an hour has passed since the last agent ended. An open
+terminal, a pending start or permission switch, or an agent still waiting to return keeps the copy.
+If you reopen a lane whose copy was removed, Cairn tells you it was removed after the merge.
+
 `cairn lane copies` lists the copies on every machine of the fleet, or on one with `--machine <node>`. Each
 copy shows its folder, agent, ticket, branch and why it is still there:
 
