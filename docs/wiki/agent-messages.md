@@ -1,7 +1,12 @@
 # Messages between agents
 
-One command sends a message from an agent to another agent, on the same machine or another one, and
-says whether it arrived. Run it in the sending agent's own Herdr pane.
+An agent can send a message to another agent on the same machine or another one, and learn whether
+it arrived, with the `cairn agent send` command or the `agent_send` MCP tool. Both send the same
+request to the host and follow the same rules.
+
+## Command
+
+Run it in the sending agent's own Herdr pane.
 
 ```
 cairn agent send <agent> --file <path | -> [--machine <node>] [--question] [--id <uuid>]
@@ -11,19 +16,31 @@ cairn agent send --parent --file <path | -> [--question] [--id <uuid>]
 `--parent` writes to the agent above you. `--question` marks the message as needing an answer.
 `--file -` reads the text from standard input. The command prints the message ID before it sends.
 
+## MCP tool (`agent_send`)
+
+Lanes, orchestrators and the director all see `agent_send`. Pass `text` and either `agent` (with
+optional `machine`) or `parent: true`, plus optional `question` and `id`. Every answer carries the
+message ID, including one the tool generated.
+
+On a Mac host behind a shared MCP server, the server cannot prove which session is calling. The tool
+answers `pane-proof-needed` and gives the `cairn agent send` command to run instead, without your
+message text.
+
 ## The five answers
 
-| Exit | It says | What it means | What to do |
-|---|---|---|---|
-| 0 | delivered | The message reached the agent. | Nothing. |
-| 1 | refused, nothing typed | Nothing was typed, and the line says why. A message the host gave up on ends here too. | Fix what it says. |
-| 2 | usage | The command wasn't written right. | Read the usage it prints. |
-| 3 | pending | The host has the message and delivers it when it can. | Don't send it again. |
-| 4 | not confirmed | It may or may not have arrived. | To check delivery, repeat the original request with the same `--id`. If the ID belongs to another message, send the new text without `--id`. |
+| Exit | Tool error | It says | What it means | What to do |
+|---|---|---|---|---|
+| 0 | No | delivered | The message reached the agent. | Nothing. |
+| 1 | Yes | refused, nothing typed | Nothing was typed, and the line says why. A message the host gave up on ends here too. | Fix what it says. |
+| 2 | Yes | usage / invalid | The command or tool arguments weren't written right. | Fix the arguments. |
+| 3 | No | pending | The host has the message and delivers it when it can. | Don't send it again. |
+| 4 | Yes | not confirmed | It may or may not have arrived. | To check delivery, repeat the original request with the same text, options and ID. If the ID belongs to another message, send the new text without an ID. |
 
-For 3 and 4 the line gives a command to repeat when checking delivery. Use the same text and options with the
-same ID to check where the message stands without typing it again. If the repeat cannot reach the
-host, it exits 4 because the earlier try may have typed.
+For pending and not confirmed, the command prints the shell command to repeat, and the tool tells you
+to call `agent_send` again with the same `text`, options and `id`. Repeating with the same ID checks
+where the message stands without typing it again. If a repeat fails before reaching the host, both
+answer not confirmed (exit 4 for the command, error for the tool) because the earlier try may have
+typed.
 
 For Claude, "delivered" rests on proof that the message was submitted. For Codex, Gemini and Muse it
 means the message was typed.

@@ -1,5 +1,56 @@
+import { z } from "zod";
+
 export const AGENT_MESSAGE_ID_CONFLICT = "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
+
+export const agentSendToolInputSchema = z.object({
+  agent: z.string().min(1).optional(),
+  parent: z.boolean().optional(),
+  machine: z.string().min(1).optional(),
+  question: z.boolean().optional(),
+  id: z.string().min(1).optional(),
+  text: z.string(),
+});
+
+export type AgentSendToolInput = z.infer<typeof agentSendToolInputSchema>;
+
+export type AgentMessageAnswer = Readonly<{
+  outcome: "delivered" | "refused" | "pending" | "not-confirmed";
+  reason?: string | undefined;
+  target?: Readonly<{ name: string; machine: string }> | undefined;
+  unsearched?: readonly string[] | undefined;
+}>;
+
+export type AgentMessageTarget = Readonly<{
+  agent?: string | undefined;
+  machine?: string | undefined;
+}>;
+
+export type AgentMessageFollowUp = Readonly<{
+  pending: string;
+  notConfirmed: string;
+}>;
+
+/** Shared wording for the command and MCP tool: who, why, unsearched machines, and no repeat advice on ID conflict. */
+export function formatAgentMessageAnswer(
+  answer: AgentMessageAnswer,
+  askedTarget: AgentMessageTarget,
+  followUp: AgentMessageFollowUp,
+): string {
+  const asked = askedTarget.agent === undefined
+    ? "your parent"
+    : `${askedTarget.agent}${askedTarget.machine === undefined ? "" : ` on ${askedTarget.machine}`}`;
+  const who = answer.target === undefined ? asked : `${answer.target.name} on ${answer.target.machine}`;
+  const missed = answer.unsearched ?? [];
+  const unsearched = missed.length === 0 || answer.reason?.includes("not searched:") ? "" : `; not searched: ${missed.join(", ")}`;
+  const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
+  if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
+  if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
+  if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}${unsearched}`;
+  return answer.outcome === "pending"
+    ? `pending for ${who}${why}${unsearched}. The host has it and delivers it; don't send it again. ${followUp.pending}`
+    : `not confirmed for ${who}${why}${unsearched}. ${followUp.notConfirmed}`;
+}
 
 // `isWellFormed` is newer than the lib of some packages that compile this file.
 const LONE_SURROGATE = /\p{Cs}/u;

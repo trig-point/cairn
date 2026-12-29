@@ -15,6 +15,7 @@ import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
 	["agent_command", ["agent", "command"]],
+	["agent_send", ["text"]],
 	["agents_not_back_dismiss", ["machine", "agentId"]],
 	["agents_not_back_read", []],
 	["aidb_backlinks", ["relative_path"]],

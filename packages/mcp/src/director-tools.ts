@@ -15,6 +15,8 @@ import {
 	AGENT_COMMAND_NOT_LISTED,
 	AGENT_COMMAND_REQUEST_MILLISECONDS,
 	AGENT_RESTARTS_REQUEST_MILLISECONDS,
+	type AgentMessageAnswer,
+	type AgentSendToolInput,
 	type ClientMessage,
 	type DesignDecisionRequestMessage,
 	type DesignDecisionToolInput,
@@ -37,9 +39,12 @@ import {
 	type WorkflowChangeToolInput,
 	agentCommandToolInputSchema,
 	agentRestartsRequestSchema,
+	agentSendToolInputSchema,
 	askMayStart,
+	checkAgentMessageText,
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
+	formatAgentMessageAnswer,
 	receiptCheckToolInputSchema,
 	receiptCheckWords,
 	receiptSourceLines,
@@ -324,6 +329,95 @@ async function commandAgent(options: SessionToolOptions, input: AgentCommandInpu
 	// With a send ID an earlier send may have typed, so only the host may say "refused".
 	const said = sendId === undefined ? text : text.replace(/^\[[^\]]*\] (?:Not confirmed; )?/u, "not-confirmed: ");
 	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
+}
+
+const AGENT_SEND_FOLLOW_UP = {
+	pending: "To check where it stands, call agent_send with the same text, options and id.",
+	notConfirmed: "Repeat only with the same text, options and id.",
+} as const;
+
+function agentSendShellLine({agent, parent, machine, question, id}: Omit<AgentSendToolInput, "text">): string {
+	return [
+		"cairn agent send",
+		...(parent === true ? ["--parent"] : [agent!]),
+		"--file <path>",
+		...(machine === undefined ? [] : [`--machine ${machine}`]),
+		...(question === true ? ["--question"] : []),
+		...(id === undefined ? [] : [`--id ${id}`]),
+	].join(" ");
+}
+
+function agentMessageReply(reply: ServerMessage, repeat: boolean): AgentMessageAnswer {
+	if (reply.type === "error") {
+		const reason = `${reply.code}: ${reply.message}`;
+		if (reply.code === "internal") return {outcome: "not-confirmed", reason, unsearched: []};
+		return {
+			outcome: repeat ? "not-confirmed" : "refused",
+			reason: reply.code === "unknown-message-type" || reply.fieldPath === "type" ? "update Cairn on the host" : reason,
+			unsearched: [],
+		};
+	}
+	if (reply.type !== "agent.message.result") {
+		return {outcome: "not-confirmed", reason: FAILURE["invalid-reply"], unsearched: []};
+	}
+	return reply;
+}
+
+async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToolInput) {
+	const requestId = input.id?.trim() || randomUUID();
+	const repeat = input.id !== undefined;
+	const withId = (text: string, isError: boolean) => isError
+		? {...line(`${text} (message ID ${requestId})`), isError: true as const}
+		: line(`${text} (message ID ${requestId})`);
+	const agent = input.agent?.trim();
+	const machine = input.machine?.trim();
+	const toParent = input.parent === true;
+	if (input.id !== undefined && input.id.trim() === "") return withId("[invalid] id must not be blank", true);
+	if (input.agent !== undefined && agent === "") return withId("[invalid] agent must not be blank", true);
+	if (input.machine !== undefined && machine === "") return withId("[invalid] machine must not be blank", true);
+	if (toParent && agent !== undefined) return withId("[invalid] give agent or parent, not both", true);
+	if (!toParent && agent === undefined) return withId("[invalid] give agent or parent", true);
+	if (toParent && machine !== undefined) return withId("[invalid] machine cannot be used with parent", true);
+	// The shared server of a Mac host cannot prove which session asks.
+	if (options.environment.MCPMUX_ENGINE === "1") {
+		const command = agentSendShellLine({agent, parent: toParent, machine, question: input.question, id: input.id});
+		return withId(`[pane-proof-needed] Run \`${command}\` instead.`, true);
+	}
+	const target = {agent: toParent ? undefined : agent, machine};
+	const format = (answered: AgentMessageAnswer) => withId(
+		formatAgentMessageAnswer(answered, target, AGENT_SEND_FOLLOW_UP),
+		answered.outcome === "refused" || answered.outcome === "not-confirmed",
+	);
+	const checked = checkAgentMessageText(input.text);
+	if (!checked.ok) {
+		return format({outcome: repeat ? "not-confirmed" : "refused", reason: checked.reason, unsearched: []});
+	}
+	let hostAnswer: AgentMessageAnswer | undefined;
+	const raw = await askAsSession(
+		paneId => ({
+			type: "agent.message.request",
+			requestId,
+			question: input.question === true,
+			...(toParent ? {parent: true} : {agent: agent!}),
+			...(machine === undefined ? {} : {machine}),
+			text: input.text,
+			senderRef: {kind: "pane", value: paneId},
+		}),
+		reply => {
+			hostAnswer = agentMessageReply(reply, repeat);
+			return line("");
+		},
+		"command-unconfirmed",
+		{undoable: false},
+		options,
+		AGENT_COMMAND_REQUEST_MILLISECONDS,
+		reply => reply.type === "error" || reply.type === "agent.message.result",
+	);
+	if (hostAnswer !== undefined) return format(hostAnswer);
+	const failed = raw.content[0].text;
+	const postSend = failed.startsWith("[command-unconfirmed]");
+	const reason = postSend ? "the host did not answer" : failed.replace(/^\[[^\]]*\] /u, "");
+	return format({outcome: postSend || repeat ? "not-confirmed" : "refused", reason, unsearched: []});
 }
 
 function roleAnswer(reply: ServerMessage, action: "set" | "clear") {
@@ -1158,6 +1252,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"The answer is done, refused (nothing typed) or not-confirmed (do not send it again). agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: agentCommandToolInputSchema,
 	}, input => commandAgent(options, input));
+	registrar.registerTool("agent_send", {
+		roles: EVERY_AGENT,
+		title: "Send a message to another agent",
+		description: "Sends a message to another agent on any machine, the same as cairn agent send. " +
+			"Give text and either agent (with optional machine) or parent, plus optional question and id. " +
+			"A pending message is held by the host and must not be sent again; repeat only with the same text, options and id to check delivery.",
+		inputSchema: agentSendToolInputSchema,
+	}, input => sendAgentMessage(options, input));
 	registrar.registerTool("director_role_set", {
 		roles: ROLES,
 		title: "Give an agent the role Orchestrator, or take it back",

@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
+import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -60,7 +60,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record"];
+const EVERY_AGENT_TOOLS = ["agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -131,7 +131,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, string>}) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, unknown>}) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -1035,4 +1035,97 @@ void test("repository_renamed and repository_forget send the names to the host w
 	assert.deepEqual(await call({name: "repository_renamed", arguments: {from: "owner/old", to: "owner/new"}}), {text: "host words", isError: false});
 	assert.deepEqual(await call({name: "repository_forget", arguments: {name: "owner/old"}}), {text: "host words", isError: true});
 	assert.deepEqual(sent, [{action: "renamed", from: "owner/old", to: "owner/new"}, {action: "forget", name: "owner/old"}]);
+});
+
+const SEND_TARGET = {name: "lane-one", machine: "alpha"};
+const MESSAGE_RESULT = ["agent", "message", "result"].join(".");
+
+void test("agent_send answers delivered, pending, refused and not confirmed with the message ID and tool follow-up", async context => {
+	const sendPlane = (reply: Record<string, unknown>) => (frame: Record<string, unknown>) => ({
+		type: MESSAGE_RESULT,
+		requestId: frame.requestId,
+		unsearched: [],
+		...reply,
+	});
+	for (const [args, reply, expected, isError] of [
+		[{agent: "lane-one", text: "hello"}, {outcome: "delivered", target: SEND_TARGET}, "delivered to lane-one on alpha", false],
+		[{parent: true, question: true, text: "ready?"}, {outcome: "delivered"}, "delivered to your parent", false],
+		[{agent: "lane-one", text: "hello", id: "id-pending"}, {outcome: "pending", target: SEND_TARGET, unsearched: ["beta"]},
+			"pending for lane-one on alpha; not searched: beta. The host has it and delivers it; don't send it again. To check where it stands, call agent_send with the same text, options and id.", false],
+		[{agent: "lane-one", text: "hello"}, {outcome: "refused", reason: "lane-one was not found; not searched: beta", unsearched: ["beta"]},
+			"refused, nothing typed to lane-one: lane-one was not found; not searched: beta", true],
+		[{agent: "lane-one", text: "hello", id: "id-lost"}, {outcome: "not-confirmed", reason: "it may or may not have been typed", target: SEND_TARGET},
+			"not confirmed for lane-one on alpha: it may or may not have been typed. Repeat only with the same text, options and id.", true],
+		[{agent: "lane-one", text: "hello", id: "id-conflict"}, {outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT},
+			`not confirmed for lane-one: ${AGENT_MESSAGE_ID_CONFLICT}`, true],
+	] as const) {
+		const sidecar = await host(context, sendPlane(reply));
+		const {call} = await machine(context, sidecar.port);
+		const answered = await call({name: "agent_send", arguments: args});
+		const sent = sidecar.connections.at(-1)?.frames.at(-1);
+		const messageId = String(sent?.requestId);
+		assert.ok(messageId.length > 0);
+		assert.deepEqual(answered, {text: `${expected} (message ID ${messageId})`, isError});
+		assert.equal(answered.text.includes("cairn agent send"), false);
+		assert.partialDeepStrictEqual(sent, {
+			type: "agent.message.request",
+			question: "question" in args ? args.question : false,
+			...("parent" in args ? {parent: true} : {agent: args.agent}),
+			text: args.text,
+			senderRef: {kind: "pane", value: PANE},
+		});
+	}
+});
+
+void test("agent_send refuses invalid target arguments and text over the byte limit before connecting, and treats pre-send failures with an id as not confirmed", async context => {
+	const logged = context.mock.method(console, "error", () => undefined);
+	const sidecar = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, outcome: "delivered", unsearched: []}));
+	const {call} = await machine(context, sidecar.port);
+	for (const bad of [
+		{agent: "lane-one", parent: true, text: "hello"},
+		{text: "hello"},
+		{parent: true, machine: "alpha", text: "hello"},
+	]) {
+		const answered = await call({name: "agent_send", arguments: bad});
+		assert.equal(answered.isError, true);
+		assert.match(answered.text, /^\[invalid\] .+\(message ID [^)]+\)$/u);
+	}
+	const secret = "secret-over-limit-";
+	const tooLong = `${secret}${"a".repeat(AGENT_MESSAGE_MAX_BYTES)}`;
+	const overLimit = await call({name: "agent_send", arguments: {agent: "lane-one", text: tooLong}});
+	assert.equal(overLimit.isError, true);
+	assert.match(overLimit.text, /^refused, nothing typed to lane-one: the text is over 80,000 bytes \(message ID [^)]+\)$/u);
+	assert.equal(`${overLimit.text}${JSON.stringify(logged.mock.calls.map(({arguments: entry}) => entry))}`.includes(secret), false);
+	const overLimitRepeat = await call({name: "agent_send", arguments: {agent: "lane-one", text: tooLong, id: "id-over"}});
+	assert.equal(overLimitRepeat.isError, true);
+	assert.match(overLimitRepeat.text, /^not confirmed for lane-one: the text is over 80,000 bytes\. Repeat only with the same text, options and id\. \(message ID id-over\)$/u);
+	assert.equal(sidecar.connections.length, 0);
+
+	const offline = await host(context, () => ({}), {startingConnections: Number.POSITIVE_INFINITY});
+	const offlineMachine = await machine(context, offline.port);
+	const offlineRepeat = await offlineMachine.call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-off"}});
+	assert.equal(offlineRepeat.isError, true);
+	assert.match(offlineRepeat.text, /^not confirmed for lane-one: .+\(message ID id-off\)$/u);
+	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
+	const lostMachine = await machine(context, lost.port);
+	const lostAnswer = await lostMachine.call({name: "agent_send", arguments: {agent: "lane-one", text: "hello"}});
+	assert.equal(lostAnswer.isError, true);
+	assert.match(lostAnswer.text, /^not confirmed for lane-one: .+\(message ID [^)]+\)$/u);
+});
+
+void test("agent_send behind a Mac host's shared process names the CLI command without the text and connects nowhere", async context => {
+	const sidecar = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, outcome: "delivered", unsearched: []}));
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	const secret = "do-not-print-this-body";
+	const named = await call({name: "agent_send", arguments: {agent: "lane-one", machine: "alpha", question: true, id: "id-1", text: secret}});
+	assert.deepEqual(named, {
+		text: "[pane-proof-needed] Run `cairn agent send lane-one --file <path> --machine alpha --question --id id-1` instead. (message ID id-1)",
+		isError: true,
+	});
+	assert.equal(named.text.includes(secret), false);
+	const toParent = await call({name: "agent_send", arguments: {parent: true, text: secret}});
+	assert.equal(toParent.isError, true);
+	assert.match(toParent.text, /^\[pane-proof-needed\] Run `cairn agent send --parent --file <path>` instead\. \(message ID [^)]+\)$/u);
+	assert.equal(toParent.text.includes(secret), false);
+	assert.equal(sidecar.connections.length, 0);
 });
