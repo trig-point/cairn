@@ -20,6 +20,12 @@ export function createCliproxyClientKeys(manage: CliproxyManagement) {
       return classify(latest, names);
     },
 
+    /** Raw keys of a generated form, recorded or not, so a take-over can record them before it removes them. */
+    async generated(pattern: RegExp, signal: AbortSignal): Promise<readonly string[]> {
+      latest = await read(manage, signal);
+      return [...latest.keys.values()].filter(key => pattern.test(key) && !isPlaceholder(key));
+    },
+
     async mint(nodeId: string, remember: (entry: NamedKey, key: string) => Promise<void>,
       signal: AbortSignal): Promise<Readonly<{ key: string; fingerprint: string }>> {
       if (!isGatewayKeyNodeId(nodeId)) throw new Error("Invalid CLIProxyAPI client key owner.");

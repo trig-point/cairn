@@ -6,6 +6,12 @@ export const UPDATE_RUNNING_CLOSE = "Update is running. Stop it?";
 /** For a machine whose connector types no commands. */
 export const CANNOT_RUN_COMMANDS = "Can't run commands";
 
+/** What holds back every machine's update: the host or the gateways move, or the host can't read whether they do. */
+export type UpdateHold = "moving" | "move-unknown" | "move-stuck";
+const UPDATE_HOLDS: Readonly<Record<UpdateHold, string>> = { "moving": "A move is running", "move-stuck": "Move stuck. Run cairn role-move status", "move-unknown": "Can't tell whether a move is running" };
+export const updateHoldReason = (hold: UpdateHold): string => UPDATE_HOLDS[hold];
+const isHold = (blocked: MachineUpdateStatus["updateBlocked"]): blocked is UpdateHold => blocked !== undefined && blocked in UPDATE_HOLDS;
+
 export type MachineUpdateRun = MachineUpdateListMessage["runs"][number];
 /** How the host's check of an updated machine stands. A failure has a fault, a code and the reason. */
 export type MachineUpdateCheck = NonNullable<MachineUpdateRun["check"]>;
@@ -71,12 +77,13 @@ const isGoing = (outcome: ReturnType<typeof machineUpdateOutcome>): boolean => o
 /** The reason beside a machine whose update has to be copied. An unconnected machine's own state says why. */
 export function updateBlockedReason({ updateBlocked, unavailable }: MachineUpdateStatus): string | undefined {
   if (updateBlocked === "mac-password") return "Needs the Mac password";
+  if (isHold(updateBlocked)) return updateHoldReason(updateBlocked);
   return updateBlocked === "no-terminal" && unavailable === undefined ? CANNOT_RUN_COMMANDS : undefined;
 }
 
 /** Whether the host offers this machine an update at all, by button or by command. */
 export function updateOffered(machine: MachineUpdateStatus, run: MachineUpdateRun | undefined): boolean {
-  if (machine.updateCommand === undefined || machine.updateBlocked === "updating") return false;
+  if (machine.updateCommand === undefined || machine.updateBlocked === "updating" || isHold(machine.updateBlocked)) return false;
   // A page's own list of runs can be ahead of the machine's status.
   return run === undefined || !isGoing(machineUpdateOutcome(run));
 }
@@ -103,8 +110,10 @@ export function machineUpdateStanding(machine: MachineUpdateStatus, run: Machine
     || (outcome === "waiting" && machine.unavailable !== "version-mismatch")) return { kind: "updating" };
   const offered = updateOffered(machine, run);
   const failure = run !== undefined && outcome === "failed" && !isFailureOver(run, machine) ? run : undefined;
-  if (outcome === "updated" && !offered) return { kind: "updated" };
-  if (failure === undefined && !offered) return undefined;
+  // It has an update that a move holds back, so its line says why.
+  const isHeld = isHold(machine.updateBlocked);
+  if (outcome === "updated" && !offered && !isHeld) return { kind: "updated" };
+  if (failure === undefined && !offered && !isHeld) return undefined;
   return { kind: "offer", offered, ...(failure === undefined ? {} : { failure }) };
 }
 
@@ -117,7 +126,7 @@ export function machineUpdateLine(machine: MachineUpdateStatus, run: MachineUpda
   if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : "Updated";
   const { failure } = standing;
   const parts = [
-    ...(failure === undefined ? [] : [updateLine(failure), updateReason(failure, machine.updateCommand !== undefined)]),
+    ...(failure === undefined ? [] : [updateLine(failure), updateReason(failure, standing.offered)]),
     updateBlockedReason(machine),
   ].filter(part => part !== undefined);
   return parts.length === 0 ? "Update available" : parts.join(", ");

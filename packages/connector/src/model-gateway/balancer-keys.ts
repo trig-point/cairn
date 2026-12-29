@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import type { ModelBalancerId } from "@cairn/contract/config";
+import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
+  MODEL_GATEWAY_VOLUME_NAMES,
   gatewayKeyName,
   isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
@@ -16,7 +17,7 @@ import {
 import type { UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { RelayClock } from "@cairn/model-relay";
 import { withWindowsScriptSignal } from "@cairn/host-service";
-import { generatedGatewayKey } from "./client-key.ts";
+import { generatedGatewayKey, GENERATED_GATEWAY_KEY_PATTERN } from "./client-key.ts";
 import { systemKeyAcceptanceProbes, systemKeyVerdictProbes, type KeyAcceptanceProbes, type KeyVerdict, type KeyVerdictProbes } from "./acceptance.ts";
 import type { DockerRunner } from "./docker-exec.ts";
 import type { FindGemini, GeminiInstall } from "./gemini-keys.ts";
@@ -64,6 +65,11 @@ const POOL_QUOTA_CAP_MILLISECONDS = 5_000;
 const GEMINI_ISSUE_CAP_MILLISECONDS = 10_000;
 const GEMINI_RECONCILE_CAP_MILLISECONDS = 4_000;
 const DEFAULT_ACCEPTANCE_POLL_MILLISECONDS = 500;
+// Leave time for the Gemini store after probing the legacy gateways.
+const SWEEP_GEMINI_RESERVE_MILLISECONDS = 5_000;
+// The owner recorded for a generated key that only CLIProxyAPI still holds.
+const UNRECORDED_OWNER = "earlier-install";
+const GENERATED_KEY = new RegExp(`^(?:${GENERATED_GATEWAY_KEY_PATTERN.source})$`);
 const DOCKER_MISSING_EXIT = 127;
 const DOCKER_KILLED_EXIT = 124;
 // codex-lb first: it refuses a name that does not certify its key before TeamClaude is written.
@@ -93,6 +99,17 @@ type RemovalProof = CleanupEvidence & Readonly<{
 type RemovalContext = CleanupEvidence & Readonly<{
   balancer: Balancer; ids: ContainerIds; budget: Budget; listings: ReconcileStores["listings"];
   reappeared: Set<GatewayKeyRecord>;
+}>;
+
+/** What one take-over keeps between its passes: a key refused once is not asked again. */
+type Sweep = { readonly remote: boolean; readonly refused: Set<string>; readonly geminiCapMilliseconds: number; geminiUnread: boolean };
+/** A balancer's entries that are not Cairn's. `keyless` means it lets requests in without a key. */
+export type HandMadeKeys = Readonly<{ names: readonly string[]; unnamed: number; keyless: boolean; cairn: readonly string[] }>;
+export type MachineKeySweep = Readonly<{
+  passes: readonly BalancerKeyOutcome<GatewayKeysReconcileActionResult>[];
+  expiredAt?: ModelBalancerId;
+  inventory: Readonly<Partial<Record<ModelBalancerId, "absent" | "gateway-volume-without-container" | "gateway-volumes-unreadable">>>;
+  left: Readonly<Partial<Record<Balancer, HandMadeKeys | undefined>>>;
 }>;
 
 /** Time left for one action; each step takes at most its own cap and never more than what remains. */
@@ -167,6 +184,74 @@ export class BalancerKeyAdmin {
       await this.#markPoolQuota(budget);
       return outcome;
     }, deadline);
+  }
+
+  /**
+   * Deletes the key of every machine, this one included, in passes for as long as one makes progress.
+   * Only a take-over before the connector starts may call this.
+   */
+  public async removeAllMachineKeys(limitMilliseconds: number, remote: boolean): Promise<MachineKeySweep> {
+    const limit = new Budget(this.#options.clock, limitMilliseconds);
+    const deadline = { remainingMs: () => limit.allow(Infinity), replyExpired: () => false };
+    const sweep: Sweep = { remote, refused: new Set(), geminiCapMilliseconds: ACCEPTANCE_CAP_MILLISECONDS, geminiUnread: false };
+    const passes: BalancerKeyOutcome<GatewayKeysReconcileActionResult>[] = [];
+    const gone = new Set<string>();
+    for (let progressed = true; progressed && limit.allow(Infinity) > 0;) {
+      const before = gone.size + sweep.refused.size;
+      sweep.geminiUnread = false;
+      const pass = await this.#serially(budget => this.#retainedReconcile([], 1, budget, sweep), deadline);
+      passes.push(pass);
+      if (pass.kind !== "ok") break;
+      const open = noteRemovals(pass.value, gone) || sweep.geminiUnread;
+      progressed = open && gone.size + sweep.refused.size > before;
+    }
+    const left: Partial<Record<Balancer, HandMadeKeys | undefined>> = {};
+    const served = this.#served();
+    for (const balancer of served) {
+      const read = await this.#serially(budget => this.#handMade(balancer, budget), deadline);
+      left[balancer] = read.kind === "ok" ? read.value : undefined;
+    }
+    const last = passes.at(-1);
+    const unchecked = MODEL_BALANCER_IDS.filter(balancer => balancer === "gemini"
+      ? last?.kind === "ok" && last.value.expected !== undefined && !last.value.expected.includes("gemini")
+      : this.#options.ports[balancer] === undefined);
+    const inventory = await this.#uncheckedInventory(unchecked, limit);
+    const expiredAt = limit.allow(Infinity) <= 0 ? unchecked.at(-1) ?? served.at(-1) ?? "gemini" : undefined;
+    return { passes, left, inventory, ...(expiredAt === undefined ? {} : { expiredAt }) };
+  }
+
+  async #uncheckedInventory(unchecked: readonly ModelBalancerId[], budget: Budget): Promise<MachineKeySweep["inventory"]> {
+    if (unchecked.length === 0) return {};
+    const containers = await this.#inventoryNames("container", ["--all"], budget);
+    if (containers === undefined) return {};
+    const withoutContainer = unchecked.filter(balancer =>
+      !containers.has(balancer === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[balancer]));
+    if (withoutContainer.length === 0) return {};
+    const volumes = await this.#inventoryNames("volume", [], budget);
+    return Object.fromEntries(withoutContainer.map(balancer => [balancer, volumes === undefined ? "gateway-volumes-unreadable"
+      : volumes.has(MODEL_GATEWAY_VOLUME_NAMES[balancer]) ? "gateway-volume-without-container" : "absent"]));
+  }
+
+  async #inventoryNames(resource: "container" | "volume", flags: readonly string[], budget: Budget): Promise<ReadonlySet<string> | undefined> {
+    const field = resource === "container" ? "{{.Names}}" : "{{.Name}}";
+    const listed = await this.#docker([resource, "ls", ...flags, "--format", field], undefined, budget, INSPECT_CAP_MILLISECONDS);
+    if (listed?.exitCode !== 0) return undefined;
+    const names = listed.stdout.trim().split(/\s+/u).filter(Boolean);
+    return names.every(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name)) ? new Set(names) : undefined;
+  }
+
+  async #handMade(balancer: Balancer, budget: Budget): Promise<BalancerKeyOutcome<HandMadeKeys>> {
+    const verified = await this.#verifyContainers([balancer], budget);
+    if ("refusal" in verified) return refused(verified.refusal);
+    const listed = await this.#run(balancer, verified.ids, { op: "list", others: true }, budget);
+    if (listed.kind === "refused") return listed;
+    const { entries, others, unnamed, keyless } = listed.value as Readonly<Record<string, unknown>>;
+    if (!Array.isArray(entries) || !Array.isArray(others) || !others.every((name): name is string => typeof name === "string")) {
+      return refused("gateway-container-mismatch");
+    }
+    const cairn = entries.map((entry) => parseListedEntry(entry, balancer)?.name);
+    if (!cairn.every((name): name is string => name !== undefined)) return refused("gateway-container-mismatch");
+    return { kind: "ok", value: { names: others, unnamed: Number(unnamed) || 0, keyless: keyless === true, cairn } };
   }
 
   public stop(): Promise<void> {
@@ -369,7 +454,7 @@ export class BalancerKeyAdmin {
     return { kind: "ok", value: result };
   }
 
-  async #retainedReconcile(admitted: readonly string[], generation: number | undefined, budget: Budget): Promise<BalancerKeyOutcome<GatewayKeysReconcileActionResult>> {
+  async #retainedReconcile(admitted: readonly string[], generation: number | undefined, budget: Budget, sweep?: Sweep): Promise<BalancerKeyOutcome<GatewayKeysReconcileActionResult>> {
     if (generation === undefined || !Number.isSafeInteger(generation) || generation < 1) return refused("gateway-reconcile-refused");
     const served = this.#served();
     const install = this.#findGemini(budget);
@@ -387,23 +472,60 @@ export class BalancerKeyAdmin {
     if (JSON.stringify(capturedRecords) !== JSON.stringify(records)) {
       try { await this.#recordOperation(budget, signal => storage.replace(capturedRecords, signal)); records = capturedRecords; } catch (error) { return recordWriteRefusal(error); }
     }
+    records = await this.#recordForSweep(records, sweep, install, storage, budget);
     const former = records.filter((entry) => !admitted.includes(entry.nodeId));
     const targets = cleanupTargets(former, listings, admitted);
     const confirmations = new Map(former.map((entry) => [entry, "key" in entry ? [] : [...entry.confirmed]]));
     if (captureFailure !== undefined) { delete listings.claude; result.claude = captureFailure; }
     const removals = await this.#deleteAndList(served, { ids, budget, former, targets, confirmations, listings }, result);
-    await this.#proveRemovals(removals, result);
+    await this.#proveRemovals(removals, result, sweep);
     const target = await install;
     if (target === null) return { kind: "ok", value: cleanupResult(served, result, targets, false) };
-    const window = new Budget(this.#options.clock, budget.allow(GEMINI_RECONCILE_CAP_MILLISECONDS));
-    const gemini = target === undefined ? undefined : await this.#reconcileGemini(() => this.#observeGemini(
-      { budget: window, former, targets, confirmations, listings }, admitted, records, target,
-      (value, signal) => this.#persistGeminiRecords(storage, value, signal)));
+    const window = new Budget(this.#options.clock, budget.allow(sweep?.geminiCapMilliseconds ?? GEMINI_RECONCILE_CAP_MILLISECONDS));
+    const gemini: GatewayBalancerListing | undefined = target === undefined ? undefined
+      : sweep?.geminiUnread ? { available: false, failure: "store-unreadable" }
+        : await this.#reconcileGemini(() => this.#observeGemini(
+          { budget: window, former, targets, confirmations, listings }, admitted, records, target,
+          (value, signal) => this.#persistGeminiRecords(storage, value, signal), sweep));
     const expected: readonly ModelBalancerId[] = gemini === undefined ? served : [...served, "gemini"];
-    if (expected.length === 0) return refused("not-gateway");
+    if (expected.length === 0 && sweep === undefined) return refused("not-gateway");
     if (gemini !== undefined) result.gemini = gemini;
+    const receipt = cleanupResult(expected, result, targets);
+    if (sweep !== undefined) return { kind: "ok", value: receipt };
     return await this.#finishReconcile({ records, admitted, listings, expected, confirmations, generation },
-      cleanupResult(expected, result, targets), storage, gemini, budget);
+      receipt, storage, gemini, budget);
+  }
+
+  async #recordForSweep(records: readonly GatewayKeyRecord[], sweep: Sweep | undefined, install: Promise<GeminiInstall | null | undefined>,
+    storage: GatewayKeyRecords, budget: Budget): Promise<readonly GatewayKeyRecord[]> {
+    if (sweep === undefined) return records;
+    const found = await install;
+    if (!found) return records;
+    try { return await this.#recordGeminiKeys(records, found, storage, budget); }
+    catch (error) {
+      sweep.geminiUnread = true;
+      const failure = recordWriteRefusal(error);
+      this.#options.onDiagnostic?.(failure.publication === undefined
+        ? "CLIProxyAPI client keys could not be read." : "CLIProxyAPI key ownership could not be saved.");
+      return records;
+    }
+  }
+
+  async #recordGeminiKeys(records: readonly GatewayKeyRecord[], gemini: GeminiInstall, storage: GatewayKeyRecords, budget: Budget): Promise<readonly GatewayKeyRecord[]> {
+    const keys = await budget.run(signal => gemini.open(signal, () => budget.allow(INSPECT_CAP_MILLISECONDS)));
+    const nextByFingerprint = new Map(records.map(entry => [entry.fingerprint, entry]));
+    let changed = false;
+    for (const key of await budget.run(signal => keys.generated(GENERATED_KEY, signal))) {
+      const fingerprint = fingerprintOf(key);
+      const previous = nextByFingerprint.get(fingerprint);
+      if (previous !== undefined && "key" in previous) continue;
+      nextByFingerprint.set(fingerprint, { nodeId: previous?.nodeId ?? UNRECORDED_OWNER, fingerprint, key });
+      changed = true;
+    }
+    if (!changed) return records;
+    const next = [...nextByFingerprint.values()];
+    await this.#recordOperation(budget, signal => storage.replace(next, signal));
+    return next;
   }
 
   #recordOperation<Value>(budget: Budget, work: (signal?: AbortSignal) => Promise<Value>): Promise<Value> {
@@ -469,7 +591,7 @@ export class BalancerKeyAdmin {
   async #observeGemini(
     context: CleanupEvidence & Pick<RemovalContext, "budget" | "listings">,
     admitted: readonly string[], records: readonly GatewayKeyRecord[], gemini: GeminiInstall,
-    persist: (records: readonly GatewayKeyRecord[], signal: AbortSignal) => Promise<void>,
+    persist: (records: readonly GatewayKeyRecord[], signal: AbortSignal) => Promise<void>, sweep?: Sweep,
   ): Promise<GatewayBalancerListing> {
     const { budget, former, confirmations, listings } = context;
     let failure: GatewayBalancerListing["failure"] = "container-unreachable";
@@ -488,7 +610,7 @@ export class BalancerKeyAdmin {
         }
         await this.#writeGemini(budget, async signal => { live = await keys.remove(stale, signal, records); });
       }
-      const probe = async (key: string) => await this.#geminiVerdict(gemini.port, key, budget);
+      const probe = async (key: string): Promise<KeyVerdict> => sweep?.remote ? "unknown" : await this.#geminiVerdict(gemini.port, key, budget);
       const entries = await Promise.all(live.keys.map(async key => {
         const owner = records.find(entry => entry.nodeId === key.nodeId && entry.fingerprint === key.fingerprint);
         return { ...key, accepted: owner !== undefined && "key" in owner && await probe(owner.key) === "accepted" };
@@ -501,7 +623,8 @@ export class BalancerKeyAdmin {
         reappeared.add(entry);
         confirmations.set(entry, (confirmations.get(entry) ?? []).filter(balancer => balancer !== "gemini"));
       }
-      const reject = (key: string) => control ? this.#pollVerdict(() => probe(key), "rejected", budget) : Promise.resolve<KeyVerdict>("unknown");
+      const reject = (key: string) => this.#refusedOnce(sweep, "gemini", key,
+        () => control ? this.#pollVerdict(() => probe(key), "rejected", budget) : Promise.resolve<KeyVerdict>("unknown"));
       const proof: RemovalProof = { ...context, balancer: "gemini", reappeared, reject, foreign: live.foreign };
       const cleanup: GatewayKeyRemoval[] = [];
       for (const target of context.targets) cleanup.push(await this.#removalProof(proof, target, entries));
@@ -537,13 +660,24 @@ export class BalancerKeyAdmin {
     return removals;
   }
 
-  async #proveRemovals(removals: readonly RemovalContext[], result: ReconcileStores["result"]): Promise<void> {
+  async #refusedOnce(sweep: Sweep | undefined, balancer: ModelBalancerId, key: string, probe: () => Promise<KeyVerdict>): Promise<KeyVerdict> {
+    if (sweep?.remote) return "unknown";
+    const asked = `${balancer}:${fingerprintOf(key)}`;
+    if (sweep?.refused.has(asked)) return "rejected";
+    const verdict = await probe();
+    if (verdict === "rejected") sweep?.refused.add(asked);
+    return verdict;
+  }
+
+  async #proveRemovals(removals: readonly RemovalContext[], result: ReconcileStores["result"], sweep?: Sweep): Promise<void> {
+    const proving = sweep === undefined ? undefined : new Budget(this.#options.clock, (removals[0]?.budget.allow(Infinity) ?? 0) - SWEEP_GEMINI_RESERVE_MILLISECONDS);
     for (const removal of removals) {
       const { listings, targets } = removal;
       const after = listings[removal.balancer];
       if (after?.available !== true) continue;
       const cleanup: GatewayKeyRemoval[] = [];
-      const reject = (key: string) => this.#awaitRejection(removal.balancer, key, removal.budget);
+      const reject = (key: string) => this.#refusedOnce(sweep, removal.balancer, key,
+        () => this.#awaitRejection(removal.balancer, key, proving ?? removal.budget));
       for (const target of targets) cleanup.push(await this.#removalProof({ ...removal, reject }, target, after.entries));
       result[removal.balancer] = { ...result[removal.balancer]!, cleanup };
     }
@@ -576,9 +710,13 @@ export class BalancerKeyAdmin {
       const fingerprint = fingerprintOf(key);
       const nodeId = managedGatewayKeyOwner(name, fingerprint);
       if (nodeId === undefined) return refused("gateway-container-mismatch");
-      const previous = next.findIndex((entry) => entry.nodeId === nodeId && entry.fingerprint === fingerprint);
+      const previous = next.findIndex((entry) => entry.fingerprint === fingerprint);
       if (previous < 0) next.push({ nodeId, fingerprint, key });
-      else if (!("key" in next[previous]!)) next[previous] = { nodeId, fingerprint, key };
+      else {
+        const prior = next[previous]!;
+        if (prior.nodeId !== nodeId && prior.nodeId !== UNRECORDED_OWNER) return refused("gateway-container-mismatch");
+        if (prior.nodeId === UNRECORDED_OWNER || !("key" in prior)) next[previous] = { nodeId, fingerprint, key };
+      }
     }
     return { kind: "ok", value: next };
   }
@@ -779,6 +917,16 @@ export class BalancerKeyAdmin {
       await new Promise<void>((wake) => clock.setTimeout(wake, pause));
     }
   }
+}
+
+/** Adds the keys a pass removed to `gone`, and says whether any is still unproven. */
+function noteRemovals(result: GatewayKeysReconcileActionResult, gone: Set<string>): boolean {
+  let open = result.expected === undefined;
+  for (const balancer of MODEL_BALANCER_IDS) for (const removal of result[balancer]?.cleanup ?? []) {
+    if (removal.storeAbsent) gone.add(`${balancer}:${removal.fingerprint}`);
+    open ||= removal.liveRejected !== true && removal.reason !== "raw-key-unavailable";
+  }
+  return open;
 }
 
 function withoutGeminiConfirmation(entry: GatewayKeyRecord): GatewayKeyRecord {

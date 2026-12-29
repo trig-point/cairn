@@ -39,13 +39,19 @@ export async function askReceiverKey(machine: string, environment: ConfigEnviron
 
 /** Another machine's copy. It writes nothing there: the machine asks the host, follows its record and answers. */
 export function remoteRecordCopy(machine: string, environment: ConfigEnvironment, clock: RetryClock = systemRetryClock): RecordCopy {
-  const ask = async (save: MoveQuestion["save"]) => (await askMachine({ machine, save }, environment, clock)).entries;
+  const ask = (save: MoveQuestion["save"]) => askMachine({ machine, save }, environment, clock);
   return {
     machine,
-    read: () => ask(null),
+    read: async () => (await ask(null)).entries,
     async save(target, { role, number }) {
-      const entries = await ask({ role, number, entries: [...target] });
+      const { entries } = await ask({ role, number, entries: [...target] });
       if (!isDeepStrictEqual(followRecord(entries, target, { role, number }), entries)) throw new Error("it didn't save the record.");
+    },
+    async installing() {
+      const { installing } = await ask(null);
+      if (installing === undefined) throw new Error("it didn't say.");
+      if ("failed" in installing) throw new Error(installing.failed);
+      return installing.running ?? undefined;
     },
   };
 }

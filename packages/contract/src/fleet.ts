@@ -76,6 +76,7 @@ export { LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, LANE_UPLINK_PATH, MAX_PRO
 export {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
+  MODEL_GATEWAY_VOLUME_NAMES,
   MODEL_GATEWAY_IMAGES,
   MODEL_GATEWAY_STOP_SECONDS,
   findGatewayPin,
@@ -123,6 +124,7 @@ export { AGENT_REPORT_UPLINK_VERSION, MAX_AGENT_REPORT_BYTES, type AgentReportFr
 export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,
+  LANE_COPY_REFUSALS,
   isStartRefusalCause,
   paidConversationCause,
   paidModelCause,
@@ -373,7 +375,7 @@ export {
 export { claudeRouteOf, codexRouteOf, harnessRouteReading, type HarnessRouteParse } from "./fleet/harness-routing.ts";
 export * from "./fleet/join.ts";
 export * from "./fleet/join-details.ts";
-export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
+export { compareRoleNumber, GATEWAY_CONTAINER_NAME_CHARACTERS, REPORTED_GATEWAY_CONTAINERS, machineRoleSchema, recordedRolesOf, roleFaultCaseSchema, type RoleHolder, type EndedMove, type RecordedRole, type RoleNumber, type RoleReport } from "./fleet/role-number.ts";
 
 export {
   CLAUDE_PROFILE_BLOCKING_HANDLER,

@@ -115,7 +115,7 @@ import {
   type GatewayKeysReconcileActionPayload,
   type GatewayKeysReconcileActionResult,
 } from "./gateway-keys.ts";
-import { roleNumberOf, roleReportsOf, type RoleNumber, type RoleReport } from "./role-number.ts";
+import { endedMoveOf, openMoveOf, roleNumberOf, roleReportsOf, type EndedMove, type RoleNumber, type RoleReport } from "./role-number.ts";
 import { parseCorpusPublicationSample, type CorpusPublicationSample } from "../corpus-publication.ts";
 import { isLaneTicketKey } from "./lane-ticket.ts";
 import { MAX_SENT_IDS, PROMPT_SENDER_ID_PATTERN, type SentId } from "../prompt-sender.ts";
@@ -636,7 +636,13 @@ export const MUSE_UNCHECKED_REFUSALS = Object.freeze({
   resume: "Could not check whether that Muse conversation is running",
 } as const);
 
+export const LANE_COPY_REFUSALS = Object.freeze({
+  removing: "Its copy is being removed after the merge.",
+  removed: "Its copy was removed after the merge.",
+} as const);
+
 const START_REFUSAL_CAUSES = Object.freeze([
+  ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
   "The paid record for this conversation cannot be read.", "Cairn could not open the paid key's port.",
@@ -2236,7 +2242,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   startOnlyRelay?: true;
   type: "connector.hello.ack";
   /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
-  gatewaysMoving?: true;
+  gatewaysMoving?: true | "move-unknown";
   geminiKind?: true;
   directorRole?: true;
   startLaunchProof?: true;
@@ -2292,6 +2298,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   type: "connector.heartbeat";
   /** The machine has the host's flag and runs no gateway start of its own. */
   gatewaysMovingHeard?: true;
+  /** This machine's record has this move running, so it asks the host whether that move ended. */
+  openMove?: RoleNumber;
   nonce: string;
   /** Read from a monotonic clock, so a system clock step cannot make one look late. */
   sentAtMilliseconds: number;
@@ -2336,7 +2344,9 @@ export type HeartbeatCorpusPublication =
 type ConnectorHeartbeatAckFrame = Readonly<{
   type: "connector.heartbeat.ack";
   /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
-  gatewaysMoving?: true;
+  gatewaysMoving?: true | "move-unknown";
+  /** The answer to `openMove`, once that move ended. */
+  endedMove?: EndedMove;
   nonce: string;
   fleetDefaults?: FleetDefaults;
   laneCalibrationSupported?: true;
@@ -4512,7 +4522,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
-    ...gatewaysMoveField(record, "gatewaysMoving"),
+    ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -5617,7 +5627,10 @@ function isAllowedRefusalField(fieldName: string, action: UplinkActionName, code
 function refusalReasonOf(record: Record<string, unknown>, action: UplinkActionName): UplinkRefusalReason {
   const reason = asRecord(record.reason, "Uplink refusal reason");
   const code = requiredString(reason, "code");
-  if (Object.keys(reason).some((fieldName) => !isAllowedRefusalField(fieldName, action, code, record.outcome))) {
+  const copyRefusal = code === "source-held" && (action === "directory.resolve" || action === "workspace.create")
+    && Object.values(LANE_COPY_REFUSALS).some(line => line === reason.cause);
+  if (Object.keys(reason).some((fieldName) => !(copyRefusal && fieldName === "cause")
+    && !isAllowedRefusalField(fieldName, action, code, record.outcome))) {
     throw new UplinkWireError("Uplink refusal reason may carry only a redacted code");
   }
   for (const fieldName of ["message", "path", "stack", "absolutePath", "workingDirectory", "cwd"]) {
@@ -6404,6 +6417,8 @@ function parseHeartbeatFrame(
   if (record.laneCalibration !== undefined && laneCalibration === undefined) options.onLaunchStatusDropped?.(["laneCalibration: invalid evidence sample"]);
   const machineLoad = parseMachineLoad(record.machineLoad);
   if (record.machineLoad !== undefined && machineLoad === undefined) options.onLaunchStatusDropped?.(["machineLoad: invalid sample position"]);
+  const openMove = openMoveOf(record.openMove);
+  if (record.openMove !== undefined && openMove === undefined) options.onLaunchStatusDropped?.(["openMove: invalid move reference"]);
   const nonce = requiredString(record, "nonce");
   const heartbeat = {
     type: "connector.heartbeat",
@@ -6430,6 +6445,7 @@ function parseHeartbeatFrame(
     ...(gatewayKey === undefined ? {} : { gatewayKey }),
     ...roleReportField(record, options.onLaunchStatusDropped),
     ...gatewaysMoveField(record, "gatewaysMovingHeard"),
+    ...(openMove === undefined ? {} : { openMove }),
     ...corpusToolsField(record),
   } as const;
   if (record.corpusPublication === undefined) {
@@ -6602,10 +6618,13 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   const validReviewNonce = isReviewCapacityNonce(nonce);
   const reviewReceipt = validReviewNonce ? parseReviewCapacityReceipt(record.reviewCapacityReceipt) : undefined;
   const providerUsage = parseProviderUsageEcho(record.providerUsage);
+  const endedMove = endedMoveOf(record.endedMove);
+  if (record.endedMove !== undefined && endedMove === undefined) onDropped?.(["endedMove: invalid move outcome"]);
   return {
     type: "connector.heartbeat.ack",
+    ...(endedMove === undefined ? {} : { endedMove }),
     nonce,
-    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
+    ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
     ...(record.laneCalibrationSupported === true ? { laneCalibrationSupported: true } : {}),
     ...heartbeatSignInPairReply(record),
