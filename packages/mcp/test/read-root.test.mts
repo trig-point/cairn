@@ -17,7 +17,7 @@ import {
 	type CorpusReadLocalReply,
 	type CorpusReadLocalRequest,
 } from "@cairn/contract/fleet";
-import {READ_RELAY_MIN_TIMEOUT_MILLISECONDS} from "../src/read-root.ts";
+import {READ_RELAY_MIN_TIMEOUT_MILLISECONDS, resolveReadRoute} from "../src/read-root.ts";
 import {cairnConfig, configHome, fakeRelay} from "./support.mts";
 
 // The built host, so the read runs through the same bundle a codex lane starts.
@@ -475,10 +475,27 @@ void test("changing the config file between two reads in one server takes effect
 	}
 });
 
-void test("the read relay timeout floor covers the longer readiness or reader-startup wait plus the read deadline", () => {
+void test("the read relay timeout floor covers the longer readiness or reader-startup wait plus the read deadline", async () => {
 	assert.equal(
 		READ_RELAY_MIN_TIMEOUT_MILLISECONDS,
 		Math.max(CORPUS_READER_WAIT_MS, CORPUS_RELAY_READINESS_WAIT_MS) + CORPUS_MEMBER_READ_DEADLINE_MS + CORPUS_RELAY_REPLY_MARGIN_MS,
 	);
 	assert.ok(READ_RELAY_MIN_TIMEOUT_MILLISECONDS > CORPUS_READER_WAIT_MS + CORPUS_MEMBER_READ_DEADLINE_MS);
+	const home = await emptyHome();
+	const corpusHome = await snapshotCorpusHome("timeout-floor-snapshot");
+	const stateRoot = await mkdtemp(join(tmpdir(), "cairn-timeout-floor-state-"));
+	const base = cairnConfig({
+		nodeId: "canonical-node",
+		canonicalNodeId: "canonical-node",
+		sidecarPort: 8420,
+		corpusRoot: corpusHome,
+		connectorStateRoot: stateRoot,
+		corpusPublisher: {nodePath: process.execPath, serverPath: SERVER_PATH},
+	});
+	// A short write timeout produces a smaller raw relay timeout than READ_RELAY_MIN_TIMEOUT_MILLISECONDS.
+	const shortWrite = {...base, corpus: {...(base.corpus as Record<string, unknown>), writeTimeoutMilliseconds: 5_000}};
+	const config = await configHome(shortWrite);
+	const route = await resolveReadRoute({HOME: home, XDG_CONFIG_HOME: config.XDG_CONFIG_HOME});
+	assert.equal(route.route, "forward");
+	assert.equal(route.target.replyTimeoutMilliseconds, READ_RELAY_MIN_TIMEOUT_MILLISECONDS);
 });

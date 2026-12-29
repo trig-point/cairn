@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -89,8 +90,11 @@ void test("measureCorpusServer uses an ordinary client name, calls index_status 
 
     const progressLines: string[] = [];
     const slowPath = join(scratch, "slow-server.mjs");
+    // The child holds each tool reply on a local gate socket until the parent sees a progress line.
     await writeFile(slowPath, [
+      'import { createConnection } from "node:net";',
       'import { createInterface } from "node:readline";',
+      "const gatePort = Number(process.env.PROGRESS_GATE_PORT);",
       'createInterface({ input: process.stdin }).on("line", (line) => {',
       "  const message = JSON.parse(line);",
       "  if (message.id === undefined) return;",
@@ -99,17 +103,40 @@ void test("measureCorpusServer uses an ordinary client name, calls index_status 
       "    return;",
       "  }",
       '  if (message.method === "tools/call") {',
-      '    setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { isError: false, content: [{ type: "text", text: "ok" }] } }) + "\\n"), 40);',
+      '    const gate = createConnection({ host: "127.0.0.1", port: gatePort });',
+      '    gate.once("close", () => {',
+      '      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { isError: false, content: [{ type: "text", text: "ok" }] } }) + "\\n");',
+      "    });",
       "  }",
       "});",
     ].join("\n"), "utf8");
-    const reported = await measureCorpusServer(slowPath, {
-      query: "test",
-      progressIntervalMs: 10,
-      onProgress: (line) => { progressLines.push(line); },
+    const waitingSockets: Socket[] = [];
+    let gateOpened = false;
+    const gateServer = createServer((socket) => {
+      if (gateOpened) socket.end();
+      else waitingSockets.push(socket);
     });
-    assert.equal(reported.passed, true);
-    assert.ok(progressLines.some((line) => /cairn: Calling (?:index_status|aidb_search) \(\d+s\)/u.test(line)), JSON.stringify(progressLines));
+    await new Promise<void>((resolveListen) => { gateServer.listen(0, "127.0.0.1", resolveListen); });
+    const gatePort = (gateServer.address() as AddressInfo).port;
+    try {
+      const reported = await measureCorpusServer(slowPath, {
+        query: "test",
+        progressIntervalMs: 10,
+        environment: { ...process.env, PROGRESS_GATE_PORT: String(gatePort) },
+        onProgress: (line) => {
+          progressLines.push(line);
+          if (/cairn: Calling index_status \(\d+s\)/u.test(line)) {
+            gateOpened = true;
+            for (const socket of waitingSockets.splice(0)) socket.end();
+          }
+        },
+      });
+      assert.equal(reported.passed, true);
+      assert.ok(progressLines.some((line) => /cairn: Calling index_status \(\d+s\)/u.test(line)), JSON.stringify(progressLines));
+    } finally {
+      for (const socket of waitingSockets.splice(0)) socket.destroy();
+      await new Promise<void>((resolveClose) => { gateServer.close(() => resolveClose()); });
+    }
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

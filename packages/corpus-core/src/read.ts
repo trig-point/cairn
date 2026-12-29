@@ -76,7 +76,7 @@ export const SEARCH_MODEL_WAIT_MS = 15_000;
 const MODEL_WAIT_EXPIRED = Symbol("model-wait-expired");
 const MODEL_LOADING_REASON: DenseUnavailableReason = {
 	code: "embedder-not-loaded",
-	detail: "The search model is still loading",
+	detail: "Search is still loading",
 };
 
 /** Per-retrieval structured log line (CAI-133) on the MCP stderr observability

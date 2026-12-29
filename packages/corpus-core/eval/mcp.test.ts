@@ -52,7 +52,7 @@ const WARMUP = 15 * 60_000;
 const OK: ToolAnswer = {text: "No matches for \"x\".\n\nsearch mode: keyword-only", isError: false};
 const HYBRID_OK: ToolAnswer = {text: "No matches for \"x\".\n\nsearch mode: hybrid", isError: false};
 const LOADING_KEYWORD_ONLY: ToolAnswer = {
-	text: "No matches for \"x\".\n\nsearch mode: keyword-only\nKeyword-only: The search model is still loading.",
+	text: "Keyword-only: Search is still loading.\n\nNo matches for \"x\".\n\nsearch mode: keyword-only",
 	isError: false,
 };
 const QUERIES = [
@@ -98,7 +98,7 @@ describe("latency through the MCP, on an injected clock", () => {
 				warmupTimeoutMs: WARMUP,
 				expectedSearchMode: "hybrid",
 			}),
-		).rejects.toThrow(/^SEARCH_MODE_MISMATCH: .*The search model is still loading\./);
+		).rejects.toThrow(/^SEARCH_MODE_MISMATCH: .*Search is still loading\./);
 		expect(warmupClient.calls).toStrictEqual(["first"]);
 
 		const sampledClient = scriptedClient([HYBRID_OK, LOADING_KEYWORD_ONLY, HYBRID_OK]);
@@ -109,7 +109,7 @@ describe("latency through the MCP, on an injected clock", () => {
 				warmupTimeoutMs: WARMUP,
 				expectedSearchMode: "hybrid",
 			}),
-		).rejects.toThrow(/^SEARCH_MODE_MISMATCH: .*The search model is still loading\./);
+		).rejects.toThrow(/^SEARCH_MODE_MISMATCH: .*Search is still loading\./);
 		expect(sampledClient.calls).toStrictEqual(["first", "first"]);
 	});
 

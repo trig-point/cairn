@@ -10,7 +10,8 @@ const runExecFile = promisify(execFile);
 export const MEASURE_CLIENT_NAME = "cairn-memory-measure";
 export const MAX_SERVER_MEMORY_BYTES = 200 * 1024 * 1024;
 const DEFAULT_QUERY = "architecture";
-const DEFAULT_TIMEOUT_MS = 60_000;
+// Outlasts the worst-case connector retry, reader startup wait, and read deadline path (~65 s).
+const DEFAULT_TIMEOUT_MS = 90_000;
 const CHILD_CLOSE_GRACE_MS = 2_000;
 const PROGRESS_INTERVAL_MS = 2_000;
 const MCP_PROTOCOL_VERSION = "2025-06-18";

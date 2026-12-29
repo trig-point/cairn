@@ -154,7 +154,7 @@ async function startScenario(scenario: Scenario, options: ScenarioOptions = {}):
 
 const LOAD_FAILED_LINE = `Keyword-only: the search model is not loaded (${LOAD_FAILURE}).`;
 const DISABLED_LINE = "Keyword-only: dense search is turned off (CAIRN_DISABLE_DENSE=1).";
-const STILL_LOADING_LINE = "Keyword-only: The search model is still loading.";
+const STILL_LOADING_LINE = "Keyword-only: Search is still loading.";
 
 function createGate(): {readonly promise: Promise<void>; readonly release: () => void} {
 	let release = () => {};
@@ -182,7 +182,8 @@ describe("aidb_search names its mode and why it is keyword-only", () => {
 		const {text, isError} = await harness.callTool("aidb_search", {query: "publisher journal"});
 		expect(isError).toBe(false);
 		expect(modeLines(text)).toEqual(["search mode: keyword-only"]);
-		expect(text).toContain(LOAD_FAILED_LINE);
+		expect(text.startsWith(`${LOAD_FAILED_LINE}\n\n`)).toBe(true);
+		expect(text.indexOf(LOAD_FAILED_LINE)).toBeLessThan(text.indexOf("hit(s):"));
 		expect(text).not.toContain(DISABLED_LINE);
 	});
 
@@ -190,15 +191,16 @@ describe("aidb_search names its mode and why it is keyword-only", () => {
 		const harness = await startScenario("dense-disabled");
 		const {text} = await harness.callTool("aidb_search", {query: "publisher journal"});
 		expect(modeLines(text)).toEqual(["search mode: keyword-only"]);
-		expect(text).toContain(DISABLED_LINE);
+		expect(text.startsWith(`${DISABLED_LINE}\n\n`)).toBe(true);
+		expect(text.indexOf(DISABLED_LINE)).toBeLessThan(text.indexOf("hit(s):"));
 		expect(text).not.toContain("the search model is not loaded");
 	});
 
+	// Test contract corrected because: the keyword-only notice now precedes the hits so truncation cannot hide it.
 	it("names the reason on a search with no matches", async () => {
 		const harness = await startScenario("load-failed");
 		const {text} = await harness.callTool("aidb_search", {query: "quokka"});
-		expect(text.startsWith("No matches for \"quokka\".")).toBe(true);
-		expect(text).toContain(LOAD_FAILED_LINE);
+		expect(text.startsWith(`${LOAD_FAILED_LINE}\n\nNo matches for "quokka".`)).toBe(true);
 	});
 
 	it("keeps the regex mode line and adds no keyword-only line on the regex path", async () => {
@@ -234,7 +236,8 @@ describe("aidb_search names its mode and why it is keyword-only", () => {
 			expect(first.isError).toBe(false);
 			expect(first.text).toContain("hit(s):");
 			expect(modeLines(first.text)).toEqual(["search mode: keyword-only"]);
-			expect(first.text).toContain(STILL_LOADING_LINE);
+			expect(first.text.startsWith(`${STILL_LOADING_LINE}\n\n`)).toBe(true);
+			expect(first.text.indexOf(STILL_LOADING_LINE)).toBeLessThan(first.text.indexOf("hit(s):"));
 			expect(fakeModel.loaded).toBe(false);
 			expect(fakeModel.initCalls).toBe(1);
 
@@ -289,7 +292,8 @@ describe("aidb_search names its mode and why it is keyword-only", () => {
 			expect(first.isError).toBe(false);
 			expect(first.text).toContain("hit(s):");
 			expect(modeLines(first.text)).toEqual(["search mode: keyword-only"]);
-			expect(first.text).toContain(STILL_LOADING_LINE);
+			expect(first.text.startsWith(`${STILL_LOADING_LINE}\n\n`)).toBe(true);
+			expect(first.text.indexOf(STILL_LOADING_LINE)).toBeLessThan(first.text.indexOf("hit(s):"));
 			expect(fakeModel.loaded).toBe(false);
 
 			gate.release();
@@ -393,5 +397,33 @@ describe("search health check and index_status report the downgrade", () => {
 		expect(lines.join("\n")).not.toMatch(/HEALTHCHECK FAILED|Keyword-only/);
 		const status = await harness.callTool("index_status", {});
 		expect(status.text).toContain("dense: ok");
+	});
+
+	it("logs bm25 ready with the loading reason when the probe falls back while search is still loading", async () => {
+		const sharedVecDb = join(await mkdtemp(join(workDir, "vec-healthcheck-")), "vec.db");
+		const warmHarness = await startScenario("loaded", {vecDb: sharedVecDb});
+		await warmHarness.callTool("aidb_search", {query: "publisher journal"});
+		await client?.close();
+		client = undefined;
+
+		const coldModelHarness = await startScenario("loaded", {vecDb: sharedVecDb});
+		const {SEARCH_MODEL_WAIT_MS} = await import("./read.ts");
+		const gate = createGate();
+		const initStarted = createGate();
+		fakeModel.holdLoad = gate.promise;
+		fakeModel.onInit = initStarted.release;
+		vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+		try {
+			const healthPromise = coldModelHarness.healthcheck();
+			await initStarted.promise;
+			await vi.advanceTimersByTimeAsync(SEARCH_MODEL_WAIT_MS);
+			const lines = await healthPromise;
+			expect(lines.some((line) => line.includes("search: bm25 ready") && line.includes(STILL_LOADING_LINE))).toBe(true);
+			expect(lines.some((line) => line.includes("search: hybrid ready"))).toBe(false);
+			expect(lines.some((line) => line.includes("SEARCH HEALTHCHECK FAILED"))).toBe(false);
+		} finally {
+			gate.release();
+			vi.useRealTimers();
+		}
 	});
 });

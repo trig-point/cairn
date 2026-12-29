@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { createInterface } from "node:readline";
+import { CORPUS_READER_MCP_CLIENT_NAME } from "@cairn/contract";
 import { resolveCorpusRelaySocketPath } from "@cairn/contract/config";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -21,19 +22,31 @@ const { deriveCorpusLaunch, corpusControlInvocation, preflightCorpusSockets, ass
 const options = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-type RelayedRead = { type: string; requestId: string; tool: string; arguments: unknown };
-/** Answers the member's corpus read where its connector would listen, and keeps what arrived. */
-async function standInRelay(socketPath: string) {
+type RelayedRead = { type: string; requestId: string; tool: string; arguments: Record<string, unknown> };
+/** Answers corpus reads where the connector would listen, and keeps what arrived. */
+async function standInRelay(
+  socketPath: string,
+  answer: (request: RelayedRead) => Promise<{ isError: boolean; text: string }> = () => Promise.resolve({ isError: false, text: "relayed content" }),
+) {
   const requests: RelayedRead[] = [];
   const server = createServer((socket) => {
     createInterface({ input: socket }).once("line", (line) => {
       const request = JSON.parse(line) as RelayedRead;
       requests.push(request);
-      socket.end(`${JSON.stringify({ relay: 1, type: `${request.type}.reply`, requestId: request.requestId,
-        result: { outcome: "answered", isError: false, text: "relayed content" } })}\n`);
+      void answer(request).then(
+        ({ isError, text }) => {
+          socket.end(`${JSON.stringify({ relay: 1, type: `${request.type}.reply`, requestId: request.requestId,
+            result: { outcome: "answered", isError, text } })}\n`);
+        },
+        (error: unknown) => {
+          socket.end(`${JSON.stringify({ relay: 1, type: `${request.type}.reply`, requestId: request.requestId,
+            result: { outcome: "refused", refusal: "host-corpus-restarting", message: error instanceof Error ? error.message : String(error) } })}\n`);
+        },
+      );
     });
   });
   await mkdir(dirname(socketPath), { recursive: true });
+  await rm(socketPath, { force: true });
   server.listen(socketPath);
   await once(server, "listening");
   return { requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
@@ -103,6 +116,7 @@ void test("E1 complete independent P1/P3 argv and environment model, relative pa
   } finally { await fixture.cleanup(); }
 });
 
+// Test contract corrected because: ordinary host MCP servers now forward reads through the host connector to its reading process.
 void test("E3 real MCP reads select authoring or member relay and writes enforce account lock", options, async (context) => {
   const fixture = await launchFixture();
   try {
@@ -114,12 +128,18 @@ void test("E3 real MCP reads select authoring or member relay and writes enforce
       await mkdir(join(root!, "_global/personal/fixture"), { recursive: true });
       await writeFile(join(root!, document), `# Launch fixture\n\n${marker}\n`);
     }
+    const mcpServerPath = fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url));
+    const hostRaw = {
+      ...fixture.raw,
+      connector: { ...fixture.raw.connector, corpusPublisher: { nodePath: process.execPath, serverPath: mcpServerPath } },
+    };
+    await writeFile(fixture.paths.configPath, JSON.stringify(hostRaw));
     const host = await deriveCorpusLaunch({ ...fixture.inputs, disableDense: "1", probeNodeVersion: realNodeProbe(context.signal) });
-    const read = async (env: Record<string, string>) => {
+    const read = async (env: Record<string, string>, clientName = "env-test") => {
       const client = new McpStdioClient({ command: process.execPath,
-        args: [fileURLToPath(new URL("../../mcp/dist/server.mjs", import.meta.url))], env: {} }, fixture.home, env, context.signal);
+        args: [mcpServerPath], env: {} }, fixture.home, env, context.signal);
       try {
-        await client.initialize("cairn-aidb");
+        await client.initialize("cairn-aidb", clientName);
         const response = await client.request("tools/call", { name: "aidb_get", arguments: { relative_path: document } });
         assert.equal(response.error, undefined, JSON.stringify(response));
         assert.ok(response.result?.content);
@@ -127,11 +147,25 @@ void test("E3 real MCP reads select authoring or member relay and writes enforce
       } finally { await client.close(); }
     };
     await mkdir(host.namespace, { recursive: true, mode: 0o700 });
-    const hostRead = await read({ ...host.environment });
-    assert.equal(hostRead.isError, false, hostRead.text);
-    assert.match(hostRead.text, /authoring content/u);
-    assert.doesNotMatch(hostRead.text, /snapshot content/u);
-    const invalidRead = await read({ ...host.environment, AIDB_ROOT: fixture.paths.corpusHome });
+    const hostReader = new McpStdioClient({ command: process.execPath, args: [mcpServerPath], env: {} }, fixture.home, { ...host.environment }, context.signal);
+    const hostRelay = await standInRelay(resolveCorpusRelaySocketPath(fixture.inputs.config.connector!.paths.stateRoot), async (request) => {
+      const response = await hostReader.request("tools/call", { name: request.tool, arguments: request.arguments });
+      assert.equal(response.error, undefined, JSON.stringify(response));
+      return { isError: response.result?.isError === true, text: (response.result?.content ?? []).map(part => part.text).join("\n") };
+    });
+    try {
+      await hostReader.initialize("cairn-aidb", CORPUS_READER_MCP_CLIENT_NAME);
+      const hostRead = await read({ ...host.environment });
+      assert.equal(hostRead.isError, false, hostRead.text);
+      assert.match(hostRead.text, /authoring content/u);
+      assert.doesNotMatch(hostRead.text, /snapshot content/u);
+      assert.deepEqual(hostRelay.requests.map(({ type, tool, arguments: input }) => ({ type, tool, input })),
+        [{ type: "connector.corpus.read", tool: "aidb_get", input: { relative_path: document } }]);
+    } finally {
+      await hostRelay.close();
+      await hostReader.close();
+    }
+    const invalidRead = await read({ ...host.environment, AIDB_ROOT: fixture.paths.corpusHome }, CORPUS_READER_MCP_CLIENT_NAME);
     assert.equal(invalidRead.isError, true, invalidRead.text);
     assert.match(invalidRead.text, /AUTHORING_ROOT_INVALID/u);
     const probe = `import {assertWriteAuthorized} from '@cairn/corpus-core/corpus-write-guard';

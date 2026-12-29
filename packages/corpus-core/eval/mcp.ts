@@ -165,8 +165,9 @@ export function parseSearchAnswer(text: string): ParsedSearch {
 	if (mode === null) throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no "search mode:" line: ${text.slice(0, 200)}`);
 	const readRoot = READ_ROOT_LINE.exec(text);
 	if (readRoot === null) throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no "read root:" line: ${text.slice(0, 200)}`);
-	if (text.startsWith("No matches for ")) return {paths: [], searchMode: mode[1], readRoot: readRoot[1]};
-	const lines = text.split("\n");
+	const body = text.replace(/^Keyword-only: [^\n]+\n+/u, "");
+	if (body.startsWith("No matches for ")) return {paths: [], searchMode: mode[1], readRoot: readRoot[1]};
+	const lines = body.split("\n");
 	const header = HIT_HEADER.exec(lines[0] ?? "");
 	if (header === null) throw new EvalError("MCP_RESPONSE_UNPARSEABLE", `aidb_search answer has no hit count: ${text.slice(0, 200)}`);
 	const paths = lines.flatMap((line) => {
