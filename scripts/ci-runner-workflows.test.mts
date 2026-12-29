@@ -46,7 +46,7 @@ type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "c
 /** Every required job green, with route's quick checks as ci-result reads them. */
 const allGreen = () => ({
   ...Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }])),
-  route: { result: "success", outputs: { docs_only: "false", quick_checks: JSON.stringify(Object.fromEntries(QUICK_CHECKS.map(name => [name, "success"]))) } },
+  route: { result: "success", outputs: { docs_only: "false", source_list_tests: "success", quick_checks: JSON.stringify(Object.fromEntries(QUICK_CHECKS.map(name => [name, "success"]))) } },
 });
 const workflowRoot = process.env.CI_RUNNER_WORKFLOW_DIR ?? join(process.cwd(), ".github", "workflows");
 async function readWorkflow(name: string): Promise<{ source: string; workflow: Workflow }> {

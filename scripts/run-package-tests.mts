@@ -5,19 +5,14 @@ import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
 import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from "./ci-test-shard.mts";
-import { excludeSourceListTests } from "./source-list-tests.mts";
+import { excludeSourceListTests, readTestTimeout } from "./source-list-tests.mts";
 import { NOT_MEASURED_SUFFIX, recordEmptyShard, TEST_FILE_PLAN_VARIABLE, TEST_VERDICT_FILE_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 import { withTestReport } from "./test-file-junit.mts";
 import { GUARD_FAILURE_VARIABLE, guardFailureSign, removeRunDirectory } from "../test-support/test-run-temp.mts";
 
-export function readTestTimeout(source = readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"), key: "testTimeoutMs" | "hangCeilingMs" = "testTimeoutMs"): number {
-  const timeout: unknown = (JSON.parse(source) as Record<string, unknown>)[key];
-  if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0) throw new Error(`ci/targets.json needs a positive ${key}`);
-  if (key === "hangCeilingMs" && timeout >= readTestTimeout(source)) throw new Error("hangCeilingMs must be below testTimeoutMs");
-  return timeout;
-}
+export { readTestTimeout };
 
 /** At most `cap`, and never above Node's and Vitest's own default of one less than the CPU count, so a cap cannot raise concurrency on a small machine. */
 export function defaultTestConcurrency(cap = 4, parallelism = availableParallelism()): number {

@@ -111,11 +111,11 @@ After the selection, `route` installs the packages and runs five checks. Togethe
 | Cross-package source-import fence | `pnpm depcruise:cross-package` | Skipped |
 | Source list tests | `pnpm check:source-lists` | Skipped |
 
-`pnpm check:source-lists` runs the source-only list tests from `scripts/source-list-tests.mts` once on Linux, and PR package and platform jobs leave them out (local and nightly runs keep them). A red run means code added or changed a guarded call site without updating its written list, so `route` fails and no test job starts.
+`pnpm check:source-lists` runs the source-only list tests from `scripts/source-list-tests.mts` once on Linux, and PR package and platform jobs leave them out (local and nightly runs keep them). If a test fails, `route` fails and no test job starts.
 
 Nothing is built in `route`. `tsconfig.depcruise.json` maps every package name to its source file, so a package that exports a new name adds it there; `scripts/depcruise-report.test.mts` fails when one is missing.
 
-A red quick check is named in `ci-result`, with the note that no test job started. A quick check that did not run also fails `ci-result`, unless the PR is docs-only.
+A red quick check is named in `ci-result`, with the note that no test job started. A quick check that did not run also fails `ci-result`, unless the PR is docs-only and the step is allowed to skip. `ci-result` reads the source list tests outcome separately and accepts a skipped outcome only on docs-only changes.
 
 ### Which paths start which jobs
 
@@ -248,4 +248,4 @@ On Windows the process guard counts the `powershell.exe` processes each test fil
 | The PR journeys | `pnpm --filter @cairn/journeys test:pr` |
 | Lint | `pnpm lint` |
 
-Set `CAIRN_TEST_SELECTION=pr` to skip the files listed in `ci/nightly-only.json` on your platform, the way the PR job does. `CAIRN_TEST_SELECTION=nightly` runs them. The real-process journeys refuse to start unless one of the two is set.
+Set `CAIRN_TEST_SELECTION=pr` to skip the files listed in `ci/nightly-only.json` on your platform and the four source-list tests, the way the PR job does. `CAIRN_TEST_SELECTION=nightly` runs them. The real-process journeys refuse to start unless one of the two is set.

@@ -8,11 +8,11 @@ import { readPackages } from "./ci-package-selection.mts";
 import { checkCiResult, QUICK_CHECKS } from "./ci-result.mts";
 import { checkCiLayout } from "./guardrails/ci-layout.mts";
 import { planQuickTests } from "./quick-tests.mts";
-import { vitestShard } from "./run-package-tests.mts";
-import { excludeSourceListTests, SOURCE_LIST_CHECK_COMMAND, SOURCE_LIST_TESTS, type SourceListTest } from "./source-list-tests.mts";
+import { main as runPackageTests, vitestShard } from "./run-package-tests.mts";
+import { excludeSourceListTests, runSourceListTests, SOURCE_LIST_CHECK_COMMAND, SOURCE_LIST_TESTS, type SourceListTest } from "./source-list-tests.mts";
 
-type WorkflowStep = { id?: string; name?: string; if?: string; run?: string; "continue-on-error"?: unknown };
-type WorkflowJob = { env?: Record<string, unknown>; steps?: WorkflowStep[] };
+type WorkflowStep = { id?: string; name?: string; if?: string; run?: string; "timeout-minutes"?: number; "continue-on-error"?: unknown };
+type WorkflowJob = { env?: Record<string, unknown>; outputs?: Record<string, string>; steps?: WorkflowStep[] };
 type WorkflowDoc = { env?: Record<string, unknown>; jobs: Record<string, WorkflowJob> };
 
 const PR_PACKAGE_JOBS = ["build-test-cli", "build-test-sidecar", "build-test-rest", "windows", "macos"] as const;
@@ -57,7 +57,9 @@ function validateSourceListWorkflows(ciSource: string, nightlySource: string): v
   const [{ name: ownerJob, step }] = places as [{ name: string; step: WorkflowStep }];
   assert.equal(ownerJob, "route", `${SOURCE_LIST_CHECK_COMMAND} must run in route, not ${ownerJob}`);
   assert.equal("continue-on-error" in step, false, `${SOURCE_LIST_CHECK_COMMAND} must fail route`);
-  assert.match(step.if ?? "", /steps\.selection\.outputs\.docs_only == 'false'/u, "Source list tests step must skip docs-only PRs like its neighbours");
+  assert.equal(step.if, "${{ !cancelled() && steps.install.outcome == 'success' && steps.selection.outputs.docs_only == 'false' }}");
+  const targets = JSON.parse(readRepoFile("ci/targets.json")) as { prMinutes: { route: number }; setupMinutes: { route: number } };
+  assert.equal(step["timeout-minutes"], targets.prMinutes.route - targets.setupMinutes.route);
 
   for (const jobName of PR_PACKAGE_JOBS) {
     assert.equal(
@@ -133,6 +135,16 @@ void test("ci.yml runs source-list tests once in route, leaves them out of PR jo
   );
 });
 
+void test("the source list runner rejects a missing Vitest file by path", () => {
+  const listed = SOURCE_LIST_TESTS.find(({ runner }) => runner === "vitest");
+  assert.ok(listed);
+  const missing = `${listed.file}.missing`;
+  assert.throws(
+    () => runSourceListTests([listed, { file: missing, runner: "vitest" }]),
+    { message: `Missing source list test: ${missing}` },
+  );
+});
+
 void test("PR runners exclude every SOURCE_LIST_TESTS file while local and nightly runs keep them", () => {
   const allListed = SOURCE_LIST_TESTS.map(({ file }) => file);
   const kept = "packages/cli/test/bin.test.mts";
@@ -140,14 +152,21 @@ void test("PR runners exclude every SOURCE_LIST_TESTS file while local and night
   assert.deepEqual(excludeSourceListTests([...allListed, kept], undefined), [...allListed, kept]);
   assert.deepEqual(excludeSourceListTests([...allListed, kept], "nightly"), [...allListed, kept]);
 
+  const nodeListed = SOURCE_LIST_TESTS.filter(({ runner }) => runner === "node").map(({ file }) => file);
+  assert.ok(nodeListed.length > 0);
+  assert.equal(runPackageTests(nodeListed, { CAIRN_TEST_SELECTION: "pr", CAIRN_TEST_SHARD: "invalid" }), 0);
+
   const corpusDirectory = resolve(repositoryRoot, "packages/corpus-core");
   const corpusListed = SOURCE_LIST_TESTS
     .filter(({ file }) => file.startsWith("packages/corpus-core/"))
     .map(({ file }) => file.slice("packages/corpus-core/".length));
   assert.ok(corpusListed.length > 0);
   const prVitest = vitestShard(["src/**/*.test.ts"], { CAIRN_TEST_SELECTION: "pr" }, corpusDirectory);
-  for (const file of corpusListed) assert.ok(!prVitest.include.includes(file), `vitestShard PR mode should exclude ${file}`);
-  assert.ok(prVitest.include.length > 0);
+  const shardedPrVitest = vitestShard(["src/**/*.test.ts"], { CAIRN_TEST_SELECTION: "pr", CAIRN_TEST_SHARD: "1/1" }, corpusDirectory);
+  for (const selection of [prVitest, shardedPrVitest]) {
+    for (const file of corpusListed) assert.ok(!selection.include.includes(file), `vitestShard PR mode should exclude ${file}`);
+    assert.ok(selection.include.length > 0);
+  }
   assert.deepEqual(vitestShard(["src/**/*.test.ts"], {}, corpusDirectory), { include: ["src/**/*.test.ts"] });
   assert.deepEqual(vitestShard(["src/**/*.test.ts"], { CAIRN_TEST_SELECTION: "nightly" }, corpusDirectory), { include: ["src/**/*.test.ts"] });
 
@@ -160,12 +179,16 @@ void test("PR runners exclude every SOURCE_LIST_TESTS file while local and night
 
 void test("CI layout accepts the source-list step and ci-result reports a route failure", () => {
   const ciSource = readRepoFile(".github/workflows/ci.yml");
+  const { jobs } = parse(ciSource) as WorkflowDoc;
+  const sourceListStep = jobs.route?.steps?.find(({ id }) => id === "source_list_tests");
+  assert.equal(sourceListStep?.run, SOURCE_LIST_CHECK_COMMAND);
+  assert.equal(jobs.route?.outputs?.source_list_tests, "${{ steps.source_list_tests.outcome }}");
   const guardrailsSource = readRepoFile(".github/workflows/guardrails.yml");
   assert.doesNotThrow(() => checkCiLayout(ciSource, guardrailsSource));
 
   const allQuickGreen = JSON.stringify(Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])));
   const failures = checkCiResult({
-    route: { result: "failure", outputs: { docs_only: "false", quick_checks: allQuickGreen } },
+    route: { result: "failure", outputs: { docs_only: "false", source_list_tests: "success", quick_checks: allQuickGreen } },
     "build-test-cli": { result: "skipped" },
     "build-test-sidecar": { result: "skipped" },
     "build-test-rest": { result: "skipped" },

@@ -29,6 +29,12 @@ export const QUICK_CHECK_STEPS = {
   "Cross-package source-import fence": "import_fence",
 };
 export const QUICK_CHECKS = Object.keys(QUICK_CHECK_STEPS);
+function sourceListFailures(route: NeededJob | undefined): string[] {
+  const outcome = route?.outputs?.source_list_tests || "missing";
+  const allowed = outcome === "success" || (outcome === "skipped" && route?.outputs?.docs_only === "true");
+  return allowed ? [] : [`Source list tests: ${outcome}`];
+}
+
 function quickCheckFailures(route: NeededJob | undefined): string[] {
   let outcomes: Map<string, unknown>;
   try { outcomes = new Map(Object.entries(JSON.parse(route?.outputs?.quick_checks ?? "{}") as object)); }
@@ -41,8 +47,10 @@ function quickCheckFailures(route: NeededJob | undefined): string[] {
 }
 /** A red route names the quick checks that failed; a green one must have run them all, because GitHub counts a skipped step as passed. */
 function routeFailures(route: NeededJob | undefined, needsQuickChecks: boolean): string[] {
-  if (route?.result === "success") return needsQuickChecks ? quickCheckFailures(route).map((failure) => `route: ${failure}`) : [];
-  const red = quickCheckFailures(route).filter((failure) => failure.endsWith(": failure"));
+  if (route?.result === "success" && !needsQuickChecks) return [];
+  const failures = [...quickCheckFailures(route), ...sourceListFailures(route)];
+  if (route?.result === "success") return failures.map((failure) => `route: ${failure}`);
+  const red = failures.filter((failure) => failure.endsWith(": failure"));
   return [`route: ${route?.result ?? "missing"}${red.length ? ` (${red.join(", ")}), so no test job started` : ""}`];
 }
 const LINUX_RESULTS: readonly [job: string, reason: string, selected: string][] = [
