@@ -10,7 +10,7 @@ import { parseArgs, promisify } from "node:util";
 import { downloadInstallJson, installResultName, listInstallArtifacts, readInstallEvidence, runRepository, seconds, sha, startAndUpdate, workflow as INSTALL_WORKFLOW, type PrivateWorkflow, type Run } from "../ci/install-watch-evidence.mts";
 import { completeList, idNumber, outside, record, type Command } from "../ci/outside-read.mts";
 import { BUILD_PROOF_VERSION, parseBuildNeeds, parseUpdatedFrom, type BuildNeeds, type BuildProof, type UpdatedFrom } from "../packages/contract/src/build-proof.ts";
-import { BUILD_CAPABILITIES_FILE } from "../packages/contract/src/config-values.ts";
+import { BUILD_CAPABILITIES_FILE, isSameRepository } from "../packages/contract/src/config-values.ts";
 import { archiveName, bootstrapName } from "./archive-names.mts";
 import { CI_WORKFLOW } from "./main-ci-runs.mts";
 import { isMainModule } from "./main-module.mts";
@@ -41,7 +41,7 @@ async function passedRuns({ command, now, report }: ProofSources, { file }: Priv
   for (const row of await completeList(command, `repos/${runRepository}/actions/workflows/${file}/runs?${query}`, "workflow_runs")) {
     const at = typeof row.created_at === "string" ? Date.parse(row.created_at) : NaN;
     if (!idNumber(row.id) || !idNumber(row.run_attempt) || !sha(row.head_sha) || Number.isNaN(at) || !record(row.repository)) throw new Error(`Cannot read the runs of ${file}`);
-    if (row.repository.full_name !== runRepository || row.path !== `.github/workflows/${file}` || row.head_branch !== "main"
+    if (!isSameRepository(runRepository, String(row.repository.full_name)) || row.path !== `.github/workflows/${file}` || row.head_branch !== "main"
       || row.status !== "completed" || row.conclusion !== "success") continue;
     if (row.run_attempt === 1) passed.push({ id: String(row.id), harness: row.head_sha, created: at });
     else report(`Run ${row.id} of ${file} ignored: only a first attempt counts, not a rerun.`);

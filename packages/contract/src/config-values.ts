@@ -10,11 +10,20 @@ export const PRODUCT_NAMES = ["Cairn", "Tidewaiter"] as const;
 export const PRODUCT_NAME: string = PRODUCT_NAMES.at(-1)!;
 /** The repository Cairn's own source lives in. */
 export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
+/** The private repository Install runs are dispatched in and read from. */
+export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
 /** The agent rules and tools every machine installs. Its default branch is master. */
 export const AGENT_CONFIG_REPOSITORY = "trig-point/agent-config";
-// Both repositories are moving: a comparison takes the present address and the next one, in lower case.
+// Our repositories are moving: a comparison takes the present address and the next one, in lower case.
 export const CAIRN_SOURCE_REPOSITORIES: readonly string[] = [CAIRN_SOURCE_REPOSITORY, "tidewaiter/harborwall"];
 export const AGENT_CONFIG_REPOSITORIES: readonly string[] = [AGENT_CONFIG_REPOSITORY, "tidewaiter/agent-config"];
+export const INSTALL_REPOSITORIES: readonly string[] = [INSTALL_REPOSITORY, "tidewaiter/cairn-install-ops"];
+/** GitHub answers with a repository's new name even when asked by its old one. */
+export function isSameRepository(asked: string, answered: string): boolean {
+  const names = [asked.toLowerCase(), answered.toLowerCase()] as const;
+  return names[0] === names[1]
+    || [CAIRN_SOURCE_REPOSITORIES, AGENT_CONFIG_REPOSITORIES, INSTALL_REPOSITORIES].some(ours => names.every(name => ours.includes(name)));
+}
 export const isCairnSourceRepository = (name: string): boolean => CAIRN_SOURCE_REPOSITORIES.includes(name.toLowerCase());
 export const SOURCE_REVISION_INPUT_FILE_NAME = "SOURCE_SHA.txt";
 /** Beside SOURCE_SHA.txt in a release: the address its installer bundle is downloaded from. */

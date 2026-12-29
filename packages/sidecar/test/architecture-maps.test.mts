@@ -805,15 +805,16 @@ void test("Cairn's bundled map shows once, under the name it shipped with, after
 });
 
 void test("Cairn's next address is filed under the present one before its rename is recorded", async context => {
-  for (const links of [undefined, []]) {
+  const next = "tidewaiter/harborwall";
+  for (const links of [undefined, [], renamed(next, CAIRN, next)]) {
     const { maps, store, remote, at } = await setup(context, { repository: CAIRN });
     remote.links = links;
-    store.record("tidewaiter/harborwall", at(5000));
+    store.record(next, at(5000));
+    assert.equal(await maps.setLayout(next, "force"), "saved");
     assert.deepEqual(await rows(maps), [[CAIRN, at(5000)]]);
-    assert.equal(await maps.setLayout("tidewaiter/harborwall", "force"), "saved");
     const bundled = { model: null, commit: null, refreshing: false, layout: "force" };
     assert.deepEqual(await maps.open(CAIRN), { kind: "map", response: bundled });
-    assert.deepEqual(await maps.open("tidewaiter/harborwall"), { kind: "map", response: { ...bundled, repository: CAIRN } });
+    assert.deepEqual(await maps.open(next), { kind: "map", response: { ...bundled, repository: CAIRN } });
     assert.equal(remote.heads, 0);
     await store.written();
   }

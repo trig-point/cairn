@@ -227,3 +227,11 @@ void test("the needs and the build's number come out of the archive itself, and 
     assert.deepEqual(await readArchiveFacts(await pack("BUILD_CAPABILITIES.json", JSON.stringify(stamp)), commit(2)), { needs: { ...needs, node }, commitCount });
   }
 });
+
+void test("a run counts under the next name of the install repository, and under no stranger's", async () => {
+  for (const [full_name, proven] of [["tidewaiter/cairn-install-ops", commit(2)], ["stranger/cairn-install-ops", undefined]] as const) {
+    const repository = { full_name };
+    const job = setUp([privateRun(install, 71, 2, 3, { repository }), privateRun(start, 81, 2, 4, { event: "workflow_run", repository })]);
+    assert.equal(await job.prove(), proven, full_name);
+  }
+});
