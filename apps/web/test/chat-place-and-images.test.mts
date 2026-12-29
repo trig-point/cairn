@@ -642,6 +642,47 @@ void test("a refused prompt has its images back in the composer, with previews t
   }
 });
 
+void test("a refused terminal drop stays in Terminal when a canceled message's image returns", async () => {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/test/agent-composer-draft-strict-harness.mts`) as typeof import("./agent-composer-draft-strict-harness.mts");
+      const host = document.createElement("div");
+      document.body.replaceChildren(host);
+      harness.mountComposerDraftsFixture(host);
+    }, sharedWebTestServerUrl());
+    const preview = page.locator("[data-prompt-attachments] img");
+    await page.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer;
+      const gate = new Promise<void>((resolve) => { (window as unknown as { finishRead: () => void }).finishRead = resolve; });
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        document.body.dataset.imageReadStarted = "";
+        await gate;
+        return read.call(this);
+      };
+    });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await page.getByRole("button", { name: "Cancel two waiting" }).click();
+    await page.locator("[data-image-read-started]").waitFor({ state: "attached" });
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    assert.equal(await preview.count(), 0);
+    await page.locator("[data-terminal-view]").evaluate((target) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["wrong"], "wrong.png", { type: "image/png" }));
+      target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+    await page.getByText(promptAttachmentProblemText("type"), { exact: true }).first().waitFor();
+    assert.equal(await preview.count(), 1);
+    assert.equal(await page.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected"), "true");
+  } finally {
+    await page.close();
+  }
+});
+
 void test("pasting and dropping on either agent view adds unsent images, and the terminal view's open in the chat", async () => {
   const page = await browser.newPage();
   try {

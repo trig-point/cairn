@@ -698,6 +698,7 @@ void test("the terminal view has no message box and one Stop at the top, and a c
     };
     const lastSize = async () => (await sentOf(page, "pane.resize")).at(-1)!.geometry;
     const size = await lastSize();
+    const sizes = (await sentOf(page, "pane.resize")).length;
     await page.getByRole("tab", { name: "Chat" }).click();
     await terminalSettles();
     assert.deepEqual(await lastSize(), size, "the chat view sends no smaller size");
@@ -705,9 +706,35 @@ void test("the terminal view has no message box and one Stop at the top, and a c
     await page.getByRole("tab", { name: "Terminal" }).click();
     await terminalSettles();
     assert.deepEqual(await lastSize(), size, "the terminal view sends no other size");
+    assert.equal((await sentOf(page, "pane.resize")).length, sizes, "no size is sent for a change of view");
     assert.equal(await terminal!.evaluate((element) => element === document.querySelector(".xterm")), true);
     await stop.click();
     assert.equal((await nthSent(page, "agent.keys", 1)).type, "agent.keys");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("at phone width an open or collapsed header shows one Stop in either view, and its coming adds no height", async (context) => {
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude", touch: true });
+  try {
+    const stop = page.getByRole("button", { name: "stop agent", exact: true });
+    const header = async () => (await page.locator("[data-agent-top-bar]").boundingBox())!.height;
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const idle = await header();
+    await page.evaluate(() => window.terminalPage.ask(null));
+    await stop.waitFor();
+    const working = await header();
+    context.diagnostic(`390 px header height with Stop hidden: ${String(idle)} px, visible: ${String(working)} px`);
+    assert.equal(working, idle, "Stop takes a place that was already there");
+    for (const view of ["Terminal", "Chat"]) {
+      await page.getByRole("tab", { name: view }).click();
+      assert.equal(await stop.count(), 1, view + ", header open");
+      await page.getByRole("button", { name: "Collapse agent header" }).click();
+      assert.equal(await page.evaluate(() => localStorage.getItem("cairn.agent.headerCollapsed")), "true");
+      assert.equal(await stop.count(), 1, view + ", header collapsed");
+      await page.getByRole("button", { name: "Expand agent header" }).click();
+    }
   } finally {
     await page.close();
   }

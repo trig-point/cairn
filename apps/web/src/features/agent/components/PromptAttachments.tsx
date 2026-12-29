@@ -112,7 +112,7 @@ function draftOutcome(sent: HeldDraft, sendStore: HeldSendStore | undefined): He
 function usePromptAttachments(
   draft: ComposerDraft,
   options: Readonly<{ sendStore: HeldSendStore | undefined; composerEmpty: boolean; restoreText: (text: string) => void; onNotice: (notice: string | null) => void }>,
-): PromptAttachmentsControl & Readonly<{ refused: readonly RefusedSend[]; addFiles: (files: readonly File[]) => Promise<string | null> }> {
+): PromptAttachmentsControl & Readonly<{ refused: readonly RefusedSend[]; addFiles: (files: readonly File[], onAdded?: () => void) => Promise<string | null> }> {
   const list = draft.images;
   const readSnapshot = (): DraftImageSnapshot => list.snapshot;
   const snapshot = useSyncExternalStore(list.subscribe, readSnapshot, readSnapshot);
@@ -123,7 +123,7 @@ function usePromptAttachments(
     refused,
     inputLine,
     setInputLine,
-    addFiles: (files) => list.add(files),
+    addFiles: (files, onAdded) => list.add(files, onAdded),
     remove: (id) => list.remove(id),
     holdForSend: (text, route, requestId) => {
       const drafts = list.release();
@@ -225,11 +225,10 @@ export function useComposerImages(options: Readonly<{
     }
     // Adding an image is choosing where the draft goes, as typing is.
     options.onRouteChosen();
-    const list = options.draft.images;
-    const before = list.snapshot.drafts.length;
-    void addFiles(files).then((refusal) => {
+    let added = false;
+    void addFiles(files, () => { added = true; }).then((refusal) => {
       options.onNotice(refusal);
-      if (list.snapshot.drafts.length > before) options.onAdded?.();
+      if (added) options.onAdded?.();
     });
   };
   const handlers = imageInputHandlers(options.attachmentsAvailable, addImages);

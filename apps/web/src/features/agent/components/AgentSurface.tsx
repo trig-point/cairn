@@ -813,7 +813,7 @@ function PaneWithChat({
   ].join(" ").trim();
   return (
     <>
-      <div className="relative row-start-2 min-h-0" data-terminal-region="" ref={regionRef}>
+      <div className="relative row-start-2 min-h-0 overflow-hidden" data-terminal-region="" ref={regionRef}>
         <div
           aria-hidden={chatShown ? true : undefined}
           aria-labelledby={chat === null ? undefined : `${switcherId}-terminal-tab`}
@@ -1074,7 +1074,35 @@ function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: 
 /** A hidden box still shows the strip that clears a line left in the terminal. */
 function composerFormClass(form: string, boxHidden: boolean, inputLine: unknown): string {
   if (!boxHidden) return form;
-  return `${form} ${inputLine === undefined ? "hidden!" : "[&>:not([data-input-line])]:hidden!"}`;
+  return `${form} ${inputLine === undefined ? "hidden!" : "relative z-30 self-end bg-bg [&>:not([data-input-line])]:hidden!"}`;
+}
+
+/** Lays the Clear line strip over the foot of the terminal, so it takes no rows from the size the agent gets. */
+function useStripOverTerminal(active: boolean, formRef: RefObject<HTMLFormElement | null>, pageRef: RefObject<HTMLDivElement | null>): void {
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    const page = pageRef.current;
+    if (!active || form === null || page === null) return;
+    const terminal = page.querySelector<HTMLElement>("[data-terminal-view]");
+    const place = (): void => {
+      const offset = `${String(-form.getBoundingClientRect().height)}px`;
+      form.style.marginTop = offset;
+      terminal?.style.setProperty("translate", `0 ${offset}`);
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(form);
+    return () => {
+      observer.disconnect();
+      form.style.marginTop = "";
+      terminal?.style.removeProperty("translate");
+    };
+  }, [active, formRef, pageRef]);
+}
+
+/** A dragged height is for the whole box on a wide screen, never for the strip alone. */
+function boxStyle(sizesItself: boolean, height: Parameters<typeof composerHeightStyle>[0]): ReturnType<typeof composerHeightStyle> | undefined {
+  return sizesItself ? undefined : composerHeightStyle(height);
 }
 
 function PromptInput({
@@ -1165,6 +1193,7 @@ function PromptInput({
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
   });
+  useStripOverTerminal(boxHidden && images.inputLine !== undefined, composerFormRef, pageRef);
   const cancelRef = useContext(CancelWaitingContext);
   const { setInputLine } = images;
   useLayoutEffect(() => {
@@ -1308,7 +1337,7 @@ function PromptInput({
       ref={composerFormRef}
       aria-label="Message to the agent"
       data-composer-layout="row"
-      style={phone ? undefined : composerHeightStyle(composerHeight.height)}
+      style={boxStyle(phone || boxHidden, composerHeight.height)}
       onSubmit={handleSubmit}
       onDragOver={images.onDragOver}
       onDrop={images.onDrop}
@@ -1576,8 +1605,9 @@ function useBoxPlace(hasChat: boolean, view: string, showPrompt: boolean): { box
   return { boxHidden, boxShown: showPrompt && !boxHidden };
 }
 
-function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { pending: boolean; press: typeof press } | undefined {
-  return boxHidden && visible ? { pending: pendingCount > 0, press } : undefined;
+/** The place is kept while there is nothing to stop, so the header row never grows or shrinks for it. */
+function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { visible: boolean; pending: boolean; press: typeof press } | undefined {
+  return boxHidden && press !== undefined ? { visible, pending: pendingCount > 0, press } : undefined;
 }
 
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
@@ -1866,15 +1896,15 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
   asking: boolean;
   noticeTarget: HTMLElement | null;
   /** Stop for a view that has no message box to hold it. */
-  stop?: Readonly<{ pending: boolean; press: (() => boolean) | undefined }> | undefined;
+  stop?: Readonly<{ visible: boolean; pending: boolean; press: (() => boolean) | undefined }> | undefined;
 }): React.JSX.Element | null {
   const idle = agentIsIdle(agent);
   const session = JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId]);
   return (
     <>
       {stop === undefined ? null : (
-        <Button aria-label="stop agent" className="shrink-0 in-data-[agent-header-compact]:h-[var(--spacing-5)]" data-touch-exempt="agent-header"
-          data-walk="agent-stop" disabled={stop.pending} onClick={stop.press} type="button" variant="outline">
+        <Button aria-label="stop agent" className={`shrink-0 in-data-[agent-header-compact]:h-[var(--spacing-5)] ${stop.visible ? "" : "invisible transition-none"}`} data-touch-exempt="agent-header"
+          data-walk="agent-stop" disabled={!stop.visible || stop.pending} onClick={stop.press} type="button" variant="outline">
           Stop
         </Button>
       )}
