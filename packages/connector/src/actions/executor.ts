@@ -7448,13 +7448,11 @@ export class ActionExecutor {
 
   private async clearPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
     const params = { pane_id: local.paneId };
-    const endPaste = "\u001b[201~";
-    if (this.platform === "darwin") {
-      // Ctrl+E then Ctrl+U clears to the start of the line without risking a late SIGINT.
-      await this.requestDaemon(entry, "pane.send_text", { ...params, text: `${endPaste}\u0005\u0015` }, "ok", undefined, { readOnly: true });
-      return;
-    }
-    await this.requestDaemon(entry, "pane.send_text", { ...params, text: endPaste }, "ok", undefined, { readOnly: true });
+    const mac = this.platform === "darwin";
+    // Ctrl+E then Ctrl+U clears to the start of the line without risking a late SIGINT.
+    const text = `\u001b[201~${mac ? "\u0005\u0015" : ""}`;
+    await this.requestDaemon(entry, "pane.send_text", { ...params, text }, "ok", undefined, { readOnly: true });
+    if (mac) return;
     // PowerShell's first Ctrl+C only copies when text is selected.
     for (let press = 0; press < 2; press += 1) {
       await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
