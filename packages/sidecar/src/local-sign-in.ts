@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
@@ -29,8 +29,6 @@ export type LocalSignInOptions = Readonly<{ path: string; now?: () => number; ti
 
 export type LocalSignIns = Readonly<{
   find(token: string): LocalSignIn | undefined;
-  /** A person's action moves the end time; a poll or a keepalive must not call this. */
-  use(token: string): void;
   close(): Promise<void>;
   verifier: AccessAssertionVerifier;
   handleHttp(request: IncomingMessage, response: ServerResponse): boolean;
@@ -69,6 +67,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   authToken: SecretValue | undefined;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
+  /** The same address, known as soon as the host listens. */
+  address: () => string | undefined;
   /** Tries again to take localhost; resolves to why not. */
   claim: () => Promise<string | undefined>;
 }>): Promise<LocalSignIns> {
@@ -222,11 +222,27 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     codes.set(digest(code), now() + LOCAL_SIGN_IN_CODE_MS);
     replySettings(response, 200, { code, origin });
   };
+  const fromOwnPage = (request: IncomingMessage): boolean => request.headers.origin !== undefined && request.headers.origin === options.origin();
+  /** What a page asks about the sign-in it already holds. */
+  const answerHeld = (request: IncomingMessage, response: ServerResponse, path: string): void => {
+    const asks = path === LOCAL_SIGN_IN_PATH && request.method === "GET";
+    const reading = (person: boolean) => replySettings(response, 200, { mode: "local", person } satisfies SignInReading);
+    if (asks && request.headers[LOCAL_SIGN_IN_HEADER] === undefined) return reading(false);
+    if (find(header(request)) === undefined) {
+      // Only 401 means that this sign-in ended: with an unreadable file nobody knows.
+      return unreadable === undefined ? replySettings(response, 401, { error: "Signed out" }) : replySettings(response, 503, { error: unreadable });
+    }
+    if (asks) return reading(true);
+    if (path !== LOCAL_SIGN_IN_USE_PATH || request.method !== "POST") return replySettings(response, 405, { error: "Method not allowed" });
+    if (!fromOwnPage(request)) return replySettings(response, 403, { error: "Sign-in refused" });
+    use(header(request));
+    replySettings(response, 200, {});
+  };
   const route = async (request: IncomingMessage, response: ServerResponse, path: string): Promise<void> => {
     if (path === LOCAL_SIGN_IN_CODE_PATH && request.method === "POST") return mint(request, response);
     if (path === LOCAL_SIGN_IN_PATH && request.method === "POST") {
       // Checked before the code is read, so a foreign page cannot burn it.
-      if (request.headers.origin === undefined || request.headers.origin !== options.origin()) return replySettings(response, 403, { error: "Sign-in refused" });
+      if (!fromOwnPage(request)) return replySettings(response, 403, { error: "Sign-in refused" });
       const body = await readSettingsJson(request) as { code?: unknown } | null | undefined;
       const token = typeof body?.code === "string" ? await redeem(body.code) : undefined;
       return token === undefined ? replySettings(response, 401, { error: `Code used or expired. Run ${LOCAL_SIGN_IN_COMMAND}.` })
@@ -237,17 +253,14 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       // Also for one that is ended here and not saved yet.
       if (find(header(request)) !== undefined || unsaved.has(tokenHash)) {
         return await drop(tokenHash) ? replySettings(response, 200, {})
-          : replySettings(response, 503, { error: "Signed out here, but not saved yet" });
+          : replySettings(response, 503, { error: "Signed out here. The host didn't save it." });
       }
     }
-    if (find(header(request)) === undefined) return replySettings(response, 401, { error: unreadable ?? "Signed out" });
-    if (path === LOCAL_SIGN_IN_PATH && request.method === "GET") return replySettings(response, 200, {});
-    replySettings(response, 405, { error: "Method not allowed" });
+    answerHeld(request, response, path);
   };
 
   return {
     find,
-    use,
     async close() {
       await writing;
       const behind = cancelRetry !== undefined || unsaved.size > 0;
@@ -257,6 +270,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     },
     verifier: {
       acceptsPassphrase: true,
+      ownOrigin: options.origin,
+      ownAddress: options.address,
       verify(headers) {
         const value = headers[LOCAL_SIGN_IN_HEADER];
         const signIn = typeof value === "string" ? find(value) : undefined;
@@ -266,7 +281,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     },
     handleHttp(request, response) {
       const path = (request.url ?? "").split("?", 1)[0]!;
-      if (path !== LOCAL_SIGN_IN_PATH && path !== LOCAL_SIGN_IN_CODE_PATH && path !== LOCAL_SIGN_IN_END_PATH) return false;
+      if (![LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_USE_PATH].includes(path)) return false;
       void route(request, response, path).catch((error: unknown) => {
         report(`Sign-in request failed: ${String(error)}`);
         if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Sign-in unavailable" });

@@ -1683,21 +1683,28 @@ void test("a reserved Gemini resume proves start from Herdr's agy row and antigr
   assert.deepEqual([started.occurrenceId, started.agentKind, started.sessionId], ["occurrence-agy", "gemini", sessionId]);
 });
 
-void test("browser router accepts direct agent.spawn for gemini without reading a managed profile", async (context) => {
-  const harness = spawnHarness();
-  harness.dispatcher.onDispatch = (action) => { if (action === "agent.start") harness.records.emit(harness.observation({ agent: "agy", name: "neon-web", interactive_ready: true }, "occurrence-web-agy")); };
-  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
-  const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
-  const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("gemini must not read managed profile")) });
-  context.after(() => { controller.close(); consumer.close(); });
-  const replies: ServerMessage[] = [];
-  const browser: RouterHandlerContext = { ownerId: "browser-op", inputOrigin: "operator", operatorAuthenticated: true, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
-  controller.openConnection(browser);
-  const spawn = controller.createDispositionTable()["agent.spawn"];
-  assert.equal(spawn.kind, "handler");
-  await spawn.handle({ type: "agent.spawn", requestId: "web-gemini", nodeId: SPAWN_NODE_ID, name: "neon-web", kind: "gemini", workingDirectory: WORKING_DIRECTORY, parentAgentId: null }, browser);
-  assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
-});
+const DIRECT_RESUME = "22222222-2222-4222-8222-222222222222";
+
+for (const [kind, herdrKind, resumeSessionId] of [["gemini", "agy", undefined], ["muse", "muse", undefined], ["muse", "muse", DIRECT_RESUME]] as const) {
+  const start = resumeSessionId === undefined ? "fresh" : "resumed";
+  void test(`browser router takes a ${start} direct ${kind} spawn to the machine without reading a managed profile`, async (context) => {
+    const harness = spawnHarness();
+    const session = resumeSessionId === undefined ? {} : { agent_session: { agent: herdrKind, source: kind === "muse" ? "herdr:muse" : "herdr:antigravity_cli", kind: "id" as const, value: resumeSessionId } };
+    harness.dispatcher.onDispatch = (action) => { if (action === "agent.start") harness.records.emit(harness.observation({ agent: herdrKind, name: "neon-web", interactive_ready: true, ...session }, "occurrence-web-direct")); };
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER, resumeFor: () => true, startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000 });
+    const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+    const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError, { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("a direct spawn must not read a managed profile")) });
+    context.after(() => { controller.close(); consumer.close(); });
+    const replies: ServerMessage[] = [];
+    const browser: RouterHandlerContext = { ownerId: "browser-op", inputOrigin: "operator", operatorAuthenticated: true, nodeIdDefault: SPAWN_NODE_ID, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply), sendWithCompletion: () => Promise.reject(new Error("unexpected")), terminate: assert.fail };
+    controller.openConnection(browser);
+    const spawn = controller.createDispositionTable()["agent.spawn"];
+    assert.equal(spawn.kind, "handler");
+    await spawn.handle({ type: "agent.spawn", requestId: "web-direct", nodeId: SPAWN_NODE_ID, name: "neon-web", kind, workingDirectory: WORKING_DIRECTORY, parentAgentId: null,
+      ...(resumeSessionId === undefined ? {} : { resumeSessionId }) }, browser);
+    assert.equal(replies.at(-1)?.type, "agent.spawned", JSON.stringify(replies));
+  });
+}
 
 void test("setup router accepts agent.spawn for gemini without reading a managed profile", async (context) => {
   const harness = spawnHarness();

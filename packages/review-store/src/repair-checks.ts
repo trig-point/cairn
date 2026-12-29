@@ -7,7 +7,7 @@ import { repairClosing, storedRepairFindings, type PanelRunRead, type RepairAnsw
 import { exactTableExists } from "./judge-owner.ts";
 import { countHead, roundPayloads, runRepositories } from "./panel-runs.ts";
 import { queryLastRounds } from "./report-rounds.ts";
-import { modelName, type ReviewCount } from "./review-count.ts";
+import { GOOGLE_REPAIR_AUTHOR_MODELS, modelName, type ReviewCount } from "./review-count.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
 const table = "review_repair_receipt";
@@ -30,14 +30,18 @@ const COMPANY_NAMES: readonly (readonly [RegExp, ReviewCompany])[] = [
 /** Also without the key a gateway puts before the name and the speed after it. */
 const plainName = (model: string) => modelName(model.trim().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/iu, ""));
 const companyOf = (name: string) => COMPANY_NAMES.find(([pattern]) => pattern.test(name))?.[1];
-const knownNames = [...new Set([...repairModels.map(({ model }) => model), ...Object.values(BUILT_IN_LAUNCH_MODELS).flat()])].sort();
+const knownNames = [...new Set([...repairModels.map(({ model }) => model), ...Object.values(BUILT_IN_LAUNCH_MODELS).flat(), ...GOOGLE_REPAIR_AUTHOR_MODELS])].sort();
 
 /** Which models wrote the repair, or why a name cannot be used. */
 function readAuthors(authors: readonly string[]) {
   const names = authors.filter((author) => author !== "person").map(plainName);
-  const unclear = authors.find((author) => author !== "person" && (companyOf(plainName(author)) === undefined || !/\d/u.test(plainName(author))));
-  if (unclear !== undefined) return { cause: `"${unclear}" is no full model name. Known names: ${knownNames.join(", ")}` };
   const known = new Set(knownNames.map(plainName));
+  const unclear = authors.find((author) => {
+    if (author === "person") return false;
+    const name = plainName(author);
+    return companyOf(name) === undefined || (!known.has(name) && !/\d/u.test(name));
+  });
+  if (unclear !== undefined) return { cause: `"${unclear}" is no full model name. Known names: ${knownNames.join(", ")}` };
   // A name nobody knows here could be any model of its company.
   const barred = new Set(names.filter((name) => !known.has(name)).map(companyOf));
   const own = new Set(names.map(companyOf));

@@ -367,7 +367,7 @@ void test("a resume waits for the list that holds its saved key", () => {
     savedChoiceReading(undefined, false, resume), savedChoiceReading(undefined, true, { kind: "claude", workingDirectory: "/srv/work/project" }),
     savedChoiceReading(undefined, true, { ...resume, workingDirectory: "" }),
     savedChoiceReading(undefined, true, { ...resume, kind: "codex" }), savedChoiceReading(undefined, true, { ...resume, kind: "muse" })],
-  [true, true, false, false, false, false, false, true, false]);
+  [true, true, false, false, false, false, false, true, true]);
 });
 
 type PageHarness = FormHarness & Readonly<{

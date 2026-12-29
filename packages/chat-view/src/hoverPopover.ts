@@ -72,13 +72,17 @@ export interface HoverPopover<Trigger extends HTMLElement> {
   readonly contentProps: ContentProps;
 }
 
+export const selectingText = (): boolean => window.getSelection()?.isCollapsed === false;
+
 /** The timing, Escape, focus and outside-press behaviour that every hover box shares. */
-export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, focusInside, address }: {
+export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, focusInside, address, heldBack }: {
   clock: GlossaryClock;
   onOpen: () => void;
   /** Where the trigger leads; an open popover closes when this changes. */
   address?: string | undefined;
   focusInside?: (() => void) | undefined;
+  /** Asked when the hover delay ends; true keeps the box shut. */
+  heldBack?: (() => boolean) | undefined;
 }): HoverPopover<Trigger> {
   const [open, setOpen] = useState(false);
   const pendingOpen = useRef<(() => void) | null>(null);
@@ -154,7 +158,10 @@ export function useHoverPopover<Trigger extends HTMLElement>({ clock, onOpen, fo
   });
 
   const scheduleOpen = (): void => {
-    if (!open && pendingOpen.current === null) pendingOpen.current = clock.schedule(HOVER_DELAY_MS, () => show(true));
+    if (!open && pendingOpen.current === null) pendingOpen.current = clock.schedule(HOVER_DELAY_MS, () => {
+      pendingOpen.current = null;
+      if (heldBack?.() !== true) show(true);
+    });
   };
   const enter = (event: PointerEvent): void => {
     if (event.pointerType !== "mouse") return;

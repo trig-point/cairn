@@ -1,6 +1,8 @@
 import { waitsOnYou } from "../../../shared/fleet/derive.ts";
 import type { AgentRow, MachineFeed } from "../../../shared/fleet/model.ts";
 import { isInReview, statusWord } from "../../../shared/fleet/statusWord.ts";
+import type { RailGroupsDocument } from "../railGroups.ts";
+import { placeRailGroups, type RailUnit } from "../railGroupsPlacement.ts";
 import type { AgentGroup } from "../types.ts";
 import { groupAgents } from "../rollup.ts";
 import { groupHeaderName, NO_ORCHESTRATOR_LABEL } from "../rowReadings.ts";
@@ -99,7 +101,7 @@ function lanesByStatus(lanes: readonly AgentRow[]): AgentRow[] {
 
 // Two cards can name one orchestrator on one machine (two missing parents with one label), so a card
 // whose anchor is taken adds its key; "@" is escaped inside each part, so that can never collide.
-function withUniqueAnchors(cards: readonly OverviewCard[]): OverviewCard[] {
+function uniqueAnchorAssigner(): (card: OverviewCard) => OverviewCard {
   const taken = new Set<string>();
   const assign = (card: OverviewCard): OverviewCard => {
     const anchor = taken.has(card.anchor) ? `${card.anchor}@${anchorPart(card.key)}` : card.anchor;
@@ -107,13 +109,13 @@ function withUniqueAnchors(cards: readonly OverviewCard[]): OverviewCard[] {
     if (card.childGroups !== undefined) return { ...card, anchor, childGroups: card.childGroups.map(assign) };
     return anchor === card.anchor ? card : { ...card, anchor };
   };
-  return cards.map(assign);
+  return assign;
 }
 
 function toOverviewCard(group: AgentGroup): OverviewCard {
   const lanes = lanesByStatus(visibleRows(group.lanes));
   if (group.orchestrator === null) {
-    return { kind: "standalone", key: group.id, label: NO_ORCHESTRATOR_LABEL, anchor: NO_ORCHESTRATOR_ANCHOR, head: null, lanes, descendantLanes: lanes, rollup: laneStatusCounts(lanes) };
+    return standaloneCard(group.id, NO_ORCHESTRATOR_ANCHOR, lanes);
   }
   const childGroups = group.childGroups?.map(toOverviewCard);
   const descendantLanes = [...lanes, ...(childGroups ?? []).flatMap((child) => child.descendantLanes)];
@@ -130,9 +132,66 @@ function toOverviewCard(group: AgentGroup): OverviewCard {
   };
 }
 
-/** The overview's cards in the rail's order, with the agents that have no orchestrator last. */
-export function overviewCards(rows: readonly AgentRow[]): OverviewCard[] {
-  return withUniqueAnchors(groupAgents([...rows], true).map(toOverviewCard));
+function standaloneCard(key: string, anchor: string, lanes: readonly AgentRow[]): OverviewCard {
+  return { kind: "standalone", key, label: NO_ORCHESTRATOR_LABEL, anchor, head: null, lanes, descendantLanes: lanes, rollup: laneStatusCounts(lanes) };
+}
+
+// A run of agents with no orchestrator is named by what stands before it, so the card stays itself while its agents change.
+function namedGroupCards(groupId: string, units: readonly RailUnit[], cardFor: (group: AgentGroup) => OverviewCard): OverviewCard[] {
+  const cards: OverviewCard[] = [];
+  let run: AgentRow[] = [];
+  let before: string | undefined;
+  const flush = (): void => {
+    if (run.length > 0) {
+      const anchor = `${NO_ORCHESTRATOR_ANCHOR}@${anchorPart(groupId)}@${before === undefined ? "start" : anchorPart(before)}`;
+      cards.push(standaloneCard(`named-${groupId}:${before ?? "start"}`, anchor, run));
+      run = [];
+    }
+  };
+  for (const unit of units) {
+    if (unit.kind === "standalone") {
+      run.push(...visibleRows([unit.row]));
+    } else {
+      flush();
+      cards.push(cardFor(unit.group));
+      before = unit.group.id;
+    }
+  }
+  flush();
+  return cards;
+}
+
+/** One of the rail's named groups with the cards it holds. */
+export interface OverviewGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly cards: readonly OverviewCard[];
+}
+
+export interface OverviewBoard {
+  readonly groups: readonly OverviewGroup[];
+  /** The cards in no named group, with the agents that have no orchestrator last. */
+  readonly ungrouped: readonly OverviewCard[];
+}
+
+/** The overview's cards, placed in the rail's named groups and order. */
+export function overviewBoard(rows: readonly AgentRow[], railGroups: RailGroupsDocument | null): OverviewBoard {
+  const roster = groupAgents([...rows], true);
+  const assign = uniqueAnchorAssigner();
+  // Anchors are given in the roster's order, before placing, so a link does not depend on the groups.
+  const anchored = new Map(roster.map((group) => [group, assign(toOverviewCard(group))]));
+  // Placement copies only the group with no orchestrator, whose anchor is fixed.
+  const cardFor = (group: AgentGroup): OverviewCard => anchored.get(group) ?? toOverviewCard(group);
+  const placement = placeRailGroups(roster, railGroups);
+  return {
+    groups: placement.named.map(({ group, units }) => ({ id: group.id, name: group.name, cards: namedGroupCards(group.id, units, cardFor) })),
+    ungrouped: placement.ungrouped.map(cardFor),
+  };
+}
+
+/** The cards with no groups applied, which is where links are computed. */
+export function overviewCards(rows: readonly AgentRow[]): readonly OverviewCard[] {
+  return overviewBoard(rows, null).ungrouped;
 }
 
 export function overviewCardTree(cards: readonly OverviewCard[]): OverviewCard[] {
@@ -145,13 +204,14 @@ function sameAgent(left: AgentRow, right: AgentRow): boolean {
 
 /**
  * The anchor of the card that shows this agent: its own card for an orchestrator, its orchestrator's
- * for a lane. `asHead` asks only for a card the agent heads that has lanes. Null when none does.
+ * for a lane. `asHead` asks only for a card the agent heads that has lanes. Null when none does, and for
+ * an agent with no orchestrator, whose card depends on the groups.
  */
 export function overviewCardAnchor(rows: readonly AgentRow[], agent: AgentRow, { asHead = false } = {}): string | null {
   const card = overviewCardTree(overviewCards(rows)).find((candidate) => (
-    candidate.head !== null && sameAgent(candidate.head, agent)
+    candidate.head !== null && (sameAgent(candidate.head, agent)
       ? !asHead || candidate.descendantLanes.length > 0
-      : !asHead && candidate.lanes.some((lane) => sameAgent(lane, agent))
+      : !asHead && candidate.lanes.some((lane) => sameAgent(lane, agent)))
   ));
   return card?.anchor ?? null;
 }

@@ -137,7 +137,7 @@ export function createAgentIdentities(options: Readonly<{
   /** Builds a dedicated ACP client for each gemini session create. */
   startGeminiSessionServer?: (cwd: string, gatewayRoute: GeminiGatewayLaunchRoute | undefined) => Promise<MuseSessionServer>;
   timer: UplinkTimer;
-  processReader?: AgentProcessReader;
+  processReader?: AgentProcessReader | undefined;
   /** A rotation carries the old session's settings over, since the new session's file has no record of them. */
   sessionSettings?: SessionSettingsReader;
   onDiagnostic: (message: string, error?: unknown) => void;
