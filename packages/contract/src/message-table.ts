@@ -139,6 +139,10 @@ const emptyUsageReply = JSON.stringify({ type: "usage.snapshot", requestId: "", 
   balancers: { claude: longestEntry, codex: longestEntry, gemini: longestEntry } });
 
 export const USAGE_REQUEST_DEADLINE_MS = 5_000;
+export const USAGE_LIMITS_WAIT_MS = 20_000;
+export const USAGE_LIMITS_POLL_MS = 1_000;
+/** Shared outer timeout for commands and tools waiting on Gemini limits: one request margin plus the full limits wait. */
+export const USAGE_TOTAL_DEADLINE_MS = USAGE_REQUEST_DEADLINE_MS + USAGE_LIMITS_WAIT_MS;
 export const MAX_USAGE_REPLY_BYTES = 2 * MAX_USAGE_SNAPSHOT_BYTES + emptyUsageReply.length + maxUsageRequestIdLength;
 
 const emptyTrackedWorkReply = JSON.stringify({ type: "tracked-work.page.snapshot", requestId: "", page: "" });
@@ -2009,6 +2013,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "usage.get" },
       requestId: usageRequestIdField,
       version: { kind: "integer", min: 1, max: 2_147_483_647 },
+      limits: { kind: "literal", value: true, optional: true },
     },
   },
   "usage.snapshot": {

@@ -1,4 +1,4 @@
-import type { GeminiUsage } from "./gemini-usage.ts";
+import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, GeminiUsageWindow } from "./gemini-usage.ts";
 import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
 
 type UsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"][number];
@@ -107,37 +107,81 @@ function providerLines(name: string, state: UsageProviderState, now: number, for
 }
 
 type GeminiRead = Extract<GeminiUsage, { status: "available" }>;
-type GeminiRow = GeminiRead["accounts" | "keys"] extends infer Half ? Half extends { rows: (infer Row)[] } ? Row : never : never;
+type GeminiWindowReason = Extract<GeminiUsageWindow, { status: "unavailable" }>["reason"];
 
-const GEMINI_STATE: Partial<Record<NonNullable<GeminiRow["state"]>, string>> = {
-  "sign-in-required": "needs a sign-in", off: "turned off", disabled: "turned off", unknown: "state not known",
+const GEMINI_KEY_STATE: Partial<Record<NonNullable<GeminiKeyUsage["state"]>, string>> = {
+  disabled: "turned off",
 };
 
-function geminiText(row: GeminiRow, format: FormatTime): string {
-  const state = row.state === null ? "state not known" : GEMINI_STATE[row.state] ?? row.state;
-  const until = "pausedUntil" in row && row.pausedUntil !== null ? ` until ${format(Date.parse(row.pausedUntil))}` : "";
+const GEMINI_WINDOW_REASON: Readonly<Record<GeminiWindowReason, string>> = {
+  refused: "Google refused the reading",
+  stopped: "reading stopped",
+  failed: "not read",
+  "not-asked": "not read",
+  "not-understood": "not understood",
+  reading: "limits are being read",
+};
+
+function ageText(ageMs: number): string {
+  const minutes = Math.floor(Math.max(0, ageMs) / 60_000);
+  if (minutes < 1) return "under 1m old";
+  if (minutes < 60) return `${minutes}m old`;
+  if (minutes < 24 * 60) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest === 0 ? `${hours}h old` : `${hours}h ${rest}m old`;
+  }
+  return `${Math.floor(minutes / (24 * 60))}d old`;
+}
+
+function geminiWindowText(label: string, window: GeminiUsageWindow | undefined, now: number, format: FormatTime): string {
+  if (window === undefined) return `${label} not read`;
+  if (window.status === "unavailable") return `${label} ${GEMINI_WINDOW_REASON[window.reason]}`;
+  const reset = window.resetAt === null ? undefined : Date.parse(window.resetAt);
+  const passed = reset !== undefined && reset <= now;
+  const old = window.stale || passed ? ` (${ageText(now - Date.parse(window.measuredAt))})` : "";
+  if (passed) return `${label} was ${Math.round(window.percentUsed)}%, reset since${old}`;
+  return `${label} ${Math.round(window.percentUsed)}%${reset === undefined ? "" : `, resets ${format(reset)}`}${old}`;
+}
+
+function geminiAccountText(row: GeminiAccountUsage, now: number, format: FormatTime): string {
+  const { state, pausedUntil, fiveHour, weekly } = row;
+  if (state === "sign-in-required" || state === "refused" || state === "off") return NOT_SHARING[state];
+  const windows = `${geminiWindowText("5 hours", fiveHour, now, format)} · ${geminiWindowText("week", weekly, now, format)}`;
+  if (state === "active") return windows;
+  if (state === "paused") return `paused${pausedUntil === null ? "" : ` until ${format(Date.parse(pausedUntil))}`} · ${windows}`;
+  return `state not known · ${windows}`;
+}
+
+function geminiKeyText(row: GeminiKeyUsage): string {
+  const state = row.state === null ? "state not known" : GEMINI_KEY_STATE[row.state] ?? row.state;
   const counts = row.counts === null ? "requests not read" : `${row.counts.success} worked, ${row.counts.failed} failed`;
-  return `${state}${until} · ${counts}`;
+  return `${state} · ${counts}`;
 }
 
-function geminiHalf(kind: string, half: GeminiRead["accounts" | "keys"]): string | undefined {
-  if (half.status === "not-read") return `${kind} not read`;
-  const old = half.stale ? " (old reading)" : "";
-  if (half.rows.length === 0) return half.stale ? `no ${kind}${old}` : undefined;
+function geminiHalf(kind: string, half: GeminiRead["accounts" | "keys"], readingLimits = false): string | undefined {
+  if (half.status === "not-read") return readingLimits ? "limits are being read" : `${kind} not read`;
+  const flags = [half.stale ? "old reading" : undefined, readingLimits ? "limits are being read" : undefined].filter(flag => flag !== undefined);
+  const suffix = flags.length === 0 ? "" : ` (${flags.join(", ")})`;
+  if (half.rows.length === 0) return suffix === "" ? undefined : `no ${kind}${suffix}`;
   const unknown = half.rows.filter(row => row.state === null || row.state === "unknown").length;
-  if (unknown === half.rows.length) return `state of ${unknown} ${kind} not known${old}`;
+  if (unknown === half.rows.length) return `state of ${unknown} ${kind} not known${suffix}`;
   const active = half.rows.filter(row => row.state === "active").length;
-  return `${active} of ${half.rows.length} ${kind} active${unknown > 0 ? ` (${unknown} not known)` : ""}${old}`;
+  return `${active} of ${half.rows.length} ${kind} active${unknown > 0 ? ` (${unknown} not known)` : ""}${suffix}`;
 }
 
-function geminiLines(gemini: GeminiUsage | undefined, format: FormatTime): string[] {
+function geminiLines(gemini: GeminiUsage | undefined, now: number, format: FormatTime): string[] {
   if (gemini === undefined || gemini.status === "not-installed") return [`Gemini: ${NO_GATEWAY.toLowerCase()}`];
-  if (gemini.status === "unavailable") return ["Gemini: not read"];
-  const entries = ([["Gemini", gemini.accounts], ["Gemini key", gemini.keys]] as const).flatMap(([name, half]) =>
-    half.status === "read" ? half.rows.map((row, index) =>
-      [`${name} ${index + 1}`, `${geminiText(row, format)}${half.stale ? " · old reading" : ""}`] as const) : []);
-  const halves = [geminiHalf("accounts", gemini.accounts), geminiHalf("keys", gemini.keys)].filter(half => half !== undefined);
-  return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows(entries)];
+  if (gemini.status === "unavailable") return [gemini.limitsReading === true ? "Gemini: limits are being read" : "Gemini: not read"];
+  const { accounts, keys } = gemini;
+  const accountEntries = accounts.status === "read"
+    ? accounts.rows.map((row, index) => [`Gemini ${index + 1}`, `${geminiAccountText(row, now, format)}${accounts.stale ? " · old reading" : ""}`] as const)
+    : [];
+  const keyEntries = keys.status === "read"
+    ? keys.rows.map((row, index) => [`Gemini key ${index + 1}`, `${geminiKeyText(row)}${keys.stale ? " · old reading" : ""}`] as const)
+    : [];
+  const halves = [geminiHalf("accounts", accounts, gemini.limitsReading === true), geminiHalf("keys", keys)].filter(half => half !== undefined);
+  return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows([...accountEntries, ...keyEntries])];
 }
 
 /** One line per provider at the left edge, then its accounts indented, then the zone. Times are in `timeZone`, by default the reader's. */
@@ -146,6 +190,6 @@ export function usageSummary({ providers: { claude, codex }, gemini }: UsageSnap
     return NO_GATEWAY;
   }
   const format = timeFormat(now, timeZone);
-  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, format),
+  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, now, format),
     `Times: ${zoneName(now, timeZone)}`].join("\n");
 }
