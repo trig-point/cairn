@@ -164,7 +164,7 @@ async function validKeptWslFolder(home: string): Promise<boolean> {
       const name = file?.name;
       if (typeof name !== "string" || name === "" || name === "." || name === ".." || win32.basename(name) !== name || name.includes(":")) return false;
       const path = join(folder, name);
-      if (!(await lstat(path)).isFile() || sha256(await readFile(path)) !== file.sha256) return false;
+      if (!(await lstat(path)).isFile() || sha256(await readFile(path)) !== file?.sha256) return false;
     }
     return true;
   } catch (error) {
