@@ -2,10 +2,10 @@ import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_K
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { LaneCopyAnswer } from "./own-copy.ts";
-import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, geminiModelMismatchLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Deadline } from "@cairn/herdr-client";
 import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS } from "@cairn/contract/config";
@@ -676,6 +676,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
           return undefined;
         });
     const outcome = proof?.outcome;
+    if (proof?.isCurrent?.() === true && outcome?.kind === "bound" && outcome.settlement?.kind === "model-mismatch") {
+      return geminiModelMismatchFailure(outcome.settlement, entry.paneId, dispatch);
+    }
     const untyped = proof?.isCurrent?.() === true && (outcome?.kind === "revoked" || outcome?.kind === "bound"
       && (outcome.settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true));
     return untyped
@@ -685,7 +688,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private startRefusal(result: Parameters<typeof startFailure>[0], entry: RemoteEntry, requester: SpawnRequester,
     name: string, forbidden: ReadonlySet<string>, gemini: boolean): SpawnAdapterFailure {
-    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true, entry.nodeId, gemini);
+    if (requester.startOnly === undefined) return startFailure(result, entry.claudeProfilePinned === true, entry.nodeId, gemini, entry.paneId);
     const observed = this.currentRecord(entry.nodeId, entry.terminalId);
     const occurrenceId = observed !== undefined && observed.generation === entry.feedGeneration
       && observed.record.pane_id === entry.paneId && observed.record.name === name
@@ -820,7 +823,9 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     proof: RecoveredAttempt): Promise<RecoveredAttempt> {
     const { binding: pane, request: { nodeId } } = row;
     const { outcome } = proof;
-    if (row.phase !== "start" || pane === undefined || outcome.kind !== "bound" || outcome.start !== "consumed" || outcome.settlement !== undefined) return proof;
+    if (row.phase !== "start" || pane === undefined || outcome.kind !== "bound" || outcome.start !== "consumed") return proof;
+    const unendedMismatch = outcome.settlement?.kind === "model-mismatch" && !outcome.settlement.agentEnded;
+    if (outcome.settlement !== undefined && !unendedMismatch) return proof;
     const read = this.#authority.dispatch(nodeId, spawnCaller(nodeId, { ownerId: "sidecar-recovery", requestId: pane.paneId }),
       "terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] }, { deadline: this.callDeadline(), mutation: false });
     if (read.kind === "refused") return proof;
@@ -1079,6 +1084,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       || outcome.pane.terminalId !== entry.terminalId || outcome.pane.workspaceId !== entry.workspaceId
       || outcome.settlement === undefined || outcome.settlement.attemptId !== watch.reservationId) return undefined;
     const { settlement } = outcome;
+    if (settlement.kind === "model-mismatch") throw geminiModelMismatchFailure(settlement, entry.paneId, watch.dispatch);
     // fenced, no-write and exited are final for this attempt, whatever its start state.
     if (settlement.kind !== "ready" || settlement.process !== "running") return "stop";
     // Only the occurrence the read was for can be confirmed; a replacement since then is a miss.
@@ -1095,7 +1101,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       ...(agentKind === undefined ? {} : { agentKind }), startedState: "interactive_ready",
       ...(record.role === undefined ? {} : { role: record.role }),
       sessionId: usableSessionId(record) ?? null, paneId: entry.paneId, occurrenceId: current.occurrenceId,
-      ...acknowledgedFields(watch.acknowledged, options.cairnAgentId) });
+      ...acknowledgedFields(watch.acknowledged, options.cairnAgentId),
+      ...(outcome.receipt?.result.modelUnchecked === true ? { modelUnchecked: true as const } : {}) });
   }
 
   /** Starts a settlement read when one is due; a refused, failed or timed-out read resolves as a miss. */
@@ -1369,6 +1376,7 @@ function acknowledgedFields(
     ...(result.groupingStatus === undefined ? {} : { groupingStatus: result.groupingStatus }),
     ...(result.groupingReason === undefined ? {} : { groupingReason: result.groupingReason }),
     ...(result.trustSeeded === undefined ? {} : { trustSeeded: result.trustSeeded }),
+    ...(result.modelUnchecked === true ? { modelUnchecked: true as const } : {}),
     ...(result.route === undefined ? {} : { route: result.route }),
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
@@ -1517,6 +1525,30 @@ function codexVersionStartFailure(reason: unknown, dispatch: string): SpawnAdapt
     { code: "codex-version-mismatch", agentPresent: false, dispatch });
 }
 
+function geminiModelMismatchFailure(
+  detail: Readonly<{ requestedModel: string; actualModel: string; agentEnded: boolean }>,
+  paneId: string | undefined,
+  dispatch?: string,
+): SpawnAdapterFailure {
+  return new SpawnAdapterFailure(
+    geminiModelMismatchLine(detail.requestedModel, detail.actualModel, detail.agentEnded, paneId),
+    { code: GEMINI_MODEL_MISMATCH_FAILURE, agentPresent: !detail.agentEnded, ...(dispatch === undefined ? {} : { dispatch }) },
+  );
+}
+
+function geminiModelMismatchStartFailure(reason: unknown, paneId: string | undefined, dispatch: string): SpawnAdapterFailure | undefined {
+  if (typeof reason !== "object" || reason === null || !("code" in reason) || reason.code !== "gemini-model-mismatch"
+    || !("requestedModel" in reason) || !("actualModel" in reason) || !("agentEnded" in reason)
+    || typeof reason.requestedModel !== "string" || typeof reason.actualModel !== "string" || typeof reason.agentEnded !== "boolean") {
+    return undefined;
+  }
+  return geminiModelMismatchFailure({
+    requestedModel: reason.requestedModel,
+    actualModel: reason.actualModel,
+    agentEnded: reason.agentEnded,
+  }, paneId, dispatch);
+}
+
 const START_FAILURE_CODES: ReadonlyMap<string, string> = new Map([
   ["busy", "agent_pane_busy"], ["name-taken", "agent_name_taken"], ["invalid-name", "invalid_agent_name"], ["stale-fence", "stale-fence"],
 ]);
@@ -1539,7 +1571,7 @@ function startFailure(settlement: Readonly<{
   cause: string;
   reason?: unknown;
   dispatch: string;
-}>, pinnedClaude: boolean, machine: string, gemini = false): SpawnAdapterFailure {
+}>, pinnedClaude: boolean, machine: string, gemini = false, paneId?: string): SpawnAdapterFailure {
   const reason = settlement.reason;
   const refusalCode = actionRefusalCode(reason);
   // A never-opened agy has its own line, which names the machine.
@@ -1549,6 +1581,8 @@ function startFailure(settlement: Readonly<{
     return new SpawnAdapterFailure(gatewayCause, { code: GEMINI_REFUSED_FAILURE, agentPresent: false, dispatch: settlement.dispatch });
   }
   if (refusalCode === "mcp-list-unavailable") return mcpListStartFailure(reason, settlement.dispatch);
+  const geminiMismatch = geminiModelMismatchStartFailure(reason, paneId, settlement.dispatch);
+  if (geminiMismatch !== undefined) return geminiMismatch;
   const codexVersion = ownLineStartFailure(reason, settlement.dispatch) ?? codexVersionStartFailure(reason, settlement.dispatch);
   if (codexVersion !== undefined) return codexVersion;
   if (refusalCode === "session-not-found") return sessionNotFoundFailure(reason, machine, settlement.dispatch);

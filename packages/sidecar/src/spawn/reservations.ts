@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { agentSpawnedSchema, isAgentPermissionMode, isResumeSessionId, isValidAgentName, normalizeRepositoryKey, supportedAgentKindFor, type AgentForgetMessage, type AgentSpawnedMessage, type AgentSpawnReleaseResultMessage, type AgentSpawnStuckListedMessage, type AgentStateMessage, isDirectStartKind, } from "@cairn/contract";
-import { isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
+import { geminiModelMismatchLine, isGatewayKeyNodeId, isLaneTicketKey, isManagedLaneRow, SPAWN_RELAY_TIMEOUT_MS } from "@cairn/contract/fleet";
 import type { AgentStartActionResult, InventoryPosition, ManagedRoute, OpenSwitch, ManagedStartForeground, ManagedStartSettlement, StartAttemptActionResult, StartResultReceipt, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
@@ -14,6 +14,7 @@ import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
 import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
+import { settlementProvesAgentGone } from "./start-refusal-codes.ts";
 
 export type ReservationPolicy = Readonly<{
   ceilings: Readonly<Record<string, number>>;
@@ -1471,6 +1472,32 @@ export class LaneReservations {
     }
   }
 
+  private terminalSettlementProof(
+    row: Row,
+    proof: RecoveredAttempt,
+    outcome: Extract<StartAttemptActionResult, { kind: "bound" }>,
+    settlement: ManagedStartSettlement | undefined,
+  ): ReplayProof | undefined {
+    if (settlement?.kind === "model-mismatch") {
+      if (settlementProvesAgentGone(settlement, row.id)) {
+        return outcome.start !== "consumed" ? { kind: "conflict" }
+          : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, true) },
+            ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+      }
+      if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed" && sameBinding(row.binding, outcome.pane)) {
+        return { kind: "terminal", failure: { kind: "pane-gone", reason: PANE_GONE_REASON } };
+      }
+      // Still running: never fall through to positiveStartProof, and hold the reservation until gone.
+      return { kind: "conflict" };
+    }
+    if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
+      return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
+        : { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" },
+          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+    }
+    return undefined;
+  }
+
   private settlementProof(row: Row, proof: RecoveredAttempt): ReplayProof | undefined {
     const { outcome } = proof;
     if (proof.isCurrent?.() !== true) return unversionedRelease(row, proof);
@@ -1481,11 +1508,8 @@ export class LaneReservations {
     }
     if (outcome.kind !== "bound" || row.binding !== undefined && !sameBinding(row.binding, outcome.pane)) return undefined;
     const settlement = ownSettlement(row, outcome);
-    if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
-      return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
-        : { kind: "terminal", failure: { kind: "exited", reason: "Agent exited after starting" },
-          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
-    }
+    const terminal = this.terminalSettlementProof(row, proof, outcome, settlement);
+    if (terminal !== undefined) return terminal;
     if (settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true) {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
     }
@@ -1527,11 +1551,24 @@ export class LaneReservations {
     this.reconcileOccurrence(row, updated, binding, observed, settlement, outcome.foreground, isCurrent, onRecovered);
   }
 
+  private recordUnendedMismatchCause(row: Row, outcome: StartAttemptActionResult): void {
+    if (outcome.kind !== "bound") return;
+    const settlement = ownSettlement(row, outcome);
+    if (settlement?.kind !== "model-mismatch" || settlementProvesAgentGone(settlement, row.id)) return;
+    const line = geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, false, outcome.pane.paneId);
+    if (row.cause !== line || row.binding === undefined) {
+      this.store({ ...row, binding: row.binding ?? outcome.pane, cause: line });
+    }
+  }
+
   private reconcileSettlement(row: Row, outcome: StartAttemptActionResult, proof: ReplayProof,
     onFailure?: (failure: StartFailure) => void): void {
     const decision = decideStartReplay(row, this.replayFleet(row), proof);
     const failure = decision.kind === "replay" && "failure" in decision ? decision.failure : undefined;
-    if (failure === undefined && decision.kind !== "released") return;
+    if (failure === undefined && decision.kind !== "released") {
+      this.recordUnendedMismatchCause(row, outcome);
+      return;
+    }
     if (failure !== undefined) onFailure?.(failure);
     const refusal = reportedRefusal(outcome);
     const launch = this.readLaunch(row.id);
@@ -1580,7 +1617,7 @@ export class LaneReservations {
       const live = this.decideOccurrence(row, updated, ready, "ready");
       return live === undefined ? undefined : { ...live, occurrence: { ...live.occurrence, inputReady: true } };
     }
-    if (settlement?.kind === "ready" || updated.start.acknowledged !== true) return undefined;
+    if (settlement?.kind === "ready" || settlement?.kind === "model-mismatch" || updated.start.acknowledged !== true) return undefined;
     const matches = observed.agents.filter(agent => launchMatches(agent, updated, observed));
     return this.decideOccurrence(row, updated, matches.length === 1 ? matches[0] : undefined, "receipt");
   }
@@ -1630,12 +1667,13 @@ function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage
   const failure = browser && reply === undefined ? knownFailure(row) ?? verified : undefined;
   // The CLI reads a refusal as settled and offers a new lane name, so an unconfirmed start carries only its reason.
   const refusal = reason !== undefined ? undefined
-    : paneGoneText(row) ?? row.refusal ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
+    : paneGoneText(row) ?? row.refusal ?? row.failure?.reason ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
+  const ended = paneGoneText(row) !== undefined || row.failure?.kind === "exited";
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
     ...(failure === undefined ? {} : { failure }), ...(reason === undefined ? {} : { reason }),
-    ...(paneGoneText(row) === undefined ? {} : { ended: true as const }) };
+    ...(ended ? { ended: true as const } : {}) };
 }
 
 function positiveStartProof(row: Row, outcome: Extract<StartAttemptActionResult, { kind: "bound" }>): ReplayProof | undefined {
@@ -1839,6 +1877,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     groupingReason: result.groupingReason, trustSeeded: result.trustSeeded, route: result.route,
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
+    ...(result.modelUnchecked === true ? { modelUnchecked: true } : {}),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),
     cairnAgentIdReason: result.identityReason,
   }).data;
