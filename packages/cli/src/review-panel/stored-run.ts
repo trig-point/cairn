@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
-import type { PanelRunWrite, PanelStopCode } from "@cairn/contract/review-history-tools";
+import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
 import { repositoryOf } from "./repository-of.ts";
@@ -30,8 +30,9 @@ export interface PanelRunFacts {
   readonly cleanBefore: boolean;
   readonly filesNotInPatch: readonly string[];
   readonly brief: string;
+  readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
-  readonly seats: readonly { readonly askedModel: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
+  readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
 
 export interface PanelRunEnd {
@@ -49,10 +50,10 @@ export async function singleMergeBase(git: Git, base: string, head: string): Pro
   return bases[0]!;
 }
 
-function storedSeat({ askedModel, votes, cannotRunHere, result }: PanelRunFacts["seats"][number]): PanelRunWrite["seats"][number] {
+function storedSeat({ askedModel, askedEffort, votes, cannotRunHere, result }: PanelRunFacts["seats"][number]): PanelRunWrite["seats"][number] {
   const { outcome } = result;
   const observedModel = "observedModel" in outcome ? outcome.observedModel : undefined;
-  return { seatId: result.seat.id, askedModel, ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
+  return { seatId: result.seat.id, askedModel, askedEffort, ...(observedModel !== undefined && { observedModel }), cannotRunHere, votes,
     status: outcome.status, text: "text" in outcome ? outcome.text ?? "" : "", startedAt: result.startedAt, durationMs: result.durationMs,
     durationSource: result.durationSource, timedOut: result.timedOut, ...("reason" in outcome && outcome.reason && { reason: outcome.reason }),
     ...("usage" in outcome && outcome.usage && { usage: outcome.usage }) };
@@ -69,6 +70,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     filesNotInPatch: [...facts.filesNotInPatch], cleanBefore: facts.cleanBefore,
     brief: { text: brief, bytes: Buffer.byteLength(brief), sha256: createHash("sha256").update(brief).digest("hex") },
     seats: facts.seats.map(storedSeat),
+    ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
     setUp: facts.setUp,
   };
 }

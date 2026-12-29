@@ -108,7 +108,7 @@ It SHALL remove the recorded shell-profile and Windows user Path entries for Cai
 
 It SHALL keep every git checkout and repository, including the corpus, and every agent CLI login, even when one sits inside a Cairn folder, and SHALL name each one it kept with a one-line command to remove it. Anything it cannot tell from user data it SHALL keep and name the same way.
 
-On the host that runs the model balancers, it SHALL stop and remove their containers, images and volumes, and its output SHALL say that this signs the balancers out.
+On the host that runs the model balancers, it SHALL stop and remove their containers, images and volumes, and its output SHALL say that this signs the balancers out, unless the person kept them with `--keep-gateways` (`host-local-corpus-and-split-setup`, `uninstall-outcomes`).
 
 Through the signed-in GitHub CLI, uninstall SHALL delete only keys that an earlier release's setup on this machine created and recorded for this machine's own node ID, and only while GitHub still lists that key ID with the same title and public key and no kept checkout uses that public key; it SHALL report a key deleted only when a read-back no longer lists it, and when a read-back after a DELETE still lists the key or cannot be read, it SHALL stop before removing anything else, keeping the record so a rerun retries (CAI-3202). When the corpus record does not match the checkouts on the machine, uninstall SHALL keep the host's corpus key, delete no deploy key on GitHub, print why, and stop, because the checkout may still use that key. What it cannot remove off the machine it SHALL print with the place to delete it: each deploy key it could not delete, and the Cloudflare tunnel, DNS records and Access application.
 
@@ -117,7 +117,7 @@ Through the signed-in GitHub CLI, uninstall SHALL delete only keys that an earli
 - **THEN** no Cairn service remains registered, nothing Cairn wrote remains on the machine except git checkouts and agent logins, and the output says any deploy key an earlier release recorded for the member was deleted on GitHub or names it to delete
 
 #### Scenario: Uninstalling the gateway host
-- **WHEN** a tester runs `cairn uninstall` on the host that runs the balancers
+- **WHEN** a tester runs `cairn uninstall` without `--keep-gateways` on the host that runs the balancers
 - **THEN** the balancer containers, images and volumes are gone, the output says the balancers are signed out, it says each corpus and snapshot deploy key an earlier release recorded was deleted on GitHub or names it to delete, and it names the Cloudflare tunnel, DNS records and Access application to delete
 
 #### Scenario: A checkout inside a Cairn folder
@@ -126,7 +126,7 @@ Through the signed-in GitHub CLI, uninstall SHALL delete only keys that an earli
 
 #### Scenario: Running it again
 - **WHEN** a tester runs `cairn uninstall` again after it completed
-- **THEN** it prints that there is nothing to remove, and nothing Cairn wrote remains
+- **THEN** it prints that there is nothing to remove, and nothing Cairn wrote remains, apart from gateways the person kept and their folder
 
 ### Requirement: A wipe-and-reinstall gates tester access
 Before any tester gets access, a test Mac and a Windows test replica SHALL be wiped with `cairn uninstall` and reinstalled from the runbook alone, in both pairings (each machine once as host and once as member), and the reinstalled pair SHALL spawn, type into and kill an agent on each machine from the web and read the corpus, with every step's evidence recorded. No machine in daily use is wiped.

@@ -1,0 +1,8 @@
+  Muse Code 1.5.5
+  resumed session 00000000-0000-7000-8000-000000000000
+  Terminal background not detected, so colors assume a dark background. If text is hard to read, open /theme and set
+  Terminal background to light.
+── Voice input (⌥ + v to start) ───────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  muse-spark-1.1 · high · /tmp/project · Ask me

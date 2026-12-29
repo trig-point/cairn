@@ -2,7 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -32,7 +32,7 @@ import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
 import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
-  type MarkedAgentKind, type ManagedRoute, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
+  type MarkedAgentKind, type ManagedRoute, type ModelPair, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
@@ -52,7 +52,7 @@ import { readSessionSettingsWithin, type SessionSettingsReader } from "../sessio
 import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
-import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
+import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
@@ -143,6 +143,7 @@ import {
   type AgentPaidModelReadResult,
   type AgentSessionsTokensActionResult,
   type AgentCommandProof,
+  type AgentCompactProof,
   type AgentSessionsListActionResult,
   type ConversationCheck,
   type AgentStartActionPayload,
@@ -228,7 +229,7 @@ import {
   codexComposerRows,
   readDeliveryScreen,
   readClaudeStopScreen,
-  readGeminiSwitchScreen, readIdleEmptyComposer,
+  modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
   readInputLine,
   type InputLineReading,
@@ -501,6 +502,10 @@ export type ActionExecutorOptions = Readonly<{
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
   switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
+  /** agy's own model list, read in the last ten minutes; a connector without it switches no model on agy's login. */
+  geminiModels?: (() => Promise<readonly string[] | undefined>) | undefined;
+  /** The newest answer's model in an agy conversation. */
+  geminiAnswer?: ((sessionId: string) => Promise<Readonly<{ pair: ModelPair; atMs: number }> | undefined>) | undefined;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
    * neither action is offered, because a report built on a table nobody read would claim coverage.
@@ -732,6 +737,7 @@ type ActionResult =
   | AgentSessionsListActionResult
   | AgentRestartsResult
   | AgentCommandProof
+  | AgentCompactProof
   | TerminalOpenActionResult
   | TerminalListActionResult
   | TerminalCloseActionResult
@@ -748,6 +754,18 @@ const MAX_SEEN_REQUEST_IDS_PER_LEG = 1_024;
 const SESSION_COMMAND_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([
   ["draft", "prompt-draft-present"], ["queued", "prompt-messages-queued"], ["busy", "busy"],
 ]);
+/** A send that is typed only under the session command's guard, checked again at the write. */
+const isStrictSend = (required: PromptInputActionPayload["requireIdleEmpty"]): boolean =>
+  required?.sessionCommand === true || required?.handoffAsk === true || required?.compact !== undefined;
+/** Why a `/compact` is refused for each reading of the conversation that does not confirm its press. */
+const COMPACT_PROOF_REFUSALS: Readonly<Record<Exclude<AgentCompactProof["state"], "confirmed">, readonly [UplinkRefusalCode, string]>> = {
+  "no-line": ["handoff-unconfirmed", "the agent did not confirm its handoff"],
+  pending: ["handoff-pending", "the agent has not confirmed its handoff yet"],
+  outdated: ["handoff-outdated", "something came after the confirmation"],
+  queued: ["prompt-messages-queued", "messages are queued"],
+  compacted: ["handoff-compacted", "the conversation was compacted since the press"],
+  unreadable: ["handoff-unreadable", "the conversation cannot be read to its end"],
+};
 const RETRY_SCREEN_REFUSALS = new Map<string, UplinkRefusalCode>([...SESSION_COMMAND_SCREEN_REFUSALS, ["menu", "prompt-menu-open"]]);
 
 /** What a retry finds on the screen; "ready" only over an empty input line with no turn and nothing open. */
@@ -1096,6 +1114,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "agent.paid-model.read": new Map(),
   // Reads the session's own transcript file.
   "agent.command.proof": new Map(),
+  "agent.compact.proof": new Map(),
   // The gateway key actions run Docker and write a file; none reaches the daemon.
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
@@ -1131,6 +1150,7 @@ const FENCE_EXEMPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set([
   "terminal.list",
   "terminal.run.read",
   "agent.command.proof",
+  "agent.compact.proof",
 ]);
 
 /** Some relayed `internal` messages report that nothing was published, which would contradict the unconfirmed record. */
@@ -1267,6 +1287,8 @@ export class ActionExecutor {
   private readonly agyProcesses: ActionExecutorOptions["agyProcesses"];
   private readonly switchRoute: ActionExecutorOptions["switchRoute"];
   private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
+  private readonly geminiModels: ActionExecutorOptions["geminiModels"];
+  private readonly geminiAnswer: ActionExecutorOptions["geminiAnswer"];
   private readonly switchEndWrites: SwitchEndWrites = new Map();
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
@@ -1398,6 +1420,8 @@ export class ActionExecutor {
     this.agyProcesses = options.agyProcesses;
     this.switchRoute = options.switchRoute;
     this.switchGatewayReady = options.switchGatewayReady;
+    this.geminiModels = options.geminiModels;
+    this.geminiAnswer = options.geminiAnswer;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.windowsPrivacy = options.windowsPrivacy;
     this.transcripts = options.transcripts;
@@ -1506,7 +1530,7 @@ export class ActionExecutor {
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
-        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.settings.read"
+        && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.compact.proof" && actionName !== "agent.settings.read"
         && actionName !== "agent.sessions.tokens"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
@@ -1616,7 +1640,9 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
+          ...(target.launch === undefined
+            ? { ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }) }
+            : switchedStart(target.launch)),
           ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }),
           ...(target.agentRole === undefined ? {} : { agentRole: target.agentRole }),
           ...(target.expectedRoute === undefined ? {} : { expectedRoute: target.expectedRoute }) },
@@ -1973,6 +1999,11 @@ export class ActionExecutor {
         return await this.agentRestarts(entry.request.payload.dismiss, () => this.assertRunnable(entry));
       case "agent.command.proof":
         return await this.executeCommandProof(entry, entry.request.payload);
+      case "agent.compact.proof": {
+        if (this.commandProof === undefined) throw new ActionRefusalError("unsupported-action", "This connector reads no compaction proof");
+        const { claudeSessionId, from, pressId } = entry.request.payload;
+        return await this.compactState(entry, claudeSessionId, from, pressId);
+      }
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
@@ -2083,9 +2114,6 @@ export class ActionExecutor {
     const { kind, workingDirectory, sessionId } = request.payload;
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
-    }
-    if (kind === "muse") {
-      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);
@@ -3611,7 +3639,7 @@ export class ActionExecutor {
 
   private async executePrompt(entry: PendingAction, payload: PromptInputActionPayload): Promise<PromptActionResult> {
     if (payload.requireFailedTurn !== undefined) return await this.executeFailedTurnPrompt(entry, payload, payload.requireFailedTurn);
-    if (payload.requireIdleEmpty?.sessionCommand === true) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty.claudeSessionId);
+    if (isStrictSend(payload.requireIdleEmpty)) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty!);
     const hasImages = payload.attachments !== undefined;
     // Check image-delivery eligibility before staging image files on disk.
     const preImageDelivery = hasImages && payload.delivery !== undefined
@@ -4106,30 +4134,76 @@ export class ActionExecutor {
     }
   }
 
-  private async executeSessionCommand(entry: PendingAction, payload: PromptInputActionPayload, sessionId: string): Promise<PromptActionResult> {
+  private async executeSessionCommand(
+    entry: PendingAction, payload: PromptInputActionPayload, required: NonNullable<PromptInputActionPayload["requireIdleEmpty"]>,
+  ): Promise<PromptActionResult> {
     const { paneId, text, expectedAgent } = payload;
-    if (expectedAgent?.sessionId !== sessionId || !isSessionCommandText(text)) {
+    const { claudeSessionId: sessionId, sessionCommand, handoffAsk, compact } = required;
+    const fits = handoffAsk === true ? sessionCommand !== true && compact === undefined
+      : compact === undefined ? isSessionCommandText(text) : sessionCommand === true && text === "/compact";
+    if (expectedAgent?.sessionId !== sessionId || !fits) {
       throw new ActionRefusalError("invalid-payload", "Invalid session command");
     }
-    const model = modelSwitchTarget(text);
+    const model = handoffAsk === true ? undefined : modelSwitchTarget(text);
     if (model !== undefined) return await this.executeModelSwitch(entry, paneId, sessionId, expectedAgent.terminalId, model);
+    const marked = handoffAsk === true || compact !== undefined;
+    let mark: number | undefined;
     await this.requestDaemon(entry, "agent.prompt", { target: paneId, text }, "agent_prompted", undefined, {
       writeWithConnect: true,
-      beforeWrite: async () => { await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId); },
+      beforeWrite: async () => {
+        if (compact?.confirmed !== undefined) await this.refuseUnlessConfirmed(entry, sessionId, compact.confirmed);
+        if (marked) mark = await this.sendMark(sessionId, handoffAsk === true || compact?.confirmed !== undefined);
+        // The screen is read last, so nothing stands between the empty box and the write.
+        await this.refuseUnlessIdleAndEmpty(entry, paneId, sessionId, expectedAgent.terminalId);
+      },
     });
+    if (handoffAsk === true) return { accepted: true, ...markField(mark) };
     try {
       // Claude lists the command's matches until Enter lands; only a menu that outlasts this wait is one.
       const listDeadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
       for (;;) {
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, listDeadline);
-        if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered" };
+        if (readComposer(screen) !== "menu") return { accepted: true, sessionCommand: "delivered", ...markField(mark) };
         if (listDeadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS + PROMPT_SUBMIT_REPLY_RESERVE_MS
-          || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open" };
+          || entry.abort.signal.aborted) return { accepted: true, sessionCommand: "menu-open", ...markField(mark) };
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
     } catch (error: unknown) {
       this.onDiagnostic("Could not read pane after session command", error);
-      return { accepted: true, sessionCommand: "unknown" };
+      return { accepted: true, sessionCommand: "unknown", ...markField(mark) };
+    }
+  }
+
+  /** Only "Compact anyway" goes on without a mark; every other strict send reads from it. */
+  private async sendMark(sessionId: string, needed: boolean): Promise<number | undefined> {
+    try {
+      return await this.commandProof?.mark(sessionId);
+    } catch (error: unknown) {
+      this.onDiagnostic("Could not mark the conversation before a send", error);
+      if (needed) throw new ActionRefusalError("handoff-unreadable", "the conversation cannot be opened");
+      return undefined;
+    }
+  }
+
+  /** A conversation that cannot be opened or read is "unreadable", which a caller asks again. */
+  private async compactState(entry: PendingAction, sessionId: string, from: number, pressId?: string): Promise<AgentCompactProof> {
+    try {
+      return await this.commandProof!.compact(sessionId, from, pressId, entry.abort.signal);
+    } catch (error: unknown) {
+      if (entry.abort.signal.aborted) throw error;
+      this.onDiagnostic("Could not read the conversation for a compaction proof", error);
+      return { state: "unreadable" };
+    }
+  }
+
+  /** Refuses a `/compact` whose press is not confirmed by the conversation as it stands now. */
+  private async refuseUnlessConfirmed(
+    entry: PendingAction, sessionId: string, { pressId, from }: Readonly<{ pressId: string; from: number }>,
+  ): Promise<void> {
+    const { state } = await this.compactState(entry, sessionId, from, pressId);
+    if (state !== "confirmed") {
+      const [code, why] = COMPACT_PROOF_REFUSALS[state];
+      throw new ActionRefusalError(code, why);
     }
   }
 
@@ -5280,6 +5354,10 @@ export class ActionExecutor {
     }
     return await runAgentSwitch(payload, {
       identities,
+      model: {
+        refusal: async (paneId, status) => await this.readModelSwitchRefusal(entry, paneId, status),
+        newestAnswer: async (sessionId) => await this.geminiAnswer?.(sessionId),
+      },
       end: {
         preflight: async (owner, saved) => await this.checkSwitchResume(entry, owner, saved),
         send: async (saved, dispatch) => await this.sendSwitchEnd(entry, saved, dispatch),
@@ -5302,6 +5380,35 @@ export class ActionExecutor {
       assertWanted: () => this.assertRunnable(entry),
       ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
     });
+  }
+
+  private async readModelSwitchRefusal(entry: PendingAction, paneId: string, status: unknown): Promise<ModelSwitchRefusal | undefined> {
+    try {
+      const reply = await this.requestDaemon(entry, "pane.read",
+        { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+      return modelSwitchRefusal(status, requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    } catch (error: unknown) {
+      this.onDiagnostic("Switch check failed: input", safeErrorName(error));
+      return "screen-unread";
+    }
+  }
+
+  /** The model is one the agent's route serves, and the command line would name it. Nothing has ended yet. */
+  private async checkGeminiSwitchModel({ model, effort }: ModelPair, gateway: boolean): Promise<void> {
+    const built = buildLaunchFlags({ kind: "gemini", model, ...(effort === null ? {} : { effort }) });
+    if (!built.accepted || !built.flags.includes("--model")) throw switchRefusal("modelNotPassed");
+    const named = built.flags[built.flags.indexOf("--model") + 1]!;
+    if (gateway) {
+      try { requireGatewayModel(true, built.flags); }
+      catch (error: unknown) {
+        this.onDiagnostic("Switch check failed: modelNotServed", safeErrorName(error));
+        throw switchRefusal("modelNotServed");
+      }
+      return;
+    }
+    const listed = await this.switchCheck("modelsUnread", async () => await this.geminiModels?.());
+    if (listed === undefined) throw switchRefusal("modelsUnread");
+    if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
   }
 
   private geminiSwitchRoute(paneId: string, sessionId: string): ManagedRoute | undefined {
@@ -5423,6 +5530,7 @@ export class ActionExecutor {
     });
     try {
       await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
+      if (saved.launch !== undefined) await this.checkGeminiSwitchModel(saved.launch.to, route.childEnv !== undefined);
       // A separate agy answers this, which takes seconds: the last look at the screen comes after.
       const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
         sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
@@ -5726,6 +5834,11 @@ export class ActionExecutor {
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
     }
     const status = asOptionalRecord(current)?.agent_status;
+    if (saved.launch !== undefined) {
+      const refusal = await this.readModelSwitchRefusal(entry, paneId, status);
+      if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
+      return this.wallClock().getTime();
+    }
     if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
       const reply = await this.requestDaemon(entry, "pane.read",
@@ -8699,7 +8812,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(recordedPayload(request.payload, local), entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -9989,7 +10102,7 @@ function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusal
     const { attachments, requireIdleEmpty, requireFailedTurn } = request.payload;
     // A retry is one plain text write, and any other field would be dropped unread.
     if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
-    if (requireIdleEmpty?.sessionCommand === true && attachments !== undefined) return "invalid-payload";
+    if (isStrictSend(requireIdleEmpty) && attachments !== undefined) return "invalid-payload";
     return attachments !== undefined && checkEncodedPromptAttachments(attachments) !== undefined
       ? "invalid-payload"
       : undefined;
@@ -10150,17 +10263,34 @@ function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): vo
   if (!asksGateway || named === -1) return;
   const model = flags[named + 1];
   const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
-  if (served.includes(model) || served.includes(parseGeminiModelAndEffort(model).model)) return;
+  if (served.includes(model)) return;
   throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["model-not-served"]);
 }
 
 function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>, model: string | undefined,
   savedEffort: AgentEffortLevel | undefined): { model?: string; effort?: AgentEffortLevel } {
   const named = parseGeminiModelAndEffort(model);
-  const apart = sent.effort ?? (sent.model !== undefined && named.effort !== undefined ? undefined : savedEffort);
+  const savedEffortFits = savedEffort !== "minimal" || named.model === GEMINI_HELIUM_MODEL;
+  const apart = sent.effort ?? (!savedEffortFits || (sent.model !== undefined && named.effort !== undefined) ? undefined : savedEffort);
   const effort = apart ?? (geminiNamesEffort(named.model) ? named.effort : undefined);
   const launched = effort === undefined ? model : named.model ?? model;
   return { ...(launched === undefined ? {} : { model: launched }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** A model switch's start takes its pair as it is, and nothing from the record. */
+function switchedStart({ model, effort }: ModelPair) {
+  return { model, ...(effort === null ? {} : { effort }), settingsFinal: true as const };
+}
+
+/** Until a model switch's start is confirmed, the record keeps the pair it had. */
+function recordedPayload(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+  local: LocalResumeAttempt | undefined) {
+  if (local?.target.launch === undefined) return payload;
+  const rest = { ...payload } as { -readonly [Key in "model" | "effort"]?: (typeof payload)[Key] } & typeof payload;
+  delete rest.model;
+  delete rest.effort;
+  const old = local.settings;
+  return { ...rest, ...(old?.model === undefined ? {} : { model: old.model }), ...(old?.effort === undefined ? {} : { effort: old.effort }) };
 }
 
 function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):

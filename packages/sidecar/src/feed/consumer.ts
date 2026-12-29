@@ -1172,6 +1172,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
+  /** A close of this agent is waiting for its pane to leave. */
+  public closePending(nodeId: string, occurrenceId: string): boolean {
+    return [...this.machines.get(nodeId)?.pendingKills.values() ?? []].some(({ target }) => target.occurrenceId === occurrenceId);
+  }
+
   public getFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
     return Array.from(this.machines.values(), (machine) => this.statusMessage(machine));
   }
@@ -2363,9 +2368,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private holdAway(machine: MachineState, agentId: string, record: InternalAgentRecord, open: OpenSwitch): void {
     this.discardQuestionPane(machine, record.paneId);
     this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, "snapshot-absent");
-    const { id, permissionMode, state, reason, detail, forRole } = open;
+    const { id, permissionMode, state, reason, detail, launch, forRole } = open;
     const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
-      ...(forRole === undefined ? {} : { forRole }) };
+      ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }) };
     const shown = (message: AgentStateMessage | undefined) => message === undefined ? undefined : { ...message, agentSwitch, away: true };
     const message = shown(record.message);
     const screenMessage = shown(record.screenMessage);

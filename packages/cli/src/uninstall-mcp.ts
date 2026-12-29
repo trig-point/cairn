@@ -1,12 +1,13 @@
 import { join, posix, win32 } from "node:path";
 import { configFile, registeredEntry } from "./mcp-registration-record.ts";
-import { cairnShaped, pinnedFolders, type ConfigScope } from "./setup-mcp.ts";
+import { agentCommand, cairnShaped, pinnedFolders, removeArgs, type ConfigScope } from "./setup-mcp.ts";
+import { SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
 import { contains } from "./uninstall-files.ts";
 import type { RetainedOwnership, StatePlan } from "./uninstall-state.ts";
 import { reportUninstallCommandFailure, runUninstallTool, uninstallCommandContext } from "./uninstall-command.ts";
 import { createSetupCliResolver } from "./setup-command-runner.ts";
 
-export type AgentCli = "claude" | "codex";
+export type AgentCli = SetupAgent;
 export type AgentMcpRemove = (cli: AgentCli, args: readonly string[]) => Promise<number | undefined>;
 /** What one agent CLI's own config file holds under cairn-corpus; `owned` is the shape setup registers. */
 type McpReading = Readonly<{ cli: AgentCli; file: string; state: "absent" | "owned" | "foreign" | "unchecked" }>;
@@ -15,7 +16,6 @@ export type McpPlan = Readonly<{ readings: readonly McpReading[]; remove: AgentM
 
 const NAME = "cairn-corpus";
 const SERVER = `the ${NAME} MCP server`;
-const REMOVE: Readonly<Record<AgentCli, readonly string[]>> = { claude: ["mcp", "remove", "--scope", "user", NAME], codex: ["mcp", "remove", NAME] };
 /** The MCP registration record and the mux namespaces under the home `.cm` folder go once no Claude entry may still use them. */
 export const MCP_REGISTRATION_FILE = "mcp-registration.json";
 export const MCP_NAMESPACE = /^[0-9a-f]{8}$/u;
@@ -35,7 +35,7 @@ function setupShaped(entry: unknown, scope: ConfigScope): boolean {
 export async function readMcp(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string; XDG_CONFIG_HOME?: string; XDG_STATE_HOME?: string }>, platform: NodeJS.Platform,
   home: string, remove: AgentMcpRemove | undefined, retained?: RetainedOwnership): Promise<McpPlan> {
   const readings: McpReading[] = [];
-  for (const cli of ["claude", "codex"] as const) {
+  for (const cli of setupAgents) {
     const file = configFile(cli, environment, home);
     if (await retained?.protects(file)) continue;
     let state: McpReading["state"];
@@ -48,7 +48,7 @@ export async function readMcp(environment: Readonly<{ CLAUDE_CONFIG_DIR?: string
   return { readings, remove: platform === "darwin" ? remove : undefined, unconfirmed: readings.filter(({ state }) => state === "unchecked").map(({ cli }) => cli) };
 }
 
-const removal = (cli: AgentCli) => `${cli} ${REMOVE[cli].join(" ")}`;
+const removal = (cli: AgentCli) => agentCommand(cli, removeArgs(cli)).join(" ");
 
 /** What uninstall leaves in the agent CLIs: an entry it does not remove, and a CLI it could not check. */
 export function mcpNotices(plan: McpPlan): string[] {
@@ -67,7 +67,7 @@ export const previewMcp = (plan: McpPlan) => removable(plan).map(({ cli }) => `W
 export async function removeMcp(plan: McpPlan, print: (line: string) => void, retained?: RetainedOwnership): Promise<void> {
   for (const { cli, file } of removable(plan)) {
     if (await retained?.protects(file)) continue;
-    const exit = await plan.remove!(cli, REMOVE[cli]).catch(() => undefined);
+    const exit = await plan.remove!(cli, removeArgs(cli)).catch(() => undefined);
     const after = await registeredEntry(cli, file).catch(() => "unreadable");
     if (exit === 0 && after === undefined) { print(`Removed ${SERVER} from ${cli}.`); continue; }
     print(`Could not remove ${SERVER} from ${cli}. Remove it with: ${removal(cli)}`);
@@ -93,7 +93,7 @@ export function reportMcp(plan: McpPlan, print: (line: string) => void): boolean
 /** Runs `<cli> mcp remove` as the user would; nothing when the login shell cannot find the CLI. Only macOS runs it. */
 export async function runAgentMcp(cli: AgentCli, args: readonly string[]): Promise<number | undefined> {
   try {
-    const lookup = await createSetupCliResolver(uninstallCommandContext())(cli);
+    const lookup = await createSetupCliResolver(uninstallCommandContext())(SETUP_AGENTS[cli].command);
     if (!lookup.found) return undefined;
     return (await runUninstallTool(lookup.executable, args, lookup.environment)).exitCode;
   } catch (error) { reportUninstallCommandFailure(error); return undefined; }
