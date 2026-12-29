@@ -39,6 +39,7 @@ export class LiveFleetSource implements FleetSource {
   private readonly now: () => string;
   private readonly monotonicNow: () => number;
   private readonly onProtocolError: (error: Error) => void;
+  private localSignInRevision = 0;
   private readonly listeners = new Set<(snapshot: FleetSnapshot) => void>();
   private readonly pendingReplayAgents = new Map<string, Map<string, BufferedReplayAgent>>();
   /** Per machine, the launches its feed has delivered since the page resubscribed or the feed dropped. */
@@ -133,6 +134,7 @@ export class LiveFleetSource implements FleetSource {
     });
     return {
       ...this.currentSnapshot,
+      ...(this.localSignInRevision === 0 ? {} : { localSignInRevision: this.localSignInRevision }),
       agents: publishedAgents,
       feeds: this.currentSnapshot.feeds.map((machineFeed) => {
         const feed = { ...machineFeed };
@@ -340,6 +342,11 @@ export class LiveFleetSource implements FleetSource {
   }
 
   public receive(message: ServerMessage): void {
+    if (message.type === "local-sign-ins-changed") {
+      this.localSignInRevision += 1;
+      this.publish();
+      return;
+    }
     if (message.type === "fleet.join.result") {
       this.receiveJoinResult(message);
       return;

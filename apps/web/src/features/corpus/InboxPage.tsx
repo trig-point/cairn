@@ -57,8 +57,8 @@ export function InboxPage(): React.JSX.Element {
   const rememberedCorpusSearch = useRememberedCorpusSearch();
   const hostCorpus = useHostCorpusConfiguration(nodeId);
   return (
-    <CorpusDesktop className="flex h-screen flex-col">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
+    <CorpusDesktop className="flex h-[var(--cairn-page-height,100vh)] flex-col p-4">
+      <div className="corpus-titlebar-strip flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
         <Link data-walk="inbox-fleet-nav" className={stripLinkClassName} to="/">
           fleet
         </Link>

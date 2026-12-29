@@ -111,7 +111,7 @@ export {
 } from "./config-values.ts";
 export { describeHerdrSession, HERDR_DEFAULT_SESSION_LABEL, HERDR_SESSION_NAME_PATTERN } from "./herdr-session.ts";
 export { BUILD_CAPABILITIES_FILE } from "./config-values.ts";
-export { commitCountOf, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
+export { commitCountOf, processReleaseBuild, readBootstrapUrl, readCommitCount, readReleaseBuild, releaseReadsRegistryV2 } from "./release-build.ts";
 export { isReleaseBuild } from "./fleet/uplink-wire.ts";
 export type { CairnConfig, CairnConfigInput, ModelBalancerId, NotificationConfig, NotificationConfigResult, NotificationSettings } from "./config-schema.ts";
 export type { LocalProviderUsage } from "./config-schema.ts";
@@ -267,7 +267,7 @@ export function configuredPageOrigin(
   sidecar: Pick<CairnConfig["sidecar"], "access" | "allowedOrigins" | "bindHost" | "port">,
   hostname?: string,
 ): string | undefined {
-  if (sidecar.access !== undefined || hostname !== undefined) {
+  if (sidecar.access !== undefined) {
     return configuredPublicBrowserOrigin(sidecar.allowedOrigins, hostname);
   }
   if (!isLoopbackBind(sidecar.bindHost) || sidecar.port === 0) return undefined;

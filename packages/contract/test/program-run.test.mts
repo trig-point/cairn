@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
+import { JOURNAL_REPLACE_DELAYS_MS, readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
 import { endedMoveOf } from "../src/fleet/role-number.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
 import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
@@ -192,4 +192,36 @@ void test("the move refuses a journal with the failed end", async context => {
   const path = resolveProgramRunPath(opened.run, environment);
   await saveRunJournal(path, { ...opened, end: "failed" });
   assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path, cause: "Not a journal of a move" });
+});
+
+void test("writeRunJournalAtomically retries replacement while the target is held with EPERM or EBUSY", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-held-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const target = join(root, "journal.json");
+  let attempts = 0;
+  const waits: number[] = [];
+  await writeRunJournalAtomically(target, "{\"ok\":1}\n", async (temporary, dest) => {
+    attempts += 1;
+    if (attempts <= 2) {
+      const error = Object.assign(new Error("held"), { code: attempts === 1 ? "EPERM" : "EBUSY" });
+      throw error;
+    }
+    await writeFile(dest, await readFile(temporary, "utf8"));
+  }, (ms) => { waits.push(ms); return Promise.resolve(); });
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, [20, 40]);
+  assert.equal(await readFile(target, "utf8"), "{\"ok\":1}\n");
+
+  let exhausted = 0;
+  const fullWaits: number[] = [];
+  await assert.rejects(
+    writeRunJournalAtomically(target, "{\"ok\":2}\n", () => {
+      exhausted += 1;
+      return Promise.reject(Object.assign(new Error("still held"), { code: "EPERM" }));
+    }, (ms) => { fullWaits.push(ms); return Promise.resolve(); }),
+    /still held/u,
+  );
+  assert.equal(exhausted, 6);
+  assert.deepEqual(fullWaits, [20, 40, 80, 140, 220]);
+  assert.equal(JOURNAL_REPLACE_DELAYS_MS.length, 5);
 });

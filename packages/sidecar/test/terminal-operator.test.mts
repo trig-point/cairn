@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,7 +76,7 @@ function world(context: TestContext) {
     fenceTimer: (expire, delayMs) => { delays.push(delayMs); timers.add(expire); return () => timers.delete(expire); }, nowMs: () => clock.now, monotonicNow: () => clock.now,
     resolveFolder: (_node, path) => held.shift() ?? Promise.resolve(path === "missing" ? { reason: "not_found" }
       : path === "unasked" ? { reason: "unasked" } : { absolutePath: `/work/${path}` }) });
-  const page = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
+  const page = (access: Partial<RouterHandlerContext> = { operatorAccess: TEST_OPERATOR_ACCESS }) => {
     const frames: ServerMessage[] = [];
     const caller = { nodeIdDefault: "host", ownerId: "operator", ...access,
       send: (frame: ServerMessage) => { frames.push(serverMessageSchema.parse(frame)); } } as unknown as RouterHandlerContext;
@@ -121,9 +122,9 @@ const refusal = (code: string, message: string) => ({ type: "error", requestId: 
 void test("only a live operator opens, closes or lists terminals, and no lane may name these messages", async (context) => {
   const state = world(context);
   const callers: Partial<RouterHandlerContext>[] = [
-    { laneNodeId: NODE, operatorAuthenticated: true },
-    { inputOrigin: "automation", operatorAuthenticated: true },
-    { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "expired", expiresAt: 0 } },
+    { laneNodeId: NODE, operatorAccess: TEST_OPERATOR_ACCESS },
+    { inputOrigin: "automation", operatorAccess: TEST_OPERATOR_ACCESS },
+    { operatorAccess: { email: "operator@example.invalid", assertion: "expired", expiresAt: 0 } },
     // A host with neither Access nor a token.
     {},
   ];
@@ -228,7 +229,7 @@ void test("close names the recorded pane and terminal, and the list then drops t
 void test("a queued close goes out only while the operator is live and the record names that terminal", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const operator = state.page({ accessRequired: true,
+  const operator = state.page({
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
   state.answer("terminal.open", ok(pane));
   await operator.open();
@@ -263,7 +264,7 @@ void test("a list follows the record and stops when operator access ends", async
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
   const operator = state.page();
-  const expiring = state.page({ accessRequired: true,
+  const expiring = state.page({
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } });
   const closed = state.page();
   for (const each of [operator, expiring, closed]) await each.send({ type: "terminal.list.subscribe" });
@@ -299,7 +300,7 @@ void test("subscribing lists what each recorded machine still runs", async (cont
 const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 const opening = { type: "terminal.open", id: "one", nodeId: NODE, workingDirectory: "repo" };
 /** A signed-in page whose sign-in expires at 2000 on the mocked clock. */
-const expiring = { accessRequired: true,
+const expiring = {
   operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
 
 void test("a machine that cannot be asked is named, not the folder", async (context) => {
@@ -312,7 +313,7 @@ void test("a page that closed or signed out during the folder lookup opens nothi
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   let connected = true;
   for (const [access, end] of [
-    [{ operatorAuthenticated: true, socketOpen: () => connected }, () => { connected = false; }],
+    [{ operatorAccess: TEST_OPERATOR_ACCESS, socketOpen: () => connected }, () => { connected = false; }],
     [expiring, () => { context.mock.timers.tick(1_001); }],
   ] as const) {
     const state = world(context);
@@ -474,7 +475,7 @@ const written = (text: string) => ({ action: "pane.input", payload: { paneId: "p
 void test("only a live operator types into a terminal, and no lane may name the message", async (context) => {
   const state = await typing(context);
   const message = { type: "terminal.keys", id: "one", data: "ls" } as const;
-  for (const access of [{ laneNodeId: NODE, operatorAuthenticated: true }, { inputOrigin: "automation" as const, operatorAuthenticated: true }, {}]) {
+  for (const access of [{ laneNodeId: NODE, operatorAccess: TEST_OPERATOR_ACCESS }, { inputOrigin: "automation" as const, operatorAccess: TEST_OPERATOR_ACCESS }, {}]) {
     const caller = state.page(access);
     await caller.send(message);
     assert.deepEqual(caller.take(), [refusal("unauthorized", "Operator sign-in required")]);
@@ -512,7 +513,7 @@ function connection(state: ReturnType<typeof world>) {
   const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, frames: [] as Reply[],
     send(data: string) { this.frames.push(JSON.parse(data) as Reply); }, close: () => undefined });
   router.onConnection({ socket: socket as unknown as WebSocket, version: 33, peerCapabilities: [], ownerId: "operator",
-    inputOrigin: "operator", operatorAuthenticated: true });
+    inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS });
   const keys = (requestId: string, data: string) => {
     socket.emit("message", Buffer.from(JSON.stringify({ type: "terminal.keys", requestId, id: "one", data })), false);
   };
@@ -665,7 +666,7 @@ void test("a write refused while the record still names its terminal is not sent
 void test("a sign-in that ends while a page is open tells that page at once", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const access = { accessRequired: true, operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
+  const access = { operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 2_000 } };
   const expiring = state.page(access);
   const gone = state.page(access);
   for (const each of [expiring, gone]) await each.send({ type: "terminal.list.subscribe" });
@@ -681,7 +682,7 @@ void test("a sign-in that ends while a page is open tells that page at once", as
 void test("a sign-in that outlasts the longest timer is armed again, not ended", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const state = world(context);
-  const page = state.page({ accessRequired: true,
+  const page = state.page({
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: 1_000 + 2 ** 31 + 5_000 } });
   await page.send({ type: "terminal.list.subscribe" });
   page.take();
@@ -750,7 +751,7 @@ function viewWorld(context: TestContext, pane: ReturnType<typeof paneSource> = p
     reconcile: (nodeId) => { void state.protection.reconcile(nodeId); }, authority: state.authority, paneSources, readDeadlineMs: 1_000,
     stream: { maxQueueBytes: 65_536, stalledSendTimeoutMs: 1_000, maxFrameRingBytes: 65_536, rebaselineTimeoutMs: 1_000 },
     diagnostics: (line) => { if (logFails) throw new Error("log sink down"); lines.push(String(line)); }, monotonicNow: () => state.clock.now });
-  const viewer = (access: Partial<RouterHandlerContext> = { operatorAuthenticated: true }) => {
+  const viewer = (access: Partial<RouterHandlerContext> = { operatorAccess: TEST_OPERATOR_ACCESS }) => {
     const frames: Reply[] = [];
     const waiting: ((frame: Reply) => void)[] = [];
     const deliver = (frame: ServerMessage): void => {

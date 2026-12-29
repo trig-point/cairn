@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentKillReportMessage, ServerMessage } from "@cairn/contract";
@@ -104,7 +105,7 @@ void test("the report reaches the asking connection after its ack", async () => 
     const messages: ServerMessage[] = [];
     const receipt = Promise.withResolvers<AgentKillReportMessage>();
     const context: RouterHandlerContext = {
-      ownerId: OWNER, nodeIdDefault: NODE_ID, version: 6, peerCapabilities: [],
+      ownerId: OWNER, inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS, nodeIdDefault: NODE_ID, version: 6, peerCapabilities: [],
       send: (message) => {
         messages.push(message);
         if (message.type === "agent.kill.report") receipt.resolve(message);

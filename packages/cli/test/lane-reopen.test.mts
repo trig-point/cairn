@@ -13,7 +13,7 @@ import { attemptEnded, loadSpawnRelayKey, startSpawnRelayListener } from "@cairn
 import { secureWindowsDirectories, withSharedPowerShell } from "@cairn/host-service";
 import { privateTempDirectory } from "../../../test-support/private-directory.mts";
 import { serializeConfig } from "@cairn/contract/config-writer";
-import { buildInstallConfig, DEFAULT_INSTALL_UPLINK_PORT, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { buildInstallConfig, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { runLaneRecentCommand, type LiveHerdrAgents } from "../src/lane-recent.ts";
 import { resolveLaneReopen } from "../src/lane-reopen.ts";
 import { parseLaneStartArguments, runLaneStartCommand } from "../src/lane-start.ts";
@@ -25,7 +25,7 @@ const sessionId = "50000000-0000-4000-8000-000000000001";
 const otherSession = "50000000-0000-4000-8000-000000000002";
 const noLiveAgents = (): Promise<LiveHerdrAgents> => Promise.resolve({ sessionIds: new Set(), terminalIds: new Set() });
 
-async function makeSandbox(context: test.TestContext, role: "host" | "member" = "host", web?: Readonly<{ origin: string; from: "tunnel" | "join" }>) {
+async function makeSandbox(context: test.TestContext, role: "host" | "member" = "host", web?: Readonly<{ origin: string; access?: true }>) {
   const root = await mkdtemp(join(scratchBase, "cairn-lane-reopen-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "xdg-state") };
@@ -35,9 +35,9 @@ async function makeSandbox(context: test.TestContext, role: "host" | "member" = 
   const config = buildInstallConfig({ role: "member", nodeId: "node-alpha", uplinkUrl: "ws://127.0.0.1:1/uplink", environment });
   const sidecar = role === "host" ? { ...config.sidecar,
     fleet: { machines: [], uplink: { bindHost: "127.0.0.1", port: 0 }, statePath: fleetStatePath } } : config.sidecar;
-  const written = web === undefined ? { ...config, sidecar } : web.from === "join"
-    ? { ...config, sidecar, connector: { ...config.connector!, uplink: { ...config.connector!.uplink, browserOrigin: web.origin } } }
-    : { ...config, sidecar: { ...sidecar, allowedOrigins: [web.origin] }, tunnel: { ...config.tunnel, browserHostname: new URL(web.origin).hostname } };
+  const written = web === undefined ? { ...config, sidecar } : { ...config, sidecar: { ...sidecar, allowedOrigins: [web.origin], ...(web.access === true ? { access: {
+      teamDomain: ["fixture", "example", "invalid"].join("."), audienceTag: "a".repeat(64),
+    } } : {}) }, tunnel: { ...config.tunnel, browserHostname: new URL(web.origin).hostname } };
   await writeFile(configPath, serializeConfig(written, configPath), "utf8");
   const folder = join(root, "work");
   await mkdir(folder);
@@ -271,7 +271,7 @@ void test("reopen never replays a saved bypass", async context => {
 
 void test("reopen refuses a live name, an ambiguous name, a managed lane and a missing folder before starting anything", async context => {
   const cases: ReadonlyArray<readonly [string, (folder: string) => readonly Record<string, unknown>[], RegExp]> = [
-    ["no end recorded", folder => [closedRow({ folder }), closedRow({ folder, ended: null, phase: "live" })], /^cairn: fix-lane is still open on node-alpha; if it is stuck, release it with cairn lane starts clear, using the ID from cairn lane starts list --machine node-alpha$/u],
+    ["no end recorded", folder => [closedRow({ folder }), closedRow({ folder, ended: null, phase: "live" })], /^cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: http:\/\/localhost:8420\/settings#stuck-starts$/u],
     ["live in Herdr", folder => [closedRow({ folder, session: otherSession })], /^cairn: fix-lane is still open on node-alpha$/u],
     ["two sessions", folder => [closedRow({ folder }), closedRow({ folder, session: otherSession })], /^cairn: fix-lane matches 2 closed lanes; reopen one with:$/u],
     ["two machines", folder => [closedRow({ folder }), closedRow({ folder, machine: "node-beta" })], /^cairn: fix-lane matches 2 closed lanes; reopen one with:$/u],
@@ -348,11 +348,11 @@ void test("rows the sidecar stores as done reopen at their session's settings: o
 void test("reopen refuses each open producer row with its own reason and starts nothing", async context => {
   const cases: ReadonlyArray<readonly [string, (folder: string) => readonly Record<string, unknown>[], string]> = [
     ["close stamp with the pane still open", folder => [producers.paneOpen(folder)], "cairn: fix-lane's pane is still open on node-alpha; close it first"],
-    ["live with no departure", folder => [producers.live(folder)], "cairn: fix-lane is still open on node-alpha; if it is stuck, release it with cairn lane starts clear, using the ID from cairn lane starts list --machine node-alpha"],
+    ["live with no departure", folder => [producers.live(folder)], "cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: http://localhost:8420/settings#stuck-starts"],
     ["resume start beside the ended row", folder => [closedRow({ folder }), producers.resumeStart(folder)],
-      "cairn: fix-lane is still starting on node-alpha; if it is stuck, release it with cairn lane starts clear, using the ID from cairn lane starts list --machine node-alpha"],
+      "cairn: fix-lane is still starting on node-alpha; if it is stuck, release it in Settings: http://localhost:8420/settings#stuck-starts"],
     ["create beside the ended row", folder => [closedRow({ folder }), producers.create(folder)],
-      "cairn: fix-lane is still starting on node-alpha; if it is stuck, release it with cairn lane starts clear, using the ID from cairn lane starts list --machine node-alpha"],
+      "cairn: fix-lane is still starting on node-alpha; if it is stuck, release it in Settings: http://localhost:8420/settings#stuck-starts"],
     ["managed failure", folder => [producers.managedFailure(folder)], "cairn: managed lanes cannot be reopened yet"],
     ["same session live under another name", folder => [closedRow({ folder }), producers.live(folder, { name: "other-lane" })],
       "cairn: fix-lane's session is still open as other-lane on node-alpha"],
@@ -370,12 +370,16 @@ void test("reopen refuses each open producer row with its own reason and starts 
 });
 
 void test("a stuck lane's refusal names the Settings address when this machine knows the web app's", async context => {
-  for (const from of ["tunnel", "join"] as const) {
-    const sandbox = await makeSandbox(context, "host", { origin: "https://127.0.0.1:8443", from });
+  const publicOrigin = "https://127.0.0.1:8443";
+  for (const [access, expected] of [
+    [true, publicOrigin],
+    [undefined, `http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`],
+  ] as const) {
+    const sandbox = await makeSandbox(context, "host", { origin: publicOrigin, ...(access === undefined ? {} : { access }) });
     sandbox.writeRows([producers.live(sandbox.folder)]);
     const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
     assert.deepEqual(result.warnings,
-      ["cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: https://127.0.0.1:8443/settings#stuck-starts"], from);
+      [`cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: ${expected}/settings#stuck-starts`], expected);
   }
 });
 
@@ -393,7 +397,7 @@ void test("another machine's live row blocks an unpinned reopen but not a --mach
   const sandbox = await makeSandbox(context);
   sandbox.writeRows([producers.observedDone(sandbox.folder, { machine: "node-beta" }), producers.live(sandbox.folder, { session: otherSession })]);
   const unpinned = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
-  assert.deepEqual([unpinned.warnings, unpinned.starts], [["cairn: fix-lane is still open on node-alpha; if it is stuck, release it with cairn lane starts clear, using the ID from cairn lane starts list --machine node-alpha"], []]);
+  assert.deepEqual([unpinned.warnings, unpinned.starts], [["cairn: fix-lane is still open on node-alpha; if it is stuck, release it in Settings: http://localhost:8420/settings#stuck-starts"], []]);
   const pinned = await reopen(sandbox.environment, ["fix-lane", "--machine", "node-beta", "--brief", "fix.md"]);
   assert.deepEqual([pinned.warnings, pinned.starts[0]?.slice(0, 4)], [[], ["start", "fix-lane", "--machine", "node-beta"]]);
 });
@@ -455,10 +459,12 @@ void test("a member lists and resumes a saved lane through its connector", conte
   } finally { database.close(); }
   const requests: SpawnRelayRequest[] = [];
   const reads: number[] = [];
+  let open = false;
   const relayOptions = {
     socketPath, key, privateWindowsPipe: {},
     readLaneAttempts: (after: number): Promise<LaneAttemptsResult> => {
       reads.push(after);
+      if (open) return Promise.resolve({ kind: "rows", rows: [{ rowid: 1, phase: "live", machine: "other-node", name: "fix-lane", state: "open" }] });
       return Promise.resolve(after === 0 ? { kind: "rows", rows: [], next: 1 } : { kind: "rows", rows: [{
         rowid: 2, phase: "done", machine: "other-node", name: "fix-lane", kind: "claude", sessionId,
         workingDirectory: "/remote/work", model: "opus", effort: "high", parentName: "crew-orch", parentNode: "parent-node", managed: false,
@@ -487,7 +493,19 @@ void test("a member lists and resumes a saved lane through its connector", conte
   assert.equal(requests.length, 1);
   assert.partialDeepStrictEqual(requests[0], { nodeId: "other-node", name: "fix-lane", resumeSessionId: sessionId,
     parentName: "crew-orch", parentNode: "parent-node", firstPrompt: "Fix the regression" });
+  const browserOrigin = "https://127.0.0.1:8443";
+  await writeFile(configPath, JSON.stringify({ ...config, connector: { ...config.connector!, uplink: { ...config.connector!.uplink, browserOrigin } } }));
+  open = true;
+  assert.equal(await resolveLaneReopen(["reopen", "fix-lane", "--brief", briefPath], {
+    ...options, loadRelayIdentity: () => Promise.resolve({ key: Buffer.from(key) }),
+  }), 1);
+  assert.deepEqual(reads, [0, 1, 0, 1, 0]);
+  assert.equal(requests.length, 1);
+  assert.equal(warnings.at(-1), `cairn: fix-lane is still open on other-node; if it is stuck, release it in Settings: ${browserOrigin}/settings#stuck-starts`);
+  open = false;
   await unlink(recordPath);
+  await writeFile(configPath, JSON.stringify({ ...config, sidecar: { ...config.sidecar,
+    fleet: { machines: [], uplink: { bindHost: "127.0.0.1", port: 0 } } } }));
   output.length = 0;
   assert.equal(await runLaneStartCommand(["recent"], options), 0);
   assert.equal(output[0], "1. fix-lane  claude  other-node  -");

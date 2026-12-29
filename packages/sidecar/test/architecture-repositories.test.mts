@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,14 +8,12 @@ import { REPOSITORY_LIST_PATH, repositoryListResponseSchema } from "@cairn/contr
 import type { RepositoryRecordRead } from "../src/architecture-repositories.ts";
 import { RepositoryMaps } from "../src/architecture-maps.ts";
 import { ArchitectureStore } from "../src/architecture-store.ts";
-import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
+import { startLocalSignInTestSidecar, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
 
-const headers = { authorization: `Bearer ${VALID_TOKEN}` };
-
-async function serving(context: TestContext, readRepositories: RepositoryRecordRead): Promise<string> {
-  const handle = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), { readRepositories });
-  context.after(() => closeTestSidecar(handle));
-  return `http://${handle.address.host}:${handle.address.port}${REPOSITORY_LIST_PATH}`;
+async function serving(context: TestContext, readRepositories: RepositoryRecordRead) {
+  const handle = await startLocalSignInTestSidecar(context, { readRepositories });
+  const { origin, signIn } = await localPageCredentials(handle.address.port, VALID_TOKEN);
+  return { url: origin + REPOSITORY_LIST_PATH, headers: { [LOCAL_SIGN_IN_HEADER]: signIn } };
 }
 
 async function recordAt(context: TestContext, text?: string): Promise<ArchitectureStore> {
@@ -28,7 +27,7 @@ async function recordAt(context: TestContext, text?: string): Promise<Architectu
 void test("the repository list answers only an operator's GET, Cairn first and then by name", async context => {
   const record = await recordAt(context);
   for (const repository of ["zed/last", "Alpha/First", "trig-point/cairn"]) record.record(repository, "2026-12-01T00:00:00+00:00");
-  const url = await serving(context, () => new RepositoryMaps({ store: record, diagnostics: () => {} }).list());
+  const { url, headers } = await serving(context, () => new RepositoryMaps({ store: record, diagnostics: () => {} }).list());
   assert.equal((await fetch(url)).status, 403);
   assert.equal((await fetch(url, { method: "POST", headers })).status, 405);
   const ok = await fetch(`${url}?fresh`, { headers });
@@ -48,7 +47,8 @@ void test("a corrupt or absent repository record answers with its named error", 
     [() => new RepositoryMaps({ store: corrupt, diagnostics: () => {} }).list(), "Repository record unreadable"],
     [() => Promise.resolve({ kind: "unavailable" as const }), "Repository record unavailable"],
   ] as const) {
-    const answer = await fetch(await serving(context, read), { headers });
+    const { url, headers } = await serving(context, read);
+    const answer = await fetch(url, { headers });
     assert.deepEqual([answer.status, await answer.json()], [503, { error }]);
   }
 });

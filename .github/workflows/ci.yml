@@ -216,6 +216,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-cli-${{ matrix.part }}-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   build-test-sidecar:
     if: ${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.sidecar_test == 'true' }}
@@ -303,6 +315,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-sidecar-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   build-test-rest:
     if: ${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.build_test == 'true' }}
@@ -433,18 +457,30 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-rest-${{ matrix.part }}-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   web-tests:
     if: ${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.web_tests == 'true' }}
     needs: route
     runs-on: ubuntu-latest
     timeout-minutes: 50
-    # Three shards keep the package-test step inside its limit; the plan reader splits the files.
+    # Four shards keep the package-test step inside its limit; the plan reader splits the files.
     # The width matches MATRIX_SHARDS in scripts/ci-runner.mts.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       TURBO_SCM_BASE: ${{ needs.route.outputs.base }}
       TURBO_SCM_HEAD: ${{ github.sha }}
@@ -501,10 +537,10 @@ jobs:
       - name: Web package tests
         timeout-minutes: 8
         env:
-          CAIRN_WEB_TEST_SHARD: ${{ matrix.shard }}/3
+          CAIRN_WEB_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: pnpm --filter @cairn/web test
 
-      # The last shard never holds more browser test files than another, so it takes the journeys.
+      # Shard 3 also runs the browser journeys.
       - name: PR browser checks with mocked networking
         if: ${{ matrix.shard == 3 }}
         timeout-minutes: 8
@@ -537,6 +573,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-web-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   # Story tests a pull request selects from each story's import graph; every story on push to main.
   storybook:
@@ -625,6 +673,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-storybook-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   checks:
     if: ${{ !cancelled() && needs.route.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name != 'pull_request' || vars.CI_PILOT != 'on') }}
@@ -759,7 +819,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
-
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-checks-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   quick-tests:
     if: ${{ !cancelled() && needs.route.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.form == 'quick' }}
@@ -799,6 +870,18 @@ jobs:
           CI_QUICK_NIGHTLY: ${{ needs.route.outputs.nightly_touched }}
           CI_SELECTION: ${{ needs.route.outputs.quick_selection }}
         run: node scripts/quick-tests.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-linux-quick-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   # The queue result requires the selected Windows and macOS suites.
   windows:
@@ -965,6 +1048,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-windows-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   macos:
     if: ${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (github.event_name == 'pull_request' || needs.route.outputs.form == 'queue') && needs.route.outputs.macos == 'true' }}
@@ -1017,6 +1112,18 @@ jobs:
           OTLP_TRACES_ENDPOINT: ${{ vars.OTLP_TRACES_ENDPOINT }}
           OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
         run: node scripts/test-file-telemetry.mts
+      - name: Save test reports
+        if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-macos-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-reports/*.xml
+            ${{ runner.temp }}/test-file-durations/*.vitest.xml
+          if-no-files-found: ignore
+          retention-days: 1
 
   coverage:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.route.result == 'success' && needs.route.outputs.form != 'quick' }}
@@ -1158,3 +1265,66 @@ jobs:
           CI_QUEUE_BASE: ${{ needs.route.outputs.base }}
           CI_ACTIONS_TOKEN: ${{ github.token }}
         run: node ../.queue-main/scripts/queue-result.mts
+
+  test-results:
+    if: ${{ !cancelled() && needs.route.result == 'success' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    needs: [route, build-test-cli, build-test-sidecar, build-test-rest, web-tests, storybook, checks, quick-tests, windows, macos]
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - name: Download test reports
+        id: reports
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-reports-*
+          path: ${{ runner.temp }}/mergify-reports
+      - name: Install Mergify CLI
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: Mergifyio/setup-cli@09c0dfea9eb887ea5c3fb36f0c13d42332828598
+      - name: Upload test results by platform
+        shell: bash
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.reports.outcome }}
+          LINUX_RAN: ${{ needs.build-test-cli.result != 'skipped' || needs.build-test-sidecar.result != 'skipped' || needs.build-test-rest.result != 'skipped' || needs.web-tests.result != 'skipped' || needs.storybook.result != 'skipped' || needs.checks.result != 'skipped' || needs.quick-tests.result != 'skipped' }}
+          WINDOWS_RAN: ${{ needs.windows.result != 'skipped' }}
+          MACOS_RAN: ${{ needs.macos.result != 'skipped' }}
+        run: |
+          shopt -s globstar nullglob
+          declare -A seen
+          failed=0
+          if [[ "$DOWNLOAD_OUTCOME" != success ]]; then
+            echo 'Test report download did not complete'
+            failed=1
+          fi
+          for platform in linux windows macos; do
+            ran="${platform^^}_RAN"
+            if [[ "${!ran}" != true ]]; then echo "$platform: not run"; continue; fi
+            reports=()
+            while IFS= read -r directory; do
+              [[ -d "$directory" ]] || continue
+              part="${directory%-attempt-*}"
+              [[ ! ${seen[$part]+yes} ]] || continue
+              seen[$part]=1
+              reports+=("$directory"/**/*.xml)
+            done < <(printf '%s\n' "$RUNNER_TEMP"/mergify-reports/test-reports-"$platform"-*-attempt-* | sort -Vr)
+            if (( ${#reports[@]} == 0 )); then echo "$platform: no reports"; failed=1; continue; fi
+            output=$(mktemp)
+            stop_token=$(cat /proc/sys/kernel/random/uuid)
+            printf '::stop-commands::%s\n' "$stop_token"
+            GITHUB_OUTPUT="$output" MERGIFY_TEST_JOB_NAME="$platform" timeout --kill-after=5s 40s mergify ci junit-process -- "${reports[@]}" || true
+            printf '\n::%s::\n' "$stop_token"
+            if grep -Fxq 'test_results_upload=success' "$output"; then echo "$platform: ${#reports[@]} reports sent"
+            else echo "$platform: ${#reports[@]} reports not sent"; failed=1; fi
+            rm -f "$output"
+          done
+          if (( failed )); then
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then echo '::warning::Test results did not reach Mergify'
+            else echo '::error::Test results did not reach Mergify'; exit 1; fi
+          fi

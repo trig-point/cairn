@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
-import { readReleaseBuild } from "@cairn/contract/config";
+import { processReleaseBuild } from "@cairn/contract/config";
 import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
@@ -375,6 +375,18 @@ function runAgentVerb(verb: "command" | "send", args: readonly string[], signal:
   return runAgentSendCommand(args, { ...runtime, stdin: process.stdin, connect: (budget, report) => connectLanePlane(process.env, budget, report) });
 }
 
+function runRoleMoveCli(args: readonly string[]): Promise<number> {
+  return runRoleMoveCommand(args, {
+    environment: process.env,
+    platform: process.platform,
+    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
+    nodeProgram: process.execPath,
+    progress: bindInstallProgress(),
+    print: line => { process.stdout.write(`${line}\n`); },
+    warn: line => { process.stderr.write(`${line}\n`); },
+  });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -401,11 +413,7 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
-    case "role-move": return runRoleMoveCommand(argumentList.slice(1), {
-      environment: process.env,
-      print: line => { process.stdout.write(`${line}\n`); },
-      warn: line => { process.stderr.write(`${line}\n`); },
-    });
+    case "role-move": return runRoleMoveCli(argumentList.slice(1));
     case "tracked-work": return runTrackedWorkCommand(argumentList.slice(1), {
       progress: bindInstallProgress(), environment: process.env,
       print: line => { process.stdout.write(`${line}\n`); },
@@ -483,7 +491,7 @@ async function runCli(): Promise<number> {
       process.stdout.write(`${USAGE}\n\nwhat each command does:\n${COMMAND_HELP}\n`);
       return 0;
     case "--version":
-      process.stdout.write(`cairn ${readReleaseBuild(fileURLToPath(new URL("../../../", import.meta.url)), () => undefined)}\n`);
+      process.stdout.write(`cairn ${processReleaseBuild()}\n`);
       return 0;
   }
   if (argumentList[0] === "lane") {

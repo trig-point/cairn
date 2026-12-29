@@ -70,7 +70,7 @@ function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, 
 
 type Command = Readonly<{ agent: string | undefined; machine: string | undefined; question: boolean; file: string; id: string | undefined }>;
 
-function parseCommand(args: readonly string[]): Command {
+export function parseAgentSendCommand(args: readonly string[]): Command {
   const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, strict: true, options: {
     parent: { type: "boolean" }, question: { type: "boolean" }, file: { type: "string" }, machine: { type: "string" }, id: { type: "string" } } });
   const [agent] = positionals;
@@ -99,7 +99,7 @@ export async function runAgentSendCommand(args: readonly string[], runtime: Agen
     return LANE_EXIT.done;
   }
   let command: Command;
-  try { command = parseCommand(args); }
+  try { command = parseAgentSendCommand(args); }
   catch (error: unknown) {
     runtime.warn(`cairn: ${messageOf(error)}\n${AGENT_SEND_USAGE}`);
     return LANE_EXIT.usage;

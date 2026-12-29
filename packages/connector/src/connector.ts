@@ -1,7 +1,7 @@
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
-import type { CorpusReadToolName, CorpusToolsReport, MachineDisks } from "@cairn/contract";
+import type { CorpusToolsReport, CorpusWireReadToolName, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
 import { LANE_COPY_SWEEP_INTERVAL_MS, type LaneCopies } from "./lane-copies/lane-copies.ts";
@@ -3103,7 +3103,7 @@ export class FleetConnector {
 
   private async readFromLocalReader(
     requestId: string,
-    tool: CorpusReadToolName,
+    tool: CorpusWireReadToolName,
     arguments_: Readonly<Record<string, unknown>>,
     forSelf: boolean,
     signal?: AbortSignal,

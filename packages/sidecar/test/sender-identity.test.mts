@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { findSentIds, PROTOCOL_VERSION_MAX, type PromptSender, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
+import { findSentIds, PROTOCOL_VERSION_MAX, type AgentStateMessage, type PromptSender, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
+import { roleGuideLine } from "@cairn/contract/guides";
 import { laneSenderSuffix, withLaneSender } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
@@ -14,12 +15,13 @@ import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
 import { askOwner, operatorAskDisposition, type DirectorDesignation } from "../src/operator-asks.ts";
 import { serverMessageForPeer } from "../src/router/agent-state-version.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
-import { createAgentRolesDisposition, SenderIdentityStore } from "../src/sender-identity.ts";
+import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-identity.ts";
+import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import { MAX_SESSION_KEYS_BYTES } from "../src/input/index.ts";
 import { SpawnRelay } from "../src/spawn-relay.ts";
 import { SessionTranscriptReader } from "../src/transcript/index.ts";
 import { agentList, CLAUDE_EMPTY_PROMPT_SCREEN, CODEX_EMPTY_PROMPT_SCREEN, rawAgent, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader } from "./feed-question-harness.mts";
-import { recordingAuthority, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
+import { TEST_OPERATOR_ACCESS, recordingAuthority, TEST_HANG_CEILING_MILLISECONDS as ceiling, waitForTestCondition } from "./helpers.mts";
 
 function makeContext(overrides: Partial<RouterHandlerContext> & { sent: ServerMessage[] }): RouterHandlerContext {
   const { sent, ...rest } = overrides;
@@ -37,7 +39,7 @@ void test("operator-only agent_roles persists across reopen and refuses non-oper
   context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const roles = createAgentRolesDisposition(store);
   const [opSent, laneSent]: [ServerMessage[], ServerMessage[]] = [[], []];
-  const op = makeContext({ sent: opSent, operatorAuthenticated: true, inputOrigin: "operator" });
+  const op = makeContext({ sent: opSent, operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
   const lane = makeContext({ sent: laneSent, laneNodeId: "mac", inputOrigin: "automation" });
   await roles.disposition.handle({ type: "agent.roles.request", requestId: "r-deny", operation: { action: "set", ref, role: "orchestrator" } }, lane);
   assert.equal(laneSent[0]?.type === "error" && laneSent[0].code, "unauthorized");
@@ -112,7 +114,7 @@ void test("sidecar stamps operator web, operator ask, parent-linked lane/orchest
 
   const askSent: ServerMessage[] = [];
   const laneCtx = makeContext({ sent: askSent, laneNodeId: "worker-a", laneAskOwner: workerOwner, revoked: new AbortController().signal, laneCredentialCurrent: () => true });
-  const opCtx = makeContext({ sent: askSent, operatorAuthenticated: true, inputOrigin: "operator" });
+  const opCtx = makeContext({ sent: askSent, operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
   const askId = randomUUID();
   await asks.handle({ type: "operator.ask.request", requestId: "a1", operation: { action: "post", id: askId, crew: "build", title: "Ship?", body: "Ready", options: ["Yes"], pane: "pane-neon" } }, laneCtx);
   const posted = askSent.at(-1);
@@ -634,7 +636,7 @@ void test("only a live operator's history page names a sent image", { timeout: c
     const page = await reader.read({ type: "transcript.read", requestId: "read", nodeId: "worker-a", sessionId: "session-neon", vendor: "claude", direction: "after", limit: 5 }, makeContext({ sent: [], ...connection }));
     return page.type === "transcript.page" ? page.items.map(item => item.kind === "you" ? [item.text, item.images] : null) : page;
   };
-  assert.deepEqual(await imagesFor({ operatorAuthenticated: true, inputOrigin: "operator" }), [["look", [{ id: `${SEND_ONE}-1`, type: "png", sizeBytes: 9, state: "kept" }]]]);
+  assert.deepEqual(await imagesFor({ operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" }), [["look", [{ id: `${SEND_ONE}-1`, type: "png", sizeBytes: 9, state: "kept" }]]]);
   assert.deepEqual(await imagesFor({ laneNodeId: "worker-a", inputOrigin: "automation" }), [["look", undefined]]);
   assert.deepEqual(await imagesFor({ operatorAccess: { expiresAt: 0 } as NonNullable<RouterHandlerContext["operatorAccess"]>, inputOrigin: "operator" }), [["look", undefined]]);
 });
@@ -667,7 +669,7 @@ async function pageOf(store: SenderIdentityStore | undefined, texts: readonly (s
   assert.ok(!JSON.stringify(page).includes("sentIds"), "no page carries the unchecked IDs");
   return page.items.map(item => item.kind === "you" ? [item.text, item.sends] : null);
 }
-const LIVE_OPERATOR = { operatorAuthenticated: true, inputOrigin: "operator" } as const;
+const LIVE_OPERATOR = { operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" } as const;
 
 void test("a live operator's page names each of his web sends, wherever its ID stands in the record", { timeout: ceiling }, async (context) => {
   const store = await deliveryStore(context, { [SEND_ONE]: OPERATOR, [SEND_TWO]: OPERATOR, [SEND_THREE]: ASK, [SEND_FOUR]: AUTOMATION });
@@ -941,4 +943,188 @@ void test("a row from before words were kept says so, and the store takes new wo
   assert.deepEqual(store.keptWords(FIRST_ID), { sender: OPERATOR, recordedAt: 0, missing: "before-version" });
   store.recordDelivery({ deliveryId: SECOND_ID, nodeId: "mac", sessionId: "session-a", sender: OPERATOR, operatorText: "new" });
   assert.deepEqual(store.keptWords(SECOND_ID), { sender: OPERATOR, recordedAt: 0, text: "new", source: "sent" });
+});
+
+void test("web role menu sends one orchestrator guide notice to the right agent, respects fleet ref order, and retries only after delivery failure", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "sender-role-notice-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const makeEntry = (name: string | undefined, sessionId: string | null, cairnId?: string, paneId = `pane-${name ?? "unnamed"}`) => ({
+    nodeId: "worker-a",
+    message: {
+      type: "agent.state", agentId: `agent-${paneId}`, occurrenceId: `occ-${paneId}`, paneId,
+      name: name ?? `unnamed agent (${paneId})`, ...(name === undefined ? {} : { agentName: name }),
+      agentKind: "claude", sessionId,
+      ...(cairnId === undefined ? {} : { cairnAgentId: cairnId, cairnAgentIdStatus: "bound" }),
+    } as unknown as AgentStateMessage,
+  });
+  const [alphaCairn, namedOrchCairn, namelessCairn, noSessionCairn, offlineCairn] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const roster = [
+    makeEntry("alpha", "session-alpha", alphaCairn),
+    makeEntry("build-orch", "session-build-orch", namedOrchCairn),
+    makeEntry(undefined, "session-nameless", namelessCairn, "pane-nameless"),
+    makeEntry("starting", null, noSessionCairn),
+  ];
+  const sentNotices: Array<Readonly<{ target: NoticeTarget; text: string; receipts: NoticeReceipts | undefined }>> = [];
+  const diagnostics: string[] = [];
+  let nextOutcome: "written" | "not-written" | "possibly-written" = "written";
+  const notifier = createRoleGuideNotifier({
+    identities: store,
+    roster: () => roster,
+    reports: {
+      submitNotice: (target, text, receipts) => {
+        sentNotices.push({ target, text, receipts });
+        if (nextOutcome === "written") { receipts?.written(); receipts?.settled("written"); }
+        else receipts?.settled(nextOutcome);
+      },
+    },
+    diagnostics: (message) => { diagnostics.push(message); },
+  });
+  const roles = createAgentRolesDisposition(store, () => roster, (event) => notifier.onRoleChanged(event));
+  const operatorSent: ServerMessage[] = [];
+  const laneSent: ServerMessage[] = [];
+  const operatorContext = makeContext({ sent: operatorSent, operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
+  const laneContext = makeContext({ sent: laneSent, laneNodeId: "worker-a", inputOrigin: "automation" });
+  const cairnRef = (value: string) => ({ kind: "cairn" as const, node: "worker-a", value });
+  const sessionRef = (sessionId: string) => ({ kind: "session" as const, node: "worker-a", value: JSON.stringify(["claude", sessionId]) });
+  const setRole = async (ref: ReturnType<typeof cairnRef> | ReturnType<typeof sessionRef>, role: "orchestrator" | "lane" | "director", ctx = operatorContext) => {
+    if (roles.disposition.kind === "handler") await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref, role } }, ctx);
+  };
+  const clearRole = async (ref: ReturnType<typeof cairnRef> | ReturnType<typeof sessionRef>) => {
+    if (roles.disposition.kind === "handler") await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "clear", ref } }, operatorContext);
+  };
+
+  // Unauthorized refusal, other roles and clear type nothing.
+  await setRole(cairnRef(alphaCairn), "orchestrator", laneContext);
+  await setRole(cairnRef(alphaCairn), "lane");
+  await setRole(cairnRef(alphaCairn), "director");
+  await clearRole(cairnRef(alphaCairn));
+  assert.equal(sentNotices.length, 0);
+
+  // Operator-set Lane under Cairn ID outranks session ref in fleet order, so setting session ref to Orchestrator types nothing.
+  await setRole(cairnRef(alphaCairn), "lane");
+  await setRole(sessionRef("session-alpha"), "orchestrator");
+  assert.equal(sentNotices.length, 0);
+  await clearRole(cairnRef(alphaCairn));
+  await clearRole(sessionRef("session-alpha"));
+
+  // Other ID already Orchestrator under session ref prevents duplicate notice when setting Cairn ref.
+  store.setRole(sessionRef("session-alpha"), "orchestrator");
+  await setRole(cairnRef(alphaCairn), "orchestrator");
+  assert.equal(sentNotices.length, 0);
+  await clearRole(cairnRef(alphaCairn));
+  await clearRole(sessionRef("session-alpha"));
+
+  // Transition from Lane under session ref to Orchestrator under Cairn ref sends one notice with exact target and text.
+  store.setRole(sessionRef("session-alpha"), "lane");
+  await setRole(cairnRef(alphaCairn), "orchestrator");
+  assert.equal(sentNotices.length, 1);
+  assert.deepEqual(sentNotices[0]?.target, { nodeId: "worker-a", sessionId: "session-alpha", occurrenceId: "occ-pane-alpha" });
+  assert.equal(sentNotices[0]?.text, roleGuideLine("orchestrator", { name: "alpha", nodeId: "worker-a" }));
+
+  // Repeat after delivery types nothing.
+  await setRole(cairnRef(alphaCairn), "orchestrator");
+  assert.equal(sentNotices.length, 1);
+
+  // Name with -orch alone gives no saved role; saving Orchestrator notifies once.
+  await setRole(cairnRef(namedOrchCairn), "orchestrator");
+  assert.equal(sentNotices.length, 2);
+  assert.equal(sentNotices[1]?.text, roleGuideLine("orchestrator", { name: "build-orch", nodeId: "worker-a" }));
+
+  // Nameless agent gets the nameless line; not-written and possibly-written log diagnostics and retry on explicit re-pick.
+  const diagnosticCount = () => diagnostics.length;
+  nextOutcome = "not-written";
+  await setRole(cairnRef(namelessCairn), "orchestrator");
+  assert.equal(sentNotices.length, 3);
+  assert.equal(sentNotices[2]?.text, roleGuideLine("orchestrator", { name: undefined, nodeId: "worker-a" }));
+  assert.equal(store.roleForRef(cairnRef(namelessCairn)), "orchestrator");
+  assert.equal(diagnosticCount(), 1);
+  nextOutcome = "possibly-written";
+  await setRole(cairnRef(namelessCairn), "orchestrator");
+  assert.equal(sentNotices.length, 4);
+  assert.equal(diagnosticCount(), 2);
+  nextOutcome = "written";
+  await setRole(cairnRef(namelessCairn), "orchestrator");
+  assert.equal(sentNotices.length, 5);
+  await setRole(cairnRef(namelessCairn), "orchestrator");
+  assert.equal(sentNotices.length, 5);
+
+  // Sessionless and offline agents keep the saved role and log one diagnostic line each.
+  const diagnosticsBefore = diagnosticCount();
+  await setRole(cairnRef(noSessionCairn), "orchestrator");
+  await setRole(cairnRef(offlineCairn), "orchestrator");
+  assert.equal(sentNotices.length, 5);
+  assert.equal(store.roleForRef(cairnRef(noSessionCairn)), "orchestrator");
+  assert.equal(store.roleForRef(cairnRef(offlineCairn)), "orchestrator");
+  assert.equal(diagnosticCount(), diagnosticsBefore + 2);
+});
+
+const boundOrch = (tag: string, cairnAgentId: string, startedRole?: "orchestrator") => ({
+  nodeId: "worker-a",
+  message: {
+    type: "agent.state", agentId: `agent-${tag}`, occurrenceId: `occ-${tag}`, paneId: `pane-${tag}`,
+    name: `${tag}-orch`, agentName: `${tag}-orch`, agentKind: "claude", sessionId: `session-${tag}`,
+    cairnAgentId, cairnAgentIdStatus: "bound", ...(startedRole === undefined ? {} : { startedRole }),
+  } as unknown as AgentStateMessage,
+});
+
+void test("only a delivered start brief with the guide line suppresses the first role notice, startedRole alone still notifies", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "sender-brief-guide-notice-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const [briefedOrchId, resumedOrchId, undeliveredOrchId] = [randomUUID(), randomUUID(), randomUUID()];
+  const roster = [boundOrch("briefed", briefedOrchId, "orchestrator"), boundOrch("resumed", resumedOrchId, "orchestrator"), boundOrch("undelivered", undeliveredOrchId, "orchestrator")];
+  const sent: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
+  const notifier = createRoleGuideNotifier({
+    identities: store, roster: () => roster, diagnostics: () => undefined,
+    reports: { submitNotice: (target, text, receipts) => { sent.push({ target, text }); receipts?.written(); receipts?.settled("written"); } },
+  });
+  notifier.recordBriefGuideDelivered("worker-a", "occ-briefed", "orchestrator");
+  const roles = createAgentRolesDisposition(store, () => roster, (event) => notifier.onRoleChanged(event));
+  const operatorContext = makeContext({ sent: [], operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
+  const setRole = async (cairnId: string, role: "orchestrator" | "lane") => {
+    if (roles.disposition.kind === "handler") await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref: { kind: "cairn", node: "worker-a", value: cairnId }, role } }, operatorContext);
+  };
+  await setRole(briefedOrchId, "orchestrator");
+  assert.equal(sent.length, 0);
+  await setRole(resumedOrchId, "orchestrator");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.target.sessionId, "session-resumed");
+  await setRole(undeliveredOrchId, "orchestrator");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]?.target.sessionId, "session-undelivered");
+  await setRole(briefedOrchId, "lane");
+  await setRole(briefedOrchId, "orchestrator");
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2]?.target.sessionId, "session-briefed");
+});
+
+void test("a throwing submitNotice marks the role for retry on the next explicit pick", { timeout: ceiling }, async (context) => {
+  const dir = await mkdtemp(join(tmpdir(), "sender-throw-retry-notice-"));
+  const store = new SenderIdentityStore({ path: join(dir, "sender-identity.sqlite") });
+  context.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const cairnId = randomUUID();
+  const roster = [boundOrch("retry", cairnId)];
+  const sent: Array<Readonly<{ target: NoticeTarget; text: string }>> = [];
+  const diagnostics: string[] = [];
+  let shouldThrow = true;
+  const notifier = createRoleGuideNotifier({
+    identities: store, roster: () => roster, diagnostics: (message) => { diagnostics.push(message); },
+    reports: { submitNotice: (target, text, receipts) => { if (shouldThrow) throw new Error("queue unavailable"); sent.push({ target, text }); receipts?.written(); receipts?.settled("written"); } },
+  });
+  const roles = createAgentRolesDisposition(store, () => roster, (event) => notifier.onRoleChanged(event));
+  const operatorContext = makeContext({ sent: [], operatorAccess: TEST_OPERATOR_ACCESS, inputOrigin: "operator" });
+  const setRole = async () => {
+    if (roles.disposition.kind === "handler") await roles.disposition.handle({ type: "agent.roles.request", requestId: "req", operation: { action: "set", ref: { kind: "cairn", node: "worker-a", value: cairnId }, role: "orchestrator" } }, operatorContext);
+  };
+  await setRole();
+  assert.equal(store.roleForRef({ kind: "cairn", node: "worker-a", value: cairnId }), "orchestrator");
+  assert.equal(sent.length, 0);
+  assert.equal(diagnostics.length, 1);
+  shouldThrow = false;
+  await setRole();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.target.sessionId, "session-retry");
+  await setRole();
+  assert.equal(sent.length, 1);
 });

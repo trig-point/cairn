@@ -16,9 +16,11 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { roleGuideLine } from "@cairn/contract/guides";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { TerminalRecord } from "../src/terminal-record.ts";
+import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
@@ -158,6 +160,15 @@ async function saveStores(root: string, statePath: string, lanes: readonly (obje
   store.close();
 }
 
+function seedTrackedItem(config: CairnConfig, statePath: string, enabled?: true): void {
+  if (!enabled) return;
+  config.sidecar.linear = { connections: {} };
+  const opened = TrackedWorkStore.open(trackedWorkStorePath(statePath), { newItemId: () => "item-1" });
+  if (opened.kind !== "opened") return;
+  opened.store.register({ projectRef: { connectionId: "linear", externalId: "project-1" }, words: "Ship", tier: "now", doneCheck: { kind: "merged-prs" } });
+  opened.store.close();
+}
+
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; allowedOrigins?: string[] },
   report?: {
@@ -183,6 +194,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
+    trackedItem?: true;
     terminals?: true;
     release?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "releaseBuild" | "bootstrapUrl">;
   }): Promise<World> {
@@ -219,6 +231,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     record.close();
   }
   await saveStores(root, config.sidecar.fleet!.statePath, report?.savedLanes, report?.savedMessages);
+  seedTrackedItem(config, config.sidecar.fleet!.statePath, report?.trackedItem);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
@@ -1917,16 +1930,16 @@ void test("an unsupported close is final for the lane", async (context) => {
     && request.payload.text.includes("stays open: this kind cannot be closed.")), "the parent hears why it stays open");
 });
 
-void test("held reports keep the browser epoch and deliver in FIFO order after release", async (context) => {
+void test("held reports keep the holder epoch and deliver in FIFO order after release", async (context) => {
   const world = await startWorld(context);
-  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
+  const holder = await openLane(world);
   const target = { nodeId: LANE_NODE_ID, sessionId: SESSION_ID };
-  browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "browser-feed" }));
-  await waitFor(() => browser.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the browser sees the agent");
-  browser.socket.send(JSON.stringify({ type: "lease.claim", requestId: "browser-claim", ...target }));
-  await waitFor(() => replyTo(browser.messages, "browser-claim", "lease.granted") !== undefined, "the browser's lease");
-  const browserLease = replyTo(browser.messages, "browser-claim", "lease.granted");
-  if (browserLease?.type !== "lease.granted") throw new Error("the browser holds no lease");
+  holder.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "holder-feed" }));
+  await waitFor(() => holder.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the holder sees the agent");
+  holder.socket.send(JSON.stringify({ type: "lease.claim", requestId: "holder-claim", ...target }));
+  await waitFor(() => replyTo(holder.messages, "holder-claim", "lease.granted") !== undefined, "the holder's lease");
+  const holderLease = replyTo(holder.messages, "holder-claim", "lease.granted");
+  if (holderLease?.type !== "lease.granted") throw new Error("the holder holds no lease");
 
   const lane = await openLane(world, undefined, OTHER_SECRET);
   const beforeFirst = requestReportStatus(lane, "00000001");
@@ -1936,8 +1949,8 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
   assert.equal((await reportStatus(lane, "00000002")).status, "queued");
   assert.equal(world.actionRequests.some(request => request.action === "agent.prompt"), false);
 
-  browser.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...target, epoch: browserLease.epoch }));
-  await waitFor(() => replyTo(browser.messages, "release", "lease.released") !== undefined, "the original owner and epoch can release");
+  holder.socket.send(JSON.stringify({ type: "lease.release", requestId: "release", ...target, epoch: holderLease.epoch }));
+  await waitFor(() => replyTo(holder.messages, "release", "lease.released") !== undefined, "the original owner and epoch can release");
   await waitFor(() => world.actionRequests.some(request => request.action === "agent.prompt"), "the first report reached the connector");
   await waitFor(() => replyTo(lane.messages, "second", "prompt.delivered") !== undefined, "the second report is typed");
   assert.deepEqual(world.actionRequests.flatMap(request => request.action === "agent.prompt" ? [request.payload.text] : []),
@@ -1946,10 +1959,10 @@ void test("held reports keep the browser epoch and deliver in FIFO order after r
     .filter(message => ["first", "second"].includes(message.requestId));
   assert.equal(grants.length, 2);
   assert.notEqual(grants[0]?.ownerId, grants[1]?.ownerId);
-  assert.deepEqual(grants.map(grant => grant.epoch), [browserLease.epoch + 1, browserLease.epoch + 2]);
-  await waitFor(() => browser.messages.some(message => message.type === "lease.released"
-    && message.epoch === browserLease.epoch + 2), "the observer saw the second report lease settle");
-  assert.deepEqual(browser.messages.filter(message => message.type === "lease.granted"
+  assert.deepEqual(grants.map(grant => grant.epoch), [holderLease.epoch + 1, holderLease.epoch + 2]);
+  await waitFor(() => holder.messages.some(message => message.type === "lease.released"
+    && message.epoch === holderLease.epoch + 2), "the observer saw the second report lease settle");
+  assert.deepEqual(holder.messages.filter(message => message.type === "lease.granted"
     && ["first", "second"].includes(message.requestId)).map(message => "requestId" in message && message.requestId), []);
   const receipt = await reportStatus(lane, "00000001");
   assert.equal(receipt.status, "written");
@@ -2086,9 +2099,9 @@ void test("report queue caps count and UTF-8 bytes and reclaims expired or disco
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
     } } });
-  const browser = await openBrowser(world, undefined, [SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(PROFILE_TOKEN).toString("base64url")]);
-  browser.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
-  await waitFor(() => replyTo(browser.messages, "hold", "lease.granted") !== undefined, "browser hold");
+  const holder = await openLane(world);
+  holder.socket.send(JSON.stringify({ type: "lease.claim", ...reportTarget, requestId: "hold" }));
+  await waitFor(() => replyTo(holder.messages, "hold", "lease.granted") !== undefined, "holder hold");
   const lane = await openLane(world, undefined, OTHER_SECRET);
   const refusals = [
     { limit: "UTF-8 byte limit", id: "00000010", text: "é".repeat(132_000), queued: 0 },
@@ -2929,4 +2942,69 @@ void test("CAI-7412: a host that can't read who belongs to the fleet says so ins
   const browser = await openBrowser({ sidecar, register: (release: () => void) => { releases.push(release); } } as unknown as World);
   assert.deepEqual(await exchange(browser, { type: "gateway.move.agents.request", requestId: "unread" }),
     { type: "gateway.move.agents.result", requestId: "unread", result: { kind: "fleet-not-read" } });
+});
+
+void test("composed host delivers one orchestrator guide notice through ReportPrompts when a running agent becomes orchestrator", async (context) => {
+  const world = await startWorld(context, {}, { boundPrompt: true, trackedItem: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "role-notice-feed" }));
+  const [webCairn, dirCairn, boardCairn] = [randomUUID(), randomUUID(), randomUUID()];
+  world.control.send(agentList("idle", [
+    { terminal_id: "web-terminal", agent_status: "idle", agent: "claude", name: "web-agent",
+      agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-web" },
+      pane_id: "pane-web", workspace_id: "ws-web", cairn_agent_id: webCairn, cairn_agent_id_status: "bound" },
+    { terminal_id: "dir-terminal", agent_status: "idle", agent: "claude", name: "dir-agent",
+      agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-dir" },
+      pane_id: "pane-dir", workspace_id: "ws-dir", cairn_agent_id: dirCairn, cairn_agent_id_status: "bound" },
+    { terminal_id: "board-terminal", agent_status: "idle", agent: "claude", name: "board-agent",
+      agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-board" },
+      pane_id: "pane-board", workspace_id: "ws-board", cairn_agent_id: boardCairn, cairn_agent_id_status: "bound" },
+  ]));
+  const rowOf = (sessionId: string) => lane.messages.find(message => message.type === "agent.state" && message.sessionId === sessionId);
+  await waitFor(() => [SESSION_ID, "session-web", "session-dir", "session-board"].every(id => rowOf(id) !== undefined), "all four agent rows");
+  const directorRow = rowOf(SESSION_ID)!;
+  const dirTargetRow = rowOf("session-dir")!;
+  assert.ok(directorRow.type === "agent.state" && dirTargetRow.type === "agent.state");
+
+  // Designate lane-target as director so it can invoke director.role.request.
+  const directorRef = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-dir-role", operation: { action: "set", ref: directorRef, role: "director" } }))?.type, "agent.roles.snapshot");
+  const designated = await exchange(browser, { type: "operator.ask.request", requestId: "set-dir", operation: { action: "set-director", ref: directorRef, occurrenceId: directorRow.occurrenceId, expected: null } });
+  assert.ok(designated?.type === "operator.ask.result" && designated.result.kind === "director");
+
+  const prompts = () => world.actionRequests.filter(frame => frame.action === "agent.prompt");
+  const promptBody = (frame: ConnectorActionRequestFrame) => String(frame.payload.text).split("\n").slice(1).join("\n");
+
+  // 1. Web menu promotes web-agent, repeats the same role, then cycles Lane -> Orchestrator on the same session queue.
+  const webRef = { kind: "cairn", node: LANE_NODE_ID, value: webCairn } as const;
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
+  await waitFor(() => prompts().filter(frame => frame.payload.paneId === "pane-web").length === 1, "web menu orchestrator guide notice");
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-repeat", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-lane", operation: { action: "set", ref: webRef, role: "lane" } }))?.type, "agent.roles.snapshot");
+  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-again", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
+  await waitFor(() => prompts().filter(frame => frame.payload.paneId === "pane-web").length >= 2, "second web menu orchestrator guide notice");
+  assert.equal(prompts().filter(frame => frame.payload.paneId === "pane-web").length, 2);
+
+  // 2. Director role tool promotes dir-agent.
+  const dirReply = await exchange(lane, { type: "director.role.request", requestId: "dir-set", paneId: PANE_ID,
+    operation: { action: "set", nodeId: LANE_NODE_ID, occurrenceId: dirTargetRow.occurrenceId } });
+  assert.partialDeepStrictEqual(dirReply, { type: "director.role.result", outcome: "done" });
+  await waitFor(() => prompts().some(frame => frame.payload.paneId === "pane-dir"), "director role orchestrator guide notice");
+
+  // 3. Tracked work board promotes board-agent.
+  const boardReply = await exchange(browser, { type: "tracked-work.orchestrator.set", requestId: "board-set", version: "1", itemId: "item-1", name: "board-agent" });
+  assert.deepEqual(boardReply, { type: "tracked-work.orchestrator.saved", requestId: "board-set", itemId: "item-1" });
+  await waitFor(() => prompts().some(frame => frame.payload.paneId === "pane-board"), "board orchestrator guide notice");
+
+  // Count after all notices settled: two at pane-web (proving the repeat emitted nothing), one at pane-dir, one at pane-board.
+  const sent = prompts();
+  assert.equal(sent.filter(frame => frame.payload.paneId === "pane-web").length, 2);
+  assert.equal(sent.length, 4);
+  for (const [paneId, agentName] of [["pane-web", "web-agent"], ["pane-dir", "dir-agent"], ["pane-board", "board-agent"]] as const) {
+    const match = sent.find(frame => frame.payload.paneId === paneId);
+    assert.ok(match !== undefined, paneId);
+    assert.equal(match.nodeId, LANE_NODE_ID);
+    assert.equal(promptBody(match), roleGuideLine("orchestrator", { name: agentName, nodeId: LANE_NODE_ID })!);
+  }
 });

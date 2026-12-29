@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import { mkdir,readFile,rm,writeFile } from "node:fs/promises";
 import { connect as connectTcp,createServer as createTcpServer,type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,7 +25,7 @@ import { REPOSITORY_LIST_PATH, repositoryListResponseSchema } from "@cairn/contr
 import { SecretValue } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openLocalPage, VALID_TOKEN } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openLocalPage, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
 import { HOST_MOVE_FILE_NAME } from "@cairn/contract/host-move";
 import { MOVE_VIEW_API_PATH } from "@cairn/contract/host-move-view";
 import { roleFaultSender } from "@cairn/connector";
@@ -859,8 +860,8 @@ void test("a composed host seeds the repository record from tracked work and ser
       linear: { tokenPath: join(world.statePath, "..", "linear.key"), reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 } } } } };
     const composed = await composeSidecar(world, config, { onDiagnostic: (message) => world.diagnostics.push(message) });
     try {
-      const { host, port } = composed.address;
-      const answer = await fetch(`http://${host}:${port}${REPOSITORY_LIST_PATH}`, { headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+      const { origin, signIn } = await localPageCredentials(composed.address.port, VALID_TOKEN);
+      const answer = await fetch(origin + REPOSITORY_LIST_PATH, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } });
       assert.deepEqual(repositoryListResponseSchema.parse(await answer.json()).repositories.map((row) => row.repository), ["octo/keel"]);
     } finally {
       await composed.close();

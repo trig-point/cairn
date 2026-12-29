@@ -69,7 +69,7 @@ export const PROVIDER_ENDPOINTS_REASON_TEXT: Readonly<Record<ProviderEndpointsUn
   "not-saved": "Not saved",
 };
 
-/** Sends no Authorization header: the route takes only a Cloudflare Access operator. */
+/** Sends no Authorization header: the route requires a person's browser sign-in. */
 export async function requestProviderEndpoints(request: ProviderEndpointsRequest, signal?: AbortSignal): Promise<ProviderEndpointsResult> {
   const response = await fetch(PROVIDER_ENDPOINTS_PATH, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),

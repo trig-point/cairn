@@ -31,6 +31,7 @@ import {
 	buildWikiResolver,
 	extractH1,
 	extractJiraKeys,
+	isValidSlug,
 	parseDispositionBlock,
 	splitFrontmatter,
 	splitWikilinks,
@@ -40,7 +41,7 @@ import {
 	type TypeSuffix,
 } from "@cairn/core";
 import {runInTurns} from "./turns.ts";
-import {loadCorpus, type Corpus, type CorpusCoverageFailure, type CorpusOptions} from "./corpus.ts";
+import {isTopicCoverageFailure, loadCorpus, type Corpus, type CorpusCoverageFailure, type CorpusOptions} from "./corpus.ts";
 import {getAuditTrail, getDocStatus, type AuditRow, type DocStatus} from "./db-read.ts";
 import {formatCorpusCoverageFailures, ReadError, sanitizeFilesystemRefusalMessage} from "./errors.ts";
 import {isHtmlPath, sanitizeReadPath} from "./read-path.ts";
@@ -53,6 +54,7 @@ import {denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type DenseH
 import {duplicatesOfText, nearDuplicatesScan, type DupHit, type DupPair} from "./dedupe.ts";
 import {
 	suggestLabelsForDoc,
+	suggestLabelsForEmbedText,
 	labelScan,
 	type DocSuggestion,
 	type SuggestedLabel,
@@ -73,6 +75,8 @@ const MAX_SEARCH_LIMIT = 100;
 const LOG_TOP_K = 10;
 /** Caps waiting for the search model inside one search so it finishes below the connector read deadline. */
 export const SEARCH_MODEL_WAIT_MS = 15_000;
+/** Caps the reader's own topic-suggestion wait so a slow model never trips the connector's 30 s stall check. */
+export const TOPIC_SUGGESTION_READER_WAIT_MS = 4_000;
 const MODEL_WAIT_EXPIRED = Symbol("model-wait-expired");
 const MODEL_LOADING_REASON: DenseUnavailableReason = {
 	code: "embedder-not-loaded",
@@ -543,6 +547,81 @@ export async function suggestLabels(req: SuggestLabelsRequest): Promise<SuggestL
 	const all = await runInTurns(labelScan(corpus, index), req.signal);
 	const limit = req.limit && req.limit > 0 ? req.limit : SUGGEST_SCAN_LIMIT;
 	return withUnavailableReason<SuggestLabelsResult>({mode: "scan", available: true, scan: all.slice(0, limit), total: all.length});
+}
+
+export interface TopicSuggestionEntry {
+	readonly slug: string;
+	readonly title: string;
+	readonly confidence: number;
+	readonly support: number;
+	readonly exemplars: readonly string[];
+}
+
+export interface SuggestTopicsForEmbedTextRequest {
+	readonly embedText: string;
+	readonly corpus?: CorpusOptions;
+	readonly waitMs?: number;
+}
+
+export type SuggestTopicsForEmbedTextResult =
+	| Readonly<{status: "ok"; suggestions: readonly TopicSuggestionEntry[]}>
+	| Readonly<{status: "loading"; reason: string}>
+	| Readonly<{status: "unavailable"; reason: string}>;
+
+/** Ranks topic suggestions on the warm reader within 4 s, leaving any cold model load running. */
+export async function suggestTopicsForEmbedText(
+	req: SuggestTopicsForEmbedTextRequest,
+): Promise<SuggestTopicsForEmbedTextResult> {
+	const waitMs = req.waitMs ?? TOPIC_SUGGESTION_READER_WAIT_MS;
+	let waitExpired = false;
+	const work = (async (): Promise<SuggestTopicsForEmbedTextResult> => {
+		const corpus = await loadCorpus(req.corpus);
+		if (waitExpired) return {status: "loading", reason: "still loading"};
+		const nonTopicFailures = corpus.coverageFailures.filter((failure) => !isTopicCoverageFailure(failure, corpus.root));
+		if (nonTopicFailures.length > 0) {
+			const count = nonTopicFailures.length;
+			return {
+				status: "unavailable",
+				reason: `Topic suggestions are unavailable because the corpus had incomplete coverage (${count} failure${count === 1 ? "" : "s"}).`,
+			};
+		}
+		const index = await getVecIndex(corpus);
+		if (waitExpired) return {status: "loading", reason: "still loading"};
+		if (!index) {
+			return {
+				status: "unavailable",
+				reason: "Topic suggestions are unavailable because the embedder or dense index did not load.",
+			};
+		}
+		const computed = await suggestLabelsForEmbedText(corpus, index, req.embedText);
+		if (waitExpired) return {status: "loading", reason: "still loading"};
+		if (computed === null) {
+			return {
+				status: "unavailable",
+				reason: "Topic suggestions are unavailable because the embedder did not produce a passage vector.",
+			};
+		}
+		const titles = new Map(
+			corpus.topics.filter((topic) => isValidSlug(topic.slug)).map((topic) => [topic.slug, topic.title]),
+		);
+		const suggestions: TopicSuggestionEntry[] = computed
+			.filter((suggestion) => suggestion.kind === "topic" && titles.has(suggestion.value))
+			.map((suggestion) => ({
+				slug: suggestion.value,
+				title: titles.get(suggestion.value) ?? "untitled",
+				confidence: suggestion.confidence,
+				support: suggestion.support,
+				exemplars: suggestion.exemplars.slice(0, 2),
+			}));
+		return {status: "ok", suggestions};
+	})();
+	const outcome = await awaitWithin(work, waitMs, () => {
+		waitExpired = true;
+	});
+	if (outcome === MODEL_WAIT_EXPIRED) {
+		return {status: "loading", reason: "still loading"};
+	}
+	return outcome;
 }
 
 /** Default scan cap for the bridge funnel: fewer than label gaps (cross-domain

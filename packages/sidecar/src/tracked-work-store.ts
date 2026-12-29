@@ -74,7 +74,7 @@ export type UpdateResult =
   | Invalid
   | Busy;
 
-export type OrchestratorResult = Readonly<{ kind: "saved" | "not-found" }> | Invalid | Busy;
+export type OrchestratorResult = Readonly<{ kind: "saved"; unchanged?: true }> | Readonly<{ kind: "not-found" }> | Invalid | Busy;
 
 /** The board setting ready for use. It says for which projects the host works out next steps and is never permission to act. */
 export type BoardSetting = TrackedWorkBoardSettingResultMessage["setting"];
@@ -716,8 +716,11 @@ export class TrackedWorkStore {
     const parsed = orchestratorNameSchema.nullable().safeParse(name);
     if (!parsed.success) return invalid(parsed.error.issues);
     return writeTransaction(this.#database, (): OrchestratorResult => {
-      const saved = this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
-      return { kind: saved.changes === 1 ? "saved" : "not-found" };
+      const current = this.#database.prepare("SELECT orchestrator_name FROM tracked_items WHERE item_id = ?").get(itemId);
+      if (current === undefined) return { kind: "not-found" };
+      const previous = typeof current.orchestrator_name === "string" ? current.orchestrator_name : null;
+      this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
+      return previous === parsed.data ? { kind: "saved", unchanged: true } : { kind: "saved" };
     });
   }
 

@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as checkpoint, setTimeout as delay } from "node:timers/promises";
 import { reviewCapacitySampleForWire, type ReviewActivity, type ReviewCalibration } from "@cairn/contract/fleet";
+import { REVIEW_ADMISSION_DIRECTORY, REVIEW_CALIBRATION_RECOVERY_PREFIX } from "@cairn/contract/host-state-list";
 import { reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
 import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
@@ -194,7 +195,7 @@ export async function provisionReviewAdmission(node: string, directory = install
     lstatSync(directory, { bigint: true });
   } catch (error) {
     if (!missing(error)) throw error;
-    const staging = mkdtempSync(join(dirname(directory), ".review-admission-"));
+    const staging = mkdtempSync(join(dirname(directory), `.${REVIEW_ADMISSION_DIRECTORY}-`));
     try {
       const path = join(staging, databaseName);
       const database = new DatabaseSync(path);
@@ -1235,7 +1236,7 @@ export class ReviewAdmission {
         samples.some((sample, index) => !sample.healthy || !natural(sample.at) ||
           (index > 0 && (sample.at <= samples[index - 1]!.at || sample.at - samples[index - 1]!.at > leaseMs))) ||
         this.panels().some(panel => panel.step === id && !panel.settled)) throw new Error("Review calibration recovery pending");
-      const path = join(this.install.path, `recovery-${id}.json`);
+      const path = join(this.install.path, `${REVIEW_CALIBRATION_RECOVERY_PREFIX}${id}.json`);
       const receipt = JSON.stringify({ step: id, approval: step.approval, boot: step.boot, pid: step.pid, birth: step.birth,
         drainedAt: step.drained, launches: this.calibrationLaunches(id), processes: [...this.calibrationMembers], samples });
       const temporary = `${path}.${randomUUID()}.tmp`;

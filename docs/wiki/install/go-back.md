@@ -28,10 +28,20 @@ If this prints a file, start no task. Windows tries that restore again when you 
 If the file is still there, run the block in [Find the update and its backup](#find-the-update-and-its-backup), then
 the restore steps beginning at step 2. If it prints nothing, start each stopped task with
 `Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
-again. If Cairn works now, stop here.
+again. If Cairn works now, and a refusal named an open or damaged update journal, run the block in
+[Find the update and its backup](#find-the-update-and-its-backup) and close that journal with
+`& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here (if
+`close-journal` says the journal is already ended, that is fine; there is nothing left to end).
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
-  `ROLLED-BACK`. Going back would only lose data.
+  `ROLLED-BACK`. Going back would only lose data. If the alert says `FAILED`, or a later update
+  refused because an earlier update's journal is still open or damaged, run the block in
+  [Find the update and its backup](#find-the-update-and-its-backup) and close it with
+  `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed` (if `close-journal` says
+  the journal is already ended, that is fine; there is nothing left to end).
+- **The alert says the update died before it stopped anything: do not go back.** Nothing was stopped
+  or changed. Interrupted updates do not go on by themselves yet; the next update ends that journal
+  and goes on.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
@@ -54,8 +64,10 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-If Windows restarted during the restore of the way back, sign in and wait 15 minutes: Cairn goes on with it by
-itself. After a restart before the restore had begun, nothing goes on by itself: follow this page.
+If Windows restarted during the restore of the way back, sign in and wait for `Cairn-deploy-resume` to
+finish: Cairn goes on with it by itself and ends the update's journal. After any other break, an
+interrupted update does not go on by itself yet: follow this page. The sender and watchdog treat an
+interrupted update as dead once its journal timestamp is at least two minutes old by the host's clock.
 
 No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
 update finish before stopping the tunnel or starting the restore:
@@ -66,12 +78,23 @@ Get-ScheduledTask -TaskName 'Cairn-deploy-runner', 'Cairn-deploy-resume' | Forma
 
 `No MSFT_ScheduledTask objects found` means the machine has no such task, which is fine too.
 
-An update that died has no receipt, so start from its claim:
+An update that died has no receipt. If a refusal named a 64-character digest, put it in `$digest`
+first; otherwise find the newest run whose journal did not end `refused` (an unreadable journal
+counts too):
 
 ```powershell
 $runner  = "$env:USERPROFILE\.local\cairn-deploy-runner"
 $plan    = Get-ChildItem "$runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue | Select-Object -First 1
-$digest  = (Get-ChildItem "$runner\claims" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).Name
+$digest  = ''  # paste the 64-character digest from the refusal, if one was named
+if (-not $digest) {
+  $digest = (Get-ChildItem "$runner\private\runs" -Directory -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Where-Object {
+      $jp = Join-Path $_.FullName 'journal.json'
+      if (-not (Test-Path $jp)) { return $false }
+      try { (Get-Content $jp -Encoding UTF8 -Raw | ConvertFrom-Json).end -ne 'refused' } catch { $true }
+    } | Select-Object -First 1).Name
+}
 if ($plan) { $digest = $plan.Directory.Name -replace '\.stores$' }
 $goFile  = "$runner\go-$digest.json"
 if (-not (Test-Path $goFile)) { $goFile = "$runner\go.json" }
@@ -84,6 +107,7 @@ $release = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.rollback.sha)"
 $new     = "$env:LOCALAPPDATA\Cairn\tools\releases\cairn-$($go.target.sha)"
 $node    = "$env:LOCALAPPDATA\Cairn\tools\node-v$((Get-Content "$new\package.json" -Raw | ConvertFrom-Json).engines.node)\node.exe"
 Test-Path $backup, $release, $new, $node
+Get-Content "$runner\private\runs\$digest\journal.json" -Raw -ErrorAction SilentlyContinue
 Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | ConvertFrom-Json).step }
 ```
 
@@ -91,7 +115,15 @@ Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | Conv
 - `$go.target.sha` must begin with the release named in the alert. If it does not, stop. With an unfinished restore, go on:
   it comes first, and a later alert can name another update.
 - `$go.rollback.sha` is the old release.
-- All four paths must be `True`.
+- All four paths must be `True` for a restore.
+- **The third path, the new release, is `False` and a refusal named a damaged journal:** do not
+  restore. The update died before it changed anything. Close its journal with the Node program that
+  the update task uses, then stop here:
+
+  ```powershell
+  $node = (Get-ScheduledTask -TaskPath '\' -TaskName 'Cairn-deploy-runner').Actions[0].Arguments.Split('"')[1]
+  & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
+  ```
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
 - **The steps have `store-backup` but no `install`:** do not restore. The backup did not finish.
 
@@ -154,7 +186,10 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
 
    ```powershell
    $tasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
+   & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
    ```
+
+   If `close-journal` says the journal is already ended, that is fine; there is nothing left to end.
 
    If it does not work, run the command that the restore printed, with `--replace-changed`. It goes back and
    keeps each changed file beside the saved one. Read first
@@ -168,7 +203,14 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
 
 5. Check that it worked. Run the three commands in
    [Do you need to go back?](#do-you-need-to-go-back) again. Check for `ok`, the old release, and
-   the tasks you started in step 4 `Running`.
+   the tasks you started in step 4 `Running`. Then end the update's journal so the next update can
+   run (if the journal was damaged, this keeps the damaged copy beside it under another name):
+
+   ```powershell
+   & $node "$runner\host-deploy-runner.mts" close-journal $digest went-back
+   ```
+
+   If `close-journal` says the journal is already ended, that is fine; there is nothing left to end.
 
 ## If the restore fails
 

@@ -28,7 +28,7 @@ const MIN_CHARS = 120;
  *  slice (CAI-120 related-docs), where chunking IS the lever. Mirrors embed.py:
  *  `(h1 + "\n") + body[:8000]` after canonicalizing staging content to its
  *  post-promotion form. */
-const EMBED_CHARS = 8000;
+export const EMBED_CHARS = 8000;
 
 const STAGING_CONTROL_KEYS = new Set([
 	"inbox_op",

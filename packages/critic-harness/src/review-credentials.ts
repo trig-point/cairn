@@ -3,6 +3,7 @@ import { openSync, closeSync, constants, fstatSync, readSync, renameSync, unlink
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "@cairn/contract/fleet";
+import { REVIEW_SEAT_CREDENTIALS_PREFIX } from "@cairn/contract/host-state-list";
 import { resolveReviewExecutable, reviewLauncherFingerprint } from "./review-launcher.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 import { installedAdmissionDirectory } from "./review-admission/admission-host.ts";
@@ -21,7 +22,7 @@ type Context = { home: string; codexHome?: string | undefined; path?: string | u
 
 type Observation = { reading: ReviewPreflight; launcher: string; digest: string; at: number; store?: ReviewCodexStore };
 function receiptPath(directory: string, seat: string): string {
-  return join(directory, `seat-credentials-${seat}.json`);
+  return join(directory, `${REVIEW_SEAT_CREDENTIALS_PREFIX}${seat}.json`);
 }
 
 export function recordReviewCredentials(directory: string, seat: string, observation: Observation): void {

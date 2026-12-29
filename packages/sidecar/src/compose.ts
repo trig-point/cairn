@@ -63,7 +63,7 @@ import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup, type AgentRoleRef } from "./sender-identity.ts";
+import { createAgentRolesDisposition, createRoleGuideNotifier, SenderIdentityStore, resumeRolesLookup, storedRoleLookup, type AgentRoleRef, type RoleGuideNotifier } from "./sender-identity.ts";
 import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
@@ -142,7 +142,7 @@ import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
 import { createProviderKeysDispatch } from "./provider-keys.ts";
 import { directorGatewayDisposition } from "./director-gateway.ts";
-import { directorRoleDisposition, directorStarts, operatorStartRole } from "./director-role.ts";
+import { createBoardOrchestratorRoleHandler, directorRoleDisposition, directorStarts, operatorStartRole } from "./director-role.ts";
 import { crewHolders, directorCrewDisposition } from "./director-crew.ts";
 import { repositoryLinkDisposition } from "./repository-link.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
@@ -1082,8 +1082,13 @@ function createGitHubAccessRoutes(config: CairnConfig, vault: CredentialVault | 
   admittedGeneration: (nodeId: string) => number | undefined): GitHubAccessRoutes | undefined {
   if (vault === undefined) return undefined;
   const routes = new GitHubAccessRoutes(config.sidecar, vault, fetch,
-    configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname));
-  uplink?.useGitHubAccess(owner => routes.readToken(owner), admittedGeneration);
+    configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname));
+  uplink?.useGitHubAccess(async (owner, nodeId) => {
+    const token = await routes.readToken(owner);
+    return token.kind === "missing" && nodeId !== config.daemon.nodeId
+      ? { kind: "missing", browserOrigin: configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname) }
+      : token;
+  }, admittedGeneration);
   return routes;
 }
 
@@ -1980,7 +1985,12 @@ async function composeStartedSidecar(
     fenceReadinessTimer: options.fenceReadinessTimer,
     fenceReadinessClock: options.fenceReadinessClock,
   });
-  const agentRoles = createAgentRolesDisposition(senderIdentity, () => consumer.getRoster({ completedOnly: true }));
+  // Connected after `reportPrompts` is built below, so live role changes can submit notices.
+  const roleGuideNotifier: { current?: RoleGuideNotifier } = {};
+  const notifyRoleChanged: RoleGuideNotifier["onRoleChanged"] = (event) => {
+    roleGuideNotifier.current?.onRoleChanged(event);
+  };
+  const agentRoles = createAgentRolesDisposition(senderIdentity, () => consumer.getRoster({ completedOnly: true }), notifyRoleChanged);
   const directorRoleOptions = { feed: consumer, identities: senderIdentity,
     asks: { readDirectorDesignation: () => readDesignatedDirector() }, published: agentRoles.published, onError: (error: Error) => diagnostics(error) };
   const trackedTeams: { lacks?: (teamKey: string) => Promise<boolean> } = {};
@@ -1995,6 +2005,7 @@ async function composeStartedSidecar(
         isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true }),
     observer: composedInputObserver({ config, daemonClient, uplink, machineAuthority }),
     onBriefLost: (nodeId, occurrenceId, brief) => startupAsks.current?.briefLost(nodeId, occurrenceId, brief),
+    onBriefRoleGuideDelivered: (nodeId, occurrenceId, role) => roleGuideNotifier.current?.recordBriefGuideDelivered(nodeId, occurrenceId, role),
   });
   uplink?.useSpawnRelay(spawnRelay);
   uplink?.useMergedPullRequests(createMergedPullRequestsRead(github));
@@ -2056,6 +2067,12 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  roleGuideNotifier.current = createRoleGuideNotifier({
+    identities: senderIdentity,
+    roster: () => consumer.getRoster({ completedOnly: true }),
+    reports: reportPrompts,
+    diagnostics,
+  });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -2316,7 +2333,7 @@ async function composeStartedSidecar(
         callDeadlineMs: config.spawn.daemonCallTimeoutMilliseconds,
         diagnostics,
       }),
-      "director.role.request": directorRoleDisposition(directorRoleOptions),
+      "director.role.request": directorRoleDisposition({ ...directorRoleOptions, onRoleChanged: notifyRoleChanged }),
       "agent.pane-size.set": operatorPaneSizeDisposition({ pinned: pinnedSizes, onError: (error) => diagnostics(error),
         sizeChanged: (nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId) }),
       "director.pane-size.request": directorPaneSizeDisposition({ ...directorRoleOptions, pinned: pinnedSizes,
@@ -2393,6 +2410,12 @@ async function composeStartedSidecar(
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
         }) ?? { kind: "unknown" },
         onKeelSource: recordKeelSource,
+        onOrchestratorNamed: createBoardOrchestratorRoleHandler({
+          identities: senderIdentity,
+          published: agentRoles.published,
+          onRoleChanged: notifyRoleChanged,
+          diagnostics,
+        }),
         directorWait: () => senderIdentity.directorWait(),
         checkDirector: (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks }),
       }),
@@ -2518,7 +2541,7 @@ async function composeStartedSidecar(
       localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: publicPageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
       }),

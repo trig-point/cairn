@@ -283,7 +283,7 @@ void test("no agent and no local token can close the operator's ask about a pres
   const [{ updatedAt }] = at.posted() as unknown as [{ updatedAt: string }];
   const close = { action: "answer", id, updatedAt, answer: "Seen" } as const;
   const refused: [AskOperation, Partial<RouterHandlerContext>][] = [
-    [{ action: "withdraw", id }, lane], [{ action: "update", id, body: "Nothing happened" }, lane], [close, lane], [close, { operatorAuthenticated: true }],
+    [{ action: "withdraw", id }, lane], [{ action: "update", id, body: "Nothing happened" }, lane], [close, lane], [close, {}],
   ];
   for (const [operation, caller] of refused) assert.equal((await ask(operation, caller)).type, "error", operation.action);
   assert.deepEqual(at.posted().map(({ status, body }) => [status, body]), [["open", "Body"]]);

@@ -8,6 +8,7 @@ import {
   boardSettingChangeRequestSchema,
 } from "../tracked-work.ts";
 import type {
+  LocalSignInsChangedMessage,
   FleetHealthGetMessage,
   FleetHealthSnapshotMessage,
   TerminalOpenMessage,
@@ -216,6 +217,10 @@ import type {
   WireMessageType,
 } from "./types.ts";
 
+export const localSignInsChangedSchema = zod.object({
+  "type": zod.literal("local-sign-ins-changed"),
+  "requestId": zod.string().min(1).optional(),
+}).strip();
 export const fleetHealthGetSchema = zod.object({
   "type": zod.literal("fleet.health.get"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
@@ -2010,6 +2015,7 @@ export const trackedWorkOrchestratorSavedSchema = zod.object({
   "type": zod.literal("tracked-work.orchestrator.saved"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "itemId": zod.string().min(1),
+  "roleMissing": zod.literal(true).optional(),
 }).strip();
 export const trackedWorkLiftedStopsGetSchema = zod.object({
   "type": zod.literal("tracked-work.lifted-stops.get"),
@@ -2209,6 +2215,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
     "kind": zod.literal("orchestrator-set"),
     "itemId": zod.string().min(1),
     "state": zod.enum(["running", "ambiguous", "unknown", "not-running"]),
+    "roleMissing": zod.literal(true).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("orchestrator-cleared"),
     "itemId": zod.string().min(1),
@@ -4907,6 +4914,7 @@ export const agentModelRestartResultSchema = zod.object({
 }).strip();
 
 export const wireMessageSchemas = {
+  "local-sign-ins-changed": localSignInsChangedSchema,
   "fleet.health.get": fleetHealthGetSchema,
   "fleet.health.snapshot": fleetHealthSnapshotSchema,
   "terminal.open": terminalOpenSchema,
@@ -5209,6 +5217,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   agentQuestionAnswerSchema,
 ]) as zod.ZodType<ClientMessage>;
 export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminatedUnion("type", [
+  localSignInsChangedSchema,
   fleetHealthSnapshotSchema,
   terminalKeysAcceptedSchema,
   terminalOpenedSchema,
@@ -5411,6 +5420,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentModelRestartSchema,
   agentForgetSchema,
   agentQuestionAnswerSchema,
+  localSignInsChangedSchema,
   fleetHealthSnapshotSchema,
   terminalKeysAcceptedSchema,
   terminalOpenedSchema,
@@ -5523,6 +5533,8 @@ type AssertMutuallyAssignable<DeclaredType, InferredType> =
       : never
     : never;
 
+type LocalSignInsChangedMessageConformance = AssertMutuallyAssignable<LocalSignInsChangedMessage, zod.infer<typeof localSignInsChangedSchema>>;
+void (true satisfies LocalSignInsChangedMessageConformance);
 type FleetHealthGetMessageConformance = AssertMutuallyAssignable<FleetHealthGetMessage, zod.infer<typeof fleetHealthGetSchema>>;
 void (true satisfies FleetHealthGetMessageConformance);
 type FleetHealthSnapshotMessageConformance = AssertMutuallyAssignable<FleetHealthSnapshotMessage, zod.infer<typeof fleetHealthSnapshotSchema>>;

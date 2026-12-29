@@ -6,7 +6,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { parseServerMessage, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
+import { WebSocketServer } from "ws";
+import { parseServerMessage, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
+import { decodeSocketText } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
 import { serviceName, type ServiceSpec } from "@cairn/host-service";
@@ -111,5 +113,44 @@ void test("host readiness announces the sidecar answering over HTTP before its l
     const result = await checkHostReadiness({ ...inputs, config, clock, onHttpReady: () => { upgradedAtAnnouncement.push(upgraded); stop(); } });
     assert.deepEqual(upgradedAtAnnouncement, [false]);
     assert.equal(result.ready, false);
+  });
+});
+
+void test("host readiness uses the numeric IPv6 authority and passphrase for its feed", readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const server = createServer((request, response) => response.end(request.url === "/" ? "index" : ""));
+    context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+    server.listen(0, "::1");
+    await once(server, "listening");
+    const port = (server.address() as { port: number }).port;
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "index.html"), "index");
+    const sidecar = { ...inputs.config.sidecar, bindHost: "::1", port };
+    const sockets = new WebSocketServer({ server, handleProtocols: () => SIDECAR_AUTH_SUBPROTOCOL });
+    context.after(() => {
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
+    });
+    const upgrade = Promise.withResolvers<{ host: string | undefined; protocols: string | undefined }>();
+    sockets.on("connection", (socket, request) => {
+      upgrade.resolve({ host: request.headers.host, protocols: request.headers["sec-websocket-protocol"] });
+      socket.once("message", (bytes) => {
+        const hello = JSON.parse(decodeSocketText(bytes)) as { type: string; requestId: string };
+        assert.equal(hello.type, "hello");
+        socket.send(JSON.stringify({ type: "hello.ack", requestId: hello.requestId, protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX }, capabilities: [], ownerId: "readiness-program" }));
+        socket.once("message", (subscription) => {
+          assert.equal((JSON.parse(decodeSocketText(subscription)) as { type: string }).type, "agent.feed.subscribe");
+          socket.send(JSON.stringify(hostReporting({ claude: "present", codex: "present" })));
+        });
+      });
+    });
+    const result = await checkHostReadiness({ ...inputs, config: { ...inputs.config, sidecar }, services: [],
+      waitForRetry: () => Promise.reject(new Error("Readiness did not reach the feed")) });
+    assert.deepEqual(result, { ready: true });
+    const { host, protocols } = await upgrade.promise;
+    assert.equal(host, `[::1]:${port}`);
+    const expectedToken = SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(sidecar.authToken.reveal()).toString("base64url");
+    assert.ok(protocols?.split(",").map(value => value.trim()).includes(expectedToken), "The feed presents the configured passphrase");
+    assert.ok(protocols?.split(",").map(value => value.trim()).includes(SIDECAR_AUTH_SUBPROTOCOL));
   });
 });

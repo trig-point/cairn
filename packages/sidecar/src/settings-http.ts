@@ -6,16 +6,12 @@ import type { CredentialVault } from "./credential-vault.ts";
 
 export async function verifySettingsOperator(
   request: IncomingMessage,
-  config: CairnConfig["sidecar"],
   verifier: AccessAssertionVerifier | undefined,
 ): Promise<() => boolean> {
   const authorization = request.headers.authorization;
   const identity = await verifier?.verify(request.headers);
   const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-  const passphrase = verifier === undefined || (verifier.acceptsPassphrase === true && operatorAccess === undefined);
-  return () => passphrase
-    ? isLiveOperator({ operatorAuthenticated: bearerMatches(authorization, config.authToken.reveal()) })
-    : authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
+  return () => authorization === undefined && operatorAccess !== undefined && isLiveOperator({ operatorAccess });
 }
 
 /** Whether the page that sent this may save: one at a configured address, or this host's own page while its sign-in lives, also when the config lists that address. */
@@ -26,6 +22,12 @@ export async function savesFromPage(request: IncomingMessage, configured: readon
   if (verifier.ownOrigin?.() !== origin) return false;
   const identity = await verifier.verify(request.headers);
   return identity.kind === "identity" && identity.operatorAccess !== undefined && isLiveOperator({ operatorAccess: identity.operatorAccess });
+}
+
+/** A local host takes credential changes only at the address it actually serves. */
+export async function savesCredentialsFromPage(request: IncomingMessage, configured: readonly string[], verifier: AccessAssertionVerifier | undefined): Promise<boolean> {
+  const allowed = verifier?.localSignIn !== true && request.headers.origin?.startsWith("https://") === true ? configured : [];
+  return await savesFromPage(request, allowed, verifier);
 }
 
 export function bearerMatches(header: string | undefined, token: string): boolean {
@@ -91,14 +93,13 @@ export function serveSettingsRoute<Change>(request: IncomingMessage, response: S
 }
 
 async function runSettingsRoute<Change>(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined, route: SettingsRoute<Change>): Promise<void> {
-  const live = await verifySettingsOperator(request, route.config, verifier);
+  const live = await verifySettingsOperator(request, verifier);
   if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
   if (request.method === "GET") return route.list(response, live);
   const vault = route.vault;
   if (vault === undefined) return replySettings(response, 405, { error: `${route.label} settings are read-only on this host` });
 
-  const configured = request.headers.origin?.startsWith("https://") === true ? route.config.allowedOrigins : [];
-  if (request.method !== "POST" || !await savesFromPage(request, configured, verifier)) return replySettings(response, 403, { error: `${route.label} settings request refused` });
+  if (request.method !== "POST" || !await savesCredentialsFromPage(request, route.config.allowedOrigins, verifier)) return replySettings(response, 403, { error: `${route.label} settings request refused` });
   const busy = { error: `Another ${route.label} save is in progress` };
   if (route.state.saving) return replySettings(response, 409, busy);
   route.state.saving = true;

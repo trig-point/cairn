@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
@@ -33,6 +35,17 @@ async function open(context: TestContext, source: string, adjust: (transport: At
 
 const closeError = async (session: AtomicSession, operationError?: unknown): Promise<unknown> =>
   session.close(operationError).then(() => assert.fail("the session closed clean"), (error: unknown) => error);
+
+void test("the installer directory accepts a real session", native, async context => {
+  const appData = process.env.LOCALAPPDATA;
+  assert.ok(appData);
+  mkdirSync(join(appData, "Cairn"), { recursive: true });
+  const { session } = await open(context, ECHO);
+  await within(context.signal, session.request(Buffer.from("installed"), 30_000));
+  session.complete();
+  const receipt = await within(context.signal, session.close());
+  assert.equal(verifiedAtomicReceipt(receipt), true);
+});
 
 void test("a request and its next through the real transport return a verified receipt, and the run directory is gone", native, async (context) => {
   const opened = await open(context, ECHO);

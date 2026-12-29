@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, stat, unlink, utimes } from "node:fs/promises";
 import { dirname } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export type JournalDirection = "forward" | "open" | "back";
-export type JournalEnd = "completed" | "went-back" | "refused" | "stayed" | "failed";
+export const JOURNAL_ENDS = ["completed", "went-back", "refused", "stayed", "failed"] as const;
+export type JournalEnd = (typeof JOURNAL_ENDS)[number];
 export type JournalAhead = { machine: string; role: "host" | "gateways"; number: number; runsOn: string | null };
 
 type JournalStep = {
@@ -70,7 +72,7 @@ export function isRunJournal(value: unknown): value is RunJournal {
     && value.version === 1 && isJournalName(value.run) && nonempty(value.id) && timestamp(value.startedAt)
     && ["forward", "open", "back"].some(direction => direction === value.direction)
     && (value.directionAt === undefined || timestamp(value.directionAt)) && reason(value.reason)
-    && (value.end === null || ["completed", "went-back", "refused", "stayed", "failed"].some(end => end === value.end))
+    && (value.end === null || JOURNAL_ENDS.some(end => end === value.end))
     && Array.isArray(value.steps) && value.steps.length > 0 && value.steps.every(isStep)
     && new Set(value.steps.map(step => step.name)).size === value.steps.length;
 }
@@ -90,7 +92,32 @@ export async function readRunJournal(path: string): Promise<JournalReading> {
 
 export type JournalWriter = (path: string, text: string) => Promise<void>;
 
-export async function writeRunJournalAtomically(path: string, text: string, replace: (temporary: string, target: string) => Promise<void> = rename): Promise<void> {
+/** Escalating pauses between rename retries while a scanner holds the file (~500 ms total). */
+export const JOURNAL_REPLACE_DELAYS_MS = [20, 40, 80, 140, 220] as const;
+
+/** Retries replacement while another program (such as a Windows scanner) holds the file for a moment. */
+async function replaceWhileHeld(
+  temporary: string,
+  target: string,
+  replace: (temporary: string, target: string) => Promise<void>,
+  pause: (milliseconds: number) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try { await replace(temporary, target); return; } catch (error) {
+      const code = errorCode(error);
+      const waitMs = JOURNAL_REPLACE_DELAYS_MS[attempt];
+      if ((code !== "EPERM" && code !== "EBUSY") || waitMs === undefined) throw error;
+      await pause(waitMs);
+    }
+  }
+}
+
+export async function writeRunJournalAtomically(
+  path: string,
+  text: string,
+  replace: (temporary: string, target: string) => Promise<void> = rename,
+  pause: (milliseconds: number) => Promise<unknown> = delay,
+): Promise<void> {
   const folder = dirname(path);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
@@ -102,7 +129,7 @@ export async function writeRunJournalAtomically(path: string, text: string, repl
     } finally {
       await file.close();
     }
-    await replace(temporary, path);
+    await replaceWhileHeld(temporary, path, replace, pause);
   } catch (error) {
     try { await unlink(temporary); } catch (cleanupError) {
       if (errorCode(cleanupError) !== "ENOENT") throw new AggregateError([error, cleanupError], `Could not save or clean up ${path}`, { cause: cleanupError });

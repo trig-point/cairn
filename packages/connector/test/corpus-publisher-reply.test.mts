@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   CORPUS_RELAY_LOCAL_ERROR_CODES, knowledgeNameReceiptSchema, knowledgeRecordReceiptSchema, type CorpusWriteActionPayload, type CorpusWriteActionResult,
 } from "@cairn/contract/fleet";
+import { aidbWrite, PENDING_TOPIC_SUGGESTIONS_LINE } from "@cairn/corpus-core";
 import { formatWriteRefusal, type WriteErrorCode } from "@cairn/corpus-core/errors";
-import { forwardedToolResult } from "@cairn/corpus-core/write-forwarding";
+import { forwardedToolResult, writeSuccessText } from "@cairn/corpus-core/write-forwarding";
 import fc from "fast-check";
 import {
   GUARD_REFUSAL_PROSE,
@@ -502,6 +503,56 @@ void test("a staged topic proposal keeps the line that says why it waits", () =>
       sha256: "a".repeat(64), outcome: "created"})}`});
   assert.ok(result.outcome === "written" && result.written.kind === "topic-proposal", JSON.stringify(result));
   assert.deepEqual(result.written.writeResult, {topicWarning: why});
+});
+
+void test("publisher-reply preserves a real aidbWrite topic warning with the pending suggestions line and topic roster", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "cairn-publisher-reply-warning-"));
+  const previousConfig = process.env.AIDB_CORPUS_CONFIG;
+  const previousLock = process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+  try {
+    const authoringRoot = join(scratch, "authoring");
+    mkdirSync(join(authoringRoot, "_topics"), { recursive: true });
+    writeFileSync(join(authoringRoot, "_topics", "home.md"), "---\ntitle: Home\ndocs: []\ntickets: []\n---\n", "utf8");
+    const publisherConfig = join(scratch, "publisher.json");
+    writeFileSync(publisherConfig, JSON.stringify({
+      corpusHome: join(scratch, "corpus-home"),
+      remoteUrl: "file:///unused-remote",
+      fetchIntervalMinutes: 5,
+      freshnessWindowMinutes: 15,
+      canonical: { host: hostname().split(".")[0], authoringRoot },
+    }), "utf8");
+    process.env.AIDB_CORPUS_CONFIG = publisherConfig;
+    process.env.CAIRN_CORPUS_WRITE_LOCK_DB = join(scratch, "lock.db");
+
+    const written = await aidbWrite({
+      relativePath: "p/real-warning.md",
+      content: "# Real warning\n\nBody.\n",
+      source: "mcp:test",
+      aidbRoot: authoringRoot,
+    });
+    const text = writeSuccessText(written);
+    const auditLine = `[cairn-mcp audit] ${JSON.stringify({
+      tool: "aidb_write",
+      requested: "p/real-warning.md",
+      resolved: written.absolutePath,
+      sha256: written.contentSha256,
+      outcome: "created",
+    })}`;
+    const interpreted = interpretPublisherReply("write", { isError: false, text, stderr: auditLine });
+    assert.equal(interpreted.outcome, "written");
+    if (interpreted.outcome !== "written" || interpreted.written.kind !== "write") {
+      throw new Error("expected a written write result");
+    }
+    assert.equal(interpreted.written.contentSha256, written.contentSha256);
+    assert.ok(interpreted.written.writeResult?.topicWarning?.includes(PENDING_TOPIC_SUGGESTIONS_LINE));
+    assert.ok(interpreted.written.writeResult?.topicWarning?.includes("`home` | Home"));
+  } finally {
+    if (previousConfig === undefined) delete process.env.AIDB_CORPUS_CONFIG;
+    else process.env.AIDB_CORPUS_CONFIG = previousConfig;
+    if (previousLock === undefined) delete process.env.CAIRN_CORPUS_WRITE_LOCK_DB;
+    else process.env.CAIRN_CORPUS_WRITE_LOCK_DB = previousLock;
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 void test("a root document named like its topic is read from its own audit line", () => {

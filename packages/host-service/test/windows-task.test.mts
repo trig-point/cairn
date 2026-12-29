@@ -1436,3 +1436,134 @@ void test("a Windows start asserts ownership before enabling and running, refuse
   }
   assert.doesNotMatch(script, /Disable-ScheduledTask|Stop-ScheduledTask|Unregister-ScheduledTask|Register-ScheduledTask|TerminateAndWait/u);
 });
+
+void test("Windows removeSelf runs disable, unregister, launcher, interval in order without stopping its own job and names leftovers on failure", async () => {
+  const launcher = `${WORK}\\launchers\\${TASK}.ps1`;
+  const interval = `${launcher}.interval`;
+  const target = { kind: "windows-task", taskName: TASK } as const;
+  const answers = [
+    said("remove-self", { status: "removed", step: null, errors: [], taskRemains: false, launcherRemains: false, intervalRemains: false }),
+    said("remove-self", { status: "not-registered" }),
+    said("remove-self", { status: "incomplete", step: "delete-launcher", errors: ["delete-launcher: file locked"], taskRemains: false, launcherRemains: true, intervalRemains: true }),
+    said("remove-self", { status: "incomplete", step: "disable", errors: ["disable: access denied"], taskRemains: true, launcherRemains: true, intervalRemains: true }),
+  ];
+  const tool = replay(...answers);
+  const service = manager(tool.runTool);
+  assert.deepEqual(await service.removeSelf!(target), { outcome: "removed", name: TASK, definitionPath: launcher });
+  const absent = await service.removeSelf!(target);
+  assert.equal(absent.outcome === "refused" && absent.reason, "not-registered");
+  const leftover = await service.removeSelf!(target);
+  assert.equal(leftover.outcome, "failed");
+  if (leftover.outcome !== "failed") throw new Error("expected failed");
+  assert.match(leftover.message, /the scheduled task .* is gone, but left behind/u);
+  assert.ok(leftover.message.includes(launcher), leftover.message);
+  assert.ok(leftover.message.includes(interval), leftover.message);
+  const disableFailed = await service.removeSelf!(target);
+  assert.equal(disableFailed.outcome, "failed");
+  if (disableFailed.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(disableFailed.step, "disable");
+  assert.match(disableFailed.message, /the scheduled task/u);
+
+  const script = tool.calls[0]!.script;
+  const disableAt = script.indexOf("Disable-ScheduledTask");
+  const unregisterAt = script.indexOf("Unregister-ScheduledTask");
+  const launcherAt = script.indexOf("Remove-Item -LiteralPath $launcherPath");
+  const intervalAt = script.indexOf("Remove-Item -LiteralPath $intervalPath");
+  assert.ok(disableAt > 0 && disableAt < unregisterAt && unregisterAt < launcherAt && launcherAt < intervalAt, "order must be disable, unregister, launcher, interval");
+  assert.doesNotMatch(script, /Stop-ScheduledTask|TerminateAndWait|SendStop/u, "removeSelf must not stop its own running job");
+  assert.equal(tool.remaining(), 0);
+});
+
+void test("Windows removeSelf re-enables the task when unregister fails and catches unexpected script errors with partial state", async () => {
+  const launcher = `${WORK}\\launchers\\${TASK}.ps1`;
+  const target = { kind: "windows-task", taskName: TASK } as const;
+  const answers = [
+    said("remove-self", { status: "incomplete", step: "unregister", errors: ["unregister: access denied"], taskRemains: true, launcherRemains: true, intervalRemains: true }),
+    said("remove-self", { status: "incomplete", step: "unregister", errors: ["unregister: access denied", "re-enable: task disabled"], taskRemains: true, launcherRemains: true, intervalRemains: true }),
+    said("remove-self", { status: "failed", step: "find", message: "find: scheduler unreachable", errors: ["find: scheduler unreachable"], taskRemains: null, launcherRemains: null, intervalRemains: null }, 1),
+    said("remove-self", { status: "failed", step: "delete-launcher", message: "delete-launcher: file locked; read-back: access denied", errors: ["delete-launcher: file locked", "read-back: access denied"], taskRemains: false, launcherRemains: true, intervalRemains: null }, 1),
+  ];
+  const tool = replay(...answers);
+  const service = manager(tool.runTool);
+
+  const unregisterFailed = await service.removeSelf!(target);
+  assert.equal(unregisterFailed.outcome, "failed");
+  if (unregisterFailed.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(unregisterFailed.step, "unregister");
+  assert.match(unregisterFailed.message, /the scheduled task.*unregister: access denied/u);
+
+  const reenableFailed = await service.removeSelf!(target);
+  assert.equal(reenableFailed.outcome, "failed");
+  if (reenableFailed.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(reenableFailed.step, "unregister");
+  assert.ok(reenableFailed.message.includes("unregister: access denied"), reenableFailed.message);
+  assert.ok(reenableFailed.message.includes("re-enable: task disabled"), reenableFailed.message);
+
+  const earlyCatch = await service.removeSelf!(target);
+  assert.equal(earlyCatch.outcome, "failed");
+  if (earlyCatch.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(earlyCatch.step, "find");
+  assert.ok(earlyCatch.message.includes("find: scheduler unreachable"), earlyCatch.message);
+
+  const lateCatch = await service.removeSelf!(target);
+  assert.equal(lateCatch.outcome, "failed");
+  if (lateCatch.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(lateCatch.step, "delete-launcher");
+  assert.ok(lateCatch.message.includes(launcher), lateCatch.message);
+  assert.ok(lateCatch.message.includes("delete-launcher: file locked"), lateCatch.message);
+  assert.ok(lateCatch.message.includes("read-back: access denied"), lateCatch.message);
+
+  // Verify the generated script re-enables after failed unregister and wraps the body in an outer try/catch.
+  const script = tool.calls[0]!.script;
+  const outerTry = script.indexOf("try {\n  $hadTask = $null -ne (Find-Task $name)");
+  const unregisterAt = script.indexOf("Unregister-ScheduledTask");
+  const reenableAt = script.indexOf("Enable-ScheduledTask -TaskPath '\\' -TaskName $name");
+  const readBackAt = script.indexOf("$step = 'read-back'");
+  const outerCatch = script.lastIndexOf("} catch {");
+  assert.ok(outerTry > 0, "outer try must wrap Find-Task and Test-Path");
+  assert.ok(unregisterAt > outerTry && reenableAt > unregisterAt, "Enable-ScheduledTask must follow failed Unregister-ScheduledTask");
+  assert.ok(outerCatch > readBackAt, "outer catch must wrap read-back too");
+  assert.ok(script.slice(outerCatch).includes("status = 'failed'") && script.slice(outerCatch).includes("taskRemains = $taskRemains"), "outer catch must emit partial state");
+  assert.equal(tool.remaining(), 0);
+});
+
+void test("Windows removeSelf re-enables before looking up the task after a failed unregister so a throwing lookup still leaves the task enabled", async () => {
+  const target = { kind: "windows-task", taskName: TASK } as const;
+  const tool = replay(
+    said("remove-self", {
+      status: "incomplete", step: "unregister",
+      errors: ["unregister: access denied", "check-after-re-enable: scheduler rpc unavailable"],
+      taskRemains: true, launcherRemains: true, intervalRemains: true,
+    }),
+    said("remove-self", {
+      status: "failed", step: "unregister",
+      message: "unregister: access denied; check-after-re-enable: scheduler rpc unavailable; read-back: scheduler rpc unavailable",
+      errors: ["unregister: access denied", "check-after-re-enable: scheduler rpc unavailable", "read-back: scheduler rpc unavailable"],
+      taskRemains: true, launcherRemains: null, intervalRemains: null,
+    }, 1),
+  );
+  const service = manager(tool.runTool);
+
+  const incomplete = await service.removeSelf!(target);
+  assert.equal(incomplete.outcome, "failed");
+  if (incomplete.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(incomplete.step, "unregister");
+  assert.ok(incomplete.message.includes("unregister: access denied"), incomplete.message);
+  assert.ok(incomplete.message.includes("check-after-re-enable: scheduler rpc unavailable"), incomplete.message);
+
+  const failedReadBack = await service.removeSelf!(target);
+  assert.equal(failedReadBack.outcome, "failed");
+  if (failedReadBack.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(failedReadBack.step, "unregister");
+  assert.ok(failedReadBack.message.includes("unregister: access denied"), failedReadBack.message);
+  assert.ok(failedReadBack.message.includes("check-after-re-enable: scheduler rpc unavailable"), failedReadBack.message);
+  assert.ok(failedReadBack.message.includes("read-back: scheduler rpc unavailable"), failedReadBack.message);
+
+  const script = tool.calls[0]!.script;
+  const notClearedBlock = script.slice(script.indexOf("if (-not $taskCleared)"));
+  const enableAt = notClearedBlock.indexOf("Enable-ScheduledTask -TaskPath '\\' -TaskName $name");
+  const lookupAt = notClearedBlock.indexOf("Find-Task $name");
+  assert.ok(enableAt > 0, "Enable-ScheduledTask must run when task is not cleared");
+  assert.ok(lookupAt > enableAt, "re-enable must run BEFORE any post-unregister Find-Task lookup so a throwing lookup cannot skip re-enable");
+  assert.equal(tool.remaining(), 0);
+});

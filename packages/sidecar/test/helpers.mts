@@ -1,4 +1,8 @@
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
 import { connect } from "node:net";
 import assert from "node:assert/strict";
 import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_WEBSOCKET_PATH } from "@cairn/contract";
@@ -16,6 +20,7 @@ import {
 export const ALLOWED_ORIGIN = "https://127.0.0.1";
 export const UNTRUSTED_ORIGIN = "https://0.0.0.0";
 export const VALID_TOKEN = Buffer.alloc(16, "a").toString("base64url");
+export const TEST_OPERATOR_ACCESS = { email: "local operator", expiresAt: Number.MAX_SAFE_INTEGER };
 // Assembled from labels so the config guard's hostname detector sees no literal to flag.
 export const ACCESS_TEAM_DOMAIN = ["cairn-lane", "example", "test"].join(".");
 // The schema constrains an audience tag to the 64 lowercase hex characters Cloudflare issues.
@@ -131,6 +136,24 @@ export async function startHandshakeTestSidecar(
   return await withTestDeadline(startSidecar(config, options), "sidecar startup");
 }
 
+export async function startLocalSignInTestSidecar(context: TestContext, options: StartSidecarOptions, config = sidecarConfig({ authToken: VALID_TOKEN })): Promise<SidecarHandle> {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-test-sign-in-"));
+  try {
+    const handle = await startHandshakeTestSidecar(config, { ...options, localSignIns: { path: join(directory, "sign-ins.json") } });
+    context.after(async () => {
+      try {
+        await closeTestSidecar(handle);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    });
+    return handle;
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export async function closeTestSidecar(handle: SidecarHandle): Promise<void> {
   await withTestDeadline(handle.close(), "sidecar close");
 }
@@ -138,6 +161,7 @@ export async function closeTestSidecar(handle: SidecarHandle): Promise<void> {
 export async function rawUpgrade(
   handle: SidecarHandle,
   options: Readonly<{
+    authority?: string;
     headers?: readonly string[];
     path?: string;
   }> = {},
@@ -168,7 +192,7 @@ export async function rawUpgrade(
     socket.once("connect", () => {
       const requestLines = [
         `GET ${options.path ?? "/ws"} HTTP/1.1`,
-        `Host: ${handle.address.host}:${handle.address.port}`,
+        `Host: ${options.authority ?? `${handle.address.host}:${handle.address.port}`}`,
         "Upgrade: websocket",
         "Connection: Upgrade",
         `Sec-WebSocket-Key: ${VALID_WEBSOCKET_KEY}`,

@@ -6,6 +6,11 @@ import type {
 import type {
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
+export type LocalSignInsChangedMessage = {
+  type: "local-sign-ins-changed";
+  requestId?: string | undefined;
+};
+
 export type FleetHealthGetMessage = {
   type: "fleet.health.get";
   requestId: string;
@@ -1864,6 +1869,7 @@ export type TrackedWorkOrchestratorSavedMessage = {
   type: "tracked-work.orchestrator.saved";
   requestId: string;
   itemId: string;
+  roleMissing?: true | undefined;
 };
 
 export type TrackedWorkLiftedStopsGetMessage = {
@@ -2077,6 +2083,7 @@ export type TrackedWorkDirectorResultMessage = {
     kind: "orchestrator-set";
     itemId: string;
     state: "running" | "ambiguous" | "unknown" | "not-running";
+    roleMissing?: true | undefined;
   } | {
     kind: "orchestrator-cleared";
     itemId: string;
@@ -4544,6 +4551,7 @@ export type ClientMessage =
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
+  | LocalSignInsChangedMessage
   | FleetHealthSnapshotMessage
   | TerminalKeysAcceptedMessage
   | TerminalOpenedMessage

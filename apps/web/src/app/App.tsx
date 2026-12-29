@@ -1,3 +1,4 @@
+import { LocalSignInsProvider } from "./LocalSignIns.js";
 import { MachineNameSaveContext } from "../features/settings/fleet/FleetSettingsSection.tsx";
 import type { SaveMachineName } from "../shared/fleet/model.ts";
 import { RailGroupsContext } from "../features/fleet/state/useRailGroups.ts";
@@ -153,6 +154,7 @@ export function App({
     const traded = await redeemSignInCode(code);
     if ("problem" in traded) return traded.problem;
     setLocalSignIn(traded.signIn);
+    if (hasPendingSignOuts()) setNeedsSignOutRetry(true);
     return undefined;
   }, []);
   const checkSignIn = useCallback(async (notice?: string) => {
@@ -268,8 +270,8 @@ export function App({
   if (fleetSource === undefined) {
     return (
       <>
-        {signInExpired ? <ExpiredSignInBanner /> : null}
         <LiveApp auth={managedAuth} />
+        {signInExpired ? <ExpiredSignInBanner /> : null}
       </>
     );
   }
@@ -766,6 +768,7 @@ function AppContent({
                         <CorpusProvider value={corpusTransport}>
                           <CorpusInboxProvider value={inboxTransport ?? fallbackInboxTransport}>
                             <FleetSourceProvider source={fleetSource}>
+                              <LocalSignInsProvider>
                               <ComposerDraftReleaser />
                               {/* At the top, where a phone's toast leaves the message box and Send free. */}
                               <Toaster position="top-center" />
@@ -787,6 +790,7 @@ function AppContent({
                                 </MachineUpdateProvider>
                                 </TerminalProvider>
                               </OperatorAskProvider>
+                              </LocalSignInsProvider>
                             </FleetSourceProvider>
                           </CorpusInboxProvider>
                         </CorpusProvider>

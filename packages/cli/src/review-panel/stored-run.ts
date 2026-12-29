@@ -30,6 +30,7 @@ export interface PanelRunFacts {
   readonly cleanBefore: boolean;
   readonly filesNotInPatch: readonly string[];
   readonly brief: string;
+  readonly pullRequest?: Readonly<{ number: number; repository?: string | undefined }> | undefined;
   readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
   readonly setUpAt: string;
@@ -64,14 +65,16 @@ function storedSeat({ askedModel, askedEffort, votes, cannotRunHere, result }: P
 /** Everything the store keeps that the run's end cannot change, read right after the last reviewer settled. */
 export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
   const { head, base, brief } = facts;
+  const repository = await repositoryOf(git, facts.baseRemote);
   return {
-    version: 1 as const, runId: facts.runId, repository: await repositoryOf(git, facts.baseRemote), commit: head,
+    version: 1 as const, runId: facts.runId, repository, commit: head,
     tree: await git("rev-parse", "--verify", "--end-of-options", `${head}^{tree}`),
     targetBranch: facts.targetBranch, targetCommit: base, mergeBase: await singleMergeBase(git, base, head),
     changedFiles: (await git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", `${base}...${head}`, "--")).split("\0").filter(Boolean),
     filesNotInPatch: [...facts.filesNotInPatch], cleanBefore: facts.cleanBefore,
     brief: { text: brief, bytes: Buffer.byteLength(brief), sha256: createHash("sha256").update(brief).digest("hex") },
     seats: facts.seats.map(storedSeat),
+    ...(facts.pullRequest && { pullRequest: { repository: facts.pullRequest.repository ?? repository, number: facts.pullRequest.number } }),
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
     setUp: facts.setUp, setUpAt: facts.setUpAt,
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),

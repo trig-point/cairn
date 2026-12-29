@@ -13,8 +13,9 @@ import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {createForwardWrite} from "../src/forward/forward-write.ts";
+import {SUGGEST_TOPICS_INTERNAL_READ} from "@cairn/contract";
 import {createForwardRead} from "../src/forward/forward-read.ts";
-import {exchangeCorpusReadRelay, exchangeCorpusRelay, type RelayTimer} from "../src/forward/relay-client.ts";
+import {exchangeCorpusReadOnce, exchangeCorpusReadRelay, exchangeCorpusRelay, type RelayTimer} from "../src/forward/relay-client.ts";
 import {resolveWriteRoute} from "../src/forward/route.ts";
 import {cairnConfig, configHome, fakeRelay} from "./support.mts";
 
@@ -513,6 +514,49 @@ void test("an older connector on this machine turns a knowledge read into an upg
 	socket.emit("connect"); socket.emit("data", Buffer.from(`${JSON.stringify(older)}\n`)); socket.emit("end");
 	assert.deepEqual(await pending, {ok: false, sent: false, code: "knowledge-read-upgrade-required",
 		message: "Upgrade this machine's connector to read knowledge. Nothing was sent."});
+});
+
+void test("non-retried post-write suggestion reads make one connection attempt and cap the relay timeout", async () => {
+	const request: CorpusReadLocalRequest = {
+		relay: 1,
+		type: "connector.corpus.read",
+		requestId: "suggest-once-1",
+		canonicalNodeId: "canonical-node",
+		tool: SUGGEST_TOPICS_INTERNAL_READ,
+		arguments: {embed_text: "# Note\n"},
+	};
+	let attempts = 0;
+	const down = await exchangeCorpusReadOnce(
+		{socketPath: "unused", nodeId: "canonical-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 5_000},
+		request,
+		() => () => undefined,
+		() => {
+			attempts += 1;
+			const socket = new Socket();
+			queueMicrotask(() => socket.emit("error", Object.assign(new Error("connect ENOENT"), {code: "ENOENT"})));
+			return socket;
+		},
+	);
+	assert.equal(attempts, 1);
+	assert.equal(down.ok, false);
+	assert.equal(down.code, "connector-relay-down");
+
+	let seenTimeoutMs: number | undefined;
+	let seenRetry: boolean | undefined;
+	const forward = createForwardRead(
+		() => Promise.resolve({
+			route: "forward",
+			target: {socketPath: "unused", nodeId: "canonical-node", canonicalNodeId: "canonical-node", replyTimeoutMilliseconds: 65_000},
+		}),
+		(target, _req, options) => {
+			seenTimeoutMs = target.replyTimeoutMilliseconds;
+			seenRetry = options?.retry;
+			return Promise.resolve({ok: false, sent: false, code: "connector-relay-down", message: "down"});
+		},
+	);
+	await forward(SUGGEST_TOPICS_INTERNAL_READ, {embed_text: "# Note\n"}, {timeoutMs: 5_000, retry: false});
+	assert.equal(seenRetry, false);
+	assert.ok(seenTimeoutMs !== undefined && seenTimeoutMs > 0 && seenTimeoutMs <= 5_000);
 });
 
 void test("an older connector on this machine turns a topic naming into an upgrade refusal", async () => {

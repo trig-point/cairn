@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -54,14 +55,14 @@ function recordingTable(handled: ClientMessage[]): RouterDispositionTable {
 }
 
 function connect(router: MessageRouter, laneNodeId: string | undefined,
-  authority: Pick<SidecarConnection, "operatorAuthenticated" | "operatorAccess" | "accessRequired" | "setupHostCurrent" | "laneCredentialCurrent" | "revoked"> = {}): LaneTestSocket {
+  authority: Pick<SidecarConnection, "operatorAccess" | "setupHostCurrent" | "laneCredentialCurrent" | "revoked"> = {}): LaneTestSocket {
   const socket = new LaneTestSocket();
   router.onConnection({
     socket: socket as unknown as WebSocket,
     version: 33,
     peerCapabilities: [],
     ownerId: "lane-owner",
-    inputOrigin: authority.operatorAuthenticated === true ? "operator" : "automation",
+    inputOrigin: authority.operatorAccess !== undefined ? "operator" : "automation",
     ...(laneNodeId === undefined ? {} : { laneNodeId }),
     ...authority,
   });
@@ -80,9 +81,9 @@ void test("usage checks authority and version before returning a strict bounded 
   let reads = 0;
   let connection: RouterHandlerContext | undefined;
   const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
-    onConnectionOpen: (opened) => { if (opened.operatorAuthenticated) connection = opened; },
+    onConnectionOpen: (opened) => { if (opened.operatorAccess !== undefined) connection = opened; },
     readUsageSnapshot: () => { reads += 1; return { ...usage, email: "private@example.invalid", credential: "private-credential" }; } });
-  const operator = connect(router, undefined, { operatorAuthenticated: true });
+  const operator = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
   for (const [socket, frame, code, requestId] of [
     [connect(router, undefined, { setupHostCurrent: () => true }), { ...usageGet, version: 3 }, "unauthorized", usageGet.requestId],
     [operator, { ...usageGet, version: 3 }, "unknown-message-type", usageGet.requestId],
@@ -111,7 +112,7 @@ void test("a Gemini read that fails or answers wrongly leaves the Claude and Cod
     const logged: unknown[] = [];
     const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
       diagnostics: (...words: unknown[]) => { logged.push(words); }, readUsageSnapshot: () => usage, readGeminiUsage: gemini });
-    const socket = connect(router, undefined, { operatorAuthenticated: true });
+    const socket = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
     sendUsage(socket);
     // In the same turn: no reply waits for Gemini.
     const reply = socket.sentFrames.at(-1);
@@ -141,7 +142,7 @@ void test("usage.get limits is refused from browsers, omitted without the flag e
     readUsageSnapshot: () => { snapshotReads += 1; return usage; },
     readGeminiUsage: readGemini,
   });
-  const operator = connect(router, undefined, { operatorAuthenticated: true });
+  const operator = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
   const lane = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
 
   sendUsage(operator, { ...usageGet, limits: true } as typeof usageGet);
@@ -191,7 +192,7 @@ void test("the balancers' machines travel beside the snapshot, and a failed read
   ] as const) {
     const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
       readUsageSnapshot: () => usage, readBalancerMachines });
-    const socket = connect(router, undefined, { operatorAuthenticated: true });
+    const socket = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
     sendUsage(socket);
     const reply = socket.sentFrames.at(-1);
     assert.deepEqual(reply?.type === "usage.snapshot" && [JSON.parse(reply.snapshot), reply.balancers], [usage, sent]);
@@ -215,7 +216,7 @@ void test("usage drops expired, backpressured and no longer admitted replies at 
   }
   const wallTime = Date.now();
   context.mock.timers.enable({ apis: ["Date"], now: wallTime });
-  const operator = connect(router, undefined, { accessRequired: true,
+  const operator = connect(router, undefined, {
     operatorAccess: { email: "operator@example.invalid", assertion: "verified", expiresAt: wallTime + 1 } });
   afterRead = () => context.mock.timers.tick(1);
   sendUsage(operator);

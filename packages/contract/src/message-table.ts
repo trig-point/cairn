@@ -1370,6 +1370,13 @@ const reviewCredentialReading = {
 } as const satisfies import("./wire-fields.ts").FieldDefinition;
 
 export const wireMessageTable = {
+  "local-sign-ins-changed": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "local-sign-ins-changed" },
+      requestId: { ...requestIdField, optional: true },
+    },
+  },
   "fleet.health.get": {
     direction: "client-to-server",
     fields: {
@@ -2335,6 +2342,7 @@ export const wireMessageTable = {
       type: { kind: "literal", value: "tracked-work.orchestrator.saved" },
       requestId: usageRequestIdField,
       itemId: nonEmptyStringField,
+      roleMissing: { kind: "literal", value: true, optional: true },
     },
   },
   "tracked-work.lifted-stops.get": {
@@ -2547,7 +2555,11 @@ export const wireMessageTable = {
           "already-tracked": { itemId: nonEmptyStringField },
           "initiative-added": { initiativeId: nonEmptyStringField },
           "initiative-already-tracked": { initiativeId: nonEmptyStringField },
-          "orchestrator-set": { itemId: nonEmptyStringField, state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES } },
+          "orchestrator-set": {
+            itemId: nonEmptyStringField,
+            state: { kind: "enum", values: NAMED_ORCHESTRATOR_STATES },
+            roleMissing: { kind: "literal", value: true, optional: true },
+          },
           "orchestrator-cleared": { itemId: nonEmptyStringField },
           "directed-crews": { crews: { kind: "array", items: { kind: "string", pattern: AGENT_NAME_PATTERN } } },
           "paid-agents": { agents: { kind: "array", items: { kind: "object", fields: {

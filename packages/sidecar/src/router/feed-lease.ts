@@ -722,8 +722,7 @@ export class FeedLeaseRouterController {
     if (isAutomationConnection(context)) {
       return this.isLiveConnection(context) && isLiveAutomation(context);
     }
-    return context.revoked?.aborted !== true
-      && context.setupHostCurrent === undefined && (context.accessRequired !== true || isLiveOperator(context));
+    return isLiveOperator(context);
   }
 
   private matchesSetupTarget(context: RouterHandlerContext, route: SetupRoute): boolean {
@@ -1262,7 +1261,7 @@ export class FeedLeaseRouterController {
     if (holder?.laneNodeId !== undefined) return `Session held by a lane on ${holder.laneNodeId}`;
     if (holder?.automationExpiresAt !== undefined) return "Session held by a service connection";
     if (holder?.browserSocket !== true) return "Session held by another connection";
-    return holder.operatorAccess !== undefined || holder.operatorAuthenticated === true
+    return holder.operatorAccess !== undefined
       ? "Open or restarting in Cairn Web. Retry a minute after that ends."
       : "Session held by a browser";
   }
@@ -1513,7 +1512,6 @@ export class FeedLeaseRouterController {
       ...this.spawnTicket(message),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
-      // A live operator, not only the right to write: a host without Access lets any page write.
       ...(!setup && !isAutomationConnection(context) && isLiveOperator(context) ? { operator: true as const } : {}),
       ...(read === undefined ? { profile: null } : { readApprovedProfile: () => read(this.connectionSignal(context)) }),
       isCurrent: () => setup
@@ -1835,7 +1833,7 @@ export class FeedLeaseRouterController {
    * not awaited: a wrap-up takes minutes, and the connection's queue must keep renewing its lease.
    */
   private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage, context: RouterHandlerContext): void {
-    const current = () => context.accessRequired === true ? isLiveOperator(context) : this.hasMutationCredential(context);
+    const current = () => isLiveOperator(context);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {
       return;
@@ -2070,7 +2068,9 @@ export class FeedLeaseRouterController {
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!this.requireCurrent(requestId, context, current())) return;
     const requiresPaneProof = !isLiveOperator(context);
-    const operator = context.operatorAccess?.email ?? `local:${context.ownerId}`;
+    const access = context.operatorAccess;
+    const operator = access?.email ?? `local:${context.ownerId}`;
+    const previewOwner = access?.assertion === undefined ? ["connection", access?.localOwnerId ?? context.ownerId] : ["access", access.email];
     const before = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     const launch = this.startRelease?.launchForRelease?.(nodeId, startAttemptId);
     if (confirmed && launch?.management === 1 && requiresPaneProof) {
@@ -2099,7 +2099,7 @@ export class FeedLeaseRouterController {
     const latestExpiry = now + START_RELEASE_CONFIRMATION_MS;
     const expiresAt = confirmed ? Number(confirmationToken?.split(".", 1)[0]) : latestExpiry;
     const signature = createHmac("sha256", this.startReleaseKey)
-      .update(JSON.stringify([operator, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
+      .update(JSON.stringify([previewOwner, nodeId, startAttemptId, reservation, expiresAt, launch?.generation, pane])).digest("hex");
     const token = `${expiresAt}.${signature}`;
     if (!confirmed) {
       context.send({ type: "agent.spawn.release.result", requestId, nodeId, startAttemptId, outcome: "confirm",

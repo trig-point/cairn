@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { REVIEW_RESERVATION_LOCK_PREFIX } from "@cairn/contract/host-state-list";
 
 export type ReservationLock = Readonly<{ name: string; release(): void }>;
 
@@ -14,7 +15,7 @@ const reportedUnreadable = new Set<string>();
 
 /** Held until release or until this process ends, however it ends. */
 export function takeReservationLock(directory: string): ReservationLock {
-  const name = `review-${randomUUID()}.lock`;
+  const name = `${REVIEW_RESERVATION_LOCK_PREFIX}${randomUUID()}.lock`;
   const database = new (sqlite().DatabaseSync)(join(directory, name));
   try {
     // Exclusive, because a read cannot see a lock that only refuses other writers.

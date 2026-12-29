@@ -62,7 +62,10 @@ async function askAddress(options: HostStartOptions, uplinkHostname: string, num
 async function restingReason(environment: ConfigEnvironment): Promise<string | undefined> {
   const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (reading.kind === "unreadable") return `can't read ${reading.path}: ${reading.cause}; not asking who is host`;
-  return reading.kind === "run" && reading.run.end === null ? `move ${reading.run.id} is running; not asking who is host` : undefined;
+  if (reading.kind !== "run" || reading.run.end !== null) return undefined;
+  // Once the move knows another machine is ahead, stop resting so an old restored host stops serving.
+  if (reading.run.steps.some(({ ahead }) => ahead !== undefined)) return undefined;
+  return `move ${reading.run.id} is running; not asking who is host`;
 }
 
 /** Throws NotHostError unless the record names this machine and its public address does not name another. */

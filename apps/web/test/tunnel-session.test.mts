@@ -208,9 +208,12 @@ void test("a host that says it has no Cloudflare is never shown as one, whatever
   const servedLocation = servedAt(LAN_ORIGIN);
   const plain = await renderLoginPage({ servedLocation }, undefined, { signInMode: "passphrase" });
   assert.match(plain, /Enter your passphrase/u);
+  const accessOnLoopback = await renderLoginPage({ servedLocation: servedAt("http://127.0.0.1:4319") }, undefined, { signInMode: "access" });
+  assert.match(accessOnLoopback, /data-walk="login-passphrase"/u);
   const local = await renderLoginPage({ servedLocation }, undefined, { signInMode: "local", signInNotice: "Signed out. Run cairn open.", enterCode: () => Promise.resolve(undefined) });
-  assert.match(local, /Run cairn open on the host computer[\s\S]*name="code"[\s\S]*role="alert">Signed out\. Run cairn open\.[\s\S]*Sign in with a passphrase instead/u);
+  assert.match(local, /Run cairn open on the host computer[\s\S]*name="code"[\s\S]*role="alert">Signed out\. Run cairn open\./u);
   assert.doesNotMatch(plain + local, /Cloudflare/u);
+  assert.doesNotMatch(local, /login-passphrase/u);
 });
 
 void test("pinned origin with a refusal offers the passphrase disclosure and form", async () => {

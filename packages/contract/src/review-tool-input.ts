@@ -258,6 +258,7 @@ const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up",
 
 export const panelRunInput = z.strictObject({
   pullRequestAgent: pullRequestAgentRecord.optional(),
+  pullRequest: z.strictObject({ repository: repositoryName, number: z.number().int().positive() }).optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
@@ -328,14 +329,25 @@ export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
 /** A stored round's findings in the form the repair check reads. */
 export const storedRepairFindings = z.array(roundInput.shape.findings.element
-  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true }).strip());
+  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true })
+  .extend({ reason: z.string().optional() }).strip());
+
+/** Holds a merge until somebody answers it: critical, touching something sensitive, or sorted by nobody. */
+export function isOpenAndSerious({ assessment, critical, touches }: Pick<z.output<typeof storedRepairFindings>[number], "assessment" | "critical" | "touches">): boolean {
+  if (assessment === "false_positive" || assessment === "hallucination") return false;
+  return critical !== false || touches === undefined || touches.length > 0;
+}
+
+export const repairMoveGrounds = ["old", "not-live", "low"] as const;
+export type RepairMoveGround = (typeof repairMoveGrounds)[number];
 
 const repairQuestion = {
   repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
+  targetBranch: trimmedText,
   /** Every model that wrote part of the repair by its full name, or "person". */
   authors: z.array(trimmedText).min(1).max(20),
-  /** Findings intentionally left out of the repair, each with the ticket tracking it. */
-  moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText })).max(200),
+  /** Findings intentionally left out of the repair, each with the ticket tracking it and ground when required. */
+  moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText, ground: z.enum(repairMoveGrounds).optional() })).max(200),
 };
 export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });
 export type RepairStart = z.output<typeof repairStartInput>;
@@ -343,8 +355,9 @@ export type RepairStart = z.output<typeof repairStartInput>;
 export const repairToolInput = z.strictObject({
   repo: z.string().describe("Absolute path of a checkout of the repository."), repository: z.string().describe("owner/name"),
   pr: z.number().int().positive(), head: z.string().describe("Full commit ID of the pull request's head."),
+  targetBranch: z.string().optional().describe("Target branch of the pull request (default: main)."),
   authors: z.array(z.string()).min(1).describe('Every model that wrote part of the repair by its full name, or "person".'),
-  moved: z.array(z.string()).optional().describe("<finding ID>=<ticket> for each finding a ticket has now."),
+  moved: z.array(z.string()).optional().describe("<finding>=<ticket>[:old|not-live|low] for each finding a ticket has now. Serious findings require a ground."),
   requestId: z.string().describe("8 to 128 lowercase letters or digits. The same ID returns the same run's answer."),
 });
 export type RepairToolInput = z.output<typeof repairToolInput>;
@@ -353,11 +366,15 @@ export const repairRecordInput = z.strictObject({
   text: z.string().min(1).max(256 * 1024),
 });
 export type RepairRecord = z.output<typeof repairRecordInput>;
-export type RepairFinding = Readonly<{ id: string; severity: string; places: readonly string[]; summary: string; state: "open" | "optional" | "closed" }>;
+export type RepairFinding = Readonly<{
+  name: string; commit: string; round: string; id: string; severity: string; places: readonly string[]; summary: string;
+  state: "open" | "optional" | "closed"; serious: boolean; reason?: string;
+}>;
+export type RepairFindingRef = Readonly<{ name: string; commit: string; round: string; id: string }>;
 /** What the host gives a command that may start the check. */
 export type RepairReady = Readonly<{ result: "ready"; reviewed: string; mergeBase: string; targetBranch: string;
   findings: readonly RepairFinding[]; reviewDigest: string; models: readonly string[] }>;
-export type RepairReceipt = RepairRecord & Readonly<{ targetBranch: string; result: "pass" | "fail"; machine: string; receivedAt: string }>;
+export type RepairReceipt = RepairRecord & Readonly<{ findings: readonly RepairFindingRef[]; result: "pass" | "fail"; machine: string; receivedAt: string }>;
 export type RepairAnswer = Readonly<{ result: "pass" | "fail"; receipt: RepairReceipt }> | Readonly<{ result: "not-needed" }>
   | Readonly<{ result: "not-checked"; cause: string; receipt?: RepairReceipt }> | Readonly<{ result: "not-read"; cause: string }>;
 

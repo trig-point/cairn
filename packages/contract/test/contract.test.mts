@@ -1071,6 +1071,12 @@ void test("the director's tracked-work message is strict, leaves a bad address o
     assert.deepEqual(parseServerMessage(answer(code)), answer(code));
   }
   assert.throws(() => parseServerMessage(answer("host-unreachable")), "the caller's own words are not the host's");
+  const missingRole = { type: "tracked-work.director.result", requestId: "r", result: { kind: "orchestrator-set", itemId: "item-1", state: "running", roleMissing: true } };
+  assert.deepEqual(parseServerMessage(missingRole), missingRole);
+  assert.throws(() => parseServerMessage({ ...missingRole, result: { ...missingRole.result, roleMissing: false } }));
+  const savedMissing = { type: "tracked-work.orchestrator.saved", requestId: "r", itemId: "item-1", roleMissing: true };
+  assert.deepEqual(parseServerMessage(savedMissing), savedMissing);
+  assert.throws(() => parseServerMessage({ ...savedMissing, roleMissing: false }));
 });
 
 void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { BOOTSTRAP_URL_FILE_NAME, BUILD_CAPABILITIES_FILE, SOURCE_REVISION_INPUT_FILE_NAME } from "./config-values.ts";
 import {
   RELEASE_BUILD_UNKNOWN,
@@ -46,6 +47,13 @@ export function readReleaseBuild(
     }
     directory = parent;
   }
+}
+
+// Read once at process startup so `cairn --version`, `cairn guide`, and `guide_read` report one build.
+const PROCESS_RELEASE_BUILD = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), () => undefined);
+
+export function processReleaseBuild(): string {
+  return PROCESS_RELEASE_BUILD;
 }
 
 /** Where the installer bundle of `build` is downloaded from; undefined unless the release's own stamp names that build. */

@@ -84,7 +84,7 @@ function CorpusProvenance({ nodeId, relativePath, readerAvailable = true }: Corp
     ? readTimeLabel(listing)
     : readerAvailable && hasReaderDocument ? documentReadTimeLabel(document) : null;
   return (
-    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
+    <div className="corpus-titlebar-strip flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 pb-2 text-xs text-muted-foreground">
       <BackToAgents walk="corpus-fleet-nav" />
       <Link
         data-walk="corpus-inbox-nav"
@@ -192,7 +192,7 @@ export function CorpusPage(): React.JSX.Element {
     : <p role="status" className="p-4 text-caution">host-unreachable · {corpusHost}</p>;
   if (listing?.kind === "no-corpus") {
     return (
-      <CorpusDesktop className="flex h-screen flex-col">
+      <CorpusDesktop className="flex h-[var(--cairn-page-height,100vh)] flex-col p-4">
         <CorpusProvenance {...resolvedSearch} readerAvailable={false} />
         {unreachable}
         <NoCorpusConfigured />
@@ -202,7 +202,7 @@ export function CorpusPage(): React.JSX.Element {
   return (
     // The route is the whole page here, giving AidbView's own h-full a height
     // to resolve against; without it, the shell is content-tall.
-    <CorpusDesktop className="flex h-screen flex-col">
+    <CorpusDesktop className="flex h-[var(--cairn-page-height,100vh)] flex-col p-4">
       <CorpusProvenance {...resolvedSearch} />
       {unreachable}
       <TabStrip />

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
-import { AtomicSessionError, type AtomicReceiptFacts } from "@cairn/host-service";
+import { AtomicOpenError, AtomicSessionError, type AtomicReceiptFacts } from "@cairn/host-service";
 import type { WindowsJobToolOptions } from "@cairn/host-service/windows-job-tool";
 import { receiptWatch, runWindowsReviewJob } from "../src/review-job-windows.ts";
 import { runReviewPreparation, runSeatCli, type SeatProcessGate } from "../src/seat-cli-process.ts";
@@ -210,6 +210,7 @@ void test("an unverified Windows job says what was seen, on stderr too", async c
       `outcome deadline; guardian deadline, folderRemoved yes, ${rest("yes")}`],
     ["no answer", error({ guardian: "no answer", folderRemoved: undefined, seen: { ...seen, streamsDrained: undefined } }), 100,
       `outcome unconfirmed; guardian no answer, folderRemoved not checked, ${rest("no", "not checked")}`],
+    ["closed while staging", new AtomicOpenError("closed", "staged"), 100, "outcome atomic open closed; waiting for staged; ownTimeOver no"],
     ["no receipt", new Error("unknown text --token fixture"), 100, "outcome no receipt; ownTimeOver no"],
   ] as const;
   for (const [name, failure, endedAt, words] of rows) {

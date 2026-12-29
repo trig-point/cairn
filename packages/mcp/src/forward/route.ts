@@ -120,8 +120,9 @@ export function sidecarTargetFor(config: CairnConfig, canonicalNodeId: string): 
 	const origin = sidecar.allowedOrigins[0];
 	if (!sidecar.authToken.isConfigured() || origin === undefined) return undefined;
 	const token = Buffer.from(sidecar.authToken.reveal(), "utf8").toString("base64url");
+	const host = sidecar.bindHost === "::1" ? "[::1]" : sidecar.bindHost;
 	return {
-		url: `ws://${sidecar.bindHost}:${String(sidecar.port)}${SIDECAR_WEBSOCKET_PATH}`,
+		url: `ws://${host}:${String(sidecar.port)}${SIDECAR_WEBSOCKET_PATH}`,
 		protocols: [SIDECAR_AUTH_SUBPROTOCOL, `${SIDECAR_TOKEN_SUBPROTOCOL_PREFIX}${token}`],
 		origin,
 		canonicalNodeId,

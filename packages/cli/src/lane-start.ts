@@ -43,10 +43,10 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  --parent names an orchestrator, director or their lane. Searches this machine, then --machine.\n"
   + "  --parent-machine limits --parent to one machine during --resume.\n"
   + "  --standalone starts a top-level lane with no parent.\n"
-  + "  --ticket requires --parent <name> or --standalone. --managed also requires --ticket, a key such as ABC-123, of a team in a connected Linear workspace.\n"
-  + "  For automatic placement, omit --machine and use a relative workspace in --cwd.\n"
-  + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse runs with --bypass on a Mac only.\n"
-  + "  Resume and Claude or Codex starts without --managed require --machine.\n"
+  + "  --ticket takes a key such as ABC-123, of a team in a connected Linear workspace. Without --parent or --standalone it takes the calling agent. --managed requires --ticket.\n"
+  + "  For automatic placement, use --managed, omit --machine and use a relative workspace in --cwd.\n"
+  + "  Without --machine or --managed, a fresh start uses this machine. Muse runs with --bypass on a Mac only.\n"
+  + "  --resume requires --machine.\n"
   + "  --one-shot closes the lane after its DONE report reaches its parent.\n"
   + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
   + "  cairn lane recent\n"
@@ -360,10 +360,9 @@ function ownLoginProfile(kind: string | undefined): { profile?: null } {
   return kind === "muse" || kind === "gemini" ? { profile: null } : {};
 }
 
-function checkLaneTicket(ticket: string | undefined, parent: string | undefined, standalone: boolean): void {
+function checkLaneTicket(ticket: string | undefined): void {
   if (ticket === undefined) return;
   if (!isLaneTicketKey(ticket)) throw new Error("lane-start-usage");
-  if (parent === undefined && !standalone) throw new Error("lane-start-usage");
 }
 
 function needsLaunchPins(kind: string | undefined, model: string | undefined, effort: string | undefined): boolean {
@@ -413,10 +412,10 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
   const normalizedKind = supportedAgentKindFor(rawKind);
   const model = values.model ?? template?.model;
   const effort = values.effort ?? template?.effort;
-  if ((machine === undefined && ((values.managed !== true && normalizedKind !== "muse" && normalizedKind !== "gemini") || values.resume !== undefined))
+  if ((machine === undefined && values.resume !== undefined)
     || (values.managed === true && values.ticket === undefined)
     || (values.standalone === true && values.parent !== undefined)) throw new Error("lane-start-usage");
-  checkLaneTicket(values.ticket, values.parent, values.standalone === true);
+  checkLaneTicket(values.ticket);
   checkOneShot(normalizedKind, positionals[1]!, values);
   checkOrchestrator(values);
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
@@ -989,7 +988,6 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
       const config = await readConfig();
       const connector = config.connector;
       if (connector === undefined) { options.warn("cairn: connector not configured"); return exitCode; }
-      const guarded = ticket !== undefined;
       stage = "spawn-relay-unavailable";
       const { credential, key } = await loadRelayIdentity();
       try {
@@ -1004,8 +1002,11 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
             return [];
           }
         };
-        const parentName = guarded || standalone === true ? command.parentName
+        const parentName = standalone === true ? command.parentName
           : command.parentName ?? await callerParent(config, options.environment, readAgents);
+        if (ticket !== undefined && standalone !== true && parentName === undefined) {
+          throw new Error("parent-unconfirmed");
+        }
         stage = "spawn-relay-unavailable";
         const socket = resolveSpawnRelaySocketPath(connector.paths.stateRoot);
         // The host takes --orchestrator only from the director's proven pane, on every message of the start.
@@ -1015,7 +1016,8 @@ export async function runLaneStartCommand(commandArgs: readonly string[], option
         };
         if (command.oneShot && parentName === undefined) { options.warn(`cairn: ${ONE_SHOT_NEEDS_PARENT}`); return exitCode = 2; }
         if (managed && ticket !== undefined) {
-          exitCode = await runGuardedLaneStart(command, ticket, firstPrompt, invokedAt, connector, credential, send,
+          const managedCommand = parentName === undefined ? command : { ...command, parentName };
+          exitCode = await runGuardedLaneStart(managedCommand, ticket, firstPrompt, invokedAt, connector, credential, send,
             attempt => sendAfterStaleFence(socket, key, options, attempt), start, endLine, value => { stage = value; });
           return exitCode;
         }

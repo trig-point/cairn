@@ -1,9 +1,10 @@
 import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type AgentSpawnedMessage, type FleetResolvableAgent, type ServerMessage } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
+import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import { checkNamedDirector, matchNamedDirector, DIRECTOR_REFUSALS } from "./named-director.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
+import { toGroupable, type AgentRoleRef, type RoleChangeEvent, type RoleSetter, type SenderIdentityStore } from "./sender-identity.ts";
 import type { DirectorStarts } from "./spawn-relay.ts";
 
 const OPERATOR_SET = "the operator set this role";
@@ -13,10 +14,11 @@ const refused = (reason: string): Answer => ({ outcome: "refused", reason });
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster">;
-  identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "setDirectorRole" | "clearDirectorRole" | "recordDirectorStart">;
+  identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "setDirectorRole" | "setDirectorRoleWithPrevious" | "clearDirectorRole" | "recordDirectorStart">;
   asks: Readonly<{ readDirectorDesignation(): DirectorDesignation | null }>;
   /** Shows the open pages a role that was written here. */
   published: () => void;
+  onRoleChanged?: ((event: RoleChangeEvent) => void) | undefined;
   onError: (error: Error) => void;
 }>;
 
@@ -31,6 +33,11 @@ const keyOf = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(re
 function publish({ published, onError }: Options): void {
   try { published(); }
   catch (error: unknown) { onError(new Error("A director's role was saved but open pages were not told", { cause: error })); }
+}
+
+function notifyRoleChanged({ onRoleChanged, onError }: Options, event: RoleChangeEvent): void {
+  try { onRoleChanged?.(event); }
+  catch (error: unknown) { onError(new Error("A director's role was saved but the role guide notice failed", { cause: error })); }
 }
 
 export function directorStarts(options: Options): DirectorStarts {
@@ -89,13 +96,17 @@ export function directorRoleDisposition(options: Options): RouterDispositionTabl
       return refused("the agent's ID is not confirmed yet, try again");
     }
     if (action === "set") {
-      if (!options.identities.setDirectorRole(refs, director)) return refused(OPERATOR_SET);
-    } else {
-      const cleared = options.identities.clearDirectorRole(refs);
-      if (cleared === "operator-set") return refused(OPERATOR_SET);
-      if (cleared === "none") return { outcome: "done", reason: "no role to take back" };
+      const saved = options.identities.setDirectorRoleWithPrevious(refs, director);
+      if (!saved.written) return refused(OPERATOR_SET);
+      publish(options);
+      notifyRoleChanged(options, { refs, previousRole: saved.previousRole, effectiveRole: "orchestrator", explicitChoice: true, agent: target });
+      return { outcome: "done" };
     }
+    const cleared = options.identities.clearDirectorRole(refs);
+    if (cleared === "operator-set") return refused(OPERATOR_SET);
+    if (cleared === "none") return { outcome: "done", reason: "no role to take back" };
     publish(options);
+    notifyRoleChanged(options, { refs, previousRole: undefined, effectiveRole: undefined, explicitChoice: false, agent: target });
     return { outcome: "done" };
   }
   return { kind: "handler", handle({ requestId, paneId, operation }, context) {
@@ -171,5 +182,61 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
       if (reply.type !== "agent.spawn.placement" || reply.result === undefined) return reply;
       return missing(reply.result) ? { ...reply, orchestratorRole: "not-set" } : reply;
     },
+  };
+}
+
+export type BoardOrchestratorRoleOutcome = Readonly<{ roleMissing?: true }>;
+
+/** Saves Orchestrator for a uniquely named running agent with no stored role; otherwise returns roleMissing. */
+export function createBoardOrchestratorRoleHandler(options: Readonly<{
+  identities: Pick<SenderIdentityStore, "effectiveStoredRole" | "setOrchestratorRoleIfUnset">;
+  published: () => void;
+  onRoleChanged?: ((event: RoleChangeEvent) => void) | undefined;
+  diagnostics: (message: string) => void;
+}>) {
+  const notify = (event: RoleChangeEvent): void => {
+    try { options.onRoleChanged?.(event); }
+    catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      options.diagnostics(`Board orchestrator role guide notice failed: ${detail}`);
+    }
+  };
+  return (agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter): BoardOrchestratorRoleOutcome => {
+    try {
+      const { cairnAgentIdStatus } = agent.message;
+      if (cairnAgentIdStatus === "unproven" || cairnAgentIdStatus === "store-unreadable") {
+        if (changed) {
+          options.diagnostics(`Board orchestrator role for ${agent.message.name} on ${agent.nodeId} not saved: agent ID is not confirmed yet.`);
+        }
+        return { roleMissing: true };
+      }
+      const [first, ...rest] = agentRefs(toGroupable(agent));
+      if (first === undefined) {
+        if (changed) {
+          options.diagnostics(`Board orchestrator role for ${agent.message.name} on ${agent.nodeId} not saved: agent has no session yet.`);
+        }
+        return { roleMissing: true };
+      }
+      const refs = [first, ...rest] as const;
+      const saved = options.identities.setOrchestratorRoleIfUnset(refs, director);
+      if (saved.outcome === "existing") {
+        if (saved.role === "orchestrator") {
+          notify({ refs, previousRole: "orchestrator", effectiveRole: "orchestrator", explicitChoice: true, agent });
+          return {};
+        }
+        return { roleMissing: true };
+      }
+      try { options.published(); }
+      catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        options.diagnostics(`Board orchestrator role was saved but open pages were not told: ${detail}`);
+      }
+      notify({ refs, previousRole: undefined, effectiveRole: "orchestrator", explicitChoice: false, agent });
+      return {};
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      options.diagnostics(`Board orchestrator role update failed: ${detail}`);
+      return { roleMissing: true };
+    }
   };
 }

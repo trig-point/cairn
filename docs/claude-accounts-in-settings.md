@@ -1,6 +1,6 @@
 # Claude accounts in Settings
 
-Settings, Providers, lists the accounts TeamClaude holds on the gateway machine. You need no setup: open Settings, Providers, signed in through Cloudflare Access.
+Settings, Providers, lists the accounts TeamClaude holds on the gateway machine. You need no setup: open Settings, Providers, signed in to Cairn at its localhost or public address.
 
 ## Before the first account
 
@@ -72,7 +72,7 @@ A paid key is not a Claude account: the row reads "No accounts" when only paid k
 ### Start an agent on a paid key
 
 - On the start page, choose Claude and then "Paid key: <name>" under account. "Subscriptions" is the default (it reads "Subscriptions or <name>" while a paid key is switched on, because such a start can bill it), and drafts and templates don't keep the choice. The confirmation shows "Paid key: <name>". Only a signed-in operator can start on a paid key.
-- The list of keys needs a Cloudflare Access sign-in. Without one the field offers only "Subscriptions".
+- Sign in to Cairn to see paid keys. You can choose "Subscriptions" without a person’s sign-in.
 - A resume of a listed conversation shows its saved choice and can't change it. For one the list doesn't hold, choose under account: a paid conversation is refused with the name of its key until you pick that key. The agent's row reads "Paid key: <name>".
 - Claude's own sub-agents and a `claude` started from the agent's shell use the paid key too, and so does a conversation opened there with `/resume`. An agent that it starts through Cairn uses the subscriptions.
 - "Paid conversation, not on its key" means the agent has a paid conversation open and was not started on its key. It can't switch permissions, and Cairn doesn't restart it by itself: resume the conversation in Cairn Web.

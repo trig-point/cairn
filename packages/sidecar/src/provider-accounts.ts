@@ -3,14 +3,14 @@ import {
   PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
-import { canonicalBrowserOrigin, type CairnConfig } from "@cairn/contract/config";
+import type { CairnConfig } from "@cairn/contract/config";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { GatewayPause, GatewayWrite } from "./gateway-pause.ts";
-import { readSettingsJson, replySettings, verifySettingsOperator } from "./settings-http.ts";
+import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "./settings-http.ts";
 
 /** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
 export const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
@@ -73,7 +73,7 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
   };
 }
 
-/** Takes only a Cloudflare Access operator: a bearer token, or a host with no verifier, is refused. */
+/** Requires a person signed in at the host's own address or through Cloudflare Access. */
 export function createOperatorPostHandler<
   Request extends Readonly<{ balancer: string; op: string }>, Result extends Readonly<{ status: string; reason?: string }>,
 >(
@@ -90,15 +90,12 @@ export function createOperatorPostHandler<
   const diagnosticName = label.toLowerCase();
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (verifier === undefined || verifier.acceptsPassphrase === true) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const live = await verifySettingsOperator(request, config, verifier);
+    const live = await verifySettingsOperator(request, verifier);
     if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const origin = request.headers.origin;
-    const sameOrigin = origin?.startsWith("https://") === true
-      && config.allowedOrigins.some((allowed) => canonicalBrowserOrigin(allowed) === origin);
-    if (request.method !== "POST" || !sameOrigin) return replySettings(response, 403, refused);
+    if (request.method !== "POST" || !await savesCredentialsFromPage(request, config.allowedOrigins, verifier)) return replySettings(response, 403, refused);
     const parsed = schema.safeParse(await readSettingsJson(request));
     if (!parsed.success) return replySettings(response, 400, refused);
+    if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
     const { balancer, op } = parsed.data;
     const polled = op === poll?.op;
     if (!polled) onDiagnostic(`${diagnosticName}: ${balancer} ${op} requested`);

@@ -35,7 +35,7 @@ import { SpawnForm } from "../../features/spawn/components/SpawnForm.js";
 import { TerminalForm } from "../../features/spawn/components/TerminalForm.js";
 import { SpawnChoice } from "../../features/spawn/components/SpawnChoice.js";
 import { Shell } from "../layout/Shell.tsx";
-import { useOptionalAuth } from "../auth.js";
+import { isPersonContext, personNeeded, useOptionalAuth, type AuthContext } from "../auth.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { stuckRailActions } from "./StuckRailActions.tsx";
 import { railRowShell } from "./RailRowShell.tsx";
@@ -81,7 +81,8 @@ const PAID_LISTS: Record<PaidKeyKind, Readonly<{ queryKey: readonly string[]; re
  * Exported for its test, which loads it through Vite, where Knip cannot see it.
  * @public
  */
-export function usePaidKeys(operator: boolean) {
+export function usePaidKeys(auth: AuthContext | null) {
+  const operator = isPersonContext(auth);
   const [kind, setKind] = useState<PaidKeyKind>();
   const list = PAID_LISTS[kind ?? "claude"];
   const read = useQuery({
@@ -91,7 +92,8 @@ export function usePaidKeys(operator: boolean) {
     retry: false,
     gcTime: 0,
   });
-  return { ...paidKeyChoices(read.data, read.isError, kind), paidKeysKind: kind, readPaidKeys: setKind };
+  const choices = paidKeyChoices(operator ? read.data : undefined, operator && read.isError, kind);
+  return { ...choices, paidKeysUnread: operator ? choices.paidKeysUnread : personNeeded(auth), paidKeysKind: kind, readPaidKeys: setKind };
 }
 
 /** A start with something to say stays on the form until the person opens the agent. */
@@ -127,7 +129,7 @@ export function SpawnPage(): React.JSX.Element {
     retry: false,
     gcTime: 0,
   });
-  const { paidKeys, switchedOn, paidKeysUnread, paidKeysKind, readPaidKeys } = usePaidKeys(auth?.accessSession === true);
+  const { paidKeys, switchedOn, paidKeysUnread, paidKeysKind, readPaidKeys } = usePaidKeys(auth);
   const queryClient = useQueryClient();
   const saveTemplate = useMutation({
     mutationFn: (template: SavedLaneTemplate) => saveLaneTemplate({ accessToken, template }),

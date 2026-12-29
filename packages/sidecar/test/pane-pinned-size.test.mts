@@ -1,3 +1,4 @@
+import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -319,7 +320,7 @@ void test("the operator's switch is stored for every device, each change is told
   const replies: ServerMessage[] = [];
   const press = async (keep: boolean, operatorAuthenticated = true) => {
     await disposition.handle({ type: "agent.pane-size.set", requestId: "press", nodeId: NODE, paneId: PANE, cairnAgentId: "cairn-one", keep },
-      { operatorAuthenticated, ownerId: "page", send: (reply: ServerMessage) => replies.push(reply) } as unknown as RouterHandlerContext, 0);
+      { ...(operatorAuthenticated ? { operatorAccess: TEST_OPERATOR_ACCESS } : {}), ownerId: "page", send: (reply: ServerMessage) => replies.push(reply) } as unknown as RouterHandlerContext, 0);
     await Promise.resolve();
   };
   state(pinned, PHONE);

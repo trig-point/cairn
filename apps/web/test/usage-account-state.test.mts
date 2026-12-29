@@ -41,11 +41,11 @@ const weekly = { status: "unavailable" } as const;
 const account = (displayLabel: string, accountState: "active" | "refused") => ({
   provider: "claude" as const, displayLabel, observedAt, accountState, fiveHour: weekly, weekly });
 
-function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResult, client = new QueryClient(), accessSession = true): string {
+function settingsMarkup(reading: UsageReading, codexList?: ProviderAccountsResult, client = new QueryClient(), operator = true): string {
   if (codexList !== undefined) client.setQueryData(["settings", "provider-accounts", "codex"], codexList);
   const usage = { read: () => reading, subscribe: () => () => undefined, activate: () => () => undefined, refresh: () => undefined };
   return renderToStaticMarkup(createElement(QueryClientProvider, { client },
-    createElement(Section, { accessSession, usage, fleetLive: true })));
+    createElement(Section, { operator, usage, fleetLive: true })));
 }
 const providerRows = (markup: string): string[] => markup.split("<li class=\"grid gap-2 border-t").slice(1);
 const links = (markup: string) => [...markup.matchAll(/<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/gu)].map((match) => [match[2], match[1]]);
@@ -125,10 +125,10 @@ void test("a Settings row with no account to show says which case applies", () =
   const waiting = { status: "unavailable", reason: "waiting-for-observation", lastObservedAt: null } as const;
   const unconfigured = { status: "unconfigured" } as const;
   const stale = { status: "unavailable", reason: "stale", lastObservedAt: observedAt } as const;
-  const rowsFor = (usage: typeof waiting | typeof unconfigured | typeof stale, list?: ProviderAccountsResult, accessSession = true) => {
+  const rowsFor = (usage: typeof waiting | typeof unconfigured | typeof stale, list?: ProviderAccountsResult, operator = true) => {
     const client = new QueryClient();
     if (list !== undefined) for (const balancer of ["claude", "codex"]) client.setQueryData(["settings", "provider-accounts", balancer], list);
-    return providerRows(settingsMarkup({ kind: "ready", providers: { claude: usage, codex: usage } }, undefined, client, accessSession)).slice(0, 2);
+    return providerRows(settingsMarkup({ kind: "ready", providers: { claude: usage, codex: usage } }, undefined, client, operator)).slice(0, 2);
   };
   const empty: ProviderAccountsResult = { status: "available", observedAt, accounts: [] };
   for (const [usage, list, codexLines, claudeLines] of [
@@ -251,13 +251,13 @@ void test("a Settings row keeps each account's state and sign-in, shows no numbe
   assert.deepEqual(links(settingsMarkup({ ...reading, balancers: {} })).filter(([, href = ""]) => href.startsWith("http://")), []);
 });
 
-void test("a host without an Access session does not ask for the Codex list", () => {
+void test("Settings only asks for provider lists for a signed-in person", () => {
   const reading = { kind: "ready", providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } } as const;
-  for (const accessSession of [true, false]) {
+  for (const operator of [true, false]) {
     const client = new QueryClient();
-    const rows = providerRows(settingsMarkup(reading, undefined, client, accessSession));
+    const rows = providerRows(settingsMarkup(reading, undefined, client, operator));
     const query = client.getQueryCache().find({ queryKey: ["settings", "provider-accounts", "codex"] });
-    assert.equal((query?.options as { enabled?: boolean } | undefined)?.enabled, accessSession);
+    assert.equal((query?.options as { enabled?: boolean } | undefined)?.enabled, operator);
     assert.doesNotMatch(rows[1] ?? "", /Live list unavailable/u);
   }
 });

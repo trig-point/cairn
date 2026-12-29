@@ -26,15 +26,15 @@ void test("CI layout accepts the configured workflow and rejects missing result 
   workflow.jobs["ci-result"]!.needs.push("windows");
   assert.throws(() => checkCiLayout(stringify(workflow)), /must need exactly its result jobs/u);
 });
-void test("CI layout accepts always() and !cancelled() for the result jobs and refuses a second condition on ci-result", () => {
+void test("CI layout accepts only !cancelled() for the result jobs and refuses a second condition on ci-result", () => {
   const source = stringify(ciInForm("workflow_dispatch"));
   const withCondition = (job: string, condition: string) => { const workflow = parse(source) as { jobs: Record<string, { if?: string }> }; workflow.jobs[job]!.if = condition; return stringify(workflow); };
   const ready = "(github.event_name != 'pull_request' || github.event.pull_request.draft == false)";
-  for (const [job, condition] of [["ci-result", "${{ always() }}"], ["ci-result", "${{ !cancelled() }}"], ["platform-result", `\${{ always() && ${ready} }}`], ["platform-result", `\${{ !cancelled() && ${ready} }}`]] as const) {
+  for (const [job, condition] of [["ci-result", "${{ !cancelled() }}"], ["platform-result", `\${{ !cancelled() && ${ready} }}`]] as const) {
     assert.doesNotThrow(() => checkCiLayout(withCondition(job, condition)), `${job}: ${condition}`);
   }
-  for (const [job, condition] of [["ci-result", `\${{ !cancelled() && ${ready} }}`], ["ci-result", `\${{ always() && ${ready} }}`], ["ci-result", "${{ success() }}"], ["platform-result", "${{ always() }}"], ["platform-result", "${{ !cancelled() }}"]] as const) {
-    assert.throws(() => checkCiLayout(withCondition(job, condition)), /must run after failures, with exactly one of these conditions/u, `${job}: ${condition}`);
+  for (const [job, condition] of [["ci-result", "${{ always() }}"], ["platform-result", `\${{ always() && ${ready} }}`], ["ci-result", `\${{ !cancelled() && ${ready} }}`], ["ci-result", `\${{ always() && ${ready} }}`], ["ci-result", "${{ success() }}"], ["platform-result", "${{ always() }}"], ["platform-result", "${{ !cancelled() }}"]] as const) {
+    assert.throws(() => checkCiLayout(withCondition(job, condition)), /must run after failures and end with a cancelled run/u, `${job}: ${condition}`);
   }
 });
 void test("CI layout accepts a shard in the Windows group only when the Windows job has a shard matrix", () => {
@@ -155,6 +155,11 @@ function uploadLayout(edit: (workflow: UploadLayout) => void = () => undefined):
 void test("CI layout accepts the test-results upload job and its first timing entries", () => {
   assert.doesNotThrow(() => uploadLayout());
   assert.doesNotThrow(() => checkTargetEdits(timing(undefined, undefined, "test-results"), timing(10, 2, "test-results")));
+});
+void test("CI layout accepts the pinned report download and refuses an unapproved version", () => {
+  const download = (uses: string) => uploadLayout(({ jobs }) => { jobs["test-results"]!.steps[0]!.uses = uses; });
+  assert.doesNotThrow(() => download("actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"));
+  assert.throws(() => download("actions/download-artifact@v5"), /unapproved action/u);
 });
 void test("CI layout keeps the upload of test results apart from every result", () => {
   const testStep = (workflow: UploadLayout, job: string) => workflow.jobs[job]!.steps.find((step) => step.name === "Root script tests")!;

@@ -1,5 +1,5 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
+  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
 } from "@cairn/contract";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
@@ -10,7 +10,7 @@ export const SIGN_OUT_FAILED = "Could not end or save the sign-out.";
 export const SIGN_IN_RETRY_MS = 3_000;
 /** A use is reported this often at most; the host writes it down no more often either. */
 export const USE_REPORT_INTERVAL_MS = 60 * 60 * 1_000;
-const REQUEST_LIMIT_MS = 5_000;
+export const REQUEST_LIMIT_MS = 5_000;
 
 export type SignInStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -56,7 +56,9 @@ export function takeSignInCode(address: Pick<Location, "hash" | "pathname" | "se
 
 /** Trades the one-time code for a sign-in and keeps it in this browser. */
 export async function redeemSignInCode(code: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<Readonly<{ signIn: string } | { problem: string }>> {
+  let previous: string | undefined;
   try {
+    previous = readLocalSignIn(storage);
     // Tried first, so that a browser that keeps nothing doesn't use up the code. Other tabs follow the real key.
     const trial = `${LOCAL_SIGN_IN_STORAGE_KEY}.trial`;
     storage!.setItem(trial, "1");
@@ -72,6 +74,11 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
     const reply = await response.json() as { signIn?: unknown; error?: unknown } | null;
     if (response.ok && typeof reply?.signIn === "string") {
       storage!.setItem(LOCAL_SIGN_IN_STORAGE_KEY, reply.signIn);
+      if (previous !== undefined && previous !== reply.signIn) {
+        void endLocalSignIn(previous, send, storage).catch((error: unknown) => {
+          console.error("Could not end the previous sign-in", error);
+        });
+      }
       return { signIn: reply.signIn };
     }
     if (typeof reply?.error === "string") return { problem: reply.error };
@@ -82,7 +89,7 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
 }
 
 /** Only "ended" says that this sign-in is over. */
-export type HostSignIn = SignInReading | "ended" | "unreadable" | "no-answer";
+export type HostSignIn = SignInReading | "ended" | "unreadable" | "repair-needed" | "no-answer";
 
 function isEndedReply(status: number, reply: unknown): boolean {
   return status === 401 && reply !== null && typeof reply === "object"
@@ -97,7 +104,10 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
     });
     // A proxy's own error pages are HTML; only the host answers in JSON.
     if (response.headers.get("content-type")?.includes("json") !== true) return "no-answer";
-    if (response.status === 503) return "unreadable";
+    if (response.status === 503) {
+      const reply = await response.json() as { error?: unknown } | null;
+      return reply?.error === LOCAL_SIGN_IN_REPAIR ? "repair-needed" : "unreadable";
+    }
     const reading = await response.json() as Partial<SignInReading> | null;
     if (signIn !== undefined && isEndedReply(response.status, reading)) return "ended";
     if (response.ok && (reading?.mode === "access" || reading?.mode === "local" || reading?.mode === "passphrase")) return { mode: reading.mode, person: reading.person === true };

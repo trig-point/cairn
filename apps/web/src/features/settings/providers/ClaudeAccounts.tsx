@@ -45,7 +45,7 @@ function PaidKeyRow({ account, open, pending, onOpen, onRemove }: Readonly<{
 export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   readonly snapshot: UsageProviderState | undefined;
   readonly listLabel: string;
-  /** Only an Access operator may ask; any other host shows the snapshot's rows alone. */
+  /** A person signed in to Cairn can read the live list. */
   readonly operator: boolean;
 }): React.JSX.Element {
   const [shownLabels] = useState<Shown>(() => new Map());
