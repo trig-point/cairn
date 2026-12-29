@@ -11,7 +11,7 @@ import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 /** Leaves room in the frame for the request around the write. */
 const PANEL_WRITE_LIMIT = MAX_REVIEW_HISTORY_FRAME_BYTES - 1024 * 1024;
 /** One limit for this run and every waiting one, so a slow host delays a command only this long. */
-const DELIVERY_LIMIT_MILLISECONDS = 20_000;
+export const DELIVERY_LIMIT_MILLISECONDS = 20_000;
 // Not ending in ".json", so no run ID can name a waiting file like a set-aside one.
 const REFUSED = ".json.refused";
 

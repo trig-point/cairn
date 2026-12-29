@@ -30,7 +30,7 @@ import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { parseReviewPanelOptions, requiredPromptFile, REVIEW_PANEL_USAGE } from "./options.ts";
 import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
-import { deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
+import { DELIVERY_LIMIT_MILLISECONDS, deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
 import { recordFindings } from "./record-findings.ts";
 import type { HistoryAsk, PanelSend } from "../review-request.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
@@ -946,7 +946,7 @@ async function printCompanies(runId: string, reached: boolean, { sendPanelRun, r
   const read = readCompanies ?? (sendPanelRun ? undefined : readCompaniesNow);
   if (reached && !read) return;
   // A host that was just not reached is not asked again.
-  const companies: CompaniesNow = reached && read ? await read(runId, AbortSignal.timeout(20_000)) : { state: "not-read" };
+  const companies: CompaniesNow = reached && read ? await read(runId, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)) : { state: "not-read" };
   const line = companiesLine(companies);
   if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
 }
