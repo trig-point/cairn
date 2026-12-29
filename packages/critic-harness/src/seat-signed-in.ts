@@ -75,7 +75,11 @@ export const REVIEW_SEAT_SCRATCH_PREFIX = "cairn-cli-seat-";
 const ungated: SeatProcessGate = start => Promise.resolve(start(() => undefined));
 
 function toolNotice(toolSurface: readonly string[], discovery: SeatToolDiscovery | undefined, operatorRules: boolean): string[] {
-  if (toolSurface.length === 0 || !discovery) return [];
+  if (toolSurface.length === 0) return [];
+  if (!discovery) {
+    return [`Read-only workspace tools (${toolSurface.join(", ")}) check claims against the committed repository; they change nothing.`,
+      ...(operatorRules ? [`The operator's shared rules are readable at ${OPERATOR_RULES_PATH}.`] : [])];
+  }
   const unoffered = unofferedSeatTools(discovery);
   const names = toolSurface.map(name => name.split("__").at(-1)!);
   return [`Read-only tools from the committed_view server (${names.join(", ")}) check claims against the repository and the knowledge base; they change nothing.`,
@@ -109,8 +113,8 @@ async function sayHowToFit<Composed>(snapshot: Awaited<ReturnType<typeof createR
   }
 }
 
-function evidenceMode(binary: Binary): EvidenceRequest["mode"] {
-  return binary === "muse" ? "inline" : "select";
+function evidenceMode(binary: Binary, hasView = false): EvidenceRequest["mode"] {
+  return binary === "muse" && !hasView ? "inline" : "select";
 }
 
 // Muse cannot open files, so its evidence is assembled, and refused, before its CLI is probed.
@@ -256,10 +260,10 @@ function reviewAgent(pin: SeatPin, repo: string, paths: string[], codexCommand: 
   return { command: resolved?.executable, path: resolved?.environment.PATH ?? paths.join(delimiter) };
 }
 
-async function seatView(discovery: SeatToolDiscovery | undefined, input: SignedInReviewSeatInput, repo: string,
+async function seatView(needView: boolean, input: SignedInReviewSeatInput, repo: string,
   scratch: string, signal: AbortSignal, unverified: (words: string) => void, gate: SeatProcessGate | undefined) {
-  const view = discovery && await createApproachView({ path: repo, commit: input.head }, scratch, signal,
-    gate ?? ungated, unverified, repo, input.operatorRules, { everyFile: true });
+  const view = needView ? await createApproachView({ path: repo, commit: input.head }, scratch, signal,
+    gate ?? ungated, unverified, repo, input.operatorRules, { everyFile: true }) : undefined;
   const rulesGiven = view !== undefined && input.operatorRules !== undefined;
   if (rulesGiven && !view?.operatorRules) throw new SeatUnavailable("Operator rules unavailable");
   return view;
@@ -406,14 +410,14 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     const discovery = committedSeatDiscovery(pin.command, repo, input.tools);
     // Tools read the pinned commit instead of the working directory, so they agree with the prompt's evidence.
     step = "build the committed view";
-    const view = await seatView(discovery, input, repo, seatScratch, signal, unverified, preparationGate);
+    const view = await seatView(discovery !== undefined || pin.command === "muse", input, repo, seatScratch, signal, unverified, preparationGate);
     step = "prepare and qualify the CLI";
     const profile = prepareCli(pin.command, launcher.path, path,
       repo, home, seatScratch, workspace, false, view?.root, [], contributorMode,
       () => evidence.record({ policy: "allowed" }), discovery, input.codexRoute, input.claudeRoute);
     evidence.selectedStore(profile.codexStore);
     const rulesOffered = Boolean(view?.operatorRules);
-    const mode = evidenceMode(pin.command);
+    const mode = evidenceMode(pin.command, view !== undefined);
     const compose = (snapshot: Awaited<ReturnType<typeof createReviewSnapshot>>) =>
       reviewPrompt(input, snapshot, toolNotice(profile.toolSurface, discovery, rulesOffered), rulesOffered, mode);
     const { prompt, leftOut } = await evidenceAroundProbe(pin.command, async () => {
@@ -435,7 +439,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
       const read = new Set<string>();
       let codexStreamReset: { usage: SeatUsage | null } | undefined;
       const capture = captureSeatOutput(pin.command, pin.model, outputFile, profile.toolSurface, contributorMode,
-        marker => { codexStreamReset = marker; }, path => { read.add(path); });
+        marker => { codexStreamReset = marker; }, path => { read.add(path); }, view?.root);
       const launched = await runLocalSeat({ ...launch, unverifiedDrain: unverified, readProcessRows, drainClock: input.drainClock, windowsDeadline: deadline }, signal, capture, input.processGate, launcher.check);
       preserveScratch ||= !launched.canRemoveScratch;
       return { ...launched, read, codexStreamReset };

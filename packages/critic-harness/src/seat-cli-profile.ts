@@ -355,6 +355,10 @@ export function windowsSeatVariables(home: string, temp: string, source: NodeJS.
     USERPROFILE: home, TEMP: temp, TMP: temp, NoDefaultCurrentDirectoryInExePath: "1" };
 }
 
+const museReadTools: readonly string[] = [
+  "read_file", "list_dir", "grep", "glob", "search_files", "list_files", "search_text",
+];
+
 export function prepareCli(binary: Binary, command: string, path: string, repo: string, home: string, scratch: string, cwd: string,
   standardTier = false, view?: string, excluded: readonly string[] = [], contributorMode = false, onPolicy?: () => void,
   discovery?: SeatToolDiscovery, gateway?: CodexGatewayRoute, claudeRoute?: ClaudeGatewayRoute): CliProfile {
@@ -366,7 +370,8 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
   const offered = offeredSeatTools(discovery);
   const viewArgs = view === undefined ? [] : [viewProgram, view, ...(discovery ? [JSON.stringify({ discovery, scratch })] : [])];
   const mcpConfig = view === undefined ? {} : { [committedServerName]: { command: process.execPath, args: viewArgs } };
-  const base = { binary, command, cwd, env, scratch, toolSurface: view === undefined ? [] : committedToolSurface(discovery) };
+  const base = { binary, command, cwd, env, scratch,
+    toolSurface: view === undefined ? [] : binary === "muse" ? museReadTools : committedToolSurface(discovery) };
   if (binary === "codex") {
     const privateHome = join(scratch, "home");
     const config = join(scratch, "codex");
@@ -411,9 +416,11 @@ export function prepareCli(binary: Binary, command: string, path: string, repo: 
   return { ...base, review: (model, effort, prompt) => {
     const promptPath = join(scratch, "prompt.txt");
     writeFileSync(promptPath, prompt, { mode: 0o600, flag: "wx" });
+    // With a view, omit --preset empty and --max-model-steps 1 so read-only tools stay available; workspace stays untrusted.
+    const workspaceArgs = view === undefined ? ["--preset", "empty", "--worktree", "off", "--max-model-steps", "1"]
+      : ["--workspace", view, "--worktree", "off"];
     return { command, cwd, env, args: ["exec", "--provider", "meta", "--json", "--contributor-mode", contributorMode ? "on" : "off", "--model", model,
-      "--reasoning-effort", effort, "--prompt-file", promptPath, "--preset", "empty", "--worktree", "off",
-      "--max-model-steps", "1",
+      "--reasoning-effort", effort, "--prompt-file", promptPath, ...workspaceArgs,
       "--approval-mode", "never", "--disable-shell", "--disable-write", "--disable-web-tools", "--disable-reminders",
       "--disable-request-user-input", "--no-foreign-personal-context", "--no-session-log", "--no-parallel-tool-calls",
       "--sandbox-network", "restricted"] };

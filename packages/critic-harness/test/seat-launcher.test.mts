@@ -3872,3 +3872,113 @@ void test("only a successful identical review snapshot is reused and shared snap
   assert.ok(calls > before);
   assert.equal(cache.size, entries + 1);
 });
+
+async function largeMuseSeatRun(context: TestContext, museBody: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-muse-read-")));
+  const original = { PATH: process.env.PATH, MUSE_AUTH_PATH: process.env.MUSE_AUTH_PATH };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const large = "line of repository code\n".repeat(7_000);
+  const baseRef = checkout(repo, [["src/large.txt", large, "100644"]]);
+  const head = checkout(repo, [["src/large.txt", `${large}changed line\n`, "100644"]], baseRef);
+  const bin = join(root, "bin");
+  const authority = join(root, "authority");
+  for (const directory of [bin, authority]) mkdirSync(directory, { mode: 0o700 });
+  const auth = join(authority, "auth.json");
+  writeFileSync(auth, JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  const version = "1.6.0-R2.1";
+  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
+  writeFileSync(join(bin, ".muse-version"), `${version}\n`);
+  const executable = join(bin, `muse-bin-${version}`);
+  writeFileSync(executable, `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("Muse Code 1.6.0 (${version})"); process.exit(0); }
+const model = args[args.indexOf("--model") + 1];
+const workspace = args[args.indexOf("--workspace") + 1];
+const emit = (payload_type, payload) => console.log(JSON.stringify({ payload_type, payload }));
+${museBody}
+`, { mode: 0o700 });
+  symlinkSync("/usr/bin/git", join(bin, "git"));
+  symlinkSync(process.execPath, join(bin, "node"));
+  Object.assign(process.env, { PATH: bin, MUSE_AUTH_PATH: auth });
+  return launchSignedInReviewSeat({
+    repo, head, baseRef, kind: "muse", model: "muse-ember-1.1", effort: "max", prompt: "Review fixture",
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) },
+  });
+}
+
+void test("prepareCli gives Muse read-only workspace flags with a view and keeps tool-free flags without one", { skip: process.platform === "win32" }, context => {
+  const scratch = mkdtempSync(join("/tmp", "cairn-muse-view-flags-"));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const repo = join(scratch, "repository"), workspace = join(scratch, "workspace"), view = join(scratch, "committed-view");
+  const home = join(scratch, "operator"), auth = join(home, "auth.json");
+  for (const directory of [repo, workspace, view, home]) mkdirSync(directory, { mode: 0o700 });
+  writeFileSync(auth, JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  context.mock.property(process, "env", { ...process.env, MUSE_AUTH_PATH: auth });
+
+  const noViewScratch = join(scratch, "no-view"), withViewScratch = join(scratch, "with-view");
+  for (const directory of [noViewScratch, withViewScratch]) mkdirSync(directory, { mode: 0o700 });
+  const withoutView = prepareCli("muse", "muse", "", repo, home, noViewScratch, workspace);
+  const withoutArgs = withoutView.review("muse-ember-1.1", "max", "Review").args;
+  assert.deepEqual(withoutView.toolSurface, []);
+  assert.ok(withoutArgs.includes("--preset") && withoutArgs.includes("empty"));
+  assert.ok(withoutArgs.includes("--max-model-steps") && withoutArgs.includes("1"));
+  assert.ok(!withoutArgs.includes("--workspace") && !withoutArgs.includes("--trust-workspace"));
+
+  const withView = prepareCli("muse", "muse", "", repo, home, withViewScratch, workspace, false, view);
+  const withArgs = withView.review("muse-ember-1.1", "max", "Review").args;
+  assert.ok(withView.toolSurface.includes("read_file") && withView.toolSurface.includes("grep"));
+  assert.equal(withArgs[withArgs.indexOf("--workspace") + 1], view);
+  for (const flag of ["--worktree", "--approval-mode", "--disable-shell", "--disable-write", "--disable-web-tools",
+    "--disable-reminders", "--disable-request-user-input", "--no-foreign-personal-context", "--no-session-log",
+    "--no-parallel-tool-calls", "--sandbox-network"]) {
+    assert.ok(withArgs.includes(flag), flag);
+  }
+  assert.ok(!withArgs.includes("--preset") && !withArgs.includes("--max-model-steps") && !withArgs.includes("--trust-workspace"));
+
+  const blocked = captureSeatOutput("muse", "muse-ember-1.1", "", withView.toolSurface);
+  blocked.record(JSON.stringify({ payload_type: "task.lifecycle.side_effect_intent", payload: { event: { operation: "model.meta.response" } } }));
+  blocked.record(JSON.stringify({ payload_type: "task.lifecycle.side_effect_intent", payload: { event: { operation: "tool:bash" } } }));
+  assert.equal(blocked.finish({ code: 0, diagnostic: "", droppedRow: false }).status, "unavailable");
+});
+
+void test("Muse reaches its program on a change whose post-image exceeds 128 KB", { skip: process.platform === "win32" }, async context => {
+  const result = await largeMuseSeatRun(context, `
+if (!workspace || !fs.existsSync(path.join(workspace, "src/large.txt"))) { console.error("missing view"); process.exit(2); }
+console.error("missing meta credentials: run muse login");
+process.exit(1);
+`);
+  assert.deepEqual(result.outcome, { status: "signed_out", reason: "CLI subscription login unavailable" });
+});
+
+void test("Muse review of a prompt with left-out files is refused when it opens none", { skip: process.platform === "win32" }, async context => {
+  const result = await largeMuseSeatRun(context, `
+emit("run.model.configured", { model_id: model });
+emit("task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } });
+emit("task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model, stream: { last_wire_event_type: "response.completed" } } }] } } });
+emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed patch thoroughly without opening any left-out file.\\nVERDICT: SHIP" });
+`);
+  assert.equal(result.outcome.status, "no_output");
+  assert.equal(result.outcome.reason, "Read none of the 1 files left out of its prompt");
+});
+
+void test("Muse review of a prompt with left-out files counts once it reads a named file", { skip: process.platform === "win32" }, async context => {
+  const result = await largeMuseSeatRun(context, `
+emit("run.model.configured", { model_id: model });
+emit("task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } });
+emit("task.lifecycle.side_effect_intent", { event: { operation: "tool:read_file" } });
+emit("tool.result", { call_id: "call_1", correlation_facts: { outcome: "success", tool_name: "read_file" }, text: "Read text file \`src/large.txt\`. Line endings: LF.\\n1|line of repository code" });
+emit("task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model, stream: { last_wire_event_type: "response.completed" } } }] } } });
+emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed patch and read src/large.txt in the committed view.\\nVERDICT: SHIP" });
+`);
+  assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
+  assert.equal(result.outcome.observedModel, "muse-ember-1.1");
+  assert.deepEqual(result.outcome.toolCalls, { read_file: 1 });
+});

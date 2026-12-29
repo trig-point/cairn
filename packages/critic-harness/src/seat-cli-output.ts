@@ -1,9 +1,10 @@
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { isAbsolute, relative } from "node:path";
 import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
 import { seatFailureReason, type CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix, isAccountGuard, permittedClaudePlugins } from "./seat-cli-profile.ts";
 import { readPathKey } from "./seat-snapshot.ts";
-import { readRegularFile } from "./seat-repo-tools.ts";
+import { readRegularFile, within } from "./seat-repo-tools.ts";
 
 type Json = Record<string, unknown>;
 type Cli = "codex" | "claude" | "muse";
@@ -203,14 +204,20 @@ function codexToolUse(event: Json, tools: readonly string[]): string | undefined
 
 const museModelOperation = "model.meta.response";
 
-/** Muse is launched with no tools, so any sign of one in its stream disqualifies the seat. */
-function museToolUse(kind: unknown, payload: Json): string | undefined {
+/** Disqualifies any tool outside the seat's allowed list; an empty list refuses every tool. */
+function museToolUse(kind: unknown, payload: Json, allowed: readonly string[]): string | undefined {
   const operation = record(payload.event)?.operation;
+  const permitted = (name: unknown) => typeof name === "string" && allowed.includes(name);
   const intent = kind === "task.lifecycle.side_effect_intent" && operation !== museModelOperation;
   if (intent || typeof operation === "string" && operation.startsWith("tool:")) {
+    if (typeof operation === "string" && operation.startsWith("tool:") && permitted(operation.slice("tool:".length))) {
+      return undefined;
+    }
     return typeof operation === "string" && operation ? surprise("operation", operation) : "unreadable operation";
   }
-  return kind === "tool.result" ? "tool result" : undefined;
+  if (kind !== "tool.result") return undefined;
+  const toolName = record(payload.correlation_facts)?.tool_name;
+  return permitted(toolName) ? undefined : (typeof toolName === "string" && toolName ? surprise("tool", toolName) : "tool result");
 }
 
 function museProviderFacets(kind: unknown, payload: Json): Json[] {
@@ -240,12 +247,18 @@ function createToolTally() {
       if (item?.type === "mcp_tool_call" && item.server === committedServerName &&
           !codexResourceTools.includes(String(item.tool))) count(item.id, String(item.tool));
       const content = record(event.message)?.content;
-      if (event.type !== "assistant" || !Array.isArray(content)) return;
-      for (const entry of content) {
-        const use = record(entry);
-        if ((use?.type === "tool_use" || use?.type === "mcp_tool_use") && String(use.name).startsWith(committedToolPrefix)) {
-          count(use.id, String(use.name).slice(committedToolPrefix.length));
+      if (event.type === "assistant" && Array.isArray(content)) {
+        for (const entry of content) {
+          const use = record(entry);
+          if ((use?.type === "tool_use" || use?.type === "mcp_tool_use") && String(use.name).startsWith(committedToolPrefix)) {
+            count(use.id, String(use.name).slice(committedToolPrefix.length));
+          }
         }
+      }
+      if (event.payload_type === "tool.result") {
+        const payload = record(event.payload);
+        const toolName = record(payload?.correlation_facts)?.tool_name;
+        if (typeof toolName === "string") count(payload?.call_id, toolName);
       }
     },
     /** A seat that was offered tools records its counts, zero calls included. */
@@ -256,8 +269,18 @@ function createToolTally() {
   };
 }
 
+// Only line 1 is parsed, so file contents printed on later lines cannot match as a read header.
+function museReadFilePath(text: string, viewRoot?: string): string | undefined {
+  const firstLine = text.split(/\r?\n/u, 1)[0] ?? "";
+  const match = /^Read (?:(?:text )?file|lines? [^\n`]+? of(?: text file| file)?) `([^`]+)`/u.exec(firstLine);
+  if (!match) return undefined;
+  const found = match[1]!;
+  if (!isAbsolute(found)) return found;
+  return viewRoot !== undefined && within(viewRoot, found) ? relative(viewRoot, found) : undefined;
+}
+
 // A call counts only when its own result says it succeeded; Claude reports that in a later event.
-function createReadTracker(onRead: (path: string) => void) {
+function createReadTracker(onRead: (path: string) => void, viewRoot?: string) {
   const pending = new Map<unknown, string>();
   const read = (path: unknown) => { if (typeof path === "string") onRead(readPathKey(path)); };
   return (event: Json): void => {
@@ -271,6 +294,13 @@ function createReadTracker(onRead: (path: string) => void) {
         if (typeof path === "string") pending.set(entry.id, path);
       }
       if (event.type === "user" && entry?.type === "tool_result" && !entry.is_error) read(pending.get(entry.tool_use_id));
+    }
+    if (event.payload_type === "tool.result") {
+      const payload = record(event.payload);
+      const facts = record(payload?.correlation_facts);
+      if (facts?.outcome === "success" && facts.tool_name === "read_file" && typeof payload?.text === "string") {
+        read(museReadFilePath(payload.text, viewRoot));
+      }
     }
   };
 }
@@ -299,15 +329,15 @@ function codexEventFailure(message: string): SeatOutcome {
   return { status: "harness_error", reason: "Codex review failed (other)" };
 }
 
-/** `toolFree` is true for no tools, or the exact MCP tool names the launch offers. */
+/** `toolFree` is true for no tools, or the exact tool names the launch offers. */
 export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   toolFree: boolean | readonly string[] = false, contributorMode = false,
   onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void,
-  onFileRead?: (path: string) => void): CliSeatCapture {
+  onFileRead?: (path: string) => void, viewRoot?: string): CliSeatCapture {
   const expectedMuseModel = contributorMode ? `${model}-contributor` : model;
   const tools = Array.isArray(toolFree) ? toolFree : [];
   const tally = createToolTally();
-  const trackRead = onFileRead && createReadTracker(onFileRead);
+  const trackRead = onFileRead && createReadTracker(onFileRead, viewRoot);
   let terminal: Json | undefined;
   let malformed = false;
   let failed = false;
@@ -364,7 +394,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     const kind = event.payload_type;
     const payload = record(event.payload);
     if (!payload) { malformed = true; return; }
-    const toolUse = museToolUse(kind, payload);
+    const toolUse = museToolUse(kind, payload, tools);
     if (toolUse) surprises.add(toolUse);
     unexpectedTools ||= toolUse !== undefined;
     museModelRequested ||= kind === "task.lifecycle.side_effect_intent" && record(payload.event)?.operation === museModelOperation;
@@ -455,7 +485,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
       if (cli === "claude") return tally.attach(claudeReview(terminal, model), tools);
       if (museModelMismatch || configured !== model || observed !== expectedMuseModel) return wrongModel();
       if (!providerComplete || typeof terminal.text !== "string" || !terminal.text.trim()) return noReview("Muse did not complete its review");
-      const outcome = classifyCompletedReview(terminal.text, usage("muse-cap"), expectedMuseModel);
+      const outcome = tally.attach(classifyCompletedReview(terminal.text, usage("muse-cap"), expectedMuseModel), tools);
       return { ...outcome, contributorMode, toolFailureCount } as SeatOutcome;
     },
   };
