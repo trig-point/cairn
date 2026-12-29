@@ -1391,6 +1391,10 @@ export type TrackedWorkMayStartResultMessage = {
       ticket: string;
       title: string;
     } | undefined;
+    lifted?: {
+      id: string;
+      by: string;
+    } | undefined;
   } | {
     kind: "already-started";
   } | {
@@ -1464,6 +1468,24 @@ export type TrackedWorkOrchestratorSavedMessage = {
   type: "tracked-work.orchestrator.saved";
   requestId: string;
   itemId: string;
+};
+
+export type TrackedWorkLiftedStopsGetMessage = {
+  type: "tracked-work.lifted-stops.get";
+  requestId: string;
+  paneId: string;
+};
+
+export type TrackedWorkLiftedStopsResultMessage = {
+  type: "tracked-work.lifted-stops.result";
+  requestId: string;
+  result: ({
+    kind: "list";
+    json: string;
+  } | {
+    kind: "error";
+    code: "not-allowed" | "unavailable";
+  });
 };
 
 export type DirectorStartupAsksRequestMessage = {
@@ -2573,6 +2595,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  codexModelEfforts?: Array<{
+    model: string;
+    efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
+  }> | undefined;
   agentCliPresence?: {
     claude?: "present" | "missing" | undefined;
     codex?: "present" | "missing" | undefined;
@@ -4013,6 +4039,7 @@ export type ClientMessage =
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
@@ -4102,6 +4129,7 @@ export type ServerMessage =
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage

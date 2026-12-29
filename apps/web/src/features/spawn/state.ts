@@ -540,7 +540,7 @@ export function withSavedPaidKey(draft: SpawnDraft, saved: Readonly<{ paidKey?: 
   return saved.paidKey === undefined ? draftWithoutPaidKey(draft) : { ...draft, paidKey: saved.paidKey };
 }
 
-function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
+export function draftWithoutResume(draft: SpawnDraft): SpawnDraft {
   return { ...draftWithoutBypass(draft), ...(draft.bypass === true ? { bypass: true } : {}), ...(draft.oneShot === true ? { oneShot: true } : {}),
     ...(draft.numberTakenName === true ? { numberTakenName: true } : {}) };
 }
@@ -679,7 +679,10 @@ export class SpawnStateStore {
     // Route confirmation belongs to the previous start ID.
     const continuing = previous?.status === "failed" ? undefined : previous;
     if (continuing !== undefined && (activeId === null || continuing.status === "pending")) return undefined;
-    const chosen = continuing ?? draft;
+    // Confirmation and a reusable request can drop an unsupported effort before dispatch.
+    const chosen = (continuing?.status === "confirm" || continuing?.status === "reusable") && continuing.kind === "codex" && draft.effort === ""
+      ? { ...continuing, effort: "" }
+      : continuing ?? draft;
     // A retry under a new start ID could run beside its first try, so the taken name has to stop it.
     const payload = previousRequestId === undefined || continuing?.startId !== undefined ? chosen : { ...chosen, numberTakenName: false };
     const confirmation = continuing?.status === "confirm" ? continuing.offer : continuing?.confirmation;

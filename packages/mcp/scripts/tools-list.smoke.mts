@@ -15,6 +15,7 @@ import {connectBundle, report, scratchPublisher} from "./smoke-support.mts";
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
 	["agent_command", ["agent", "command"]],
+	["agent_send", ["text"]],
 	["agents_not_back_dismiss", ["machine", "agentId"]],
 	["agents_not_back_read", []],
 	["aidb_backlinks", ["relative_path"]],
@@ -47,6 +48,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["knowledge_read", ["topic"]],
 	["knowledge_record", ["subject", "event", "level", "evidence", "context"]],
 	["lane_copies_read", []],
+	["lifted_stops", []],
 	["machines_read", []],
 	["paid_agents_read", []],
 	["pull_request_agent", ["number"]],
@@ -84,6 +86,7 @@ const HIDDEN_FROM_LANES = [
 	"gateway_endpoints_read",
 	"gateway_keys_read",
 	"lane_copies_read",
+	"lifted_stops",
 	"machines_read",
 	"paid_agents_read",
 	"repository_forget",

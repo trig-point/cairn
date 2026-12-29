@@ -12,6 +12,10 @@
       "types": "./dist/web-content-policy.d.ts",
       "import": "./dist/web-content-policy.js"
     },
+    "./lifted-stops": {
+      "types": "./dist/lifted-stops.d.ts",
+      "import": "./dist/lifted-stops.js"
+    },
     "./operator-ruling": {
       "types": "./dist/operator-ruling.d.ts",
       "import": "./dist/operator-ruling.js"
