@@ -148,7 +148,7 @@ void test("open work stops automatic reload with the banner visible, and settled
 
   answerStore.begin({ requestId: "a1", nodeId: "m1", sessionId: "sess-1", agentId: "ag-1", questionId: "q-1", answer: "option two" });
   assert.equal(isSomethingOpen(isOpen), true, "sent answer stops reload");
-  answerStore.receive({ type: "question.answer.accepted", requestId: "a1", nodeId: "m1", sessionId: "sess-1", agentId: "ag-1", questionId: "q-1", outcome: "written" });
+  answerStore.receive({ type: "question.answer.accepted", requestId: "a1", agentId: "ag-1", questionId: "q-1", outcome: "written" });
   assert.equal(isSomethingOpen(isOpen), false, "accepted answer stops blocking");
   const droppedAnswerStore = new AnswerStateStore();
   droppedAnswerStore.begin({ requestId: "a2", nodeId: "m1", sessionId: "sess-1", agentId: "ag-1", questionId: "q-2", answer: "option three" });
