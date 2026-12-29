@@ -9,9 +9,7 @@ import type { ServiceSpec, ServiceTarget } from "./service.ts";
 export const PLANE_SERVICES = ["sidecar", "tunnel", "notify", "relay"] as const;
 export type PlaneService = (typeof PLANE_SERVICES)[number];
 
-export type PlaneServiceOptions = Readonly<{
-  /** Named by the caller, one per service; every target is on the machine that registers them. */
-  targets: Readonly<Record<"sidecar" | "tunnel", ServiceTarget> & { notify?: ServiceTarget; relay?: ServiceTarget }>;
+type PlaneServiceBaseOptions = Readonly<{
   /** Absolute path of the repository's pinned Node; its directory leads the service's PATH. */
   nodeProgram: string;
   /** A built release checkout: it holds the sidecar's `dist/bin.js`. */
@@ -27,14 +25,26 @@ export type PlaneServiceOptions = Readonly<{
   stateHome: string | undefined;
   /** Plane logs and the worker's bounded startup log live here. */
   logDirectory: string;
+}>;
+
+export type PlaneServiceOptions = PlaneServiceBaseOptions & Readonly<{
+  /** Named by the caller, one per service; every target is on the machine that registers them. */
+  targets: Readonly<Record<"sidecar" | "tunnel", ServiceTarget> & { notify?: ServiceTarget; relay?: ServiceTarget }>;
   tunnel: Readonly<{ program: string; configPath: string }> & Pick<CairnConfig["tunnel"], "name">;
+}>;
+
+export type LocalPlaneServiceOptions = PlaneServiceBaseOptions & Readonly<{
+  targets: Readonly<{ sidecar: ServiceTarget; tunnel?: undefined; notify?: ServiceTarget; relay?: ServiceTarget }>;
+  tunnel?: undefined;
 }>;
 
 const SIDECAR_ENTRY = ["packages", "sidecar", "dist", "bin.js"] as const;
 const RELAY_ENTRY = ["packages", "model-relay", "dist", "bin.js"] as const;
 
-/** Each process runs under the OS supervisor; a notify target enables the optional worker. */
-export function planeServiceSpecs(options: PlaneServiceOptions): Readonly<Record<"sidecar" | "tunnel", ServiceSpec> & { notify?: ServiceSpec; relay?: ServiceSpec }> {
+/** Each process runs under the OS supervisor; omitting tunnel omits the tunnel spec. */
+export function planeServiceSpecs(options: PlaneServiceOptions): Readonly<Record<"sidecar" | "tunnel", ServiceSpec> & { notify?: ServiceSpec; relay?: ServiceSpec }>;
+export function planeServiceSpecs(options: LocalPlaneServiceOptions): Readonly<{ sidecar: ServiceSpec; tunnel?: undefined; notify?: ServiceSpec; relay?: ServiceSpec }>;
+export function planeServiceSpecs(options: PlaneServiceOptions | LocalPlaneServiceOptions): Readonly<{ sidecar: ServiceSpec; tunnel?: ServiceSpec | undefined; notify?: ServiceSpec; relay?: ServiceSpec }> {
   const shared = (service: PlaneService, program: string, argumentList: readonly string[], environment: Record<string, string>): ServiceSpec => ({
     target: options.targets[service]!,
     program,
@@ -52,12 +62,14 @@ export function planeServiceSpecs(options: PlaneServiceOptions): Readonly<Record
   const sidecarEnvironment = options.stateHome === undefined ? configEnvironment : { ...configEnvironment, XDG_STATE_HOME: options.stateHome };
   return {
     sidecar: shared("sidecar", options.nodeProgram, [sidecarEntry(options)], sidecarEnvironment),
-    tunnel: shared(
-      "tunnel",
-      options.tunnel.program,
-      tunnelProgramArguments(options.tunnel.configPath, options.tunnel.name),
-      { HOME: options.homeDirectory },
-    ),
+    ...(options.tunnel === undefined ? {} : {
+      tunnel: shared(
+        "tunnel",
+        options.tunnel.program,
+        tunnelProgramArguments(options.tunnel.configPath, options.tunnel.name),
+        { HOME: options.homeDirectory },
+      ),
+    }),
     ...(options.targets.notify === undefined ? {} : {
       notify: shared("notify", options.nodeProgram, [
         pathsFor(options.targets.notify).join(options.repositoryRoot, "packages", "notify", "dist", "bin.js"),
@@ -76,11 +88,11 @@ export function tunnelProgramArguments(configPath: string, selector: string): st
   return ["--config", configPath, "tunnel", "run", selector];
 }
 
-function sidecarEntry(options: PlaneServiceOptions): string {
+function sidecarEntry(options: PlaneServiceOptions | LocalPlaneServiceOptions): string {
   return pathsFor(options.targets.sidecar).join(options.repositoryRoot, ...SIDECAR_ENTRY);
 }
 
-function relayEntry(options: PlaneServiceOptions): string {
+function relayEntry(options: PlaneServiceOptions | LocalPlaneServiceOptions): string {
   return pathsFor(options.targets.relay!).join(options.repositoryRoot, ...RELAY_ENTRY);
 }
 
