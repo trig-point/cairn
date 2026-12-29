@@ -81,7 +81,7 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     }
     if (path === "/oauth/session") return ok({}, world.cancel);
     if (path === "/oauth/status") return ok(world.statuses.length > 1 ? world.statuses.shift() : world.statuses[0]);
-    assert.ok(request.method === "POST");
+    assert.ok(request.method === "POST" && request.path === "/oauth/callback");
     world.sent.push(request.body);
     if (world.callback === "lost") throw new Error("lost");
     if (world.callback === 200 && world.statuses[0]!.status !== "error") world.files = [...world.files.filter((file) => file.name !== world.saves.name), world.saves];
