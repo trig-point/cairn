@@ -4,15 +4,16 @@
  * comes from GetFileSecurityW, because .NET's FileSecurity drops inherit-only and zero-mask entries.
  * Every DACL entry and every mandatory label entry is reported as its raw type code, flags, SID and mask.
  */
-import type { ToolRun, ToolRunner } from "./launchd.ts";
+import type { ToolRunner } from "./launchd.ts";
 import { ADMINISTRATORS_SID } from "./native-file.ts";
-import { quote, readScriptResult, runScript, scriptInvocation, type ScriptInvocation, type ScriptOutcome } from "./windows-powershell.ts";
+import { quote, runScript, POWERSHELL_CALL_CEILING_SECONDS, type ScriptOutcome } from "./windows-powershell.ts";
 
 export async function readWindowsFileDescriptor(path: string, runTool?: ToolRunner, standalone = false): Promise<KeyDescriptorReading> {
-  return parseDescriptor(await runScript(runTool, OPERATION, scriptBody(path), undefined, [], undefined, standalone));
+  return parseDescriptor(await runScript(runTool, WINDOWS_FILE_DESCRIPTOR_OPERATION, scriptBody(path), undefined, [], undefined, standalone));
 }
 
-const OPERATION = "key-acl";
+export const WINDOWS_FILE_DESCRIPTOR_OPERATION = "key-acl";
+export const WINDOWS_FILE_DESCRIPTOR_LIMIT_MS = POWERSHELL_CALL_CEILING_SECONDS * 1000;
 
 /** ACCESS_ALLOWED_ACE_TYPE, the plain unconditional allow. */
 export const ACCESS_ALLOWED_ACE_TYPE = 0;
@@ -114,10 +115,6 @@ ${WINDOWS_SECURITY_DESCRIPTOR_TYPE}
 `;
 }
 
-export function keyDescriptorInvocation(keyPath: string): ScriptInvocation {
-  return scriptInvocation(OPERATION, scriptBody(keyPath));
-}
-
 const isText = (value: unknown): value is string => typeof value === "string";
 const isByte = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xff;
 const isMask = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** 32;
@@ -137,15 +134,10 @@ function parseLabel(value: unknown): readonly AccessEntry[] | undefined {
   return parsed.every((entry) => entry !== undefined) ? parsed.filter((entry) => entry !== undefined) : undefined;
 }
 
-/** Reads the finished script; a missing or malformed answer is `unreadable`, never an empty list. */
-export function readKeyDescriptor(run: ToolRun): KeyDescriptorReading {
-  return parseDescriptor(readScriptResult(OPERATION, run));
-}
-
 function parseDescriptor(outcome: ScriptOutcome): KeyDescriptorReading {
   if ("failure" in outcome) return { kind: "unreadable", message: `${outcome.failure.step}: ${outcome.failure.message}` };
   const answer = outcome.answer;
-  if (answer.status !== "read") return { kind: "unreadable", message: `the ${OPERATION} answer did not parse: ${JSON.stringify(answer)}` };
+  if (answer.status !== "read") return { kind: "unreadable", message: `the ${WINDOWS_FILE_DESCRIPTOR_OPERATION} answer did not parse: ${JSON.stringify(answer)}` };
   if (answer.reparse === true) return { kind: "not-regular", what: "reparse point" };
   if (answer.directory === true) return { kind: "not-regular", what: "directory" };
   const { daclPresent, daclNull, owner, user, groups, elevated, entries, label, readable, openFailure } = answer;
@@ -168,7 +160,7 @@ function parseDescriptor(outcome: ScriptOutcome): KeyDescriptorReading {
     parsedEntries.some((entry) => entry === undefined) ||
     parsedLabel === undefined
   ) {
-    return { kind: "unreadable", message: `the ${OPERATION} answer did not parse: ${JSON.stringify(answer)}` };
+    return { kind: "unreadable", message: `the ${WINDOWS_FILE_DESCRIPTOR_OPERATION} answer did not parse: ${JSON.stringify(answer)}` };
   }
   return {
     kind: "read",

@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { BootstrapTemplate } from "@cairn/corpus-core";
 import { HERDR_SIGNING_OSASCRIPT_PROGRAM } from "@cairn/contract/config";
-import { readWindowsKeyDescriptor } from "./backup/key-acl.ts";
+import { readWindowsFileDescriptor } from "@cairn/host-service";
 import { moveWindowsCorpus, windowsCorpusFileIsPrivate, type WindowsCorpusMoveRunner } from "./windows-corpus-files.ts";
 
 const runFile = promisify(execFile);
@@ -24,7 +24,7 @@ export async function requireAbsent(path: string): Promise<void> {
   throw new Error(`CORPUS_PATH_EXISTS: ${path}; choose an absent destination`);
 }
 
-export async function requirePrivateFile(path: string, unsafeCode: "CORPUS_KEY_UNSAFE" | "CORPUS_CONFIG_UNSAFE" | "CORPUS_PUBLISHER_CONFIG_UNSAFE" | "CORPUS_KNOWN_HOSTS_UNSAFE" | "CORPUS_PENDING_UNSAFE" = "CORPUS_KEY_UNSAFE", platform = process.platform, readDescriptor = readWindowsKeyDescriptor): Promise<void> {
+export async function requirePrivateFile(path: string, unsafeCode: "CORPUS_KEY_UNSAFE" | "CORPUS_CONFIG_UNSAFE" | "CORPUS_PUBLISHER_CONFIG_UNSAFE" | "CORPUS_KNOWN_HOSTS_UNSAFE" | "CORPUS_PENDING_UNSAFE" = "CORPUS_KEY_UNSAFE", platform = process.platform, readDescriptor = readWindowsFileDescriptor): Promise<void> {
   const metadata = await lstat(path);
   const privateEnough = platform === "win32" ? windowsCorpusFileIsPrivate(await readDescriptor(path))
     : (metadata.mode & 0o077) === 0 && (process.getuid === undefined || metadata.uid === process.getuid());

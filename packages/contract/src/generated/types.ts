@@ -730,6 +730,7 @@ export type OperatorRulingRequestMessage = {
   operation: ({
     action: "list";
     includeEnded: boolean;
+    withTexts?: boolean | undefined;
     cursor?: {
       storeId: string;
       revision: number;
@@ -777,12 +778,49 @@ export type OperatorRulingRequestMessage = {
       } | undefined;
       legacy?: true | undefined;
     };
+    rawSource?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
+    confirmedSource?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "clear";
     id: string;
     setAt: string;
     clearedAt: string;
     clearedReason?: string | undefined;
+    words?: string | undefined;
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "retire";
     id: string;
@@ -791,6 +829,18 @@ export type OperatorRulingRequestMessage = {
       at: string;
       session: string;
     };
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "scope";
     id: string;
@@ -801,6 +851,18 @@ export type OperatorRulingRequestMessage = {
       session: string;
       card: string;
     } | undefined;
+    source?: ({
+      kind: "message";
+      id: string;
+      machine: string;
+    } | {
+      kind: "ask";
+      id: string;
+    } | {
+      kind: "none";
+      reason: string;
+      conversation: string;
+    }) | undefined;
   } | {
     action: "import";
     entries: Array<{
@@ -898,6 +960,49 @@ export type OperatorRulingResultMessage = {
         machine: string;
         receivedAt: string;
       };
+      receipts?: {
+        raw: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        };
+        confirmed?: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        } | undefined;
+        ended?: {
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        } | undefined;
+        earlier: Array<{
+          result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+          how?: "said" | "chosen" | "not-known" | undefined;
+          reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+          text?: string | undefined;
+          textLength?: number | undefined;
+          question?: string | undefined;
+          questionLength?: number | undefined;
+          words?: string | undefined;
+        }>;
+      } | undefined;
+      textsLeftOut?: boolean | undefined;
     }>;
     nextOffset: number | null;
   } | {
@@ -948,6 +1053,49 @@ export type OperatorRulingResultMessage = {
     };
     revision: number;
     changed: boolean;
+    receipts?: {
+      raw: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      };
+      confirmed?: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      } | undefined;
+      ended?: {
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      } | undefined;
+      earlier: Array<{
+        result: "found" | "not-in-words" | "not-from-operator" | "unreadable" | "not-checked";
+        how?: "said" | "chosen" | "not-known" | undefined;
+        reason?: "before-version" | "key" | "sender-not-confirmed" | "no-message-id" | undefined;
+        text?: string | undefined;
+        textLength?: number | undefined;
+        question?: string | undefined;
+        questionLength?: number | undefined;
+        words?: string | undefined;
+      }>;
+    } | undefined;
+    notes?: Array<string> | undefined;
   } | {
     kind: "import";
     storeId: string;
@@ -1391,6 +1539,10 @@ export type TrackedWorkMayStartResultMessage = {
       ticket: string;
       title: string;
     } | undefined;
+    lifted?: {
+      id: string;
+      by: string;
+    } | undefined;
   } | {
     kind: "already-started";
   } | {
@@ -1466,6 +1618,24 @@ export type TrackedWorkOrchestratorSavedMessage = {
   itemId: string;
 };
 
+export type TrackedWorkLiftedStopsGetMessage = {
+  type: "tracked-work.lifted-stops.get";
+  requestId: string;
+  paneId: string;
+};
+
+export type TrackedWorkLiftedStopsResultMessage = {
+  type: "tracked-work.lifted-stops.result";
+  requestId: string;
+  result: ({
+    kind: "list";
+    json: string;
+  } | {
+    kind: "error";
+    code: "not-allowed" | "unavailable";
+  });
+};
+
 export type DirectorStartupAsksRequestMessage = {
   type: "director.startup-asks.request";
   requestId: string;
@@ -1488,6 +1658,24 @@ export type DirectorStartupAsksResultMessage = {
     kind: "error";
     code: "pane-not-found" | "not-the-director" | "no-director-named" | "not-signed-in-as-lane" | "unavailable";
   });
+};
+
+export type LaneModelSettingsRequestMessage = {
+  type: "lane-model-settings.request";
+  requestId: string;
+  operation: ({
+    op: "read";
+  } | {
+    op: "write";
+    paneId: string;
+    change: string;
+  });
+};
+
+export type LaneModelSettingsResultMessage = {
+  type: "lane-model-settings.result";
+  requestId: string;
+  answer: string;
 };
 
 export type DirectorGatewayRequestMessage = {
@@ -2220,6 +2408,7 @@ export type AgentSpawnPlacementMessage = {
       others: Array<string>;
     } | undefined;
     ownCopyLine?: string | undefined;
+    modelUnchecked?: boolean | undefined;
     occurrenceId: string;
     cairnAgentId?: string | undefined;
     cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -2241,6 +2430,7 @@ export type AgentSpawnPlacementMessage = {
   nodeId?: string | undefined;
   message?: string | undefined;
   reason?: string | undefined;
+  ended?: boolean | undefined;
 };
 
 export type DirectoryListMessage = {
@@ -2577,6 +2767,10 @@ export type AgentFeedStatusMessage = {
     muse?: Array<string> | undefined;
     gemini?: Array<string> | undefined;
   } | undefined;
+  codexModelEfforts?: Array<{
+    model: string;
+    efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
+  }> | undefined;
   agentCliPresence?: {
     claude?: "present" | "missing" | undefined;
     codex?: "present" | "missing" | undefined;
@@ -3588,6 +3782,7 @@ export type AgentSpawnedMessage = {
     others: Array<string>;
   } | undefined;
   ownCopyLine?: string | undefined;
+  modelUnchecked?: boolean | undefined;
   occurrenceId: string;
   cairnAgentId?: string | undefined;
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
@@ -4016,7 +4211,9 @@ export type ClientMessage =
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
   | TrackedWorkOrchestratorSetMessage
+  | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
+  | LaneModelSettingsRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
   | GatewayMoveAgentsRequestMessage
@@ -4105,7 +4302,9 @@ export type ServerMessage =
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage
   | TrackedWorkOrchestratorSavedMessage
+  | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
+  | LaneModelSettingsResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage
   | GatewayMoveAgentsResultMessage

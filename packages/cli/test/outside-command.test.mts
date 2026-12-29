@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
 import filesystem from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { runScript, serviceCommandPolicy, withSharedPowerShell, createWindowsConfigWriteOperations } from "@cairn/host-service";
+import { readWindowsFileDescriptor, runScript, serviceCommandPolicy, withSharedPowerShell, createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { LOCAL_TOOL_HANG_CEILING_MS, OutsideCommandFailure, outsideCommandDeadlineFailure, runOutsideCommand, setupCommandLog, withOutsideCommands, withOutsideCommandStep } from "../src/outside-command.ts";
 import { captureReadinessProgram, createSetupReadinessRuntime } from "../src/setup-readiness-runtime.ts";
 import { captureLoggedToolProcess } from "../src/setup-tool-process.ts";
@@ -194,6 +194,7 @@ void test("injected Windows service commands share their helper and log named sc
     const lookup = await createSetupCliResolver(tool)("herdr");
     assert.equal(lookup.found, false);
     if (!lookup.found) assert.match(lookup.detail, /Access denied/u);
+    assert.equal((await readWindowsFileDescriptor(join(local.environment.HOME, "descriptor-fixture"))).kind, "unreadable");
     return outcomes;
   }, { platform: "win32", startProcess: () => {
     starts += 1;
@@ -210,8 +211,72 @@ void test("injected Windows service commands share their helper and log named sc
   const rows = (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
   assert.deepEqual([rows[2]!.arguments, rows[2]!.stderrTail], [["inspect", "cairn-wsl-holder"], "Access denied"]);
   assert.equal(rows[3]!.stderrTail, "Private ACL refused");
+  assert.deepEqual(rows.at(-1)?.arguments, ["key-acl"]);
+  assert.deepEqual(rows.at(-1)?.limit, { kind: "local", milliseconds: 120_000 });
   assert.deepEqual(rows.slice(0, 2).map(row => [row.arguments, row.exitCode, row.stderrTail, row.limit]), ["inspect", "remove"].map(operation =>
     [[operation, "cairn-sidecar"], 1, "Access denied", { kind: "local", milliseconds: 300_000 }]));
+});
+
+void test("a log with only a successful Windows file check prints no Log line, while a tool or failed check does", async context => {
+  const local = await sandbox(context);
+  const tool = { ...local, platform: "win32" as const, architecture: process.arch, environment: { ...local.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } };
+  const validDescriptor = JSON.stringify({
+    status: "read", reparse: false, directory: false, readable: true, openFailure: "",
+    daclPresent: true, daclNull: false, owner: "S-1-5-21-1-1001", user: "S-1-5-21-1-1001",
+    groups: [], entries: [], label: "none",
+  });
+  let starts = 0;
+  let failNext = false;
+  const unexpected: string[] = [];
+  await withLoggedServiceCommands(tool, () => withSharedPowerShell(async () => {
+    const quietPath = join(local.environment.HOME, "quiet.jsonl");
+    const quietReports: string[] = [];
+    const quietReading = await withOutsideCommands(tool, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
+      { path: quietPath, recordReceipt: false, report: line => quietReports.push(line), writeOperations: nodeConfigWriteOperations });
+    assert.equal(quietReading.kind, "read");
+    assert.deepEqual(quietReports, []);
+    await assert.rejects(stat(quietPath), { code: "ENOENT" });
+
+    const toolPath = join(local.environment.HOME, "tool.jsonl");
+    const toolReports: string[] = [];
+    await withOutsideCommands(tool, async () => {
+      assert.equal((await readWindowsFileDescriptor(join(local.environment.HOME, "answers.json"))).kind, "read");
+      await runOutsideCommand(tool, { tool: "git", arguments: ["--version"], kind: "local" },
+        (_signal, record) => { record({ exitCode: 0, stderr: "" }); return Promise.resolve(); });
+    }, { path: toolPath, recordReceipt: false, report: line => toolReports.push(line), writeOperations: nodeConfigWriteOperations });
+    assert.deepEqual(toolReports, [`Log: ${toolPath}`]);
+    const toolRows = (await readFile(toolPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { tool: string });
+    assert.deepEqual(toolRows.map(row => row.tool), ["git"]);
+
+    failNext = true;
+    const failedPath = join(local.environment.HOME, "failed.jsonl");
+    const failedReports: string[] = [];
+    const failedReading = await withOutsideCommands(tool, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
+      { path: failedPath, recordReceipt: false, report: line => failedReports.push(line), writeOperations: nodeConfigWriteOperations });
+    assert.equal(failedReading.kind, "unreadable");
+    assert.deepEqual(failedReports, [`Log: ${failedPath}`]);
+    const failedRows = (await readFile(failedPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { arguments: string[]; exitCode: number; stderrTail: string });
+    assert.deepEqual(failedRows.map(row => [row.arguments, row.exitCode, row.stderrTail]), [[["key-acl"], 1, "Access denied"]]);
+  }, { platform: "win32", startProcess: () => {
+    starts += 1;
+    const helper = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { queueMicrotask(() => helper.emit("exit")); return true; } });
+    createInterface({ input: helper.stdin }).on("line", line => {
+      const { id, script } = JSON.parse(line) as { id: number; script?: string };
+      const operation = script?.match(/^# cairn-operation:\s*(\S+)/u)?.[1] ?? "unknown";
+      if (operation !== "key-acl") {
+        unexpected.push(operation);
+        helper.stdout.write(`cairn-task-result:${JSON.stringify({ id, exitCode: 1, stdout: "", stderr: `unexpected PowerShell operation: ${operation}` })}\n`);
+        return;
+      }
+      const stdout = failNext
+        ? 'cairn-task-result:{"status":"failed","step":"read","message":"Access denied"}'
+        : `cairn-task-result:${validDescriptor}`;
+      helper.stdout.write(`cairn-task-result:${JSON.stringify({ id, exitCode: failNext ? 1 : 0, stdout, stderr: "" })}\n`);
+    });
+    return helper;
+  } }));
+  assert.deepEqual(unexpected, []);
+  assert.equal(starts, 1);
 });
 
 void test("a cancelled Windows session leaves log publication outside its request queue", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {

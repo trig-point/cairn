@@ -2,6 +2,8 @@ import { AgentActionConfirmation } from "../../../shared/components/AgentActionC
 import { useCoarsePointer } from "../../../shared/coarsePointer.ts";
 import { usePaneHeightHold } from "../../../shared/usePaneHeightHold.ts";
 import {
+  createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -17,6 +19,7 @@ import {
   type SetStateAction,
 } from "react";
 import { createPortal } from "react-dom";
+import { Square } from "lucide-react";
 
 import type { AnswerRecord } from "../../answer/index.ts";
 import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
@@ -70,8 +73,7 @@ import {
 } from "../surfaceState.js";
 import { lineageLabel, machineLabel } from "../identityText.js";
 import { markedRole } from "../../../shared/fleet/roleMarks.ts";
-import { isReadyWithoutSession, StatusWordBadge } from "../../fleet/index.ts";
-import { statusWord } from "../../../shared/fleet/statusWord.ts";
+import { agentWord, isReadyWithoutSession, StatusWordBadge, unsaidText } from "../../fleet/index.ts";
 import { launchLineForRow, launchTitleForRow } from "../../../shared/fleet/launchText.js";
 import { stopsWithInterrupt } from "../../../shared/fleet/inputReading.ts";
 import {
@@ -133,7 +135,7 @@ export interface TerminalFrameProps {
 
 /** The terminal as the surface takes it: the frame's props, plus what the surface places itself. */
 interface SurfaceTerminal extends TerminalFrameProps {
-  /** The phone's touch key row, drawn under the composer in Terminal view. */
+  /** The phone's touch key row, drawn below the terminal in Terminal view. */
   keyRow?: ReactNode;
 }
 
@@ -244,12 +246,17 @@ interface PromptInputProps {
   noticeTarget: HTMLElement | null;
   unavailableReason?: string | undefined;
   onClearLine?: AgentSurfaceProps["onClearLine"];
+  terminalRegion: HTMLDivElement | null;
   keyboardOutcome: KeyboardOutcome | null;
   stopIsPending: boolean;
   stopIsVisible: boolean;
   onStop?: (() => boolean) | undefined;
   /** The phone sizes the text box to its text; wider screens give it the drag handle's height. */
   phone: boolean;
+  /** The terminal view shows no box; it stays mounted for its draft and notices. */
+  boxHidden: boolean;
+  /** Called when an image is added while the box is out of sight. */
+  onShowBox: () => void;
 }
 
 function handleSlashPickerKeyDown(
@@ -610,18 +617,25 @@ function renderQuietLabel(label: string, feed: FeedState): React.JSX.Element | n
   );
 }
 
-// One line that truncates, so a status change never moves the terminal; a tap or Enter shows the full reading.
-function StatusReadings({ agent, quietLabel }: { agent: AgentRow; quietLabel: string }): React.JSX.Element {
-  const status = statusWord(agent);
+/** Whether the shown agent heads lanes of its own; the page knows the roster, the surface does not. */
+export const OwnCardContext = createContext(false);
+
+// The status can wrap at narrow widths; a tap or Enter shows the full reading.
+function StatusReadings({ agent, quietLabel: quiet }: { agent: AgentRow; quietLabel: string }): React.JSX.Element {
+  const ownCard = useContext(OwnCardContext);
+  const status = agentWord(agent, ownCard);
+  // A waiting run shows its own age, not how long the terminal has been quiet.
+  const quietLabel = status.run === undefined ? quiet : status.run.age;
+  const detail = unsaidText(status, true);
   return (
     <Popover>
       <PopoverTrigger className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left" data-ui-button="">
-        <StatusWordBadge row={agent} className="min-w-0 truncate font-mono" />
+        <StatusWordBadge status={status} runAgeShown className="min-w-0 whitespace-normal wrap-break-word font-mono" />
         {renderQuietLabel(quietLabel, agent.feed)}
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="Agent status" className="whitespace-normal wrap-break-word p-2 text-step--1">
-        <p className="m-0 font-mono">{[status.word, quietLabel].filter((part) => part.length > 0).join(", ")}</p>
-        {status.title === status.word ? null : <p className="m-0 text-ink-2">{status.title}</p>}
+        <p className="m-0 font-mono">{[status.word, quietLabel].filter(Boolean).join(", ")}</p>
+        {detail === null ? null : <p className="m-0 text-ink-2">{detail}</p>}
       </PopoverContent>
     </Popover>
   );
@@ -751,7 +765,7 @@ function TerminalFrame({
   regionRef,
   paneBoxRef,
 }: Pick<TerminalFrameProps, "paneContent" | "chat"> & {
-  regionRef: RefObject<HTMLDivElement | null>;
+  regionRef: (region: HTMLDivElement | null) => void;
   paneBoxRef: RefObject<HTMLDivElement | null>;
   notices: ReactNode;
   viewState: AgentViewState;
@@ -793,7 +807,7 @@ function PaneWithChat({
   chat: TerminalChat | null;
   chatShown: boolean;
   phone: boolean;
-  regionRef: RefObject<HTMLDivElement | null>;
+  regionRef: (region: HTMLDivElement | null) => void;
   paneBoxRef: RefObject<HTMLDivElement | null>;
   paneContent: ReactNode;
   showTerminal: () => void;
@@ -810,7 +824,7 @@ function PaneWithChat({
   ].join(" ").trim();
   return (
     <>
-      <div className="relative row-start-2 min-h-0" data-terminal-region="" ref={regionRef}>
+      <div className="relative row-start-2 min-h-0 overflow-hidden" data-terminal-region="" ref={regionRef}>
         <div
           aria-hidden={chatShown ? true : undefined}
           aria-labelledby={chat === null ? undefined : `${switcherId}-terminal-tab`}
@@ -1053,6 +1067,21 @@ function composerSubmissionNotice(delivery: PromptDeliveryWay | undefined, succe
   return delivery === "queue" ? "Queued" : successNotice ?? null;
 }
 
+/** An image added while the box is out of sight opens its view, with the cursor in the box. */
+function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: React.RefObject<HTMLFormElement | null>): () => void {
+  const focusBox = useRef(false);
+  useEffect(() => {
+    if (boxHidden || !focusBox.current) return;
+    focusBox.current = false;
+    formRef.current?.querySelector("textarea")?.focus();
+  }, [boxHidden, formRef]);
+  return () => {
+    if (!boxHidden) return;
+    focusBox.current = true;
+    onShowBox();
+  };
+}
+
 function PromptInput({
   pageRef,
   customCommands,
@@ -1085,8 +1114,11 @@ function PromptInput({
   questionWaiting,
   sendStore,
   onClearLine,
+  terminalRegion,
   onCancelWaiting,
   phone,
+  boxHidden,
+  onShowBox,
 }: PromptInputProps): React.JSX.Element {
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(draft.notice ?? null);
   useEffect(() => {
@@ -1120,6 +1152,7 @@ function PromptInput({
   useEffect(() => {
     draft.text = prompt;
   }, [draft, prompt]);
+  const showBoxForImage = useShowBoxForImage(boxHidden, onShowBox, composerFormRef);
   const images = useComposerImages({
     draft,
     pageRef,
@@ -1133,6 +1166,7 @@ function PromptInput({
       draft.route = sendRoute;
     },
     onNotice: setSubmissionNotice,
+    onAdded: showBoxForImage,
     sendStore,
     composerEmpty: prompt.length === 0,
     restoreText: setPrompt,
@@ -1277,7 +1311,7 @@ function PromptInput({
   // One tree in every range, so crossing a range boundary keeps the text box and its draft.
   return (
     <form
-      className={composerClasses.form}
+      className={boxHidden ? "hidden!" : composerClasses.form}
       ref={composerFormRef}
       aria-label="Message to the agent"
       data-composer-layout="row"
@@ -1287,8 +1321,13 @@ function PromptInput({
       onDrop={images.onDrop}
     >
       {phone ? null : <ComposerResizeHandle {...composerHeight} />}
-      {images.inputLine === undefined ? null : <InputLineNotice className="order-first basis-full"
-        inputLine={images.inputLine} onClear={onClearLine} onChange={images.setInputLine} />}
+      <ComposerInputLine
+        inputLine={images.inputLine}
+        onClear={onClearLine}
+        onChange={setInputLine}
+        terminal={boxHidden}
+        region={terminalRegion}
+      />
       <AttachImageButton
         visible={attachmentsAvailable}
         disabled={promptIsDisabled}
@@ -1337,6 +1376,26 @@ function PromptInput({
       )}
     </form>
   );
+}
+
+function ComposerInputLine({ inputLine, onClear, onChange, terminal, region }: {
+  inputLine: React.ComponentProps<typeof InputLineNotice>["inputLine"] | undefined;
+  onClear: React.ComponentProps<typeof InputLineNotice>["onClear"];
+  onChange: React.ComponentProps<typeof InputLineNotice>["onChange"];
+  terminal: boolean;
+  region: HTMLDivElement | null;
+}): ReactNode {
+  if (inputLine === undefined) return null;
+  const notice = (
+    <InputLineNotice
+      className={terminal ? "absolute inset-x-0 bottom-0 z-20 max-h-full overflow-y-auto border-t border-border bg-bg p-2" : "order-first basis-full"}
+      inputLine={inputLine}
+      onClear={onClear}
+      onChange={onChange}
+    />
+  );
+  if (!terminal) return notice;
+  return region === null ? null : createPortal(notice, region);
 }
 
 /** Says which plain terminal ends with an agent that runs inside one. */
@@ -1531,6 +1590,7 @@ function machineTakesNoImages(machineFeed: MachineFeed): boolean {
 }
 
 function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["machineFeed"]): AgentRow["slashCommands"] {
+  if (agent.agentKind === "codex" && agent.slashCommands !== undefined) return mergeSlashCommands(agent.agentKind, agent.slashCommands);
   const machineCommands = agent.agentKind === undefined ? undefined : machineFeed.slashCommands?.[agent.agentKind];
   return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
 }
@@ -1538,6 +1598,20 @@ function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["mac
 /** The handler's place, only where the page can ask the machine to take a message back. */
 function offeredIf<Place>(request: unknown, place: Place): Place | null {
   return request === undefined ? null : place;
+}
+
+/** Where the message box shows. It takes rows from the terminal under the chat only, where nobody
+ * sees the pane, so that size is not sent to the agent on each change of view. */
+function useBoxPlace(hasChat: boolean, view: string, showPrompt: boolean): { boxHidden: boolean; boxShown: boolean } {
+  const boxHidden = hasChat && view === "terminal";
+  const takesRows = showPrompt && hasChat && view === "chat";
+  useLayoutEffect(() => takesRows ? beginLayoutMove() : undefined, [takesRows]);
+  return { boxHidden, boxShown: showPrompt && !boxHidden };
+}
+
+/** The place is kept while there is nothing to stop, so the header row never grows or shrinks for it. */
+function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { visible: boolean; pending: boolean; press: typeof press } | undefined {
+  return boxHidden && press !== undefined ? { visible, pending: pendingCount > 0, press } : undefined;
 }
 
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
@@ -1577,8 +1651,15 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const viewState = useAgentViewState(terminal.chat);
   const pageRef = useRef<HTMLDivElement>(null);
   const regionRef = useRef<HTMLDivElement>(null);
+  const [terminalRegion, setTerminalRegion] = useState<HTMLDivElement | null>(null);
+  const attachRegion = useCallback((region: HTMLDivElement | null) => {
+    regionRef.current = region;
+    setTerminalRegion(region);
+  }, []);
   const paneBoxRef = useRef<HTMLDivElement>(null);
-  const chatShown = (terminal.chat ?? null) !== null && viewState.view === "chat";
+  const hasChat = (terminal.chat ?? null) !== null;
+  const chatShown = hasChat && viewState.view === "chat";
+  const { boxHidden, boxShown } = useBoxPlace(hasChat, viewState.view, showPrompt);
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   restoreQuestionComposerDraft(agent, question, composerDraft);
@@ -1609,7 +1690,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         : null,
   };
 
-  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt });
+  const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt: boxShown });
 
   const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
@@ -1621,7 +1702,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       notices={phone ? notices : null}
       phone={phone}
       viewState={viewState}
-      regionRef={regionRef}
+      regionRef={attachRegion}
       paneBoxRef={paneBoxRef}
     />
   );
@@ -1655,8 +1736,11 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       onStop={onStop}
       sendStore={props.sendStore}
       onClearLine={props.onClearLine}
+      terminalRegion={terminalRegion}
       onCancelWaiting={props.onCancelWaiting}
       phone={phone}
+      boxHidden={boxHidden}
+      onShowBox={() => viewState.setView("chat")}
     />
   ) : promptSlot ?? null;
   const hasEffortControls = onSendEffortKey !== undefined && effortControlsSupported(agent);
@@ -1726,11 +1810,13 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
                   takeoverAvailable,
                 }).inputDisabled}
                 noticeTarget={noticeTarget}
+                stop={headerStop(boxHidden, stopIsVisible, keyboardPendingCount, onStop)}
               />
             </>}
             agent={props.agent ?? undefined}
             identity={identity}
             notices={phone ? null : notices}
+            noticeTarget={noticeTarget}
             onBack={phone ? onBack : undefined}
             phone={phone}
             viewState={viewState}
@@ -1757,7 +1843,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   );
 }
 
-/** Under the composer on the phone, where it stays in sight as the page scrolls; otherwise below the columns. */
+/** The phone key row stays in sight as the terminal page scrolls. */
 function KeyBarSlot({ keyRow, phone }: Readonly<{ keyRow: ReactNode; phone: boolean }>): React.JSX.Element | null {
   if (keyRow === null || keyRow === undefined) {
     return null;
@@ -1814,18 +1900,27 @@ const PHONE_SURFACE_CLASSES: SurfaceClasses = {
 };
 
 /** Beside effort, for an idle Claude agent the message box could send to. */
-export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget }: {
+export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, noticeTarget, stop }: {
   agent: AgentSurfaceProps["agent"];
   actions: CommandActions | undefined;
   modelSwitch?: AgentSurfaceProps["modelSwitch"];
   canSend: boolean;
   asking: boolean;
   noticeTarget: HTMLElement | null;
+  /** Stop for a view that has no message box to hold it. */
+  stop?: Readonly<{ visible: boolean; pending: boolean; press: (() => boolean) | undefined }> | undefined;
 }): React.JSX.Element | null {
   const idle = agentIsIdle(agent);
   const session = JSON.stringify([agent.machine, agent.sessionId, agent.occurrenceId]);
   return (
     <>
+      {stop === undefined ? null : (
+        <Button aria-label="stop agent" className={`shrink-0 in-data-[agent-surface-layout=phone]:w-[44px] in-data-[agent-surface-layout=phone]:in-data-[agent-header-collapsed]:px-0 ${stop.visible ? "" : "invisible transition-none"}`} data-touch-exempt="agent-header"
+          data-walk="agent-stop" disabled={!stop.visible || stop.pending} onClick={stop.press} type="button" variant="outline">
+          <Square aria-hidden className="hidden fill-current in-data-[agent-surface-layout=phone]:block" />
+          <span className="in-data-[agent-surface-layout=phone]:hidden">Stop</span>
+        </Button>
+      )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
         disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
       {agent.agentKind !== "claude" ? null : (
@@ -1850,6 +1945,7 @@ function SurfaceHeadSlots({
   effortControls,
   identity,
   notices,
+  noticeTarget,
   onBack,
   phone,
   viewState,
@@ -1861,6 +1957,7 @@ function SurfaceHeadSlots({
   effortControls: ReactNode;
   identity: SurfaceTopBarProps;
   notices: ReactNode;
+  noticeTarget: HTMLElement | null;
   onBack: (() => void) | undefined;
   phone: boolean;
   viewState: AgentViewState;
@@ -1878,6 +1975,7 @@ function SurfaceHeadSlots({
             {chat === null ? null : (
               <AgentViewRow
                 agent={agent}
+                noticeTarget={noticeTarget}
                 chatTabLabel={chat.tabLabel}
                 onSelect={viewState.setView}
                 onToolCallsChange={viewState.setToolCalls}

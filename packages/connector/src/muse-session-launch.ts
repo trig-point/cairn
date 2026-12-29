@@ -83,7 +83,10 @@ export async function readMuseSessionVersion(
 }
 
 /** `cutOff`: the time limit ended this reading with older records still unread. */
-export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ cutOff?: true }>;
+export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ mode?: MuseRecordedMode; cutOff?: true }>;
+
+/** `unread`: the newest permission record lacks a field, so no older one stands in. */
+type MuseRecordedMode = "bypass" | "default" | "unread";
 
 type Scan = {
   fold: ReturnType<typeof museLaunchFold>;
@@ -92,14 +95,17 @@ type Scan = {
   end: number;
   cursor?: JsonlBackwardCursor;
 };
-type Progress = { end: number; found: MuseRecordedLaunch; scan?: Scan };
+type Progress = { end: number; found: MuseSessionReading; scan?: Scan };
+
+/** A reader looks for the launch's model and effort, or for the permission mode alone. */
+type MuseSought = "launch" | "mode";
 
 /**
  * The newest model and effort in the session log, each however far back: Muse records one only when it
  * changes. The first reading pages back until both are found; a later one reads what was added since.
  * `muse serve` session/read serves no effort outside a snapshot it may not send, measured on 1.5.5.
  */
-export function museSessionLaunchReader(options: Readonly<{ museHome: string; limit: () => AbortSignal }>):
+export function museSessionLaunchReader(options: Readonly<{ museHome: string; limit: () => AbortSignal; seeks?: MuseSought }>):
   (target: MuseSessionLaunchTarget) => Promise<MuseSessionReading> {
   const sessions = new Map<string, Progress>();
   return async (target) => {
@@ -114,10 +120,13 @@ export function museSessionLaunchReader(options: Readonly<{ museHome: string; li
     const signal = options.limit();
     // A scan left over from the last reading is finished first, then whatever was added meanwhile.
     for (let resumed = progress.scan !== undefined; ; resumed = false) {
-      progress.scan ??= { fold: museLaunchFold(), floor: progress.end, end: progress.end };
+      progress.scan ??= { fold: museLaunchFold(undefined, options.seeks), floor: progress.end, end: progress.end };
       const { scan } = progress;
       if (!await readOlder(scan, filePath, options.museHome, target.sessionId, signal)) {
-        return { ...newerOver(progress.found, scan.fold.launch()), cutOff: true };
+        const { mode, ...partial } = newerOver(progress.found, scan.fold.launch());
+        // A mode this reading could not finish looking past is no reading.
+        void mode;
+        return { ...partial, cutOff: true };
       }
       progress.found = newerOver(progress.found, scan.fold.launch());
       progress.end = scan.end;
@@ -137,8 +146,7 @@ async function readOlder(scan: Scan, filePath: string, museHome: string, session
     if (scan.cursor === undefined) scan.end = page.followCursor.offset;
     for (const record of page.records) {
       if (record.startOffset < scan.floor) return true;
-      const parsed = parseRecord(record.raw);
-      if (parsed !== undefined && scan.fold.take(parsed)) return true;
+      if (scan.fold.take(parseRecord(record.raw))) return true;
     }
     if (page.reachedStart) return true;
     scan.cursor = page.beforeCursor;
@@ -148,13 +156,15 @@ async function readOlder(scan: Scan, filePath: string, museHome: string, session
 }
 
 /** Field by field; an effort and "no name for it" are one field, so either clears the other. */
-function newerOver(older: MuseRecordedLaunch, newer: MuseRecordedLaunch): MuseRecordedLaunch {
+function newerOver(older: MuseSessionReading, newer: MuseSessionReading): MuseSessionReading {
+  const mode = newer.mode ?? older.mode;
   const model = newer.model ?? older.model;
   const { effort, effortUnnamed } = newer.effort !== undefined || newer.effortUnnamed === true ? newer : older;
   return {
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(effortUnnamed === undefined ? {} : { effortUnnamed }),
+    ...(mode === undefined ? {} : { mode }),
   };
 }
 
@@ -162,10 +172,11 @@ function newerOver(older: MuseRecordedLaunch, newer: MuseRecordedLaunch): MuseRe
  * Takes a session file's lines newest first; `take` answers true once nothing older matters.
  * A record from before `sinceMs` is already in the launch's own values and is passed over.
  */
-export function museLaunchFold(sinceMs?: number): Readonly<{
-  take(line: Record<string, unknown>): boolean;
-  launch(): MuseRecordedLaunch;
+export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): Readonly<{
+  take(line: Record<string, unknown> | undefined): boolean;
+  launch(): MuseSessionReading;
 }> {
+  let mode: MuseRecordedMode | undefined;
   let model: string | undefined;
   let effort: AgentEffortLevel | undefined;
   let effortUnnamed = false;
@@ -173,6 +184,11 @@ export function museLaunchFold(sinceMs?: number): Readonly<{
   let effortSettled = false;
   return {
     take(line) {
+      if (line === undefined) {
+        if (seeks !== "mode") return false;
+        mode = "unread";
+        return true;
+      }
       for (const record of recordsIn(line)) {
         // `recorded_at` is in microseconds.
         if (sinceMs !== undefined && typeof record.recorded_at === "number" && record.recorded_at / 1000 < sinceMs) continue;
@@ -185,16 +201,28 @@ export function museLaunchFold(sinceMs?: number): Readonly<{
           effort = recordedEffort(facts?.effective);
           effortUnnamed = effort === undefined && typeof facts?.effective === "string";
           effortSettled = true;
+        } else if (seeks === "mode" && mode === undefined && record.payload_type === "runtime.session.permission_profile_committed") {
+          mode = recordedMode(recordOf(recordOf(record.payload)?.resolved_snapshot));
         }
       }
-      return modelSettled && effortSettled;
+      return seeks === "mode" ? mode !== undefined : modelSettled && effortSettled;
     },
     launch: () => ({
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(effortUnnamed ? { effortUnnamed: true as const } : {}),
+      ...(mode === undefined ? {} : { mode }),
     }),
   };
+}
+
+/** Bypass is both at once: no file is fenced off and no action asks. */
+function recordedMode(snapshot: Record<string, unknown> | undefined): MuseRecordedMode {
+  const files = recordOf(snapshot?.filesystem)?.mode;
+  const approval = snapshot?.approval;
+  if (files === "unrestricted" && approval === "allow_all") return "bypass";
+  if (files === "managed" && approval === "on_request") return "default";
+  return "unread";
 }
 
 /** One line's records newest first: the line itself, then a retained frame's children in reverse. */
