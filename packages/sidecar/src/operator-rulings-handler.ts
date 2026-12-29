@@ -1,6 +1,7 @@
 import type { OperatorRulingResultMessage } from "@cairn/contract";
 import { CONTROL_CHARACTER_PATTERN } from "@cairn/contract/operator-ruling";
 import { openOperatorRulings } from "./operator-rulings.ts";
+import { checkReceipt, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDisposition } from "./router/router.ts";
 
 type Disposition = Extract<RouterDisposition<"operator.ruling.request">, { kind: "handler" }> & { close(): void };
@@ -16,7 +17,7 @@ function isSqliteContention(error: unknown): boolean {
 }
 
 export function operatorRulingDisposition(
-  statePath: string, isHost: boolean, openStore = openOperatorRulings,
+  statePath: string, isHost: boolean, receipts: ReceiptCheckOptions, openStore = openOperatorRulings,
 ): Disposition {
   let store: ReturnType<typeof openOperatorRulings> | undefined;
   let closed = false;
@@ -47,9 +48,9 @@ export function operatorRulingDisposition(
       let result: OperatorRulingResultMessage["result"];
       try {
         const receivedAt = new Date().toISOString();
-        store ??= openStore(statePath);
+        store ??= openStore(statePath, (source, words) => checkReceipt(receipts, source, words));
         result = operation.action === "list"
-          ? store.list(operation.includeEnded, receivedAt, operation.cursor)
+          ? store.list(operation.includeEnded, receivedAt, operation.cursor, operation.withTexts)
           : store.mutate(operation, { machine, owner, receivedAt });
       } catch (error) {
         if (!isSqliteContention(error)) throw error;

@@ -19,6 +19,7 @@ export type LaneCopy = Readonly<{
   ticket: string;
   /** Why a copy that should have gone is still there. */
   kept?: string;
+  used?: boolean;
 }>;
 
 export const laneCopiesPath = (stateRoot: string, nodeId: string): string =>

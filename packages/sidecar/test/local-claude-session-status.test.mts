@@ -102,6 +102,7 @@ void test("the sidecar's own machine stamps its Claude agents with their launch 
       foreground_processes: [{ pid: PID, argv: ["claude", "--model", "claude-opus-4-1", "--effort", "high"] }],
     }),
     onDiagnostic: () => undefined,
+    readMuse: false,
   });
   const source = new LocalMetadataFeedSource({
     source: daemon, paneReaders, diagnostics: () => undefined,

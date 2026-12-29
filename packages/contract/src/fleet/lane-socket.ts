@@ -52,9 +52,11 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "pull-request-agent.request",
   // Their handlers accept only the director named on the Operator asks page.
   "director.startup-asks.request",
+  "tracked-work.lifted-stops.get",
   "tracked-work.director.request",
   // A change is the named director's only; the list holds no key and names no pane.
   "director.gateway.request",
+  "lane-model-settings.request",
   // The gateway move program's question: a state and fixed words.
   "gateway.pause.request",
   // The gateway move's lists: who is busy, and who a person has to look at afterwards.

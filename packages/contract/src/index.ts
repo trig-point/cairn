@@ -1,4 +1,4 @@
-export { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
+export { CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
 export {
   isLoopbackBind,
   isSecretSafeLink,
@@ -66,6 +66,7 @@ export {
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
+export * from "./lane-model-settings.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
 export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
@@ -225,11 +226,13 @@ export {
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
   GEMINI_HELIUM_MODELS,
+  GEMINI_MODEL_EFFORT_SUFFIX,
   UNRECORDED_LAUNCH_VALUE,
   agentKindAcceptsEffort,
+  geminiEffortsInModelName,
   isAgentEffortLevel,
 } from "./agent-effort.ts";
-export type { AgentEffortLevel } from "./agent-effort.ts";
+export type { AgentEffortLevel, CodexModelEfforts } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
 export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
 export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
@@ -313,7 +316,16 @@ export {
   type PromptDeliveryTakenAt,
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
-export { AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  AGENT_MESSAGE_ID_CONFLICT,
+  AGENT_MESSAGE_MAX_BYTES,
+  agentSendToolInputSchema,
+  checkAgentMessageText,
+  formatAgentMessageAnswer,
+  formatAgentSendCommand,
+  type AgentMessageAnswer,
+  type AgentMessageText,
+} from "./agent-message.ts";
 export {
   READINESS_CHECK_NAMES,
   REQUIRED_CHECK_ANSWERS,
