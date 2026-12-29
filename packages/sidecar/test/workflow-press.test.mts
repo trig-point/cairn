@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { before, type TestContext } from "node:test";
-import { GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, PROTOCOL_VERSION_MAX, type AskOperation, type StoredWorkflowChange } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, PROTOCOL_VERSION_MAX, type AskOperation, type StoredWorkflowChange } from "@cairn/contract";
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH,
-  WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
+  WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
 } from "@cairn/contract/workflow-change-view";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
@@ -18,7 +18,7 @@ import { workflowChangeDisposition } from "../src/workflow-changes.ts";
 import { composeWorkflowChanges, readOperator } from "../src/workflow-press-compose.ts";
 import { readPresses } from "../src/workflow-press-store.ts";
 import { WORKFLOW_PRESS_LIMIT_MS, WorkflowPresses } from "../src/workflow-press.ts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, localPageCredentials, sidecarConfig, startHandshakeTestSidecar, startLocalSignInTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
 const OPERATOR = "operator@cairn.invalid";
 const HEAD = "a".repeat(40);
@@ -80,8 +80,9 @@ function github() {
   return { played, dependencies };
 }
 
-async function host(context: TestContext) {
+async function host(context: TestContext, local = false) {
   const directory = await mkdtemp(join(tmpdir(), "workflow-press-"));
+  const origin = local ? undefined : ALLOWED_ORIGIN;
   const changes = workflowChangeDisposition({ path: join(directory, "changes-store"), hosted: true,
     feed: { getRoster: () => [] }, identities: undefined as never, onError: error => { throw error; } });
   const asks = operatorAskDisposition(join(directory, "asks-store"), ALLOWED_ORIGIN);
@@ -94,7 +95,7 @@ async function host(context: TestContext) {
   } as never }));
   const { played, dependencies } = github();
   const open = () => new WorkflowPresses({
-    database: () => changes.database(), changes, lookUp, origin: ALLOWED_ORIGIN, dependencies, timeZone: "America/New_York",
+    database: () => changes.database(), changes, lookUp, origin, dependencies, timeZone: "America/New_York",
     app: () => Promise.resolve(played.app), account: () => Promise.resolve({ id: 4242, login: "operator" }),
     asks: { post: (id, title, body) => asks.postPressAsk({ id, machine: "host", title, body }), withdraw: id => asks.withdrawCommandAsk(id) },
     diagnostics: (message) => { played.said.push(String(message)); },
@@ -104,16 +105,22 @@ async function host(context: TestContext) {
     },
   });
   let presses = open();
-  const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
-  const route = () => createWorkflowChangeRoute({ origin: ALLOWED_ORIGIN, changes, presses, lookUp, diagnostics: message => { played.said.push(String(message)); } });
+  const config = sidecarConfig({ access: !local, authToken: VALID_TOKEN });
+  const route = () => createWorkflowChangeRoute({ origin, changes, presses, lookUp, diagnostics: message => { played.said.push(String(message)); } });
   let current = route();
-  const sidecar = await startHandshakeTestSidecar({ ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
-    { accessKeySet: keySet, workflowChanges: (request, response, verifier) => current(request, response, verifier) });
-  context.after(() => closeTestSidecar(sidecar));
-  const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
+  const workflowChanges: typeof current = (request, response, verifier) => current(request, response, verifier);
+  if (local) await writeFile(join(directory, "index.html"), "<!doctype html><title>Test web build</title>");
+  const sidecar = local
+    ? await startLocalSignInTestSidecar(context, { workflowChanges }, { ...config, webBuildDirectory: directory })
+    : await startHandshakeTestSidecar({ ...config, access: { ...config.access!, operatorEmail: OPERATOR } }, { accessKeySet: keySet, workflowChanges });
+  if (!local) context.after(() => closeTestSidecar(sidecar));
+  const localPage = () => localPageCredentials(sidecar.address.port, VALID_TOKEN);
+  const browser = local ? await localPage() : undefined;
+  const base = browser?.origin ?? `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
   const seen: string[] = [];
   const call = async (path: string, body?: object, headers?: Record<string, string>) => {
-    const sent = { origin: ALLOWED_ORIGIN, "content-type": "application/json", ...headers ?? await signIn() };
+    const sent = { origin: browser?.origin ?? ALLOWED_ORIGIN, "content-type": "application/json",
+      ...headers ?? (browser === undefined ? await signIn() : { [LOCAL_SIGN_IN_HEADER]: browser.signIn }) };
     const response = await fetch(base + path, { redirect: "manual", headers: sent, ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }) });
     const answer = { status: response.status, location: response.headers.get("location"), referrer: response.headers.get("referrer-policy"), text: await response.text() };
     seen.push(answer.location ?? "", answer.text);
@@ -132,9 +139,82 @@ async function host(context: TestContext) {
   const posted = () => asks.openDatabase()!.prepare("SELECT record FROM asks ORDER BY rowid").all()
     .map(row => JSON.parse(String(row.record)) as { id: string; title: string; body: string; status: string });
   const exchanges = () => played.calls.filter(key => key === "POST /login/oauth/access_token").length;
-  return { played, dependencies, changes, asks, hand, call, press, comeBack, records, posted, exchanges, seen, presses: () => presses,
+  return { played, dependencies, changes, asks, hand, call, press, comeBack, records, posted, exchanges, seen, base, localPage, presses: () => presses,
     restart: () => { presses = open(); current = route(); presses.recover(); } };
 }
+
+void test("a local approval serves an inert page first and sends only after the signed-in browser posts it", async (context) => {
+  const at = await host(context, true);
+  const { url } = await at.press();
+  assert.ok(url, "A local operator can start an approval");
+  const { searchParams } = new URL(url);
+  assert.equal(searchParams.get("redirect_uri"), at.base + GITHUB_WORKFLOW_PUSH_CALLBACK_PATH);
+  const state = searchParams.get("state");
+  const page = await at.call(`${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}?code=${CODE}&state=${state}`, undefined, {});
+  assert.deepEqual([page.status, page.location, page.referrer, page.text],
+    [200, null, "strict-origin", "<!doctype html><title>Test web build</title>"]);
+  for (const malformed of [{}, { code: "", state }]) {
+    const rejected = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, malformed);
+    assert.equal(rejected.status, 400);
+  }
+  assert.equal(at.exchanges(), 0);
+  const accepted = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, { code: CODE, state });
+  assert.deepEqual([accepted.status, JSON.parse(accepted.text)], [200, { changeId: change.id }]);
+  await at.presses().settled();
+  assert.equal(at.records()[0]?.result?.outcome, "sent");
+  assert.equal(at.records()[0]?.result?.handedBack, true);
+  assert.equal(at.exchanges(), 1);
+  assert.equal(JSON.stringify([at.records(), at.posted(), at.played.said, at.seen]).includes(CODE), false);
+});
+
+void test("a local return tells a browser without a live sign-in to sign in and start again", async (context) => {
+  const at = await host(context, true);
+  const { url } = await at.press();
+  assert.ok(url);
+  const body = { code: CODE, state: new URL(url).searchParams.get("state") };
+  for (const headers of [{}, { authorization: `Bearer ${VALID_TOKEN}` }]) {
+    const refused = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body, headers);
+    assert.deepEqual([refused.status, JSON.parse(refused.text)], [403, { error: "Run cairn open to sign in, then start again." }]);
+  }
+  assert.equal((await at.call(LOCAL_SIGN_IN_END_PATH, {})).status, 200);
+  const ended = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body);
+  assert.deepEqual([ended.status, JSON.parse(ended.text)], [403, { error: "Run cairn open to sign in, then start again." }]);
+  assert.equal(at.exchanges(), 0);
+});
+
+void test("a local return refuses an approval for a replaced press or another browser", async (context) => {
+  const at = await host(context, true);
+  const old = await at.press();
+  const current = await at.press();
+  assert.ok(old.url && current.url);
+  const other = await at.localPage();
+  const body = (url: string) => ({ code: CODE, state: new URL(url).searchParams.get("state") });
+  const replaced = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body(old.url));
+  const wrongBrowser = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body(current.url), { [LOCAL_SIGN_IN_HEADER]: other.signIn });
+  for (const refusal of [replaced, wrongBrowser]) {
+    assert.deepEqual([refusal.status, JSON.parse(refusal.text)], [409, { error: "This approval doesn't match your current request. Start again." }]);
+  }
+  assert.equal(at.exchanges(), 0);
+  assert.equal((await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body(current.url))).status, 200);
+  await at.presses().settled();
+});
+
+void test("a local approval code can be used only once, even with a new press", async (context) => {
+  const at = await host(context, true);
+  const { url } = await at.press();
+  assert.ok(url);
+  const body = { code: CODE, state: new URL(url).searchParams.get("state") };
+  assert.equal((await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body)).status, 200);
+  await at.presses().settled();
+  at.hand(change);
+  const next = await at.press();
+  assert.ok(next.url);
+  for (const state of [body.state, new URL(next.url).searchParams.get("state")]) {
+    const replay = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, { ...body, state });
+    assert.deepEqual([replay.status, JSON.parse(replay.text)], [409, { error: "This approval was already used. Start again." }]);
+  }
+  assert.equal(at.exchanges(), 1);
+});
 
 /** Holds GitHub's commit until released. */
 function held(played: { commit: () => Promise<void> }) {
@@ -149,6 +229,9 @@ void test("a press sends the shown change once, after the browser is gone, and n
   const commit = held(at.played);
   const begun = await at.press();
   const url = new URL(begun.url!);
+  const alternate = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, { code: CODE, state: url.searchParams.get("state") });
+  assert.equal(alternate.status, 404);
+  assert.equal(at.exchanges(), 0);
   const back = await at.comeBack(begun.url!);
   assert.deepEqual([back.status, back.location, back.referrer], [303, "/workflow-changes/change-1", "no-referrer"]);
   await commit.reached;

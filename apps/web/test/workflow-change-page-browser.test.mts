@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GITHUB_WEB_ORIGIN } from "@cairn/contract";
-import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH } from "@cairn/contract/workflow-change-view";
+import { GITHUB_WEB_ORIGIN, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
+import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 
 import { launchBrowser } from "./support/launched-browser.mts";
 import { openWorkflowChanges } from "./support/workflow-changes-page.mts";
@@ -21,6 +21,51 @@ const answers = {
   list: { changes: [{ ...listed, files: [] }] },
   view: { outcome: "view" as const, view, sending: { state: "ready" as const }, lastPress: null },
 };
+
+void test("a local Send goes to GitHub and posts the returned approval after clearing the address", async (context) => {
+  const signIn = "test browser sign-in";
+  const change = await openWorkflowChanges(answers, `/${listed.id}`, {}, signIn);
+  context.after(change.close);
+  const { page, callback } = change;
+  const code = "test approval code";
+  const state = "test approval state";
+  const authorize = `${GITHUB_WEB_ORIGIN}/login/oauth/authorize?state=${encodeURIComponent(state)}`;
+  await page.route(authorize, (route) => {
+    callback.search = new URLSearchParams({ code, state }).toString();
+    return route.fulfill({ status: 302, headers: { location: callback.href } });
+  });
+  await page.route(`**${WORKFLOW_CHANGE_PRESS_API_PATH}`, (route) => route.fulfill({ json: { outcome: "github", url: authorize } }));
+  const posted: { query: string; signIn: string | undefined; body: unknown }[] = [];
+  await page.route(`**${WORKFLOW_CHANGE_VIEW_API_PATH}`, (route) => route.fulfill({ json: posted.length > 0 ? { ...answers.view,
+    lastPress: { outcome: "sent", reason: null, commit: view.head, handedBack: true } } : answers.view }));
+  await page.route(`**${WORKFLOW_CHANGE_RETURN_API_PATH}`, async (route) => {
+    const request = route.request();
+    posted.push({ query: new URL(page.url()).search, signIn: (await request.allHeaders())[LOCAL_SIGN_IN_HEADER], body: request.postDataJSON() });
+    await route.fulfill({ json: { changeId: listed.id } });
+  });
+  const before = page.url();
+  await page.getByRole("heading", { name: listed.title }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Send to GitHub" }).count(), 1);
+  await page.getByRole("button", { name: "Send to GitHub" }).click();
+  await page.getByRole("region", { name: "Last send" }).getByText("Sent", { exact: true }).waitFor();
+  assert.equal(page.url(), before);
+  assert.deepEqual(posted, [{ query: "", signIn, body: { code, state } }]);
+});
+
+void test("a local browser with an ended sign-in clears the approval from the address without posting it", async (context) => {
+  const change = await openWorkflowChanges(answers, `/${listed.id}`, {}, "old sign-in");
+  context.after(change.close);
+  const { page, callback } = change;
+  await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ status: 401 }));
+  let posted = false;
+  await page.route(`**${WORKFLOW_CHANGE_RETURN_API_PATH}`, (route) => { posted = true; return route.abort(); });
+  callback.search = new URLSearchParams({ code: "test code", state: "test state" }).toString();
+  await page.goto(callback.href);
+  await page.getByRole("alert").or(page.getByRole("heading", { name: "Page not found" })).first().waitFor();
+  assert.equal(new URL(page.url()).search, "");
+  await page.getByRole("alert").filter({ hasText: "Run cairn open to sign in, then start again." }).waitFor();
+  assert.equal(posted, false);
+});
 
 void test("a Discard confirmed offline fails there and then, and reconnecting sends nothing", async (context) => {
   const change = await openWorkflowChanges(answers, `/${listed.id}`);
