@@ -1481,7 +1481,7 @@ void test("a seat process that fails unverified is named as the stop and keeps i
 void test("a seat whose request fails ends alone and the other seat still reviews", posix, async context => {
   const round = await gatewayRound(context, emptyList, undefined, undefined, {
     heldModel: (response, model) => {
-      if (model === glmReviewModelId) return void response.destroy();
+      if (model === glmReviewModelId) return void response.writeHead(403).end();
       response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
     },
   });
@@ -1579,6 +1579,21 @@ void test("a seat outside the gateway starts while the model list is unanswered"
     release();
   } }, "qwen3.8,sonnet");
   assert.equal(startedWhileHeld, true);
+});
+
+void test("a review names whether the checkout or base could not be read", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const base = await fixture.run("unreadable-base", "--base-remote", "missing");
+  assert.equal(base.exitCode, 2);
+  const baseOutcome = (JSON.parse(base.output[0]!) as PanelEnvelope).seats[0]?.outcome;
+  assert.equal(baseOutcome?.status, "config_error");
+
+  writeFileSync(join(fixture.repo, ".git", "index"), "not an index");
+  const checkout = await fixture.run("unreadable-checkout");
+  assert.equal(checkout.exitCode, 2);
+  const checkoutOutcome = (JSON.parse(checkout.output[0]!) as PanelEnvelope).seats[0]?.outcome;
+  assert.equal(checkoutOutcome?.status, "config_error");
+  assert.deepEqual([baseOutcome.reason, checkoutOutcome.reason], ["Review base could not be read", "Review checkout could not be read"]);
 });
 
 void test("a checkout made with CRLF line endings is clean until its content changes", async context => {

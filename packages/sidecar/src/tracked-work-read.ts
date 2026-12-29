@@ -332,13 +332,23 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   if (checks.kind === "not-read") return checks;
   const { value } = checks;
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
-  if (!("checks" in value)) return { kind: "read", readAt: checks.readAt, value: { answer: value.answer } };
+  if (value.answer === "conflict") return { kind: "read", readAt: checks.readAt, value: { answer: "conflict" } };
+  const inQueue = value.inQueue === true ? { inQueue: true as const } : {};
+  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value: { answer: "nothing-required", ...inQueue } };
   return {
     kind: "read",
     readAt: checks.readAt,
     value: {
       answer: value.answer,
-      checks: value.checks.map(({ name, app, answer, reason }) => ({ name, app, answer, ...(reason === undefined ? {} : { reason }) })),
+      ...inQueue,
+      checks: value.checks.map(({ name, app, answer, reason, checkRun, workflowRun }) => ({
+        name,
+        app,
+        answer,
+        ...(reason === undefined ? {} : { reason }),
+        ...(checkRun === undefined ? {} : { checkRun }),
+        ...(workflowRun === undefined ? {} : { workflowRun }),
+      })),
     },
   };
 }

@@ -11,7 +11,7 @@ import {
 } from "./progress-guard.ts";
 import type { CriticProviderRoute } from "./provider-route.ts";
 import type { ReasoningField } from "./options.ts";
-import type { RateLimitRetry } from "./rate-limit-retry.ts";
+import type { ProviderRetry } from "./rate-limit-retry.ts";
 import { providerFinishDisposition } from "./finish-reason.ts";
 import { FINAL_ROUND_INSTRUCTION } from "./prompts.ts";
 import { asString, errorMessage } from "./tool-text.ts";
@@ -36,7 +36,7 @@ export interface ReviewLoopInput {
   now?: (() => number) | undefined;
   promptCacheKey?: string | undefined;
   provider: string;
-  rateLimitRetry?: RateLimitRetry | undefined;
+  rateLimitRetry?: ProviderRetry | undefined;
   /** When set, a clean final turn from any other served model ends the run as `model-mismatch`. */
   requiredServedModel?: string | undefined;
   reasoningBudgetTokens?: number | undefined;

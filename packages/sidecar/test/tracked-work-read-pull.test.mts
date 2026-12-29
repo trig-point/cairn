@@ -41,24 +41,30 @@ function trackedStore(context: TestContext, linkCount: number) {
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
-  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean } = {}) {
+  holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[] } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
   const accessEntered = Promise.withResolvers<void>();
   const releaseAccess = Promise.withResolvers<void>();
   let accesses = 0;
+  let mergeableReads = 0;
+  let mergeableWaits = 0;
+  const mergeableWaitEntered = Promise.withResolvers<void>();
+  const secondMergeableWaitEntered = Promise.withResolvers<void>();
   const verified = Promise.withResolvers<void>();
   const rulesEntered = Promise.withResolvers<void>();
   const ticketEntered = Promise.withResolvers<void>();
   const releaseTicket = Promise.withResolvers<void>();
   const releaseVerification = Promise.withResolvers<void>();
   const advance = (elapsed: number) => {
+    simulatedMs = elapsed;
     clock = LIVE_TIME + elapsed;
-    for (const [expire, due] of deadlines) if (due <= elapsed) expire();
+    for (const [expire, due] of [...deadlines]) if (due <= simulatedMs) { deadlines.delete(expire); expire(); }
   };
   const enteredBoard = Promise.withResolvers<void>();
   const releaseBoard = Promise.withResolvers<Response>();
   let heads = 0;
+  let simulatedMs = 0;
   let clock = LIVE_TIME;
   const now = () => new Date(clock++);
   const review: HostReviewRead = async (operation) => {
@@ -116,19 +122,32 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         repository = await answerHead();
       } else if (query.includes("RequiredChecks")) {
         return answerRules(init?.signal);
+      } else if (query.includes("ReadinessMergeable")) {
+        const list = options.mergeable ?? ["MERGEABLE"];
+        const state = list[Math.min(mergeableReads++, list.length - 1)]!;
+        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: state } };
       } else {
         assert.match(query, /object\(expression: \$head\)/u);
         assert.equal(variables.head, HEAD);
+        const list = options.mergeable ?? ["MERGEABLE"];
+        const state = list[Math.min(mergeableReads++, list.length - 1)]!;
         const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
           nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
-        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: "MERGEABLE", isMergeQueueEnabled: false,
+        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: state, isMergeQueueEnabled: false, isInMergeQueue: false,
           potentialMergeCommit: null }, object: { oid: HEAD, statusCheckRollup: { contexts } } };
       }
       return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
         resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
-    schedule: (delay, callback) => { deadlines.set(callback, delay); return () => { deadlines.delete(callback); }; },
+    schedule: (delay, callback) => {
+      if (delay === 1_000 || delay === 3_000) {
+        if (++mergeableWaits === 1) mergeableWaitEntered.resolve();
+        else secondMergeableWaitEntered.resolve();
+      }
+      deadlines.set(callback, simulatedMs + delay);
+      return () => { deadlines.delete(callback); };
+    },
     linkScopesToRead: (project) => {
       const membership = store.readObservation(project, { role: "membership" });
       const scopes: { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[] =
@@ -152,7 +171,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
   return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
-    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess };
+    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
 
 void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
@@ -415,4 +434,17 @@ void test("Dates no stored link from a deleted project and a fully read project"
   const answer = await world.read();
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: older });
+});
+
+void test("An unknown mergeable wait honours the source timeout and leaves no timer behind", async (context) => {
+  const world = fixture(context, { mergeable: ["UNKNOWN", "UNKNOWN", "UNKNOWN"] });
+  const pending = world.read();
+  await world.mergeableWaitEntered.promise;
+  world.advance(7_500);
+  await world.secondMergeableWaitEntered.promise;
+  world.advance(8_000);
+  const answer = await pending;
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.checks, { kind: "not-read", reason: "Read timed out" });
+  assert.equal(world.deadlines.size, 0);
 });

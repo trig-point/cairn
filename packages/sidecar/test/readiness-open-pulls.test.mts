@@ -1,0 +1,579 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { READINESS_CHECK_NAMES } from "@cairn/contract";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
+import type { LeaseScheduler } from "../src/lease/index.ts";
+import { compareOpenPull, ReadinessOpenPullsLoop, type ReadOpenPull } from "../src/readiness-open-pulls.ts";
+import { openReadinessDatabase, ReadinessOpenPullsStore, type OpenPullCheck, type StoredOpenPull } from "../src/readiness-open-pulls-store.ts";
+import { GitHubMergeReader } from "../src/tracked-work-github.ts";
+import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
+
+const START = Date.parse("2026-12-29T12:00:00.000Z");
+const HEAD_ONE = "a".repeat(40);
+const HEAD_TWO = "b".repeat(40);
+const TOKEN = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "OpenPulls".repeat(4);
+
+type GraphqlCall = Readonly<{ query: string; variables: Record<string, unknown>; signal: AbortSignal | null | undefined }>;
+
+function checkNode(
+  name: string,
+  options: Readonly<{ id?: number; app?: number | null; run?: number; attempt?: number; status?: string; conclusion?: string | null }> = {},
+) {
+  return {
+    __typename: "CheckRun",
+    databaseId: options.id ?? 100,
+    name,
+    status: options.status ?? "COMPLETED",
+    conclusion: options.conclusion === undefined ? "SUCCESS" : options.conclusion,
+    checkSuite: {
+      app: options.app === null ? null : { databaseId: options.app ?? 15368 },
+      workflowRun: options.run === undefined
+        ? null
+        : { databaseId: options.run, runAttempt: options.attempt ?? 1, event: "pull_request", workflow: { databaseId: 9 } },
+    },
+  };
+}
+
+function statusNode(context: string, state: string) {
+  return { __typename: "StatusContext", context, state };
+}
+
+function pullNode(
+  number: number,
+  options: Readonly<{
+    branch?: string;
+    head?: string;
+    commitOid?: string;
+    base?: string;
+    mergeable?: string;
+    rollup?: unknown;
+    rollupState?: string;
+    checkRunCounts?: readonly Readonly<{ state: string; count: number }>[];
+    statusCounts?: readonly Readonly<{ state: string; count: number }>[];
+    contexts?: readonly unknown[] | null;
+    totalCount?: number;
+    hasNextPage?: boolean;
+  }> = {},
+) {
+  const head = options.head ?? HEAD_ONE;
+  const nodes = options.contexts === undefined ? [checkNode("build", { run: 10, attempt: 1 })] : options.contexts;
+  const rollup = "rollup" in options
+    ? options.rollup
+    : {
+      state: options.rollupState ?? "SUCCESS",
+      contexts: nodes === null
+        ? null
+        : {
+          totalCount: options.totalCount ?? nodes.length,
+          checkRunCountsByState: options.checkRunCounts ?? [{ state: "SUCCESS", count: nodes.length }],
+          statusContextCountsByState: options.statusCounts ?? [],
+          pageInfo: { hasNextPage: options.hasNextPage ?? false, endCursor: null },
+          nodes,
+        },
+    };
+  return {
+    number,
+    headRefName: options.branch ?? `feature/pr-${number}`,
+    headRefOid: head,
+    baseRefName: options.base ?? "main",
+    mergeable: options.mergeable ?? "MERGEABLE",
+    commits: {
+      nodes: [{
+        commit: {
+          oid: options.commitOid ?? head,
+          statusCheckRollup: rollup,
+        },
+      }],
+    },
+  };
+}
+
+function pageReply(
+  repository: string,
+  pulls: readonly unknown[],
+  page: Readonly<{ defaultBranch?: string; hasNextPage?: boolean; endCursor?: string | null; errors?: readonly Record<string, unknown>[] }> = {},
+) {
+  return Response.json({
+    data: {
+      rateLimit: { cost: 1, limit: 5000, remaining: 4990, resetAt: "2026-12-29T13:00:00Z" },
+      repository: {
+        nameWithOwner: repository,
+        defaultBranchRef: { name: page.defaultBranch ?? "main" },
+        pullRequests: {
+          pageInfo: { hasNextPage: page.hasNextPage ?? false, endCursor: page.endCursor ?? null },
+          nodes: pulls,
+        },
+      },
+    },
+    ...(page.errors === undefined ? {} : { errors: page.errors }),
+  });
+}
+
+async function createWorld(context: TestContext, respond: (call: GraphqlCall, count: number) => Response | Promise<Response>) {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-open-pulls-"));
+  const closers: (() => void)[] = [];
+  context.after(async () => {
+    for (const close of closers.toReversed()) close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const path = join(folder, "fleet.readiness.sqlite");
+  const clock = { now: START };
+  const calls: GraphqlCall[] = [];
+  const diagnostics: string[] = [];
+  let pendingTick: (() => void) | undefined;
+  let scheduledDelay: number | undefined;
+  const schedule: LeaseScheduler = (delayMs, callback) => {
+    scheduledDelay = delayMs;
+    pendingTick = callback;
+    return () => {
+      if (pendingTick === callback) pendingTick = undefined;
+    };
+  };
+  const github = new GitHubMergeReader({
+    access: () => Promise.resolve({ kind: "ready", token: TOKEN, generation: "gen-1" }),
+    now: () => new Date(clock.now),
+    refreshIntervalMs: 10 * REQUEST_TIMEOUT_MS,
+    fetchRequest: async (_input, init) => {
+      const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
+      const call: GraphqlCall = { query: body.query, variables: body.variables, signal: init?.signal };
+      calls.push(call);
+      return await respond(call, calls.length);
+    },
+  });
+  const openStore = () => {
+    const store = new ReadinessOpenPullsStore({ path, onDiagnostic: (message) => diagnostics.push(message) });
+    closers.push(() => store.close());
+    return store;
+  };
+  const startLoop = (
+    store: ReadinessOpenPullsStore,
+    repositories: () => readonly string[] = () => ["trig-point/cairn"],
+    ownApp: number | null = null,
+  ) => {
+    const loop = new ReadinessOpenPullsLoop({
+      github,
+      store,
+      repositories,
+      ownApp,
+      now: () => clock.now,
+      schedule,
+      onDiagnostic: (message) => diagnostics.push(message),
+    });
+    closers.push(() => loop.stop());
+    loop.start();
+    return loop;
+  };
+  const stepTick = async (loop: ReadinessOpenPullsLoop) => {
+    assert.equal(scheduledDelay, PR_STATUS_INTERVAL_MS);
+    assert.ok(pendingTick !== undefined, "expected a scheduled poll");
+    clock.now += PR_STATUS_INTERVAL_MS;
+    const next = pendingTick;
+    pendingTick = undefined;
+    next();
+    await loop.settled();
+  };
+  return { path, clock, calls, diagnostics, closers, openStore, startLoop, stepTick, hasPendingTick: () => pendingTick !== undefined };
+}
+
+void test("compareOpenPull counts each change, keeps last conflict on unknown, counts reruns, and ignores own app checks", () => {
+  const buildPass: OpenPullCheck = { name: "build", app: 15368, run: 10, attempt: 1, result: "passed" };
+  const lintPass: OpenPullCheck = { name: "lint", app: 15368, run: 10, attempt: 1, result: "passed" };
+  const ownCheck: OpenPullCheck = { name: READINESS_CHECK_NAMES[0], app: 777, run: 50, attempt: null, result: "failed" };
+  const baseCounts = { state: "SUCCESS", checkRuns: [{ state: "SUCCESS", count: 1 }], statuses: [] };
+  const changedCounts = { state: "PENDING", checkRuns: [{ state: "PENDING", count: 1 }], statuses: [] };
+  const baseRead: ReadOpenPull = {
+    number: 42,
+    branch: "feature/a",
+    head: HEAD_ONE,
+    base: "main",
+    conflict: "none",
+    checks: [buildPass],
+    checksComplete: true,
+    checkCounts: baseCounts,
+    bundle: false,
+  };
+  const baseStored: StoredOpenPull = {
+    repository: "trig-point/cairn",
+    ...baseRead,
+    conflict: "none",
+    changedAt: "2026-12-29T12:00:00.000Z",
+  };
+  const nextAt = "2026-12-29T12:02:00.000Z";
+  const cases: readonly (readonly [string, StoredOpenPull | undefined, ReadOpenPull, number | null, boolean, StoredOpenPull["conflict"]])[] = [
+    ["opened", undefined, baseRead, null, true, "none"],
+    ["opened unknown", undefined, { ...baseRead, conflict: "unknown" }, null, true, null],
+    ["unchanged", baseStored, baseRead, null, false, "none"],
+    ["another head", baseStored, { ...baseRead, head: HEAD_TWO }, null, true, "none"],
+    ["another base", baseStored, { ...baseRead, base: "release" }, null, true, "none"],
+    ["conflict came", baseStored, { ...baseRead, conflict: "conflict" }, null, true, "conflict"],
+    ["conflict went", { ...baseStored, conflict: "conflict" }, baseRead, null, true, "none"],
+    ["unknown keeps none", baseStored, { ...baseRead, conflict: "unknown" }, null, false, "none"],
+    ["unknown keeps conflict", { ...baseStored, conflict: "conflict" }, { ...baseRead, conflict: "unknown" }, null, false, "conflict"],
+    ["unknown stays null", { ...baseStored, conflict: null }, { ...baseRead, conflict: "unknown" }, null, false, null],
+    ["unknown first then no conflict", { ...baseStored, conflict: null }, baseRead, null, true, "none"],
+    ["new check", baseStored, { ...baseRead, checks: [lintPass, buildPass] }, null, true, "none"],
+    ["gone check", baseStored, { ...baseRead, checks: [] }, null, true, "none"],
+    ["rerun same result new attempt", baseStored, { ...baseRead, checks: [{ ...buildPass, attempt: 2 }] }, null, true, "none"],
+    ["rerun same result new run", baseStored, { ...baseRead, checks: [{ ...buildPass, run: 11 }] }, null, true, "none"],
+    ["check another result", baseStored, { ...baseRead, checks: [{ ...buildPass, result: "failed" }] }, null, true, "none"],
+    ["own ledger check ignored", baseStored, { ...baseRead, checks: [buildPass, ownCheck] }, 777, false, "none"],
+    ["ledger name from another app counts", baseStored, { ...baseRead, checks: [buildPass, { ...ownCheck, app: 888 }] }, 777, true, "none"],
+    ["null ownApp leaves nothing out", baseStored, { ...baseRead, checks: [buildPass, ownCheck] }, null, true, "none"],
+    ["counts ignored when complete", baseStored, { ...baseRead, checkCounts: changedCounts }, null, false, "none"],
+    ["counts change when incomplete", { ...baseStored, checksComplete: false }, { ...baseRead, checksComplete: false, checkCounts: changedCounts }, null, true, "none"],
+    ["counts unchanged when incomplete", { ...baseStored, checksComplete: false }, { ...baseRead, checksComplete: false, checkCounts: baseCounts }, null, false, "none"],
+  ];
+  for (const [label, stored, read, ownApp, changed, conflict] of cases) {
+    const outcome = compareOpenPull(stored, read, "trig-point/cairn", nextAt, ownApp);
+    assert.deepEqual(
+      [outcome.changed, outcome.row.conflict, outcome.row.changedAt],
+      [changed, conflict, changed ? nextAt : stored!.changedAt],
+      label,
+    );
+  }
+  const throughUnknown = compareOpenPull(baseStored, { ...baseRead, conflict: "unknown" }, "trig-point/cairn", nextAt, null);
+  const backToNone = compareOpenPull(throughUnknown.row, baseRead, "trig-point/cairn", "2026-12-29T12:04:00.000Z", null);
+  assert.deepEqual([throughUnknown.changed, backToNone.changed, backToNone.row.changedAt], [false, false, baseStored.changedAt]);
+});
+
+void test("paged reads collect all pages, keep every row when a later page fails, and drop closed or merged pulls on a complete read", async (context) => {
+  let round = 1;
+  const world = await createWorld(context, (call) => {
+    if (round === 1) {
+      return call.variables.after === null
+        ? pageReply("trig-point/cairn", [pullNode(1), pullNode(99, { base: "develop" })], { hasNextPage: true, endCursor: "cursor-1" })
+        : pageReply("trig-point/cairn", [pullNode(2), pullNode(3)]);
+    }
+    if (round === 2) {
+      return call.variables.after === null
+        ? pageReply("trig-point/cairn", [pullNode(1)], { hasNextPage: true, endCursor: "cursor-1" })
+        : new Response("down", { status: 503 });
+    }
+    return pageReply("trig-point/cairn", [pullNode(1)]);
+  });
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+  assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [1, 2, 3]);
+
+  round = 2;
+  await world.stepTick(loop);
+  assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [1, 2, 3]);
+  assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
+    repository: "trig-point/cairn",
+    lastGoodAt: "2026-12-29T12:00:00.000Z",
+    failingSince: "2026-12-29T12:02:00.000Z",
+    failure: "http-503",
+  });
+
+  round = 3;
+  await world.stepTick(loop);
+  assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [1]);
+  assert.equal(store.repositoryStatus("trig-point/cairn")?.failure, null);
+});
+
+void test("stores more than 100 checks as incomplete and marks merge-queue bundles", async (context) => {
+  const world = await createWorld(context, () => pageReply("trig-point/cairn", [
+    pullNode(10, { contexts: [checkNode("build", { run: 10, attempt: 1 }), statusNode("deploy", "SUCCESS")] }),
+    pullNode(11, { totalCount: 101, hasNextPage: true, contexts: [checkNode("build", { run: 11, attempt: 1 })] }),
+    pullNode(12, { branch: "mergify/merge-queue/main/pr-10" }),
+  ]));
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/cairn")?.map(({ number, checksComplete, bundle, checks }) => ({
+      number,
+      checksComplete,
+      bundle,
+      names: checks.map((check) => check.name),
+    })),
+    [
+      { number: 10, checksComplete: true, bundle: false, names: ["build", "deploy"] },
+      { number: 11, checksComplete: false, bundle: false, names: ["build"] },
+      { number: 12, checksComplete: true, bundle: true, names: ["build"] },
+    ],
+  );
+});
+
+void test("keeps rows, last good time, failing since, and reason across consecutive failures and clears them on recovery", async (context) => {
+  let round = 1;
+  const world = await createWorld(context, () => {
+    if (round === 1) return pageReply("trig-point/cairn", [pullNode(10), pullNode(11)]);
+    if (round === 2 || round === 3) return new Response("down", { status: 503 });
+    if (round === 4) return Promise.reject(new TypeError("network lost"));
+    return pageReply("trig-point/cairn", [pullNode(10)]);
+  });
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+
+  round = 2;
+  await world.stepTick(loop);
+  round = 3;
+  await world.stepTick(loop);
+  assert.equal(world.diagnostics.length, 1);
+
+  round = 4;
+  await world.stepTick(loop);
+  assert.equal(world.diagnostics.length, 2);
+  assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
+    repository: "trig-point/cairn",
+    lastGoodAt: "2026-12-29T12:00:00.000Z",
+    failingSince: "2026-12-29T12:02:00.000Z",
+    failure: "unreachable",
+  });
+  assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [10, 11]);
+
+  round = 5;
+  await world.stepTick(loop);
+  assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
+    repository: "trig-point/cairn",
+    lastGoodAt: "2026-12-29T12:08:00.000Z",
+    failingSince: null,
+    failure: null,
+  });
+  assert.deepEqual(store.list("trig-point/cairn")?.map((pull) => pull.number), [10]);
+});
+
+void test("saves private repository pulls with refused checks on default and other branches and tracks check_counts changes while incomplete", async (context) => {
+  let round = 1;
+  const refusedError = (pullIndex: number) => ({
+    type: "FORBIDDEN",
+    message: "Resource not accessible by personal access token",
+    path: ["repository", "pullRequests", "nodes", pullIndex, "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0],
+  });
+  const world = await createWorld(context, () => {
+    const counts = round === 3
+      ? [{ state: "SUCCESS", count: 1 }]
+      : [{ state: "PENDING", count: 1 }];
+    const rollupState = round === 3 ? "SUCCESS" : "PENDING";
+    const statusCounts = [{ state: "SUCCESS", count: 1 }];
+    const errors = round === 4
+      ? [refusedError(0), { type: "SERVICE_UNAVAILABLE", message: "transient", path: ["repository", "pullRequests"] }]
+      : [refusedError(0), refusedError(1)];
+    return pageReply(
+      "trig-point/agent-config",
+      [
+        pullNode(7, {
+          rollupState,
+          checkRunCounts: counts,
+          statusCounts,
+          contexts: [null, statusNode("deploy", "SUCCESS")],
+          totalCount: 2,
+        }),
+        pullNode(8, {
+          base: "develop",
+          rollupState: "FAILURE",
+          checkRunCounts: [{ state: "FAILURE", count: 1 }],
+          contexts: [null],
+          totalCount: 1,
+        }),
+      ],
+      { errors },
+    );
+  });
+  const store = world.openStore();
+  const loop = world.startLoop(store, () => ["trig-point/agent-config"]);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/agent-config")?.map(({ number, checksComplete, checks, changedAt }) => ({
+      number,
+      checksComplete,
+      names: checks.map((check) => check.name),
+      changedAt,
+    })),
+    [{ number: 7, checksComplete: false, names: ["deploy"], changedAt: "2026-12-29T12:00:00.000Z" }],
+  );
+
+  // Same counts: no change.
+  round = 2;
+  await world.stepTick(loop);
+  assert.equal(store.list("trig-point/agent-config")?.[0]?.changedAt, "2026-12-29T12:00:00.000Z");
+
+  // Counts change while checksComplete is false: counts as a change.
+  round = 3;
+  await world.stepTick(loop);
+  assert.equal(store.list("trig-point/agent-config")?.[0]?.changedAt, "2026-12-29T12:04:00.000Z");
+  assert.deepEqual(store.list("trig-point/agent-config")?.[0]?.checkCounts, {
+    state: "SUCCESS",
+    checkRuns: [{ state: "SUCCESS", count: 1 }],
+    statuses: [{ state: "SUCCESS", count: 1 }],
+  });
+
+  // Any non-refused error alongside refused checks still fails the read and preserves stored rows.
+  round = 4;
+  await world.stepTick(loop);
+  assert.equal(store.repositoryStatus("trig-point/agent-config")?.failure, "read-error");
+  assert.equal(store.list("trig-point/agent-config")?.length, 1);
+});
+
+void test("saves pull requests refused at statusCheckRollup or contexts as incomplete alongside readable pulls", async (context) => {
+  const world = await createWorld(context, () => pageReply(
+    "trig-point/agent-config",
+    [
+      pullNode(30, { rollup: null }),
+      pullNode(31, { rollupState: "FAILURE", contexts: null }),
+      pullNode(32),
+    ],
+    {
+      errors: [
+        { type: "FORBIDDEN", message: "refused rollup", path: ["repository", "pullRequests", "nodes", 0, "commits", "nodes", 0, "commit", "statusCheckRollup"] },
+        { type: "FORBIDDEN", message: "refused contexts", path: ["repository", "pullRequests", "nodes", 1, "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts"] },
+      ],
+    },
+  ));
+  const store = world.openStore();
+  const loop = world.startLoop(store, () => ["trig-point/agent-config"]);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/agent-config")?.map(({ number, checksComplete, checks, checkCounts }) => ({
+      number,
+      checksComplete,
+      checks,
+      checkCounts,
+    })),
+    [
+      { number: 30, checksComplete: false, checks: [], checkCounts: null },
+      { number: 31, checksComplete: false, checks: [], checkCounts: null },
+      {
+        number: 32,
+        checksComplete: true,
+        checks: [{ name: "build", app: 15368, run: 10, attempt: 1, result: "passed" }],
+        checkCounts: { state: "SUCCESS", checkRuns: [{ state: "SUCCESS", count: 1 }], statuses: [] },
+      },
+    ],
+  );
+  assert.equal(store.repositoryStatus("trig-point/agent-config")?.failure, null);
+});
+
+void test("saves a pull request with mismatched head commit as incomplete with no checks instead of failing the list", async (context) => {
+  const world = await createWorld(context, () => pageReply("trig-point/cairn", [
+    pullNode(20, { head: HEAD_TWO, commitOid: HEAD_ONE }),
+    pullNode(21),
+  ]));
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+  assert.deepEqual(
+    store.list("trig-point/cairn")?.map(({ number, head, checksComplete, checks }) => ({
+      number,
+      head,
+      checksComplete,
+      checks,
+    })),
+    [
+      { number: 20, head: HEAD_TWO, checksComplete: false, checks: [] },
+      { number: 21, head: HEAD_ONE, checksComplete: true, checks: [{ name: "build", app: 15368, run: 10, attempt: 1, result: "passed" }] },
+    ],
+  );
+  assert.equal(store.repositoryStatus("trig-point/cairn")?.failure, null);
+});
+
+void test("preserves change times across a host restart and shares the file across readiness tables", async (context) => {
+  const world = await createWorld(context, () => pageReply("trig-point/cairn", [pullNode(5)]));
+  const firstStore = world.openStore();
+  const firstLoop = world.startLoop(firstStore);
+  await firstLoop.settled();
+  assert.equal(firstStore.list("trig-point/cairn")?.[0]?.changedAt, "2026-12-29T12:00:00.000Z");
+  firstLoop.stop();
+  firstStore.close();
+
+  const sibling = openReadinessDatabase(world.path, "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY) STRICT;");
+  world.closers.push(() => {
+    if (sibling.isOpen) sibling.close();
+  });
+  sibling.prepare("INSERT INTO answers VALUES ('ok')").run();
+  sibling.close();
+
+  world.clock.now += PR_STATUS_INTERVAL_MS;
+  const secondStore = world.openStore();
+  const secondLoop = world.startLoop(secondStore);
+  await secondLoop.settled();
+  assert.equal(secondStore.list("trig-point/cairn")?.[0]?.changedAt, "2026-12-29T12:00:00.000Z");
+});
+
+void test("keeps rows, reports one diagnostic when the file is locked during a write, and saves on the next read", async (context) => {
+  let head = HEAD_ONE;
+  const world = await createWorld(context, () => pageReply("trig-point/cairn", [pullNode(5, { head })]));
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+  assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_ONE);
+
+  const locker = new DatabaseSync(world.path);
+  world.closers.push(() => {
+    if (locker.isOpen) locker.close();
+  });
+  locker.exec("BEGIN IMMEDIATE");
+  head = HEAD_TWO;
+  await world.stepTick(loop);
+  await world.stepTick(loop);
+  assert.equal(world.diagnostics.length, 1);
+  assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_ONE);
+
+  locker.exec("ROLLBACK");
+  locker.close();
+  await world.stepTick(loop);
+  assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_TWO);
+  assert.equal(store.repositoryStatus("trig-point/cairn")?.lastGoodAt, "2026-12-29T12:06:00.000Z");
+});
+
+void test("runs one call at a time per repository and writes nothing after the host stops during a call", async (context) => {
+  let activeHold: PromiseWithResolvers<void> | undefined;
+  let activeStart: PromiseWithResolvers<void> | undefined;
+  let head = HEAD_ONE;
+  const world = await createWorld(context, async (call) => {
+    if (activeHold !== undefined) {
+      const hold = activeHold;
+      const start = activeStart;
+      activeHold = undefined;
+      activeStart = undefined;
+      start?.resolve();
+      await new Promise<void>((resolve, reject) => {
+        call.signal?.addEventListener("abort", () => reject(call.signal?.reason as Error), { once: true });
+        void hold.promise.then(resolve);
+      });
+    }
+    return pageReply("trig-point/cairn", [pullNode(5, { head })]);
+  });
+  const store = world.openStore();
+  const loop = world.startLoop(store);
+  await loop.settled();
+  assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_ONE);
+
+  // Overlapping tick while a call is held must not queue a second call once the first resolves.
+  const beforeHold = world.calls.length;
+  activeHold = Promise.withResolvers<void>();
+  activeStart = Promise.withResolvers<void>();
+  const releaseFirst = activeHold;
+  const startedFirst = activeStart;
+  const inFlightTick = world.stepTick(loop);
+  await startedFirst.promise;
+  const overlappingTick = world.stepTick(loop);
+  releaseFirst.resolve();
+  await Promise.all([inFlightTick, overlappingTick]);
+  assert.equal(world.calls.length, beforeHold + 1);
+
+  // Stopping during a second held call aborts it and writes nothing after the stop.
+  activeHold = Promise.withResolvers<void>();
+  activeStart = Promise.withResolvers<void>();
+  const startedSecond = activeStart;
+  head = HEAD_TWO;
+  const stoppedTick = world.stepTick(loop);
+  await startedSecond.promise;
+  loop.stop();
+  await stoppedTick;
+  assert.equal(world.hasPendingTick(), false);
+  assert.equal(store.list("trig-point/cairn")?.[0]?.head, HEAD_ONE);
+  assert.deepEqual(store.repositoryStatus("trig-point/cairn"), {
+    repository: "trig-point/cairn",
+    lastGoodAt: "2026-12-29T12:04:00.000Z",
+    failingSince: null,
+    failure: null,
+  });
+});

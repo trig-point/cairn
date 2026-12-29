@@ -343,17 +343,19 @@ function pullChangedText({ firstCommit, lastCommit, firstBranch, lastBranch }: E
   return parts.length === 0 ? "pull request changed while reading" : parts.join(" and ");
 }
 
+const checkAnswerText = (answer: string): string => (answer === "from-queue" ? "comes from the merge queue" : answer);
+
 function pullCheckLines({ required, checks }: Extract<PullRequestReadAnswer, { kind: "reading" }>): string[] {
   if (required.kind === "not-read") return [`Required checks: not read (${printable(required.reason)})`];
   if (checks.kind === "not-read") return [`Required checks: not read (${printable(checks.reason)}; list read ${formatEastern(required.readAt)})`];
   const times = `list read ${formatEastern(required.readAt)}, checked ${formatEastern(checks.readAt)}`;
-  if (checks.value.answer === "nothing-required") return [`Required checks: none required (${times})`];
   if (checks.value.answer === "conflict") return [`Required checks: merge conflict (${times})`];
-  if (checks.value.answer === "merge-queue") return [`Required checks: merge queue, not supported (${times})`];
+  const queueText = checks.value.inQueue === true ? ", in the merge queue" : "";
+  if (checks.value.answer === "nothing-required") return [`Required checks: none required${queueText} (${times})`];
   return [
-    `Required checks: ${checks.value.answer} (${times})`,
+    `Required checks: ${checkAnswerText(checks.value.answer)}${queueText} (${times})`,
     ...checks.value.checks.map((check) =>
-      `  ${printable(check.name)}: ${check.answer}${check.app === null ? "" : ` (app ${check.app})`}${check.reason === undefined ? "" : ` (${printable(check.reason)})`}`),
+      `  ${printable(check.name)}: ${checkAnswerText(check.answer)}${check.app === null ? "" : ` (app ${check.app})`}${check.reason === undefined ? "" : ` (${printable(check.reason)})`}`),
   ];
 }
 

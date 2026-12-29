@@ -57,6 +57,7 @@ import { VersionFooter } from "./VersionFooter.tsx";
 import { unavailablePublishApproval, type PublishApprovalControl } from "../../features/transport/index.ts";
 import { Button } from "../../shared/ui/button.tsx";
 import { WaitingDocuments } from "../../features/corpus/waiting-documents.tsx";
+import { StartStopsSection } from "../../features/lifted-stops/StartStopsSection.tsx";
 import { formatHostUpdateNotice } from "../../shared/fleet/transport.js";
 
 const readUnavailableApproval = () => unavailablePublishApproval;
@@ -140,6 +141,7 @@ export interface SettingsPageContentProps {
   readonly githubAccess?: React.JSX.Element | undefined;
   readonly githubApps?: React.JSX.Element | undefined;
   readonly linearAccess?: React.JSX.Element | undefined;
+  readonly startStops?: React.JSX.Element | undefined;
   readonly stuckStarts?: React.JSX.Element | undefined;
   readonly providers?: React.JSX.Element | undefined;
   readonly models?: React.JSX.Element | undefined;
@@ -162,6 +164,7 @@ export function SettingsPageContent({
   githubAccess,
   githubApps,
   linearAccess,
+  startStops,
   stuckStarts,
   providers,
   models,
@@ -175,6 +178,7 @@ export function SettingsPageContent({
           <h1 className="m-0 text-step-3 font-semibold tracking-tight">Settings</h1>
         </header>
         <PublishApprovalSettings control={publishApproval} waiting={waitingDocuments} />
+        {startStops}
         <section className="grid grid-cols-[minmax(0,1fr)] gap-6 border border-border-strong p-5 sm:p-7">
           <h2 className="m-0 text-step-1 font-semibold">Theme</h2>
           <fieldset className="m-0 grid gap-3 border-0 p-0">
@@ -318,6 +322,7 @@ export function SettingsPage(): React.JSX.Element {
       githubAccess={auth === null ? undefined : <GitHubAccessSection accessToken={accessToken} />}
       githubApps={auth === null ? undefined : <GitHubAppsSection accessToken={accessToken} />}
       linearAccess={auth === null ? undefined : <LinearAccessSection accessToken={accessToken} />}
+      startStops={auth === null ? undefined : <StartStopsSection />}
       providers={auth === null ? undefined : <ProviderSettingsSection accessSession={auth.accessSession === true} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       models={auth === null ? undefined : <LaneModelSettingsSection accessToken={accessToken} feeds={feeds} />}
       versionFooter={<VersionFooter />}

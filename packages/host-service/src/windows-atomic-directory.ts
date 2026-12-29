@@ -32,6 +32,7 @@ namespace CairnAtomicFiles {
     public FileIdentity ParentIdentity { get; private set; }
     public FileIdentity Identity { get; private set; }
     public bool LeafCreated { get; private set; }
+    readonly int cairnIndex = -1;
     bool disposed;
 
     DirectoryLease(string anchor, string[] components, string leaf) : this(anchor, components, leaf, false) { }
@@ -49,7 +50,10 @@ namespace CairnAtomicFiles {
           Native.RequireName(component);
           Add(Native.OpenRelative(handles[handles.Count - 1], component, false), component, false, index + 1 < components.Length);
         }
-        Add(Native.OpenRelative(handles[handles.Count - 1], "Cairn", true), "Cairn", true, false);
+        cairnIndex = handles.Count;
+        bool cairnCreated;
+        var cairn = Native.OpenRelative(handles[handles.Count - 1], "Cairn", true, out cairnCreated);
+        Add(cairn, "Cairn", cairnCreated, false);
         Add(Native.OpenRelative(handles[handles.Count - 1], "atomic-sessions", true), "atomic-sessions", true, false);
         ParentPath = Native.FinalPath(handles[handles.Count - 1]);
         ParentIdentity = identities[identities.Count - 1];
@@ -83,7 +87,7 @@ namespace CairnAtomicFiles {
       names.Add(name);
       privateComponents.Add(requirePrivate);
       existingSystemComponents.Add(existingSystemAncestor);
-      Native.Validate(handle, requirePrivate, existingSystemAncestor);
+      Native.Validate(handle, requirePrivate, existingSystemAncestor, handles.Count - 1 == cairnIndex);
       identities.Add(Native.Identity(handle));
     }
 
@@ -95,8 +99,8 @@ namespace CairnAtomicFiles {
       try {
         int count = handles.Count - (includeLeaf ? 0 : 1);
         for (int index = 0; index < count; index++) {
-          Native.Validate(current, privateComponents[index], existingSystemComponents[index]);
-          Native.Validate(handles[index], privateComponents[index], existingSystemComponents[index]);
+          Native.Validate(current, privateComponents[index], existingSystemComponents[index], index == cairnIndex);
+          Native.Validate(handles[index], privateComponents[index], existingSystemComponents[index], index == cairnIndex);
           if (!identities[index].Matches(Native.Identity(current)) || !identities[index].Matches(Native.Identity(handles[index])))
             throw new IOException("directory identity changed: " + names[index]);
           if (index + 1 < count) {
@@ -261,7 +265,7 @@ namespace CairnAtomicFiles {
       return value.Substring(4);
     }
 
-    internal static void Validate(SafeFileHandle handle, bool requirePrivate, bool existingSystemAncestor) {
+    internal static void Validate(SafeFileHandle handle, bool requirePrivate, bool existingSystemAncestor, bool cairnFolder) {
       byte[] attributes = new byte[8];
       if (!GetFileInformationByHandleEx(handle, 9, attributes, 8)) throw new Win32Exception(Marshal.GetLastWin32Error());
       uint flags = BitConverter.ToUInt32(attributes, 0);
@@ -280,7 +284,7 @@ namespace CairnAtomicFiles {
       if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0 || descriptor.DiscretionaryAcl == null)
         throw new IOException("directory DACL is absent");
       if (!requirePrivate) {
-        if (!AncestorAllowed(descriptor, existingSystemAncestor)) throw new IOException("ancestor owner or grants rejected");
+        if (!AncestorAllowed(descriptor, existingSystemAncestor, cairnFolder)) throw new IOException("ancestor owner or grants rejected");
         return;
       }
       if (requirePrivate && ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || descriptor.DiscretionaryAcl.Count != 1))
@@ -294,7 +298,7 @@ namespace CairnAtomicFiles {
       }
     }
 
-    static bool AncestorAllowed(RawSecurityDescriptor descriptor, bool existingSystemAncestor) {
+    static bool AncestorAllowed(RawSecurityDescriptor descriptor, bool existingSystemAncestor, bool cairnFolder) {
       if (descriptor.Owner == null || (!Trusted(descriptor.Owner) && !(existingSystemAncestor &&
           descriptor.Owner.Value == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"))) return false;
       foreach (GenericAce entry in descriptor.DiscretionaryAcl) {
@@ -302,7 +306,7 @@ namespace CairnAtomicFiles {
         if (access == null || access.IsCallback) return false;
         uint foreignWrite = unchecked((uint)access.AccessMask) & ~ReadAccess;
         if ((access.AceFlags & AceFlags.InheritOnly) == 0 && access.AceQualifier == AceQualifier.AccessAllowed &&
-            foreignWrite != 0 && !Trusted(access.SecurityIdentifier) && foreignWrite != 4) return false;
+            foreignWrite != 0 && !Trusted(access.SecurityIdentifier) && (cairnFolder || foreignWrite != 4)) return false;
       }
       return true;
     }

@@ -127,6 +127,8 @@ export const liftedStopsSchema = z.strictObject({
     liftedSince: z.boolean(),
     /** True when the host refused this waiting start. */
     refused: z.boolean(),
+    /** True when work on the ticket had already begun before this waiting start. */
+    workBegan: z.boolean(),
   })),
   lifts: z.array(z.strictObject({ ...liftSchema.shape, agentStarted: z.boolean().nullable() })),
 });

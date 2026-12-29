@@ -3,13 +3,13 @@ import { bindPaidLaunch, paidLaunchBinding, recordNoLaunch, releaseReviewProcess
 import { closeSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { yoRefusalReason } from "@cairn/contract/review-panel";
-import { parseRetryHintFromBody } from "./core/rate-limit-retry.ts";
+import { gatewayConnectionBroke, parseRetryHintFromBody } from "./core/rate-limit-retry.ts";
 import { fileURLToPath } from "node:url";
 import {
   credentialEndpoint, credentialTempLocation, openCredentialHeader, privateCredentialDirectory, SeatRouteUnavailable, verifyPrivateAccess,
   type CredentialKind,
 } from "./seat-credential.ts";
-import { LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
+import { LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
 import { windowsDirectory } from "./windows-directory.ts";
 import { apiStageBudgetMs } from "./review-time-limits.ts";
 import { WINDOWS_OWNER_CEILING_MS } from "./seat-listener-owner-windows.ts";
@@ -17,6 +17,28 @@ import { runWindowsReviewJob } from "./review-job-windows.ts";
 
 export { SeatRouteUnavailable };
 export class SeatRequestNotSent extends SeatRouteUnavailable {}
+export class SeatConnectionClosedBeforeSend extends SeatRequestNotSent {
+  readonly [gatewayConnectionBroke] = true;
+}
+class SeatConnectionBroken extends SeatRouteUnavailable {
+  readonly [gatewayConnectionBroke] = true;
+}
+
+function brokenCurlConnection(code: number | null, chunks: readonly Buffer[]): boolean {
+  if (code !== 18 && code !== 52 && code !== 55 && code !== 56) return false;
+  // A partial refusal must not become a retryable connection failure.
+  let output = Buffer.concat(chunks).toString("utf8");
+  for (;;) {
+    const status = Number(/^HTTP\/\S+ ([1-5]\d{2})(?: |\r)/u.exec(output)?.[1]);
+    if (status >= 300) return false;
+    const headerEnd = output.indexOf("\r\n\r\n");
+    if (headerEnd === -1) return true;
+    output = output.slice(headerEnd + 4);
+    if (status >= 200 || !Number.isFinite(status)) break;
+  }
+  return !/^data:[ \t]*\{[ \t]*"error"[ \t]*:/mu.test(output);
+}
+
 /** The request's job lost its receipt, so this transport sends nothing more. */
 export class SeatReceiptLost extends SeatRouteUnavailable { constructor() { super("Seat route could not be reached"); } }
 /** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
@@ -224,6 +246,16 @@ function windowsLaunch(endpoint: string, protocol: string, cwd: string, header: 
     receipt, String(ownerCeilingMs), "--", curl, ...args], guarded: true };
 }
 
+function checkGuardedRequestExit(guarded: boolean, job: { code: number | null; started: boolean; drained: boolean; failure: unknown; lost?: unknown },
+  signal: AbortSignal, answered: AbortSignal, oversized: boolean, chunks: readonly Buffer[]): void {
+  if (!guarded || !job.started || !job.drained || signal.aborted) return;
+  if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
+  if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
+  if (answered.aborted || oversized || job.failure !== undefined || job.lost !== undefined) return;
+  if (job.code === LISTENER_CLOSED_EXIT) throw new SeatConnectionClosedBeforeSend("Seat route could not be reached");
+  if (brokenCurlConnection(job.code, chunks)) throw new SeatConnectionBroken("Seat route could not be reached");
+}
+
 function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { path: string; identity: string }, check: () => void,
   body: string | undefined, signal: AbortSignal, ownerCeilingMs: number, gate: SeatProcessGate, windows: WindowsTransport,
   unverifiedDrain?: (words: string) => void, activity?: () => void, postDeadline?: number): Promise<Response> {
@@ -263,11 +295,7 @@ function sendWindowsSeatRequest(endpoint: string, protocol: string, header: { pa
       if (checks < 2) {
         throw new SeatRequestNotSent(job.failure instanceof SeatRouteUnavailable ? job.failure.message : "Seat launch was refused");
       }
-      if (target.guarded && job.started && job.drained && !requestSignal.aborted) {
-        if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
-        if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
-      }
-      // As the session ended: a stall seen only during the look for its processes must not be read as one.
+      checkGuardedRequestExit(target.guarded, job, requestSignal, answered.signal, oversized, chunks);
       if (job.drained && job.lost !== undefined && !answered.signal.aborted && !job.ended?.aborted) throw new SeatReceiptLost();
       // Stopping an answered job fails it, so only an unanswered one is judged by how curl exited.
       const curlFailed = !answered.signal.aborted && (job.failure !== undefined || job.code !== 0);
@@ -378,6 +406,12 @@ function sendSeatRequest(
         requestSignal.removeEventListener("abort", waitForClose);
         if (guarded && code === LISTENER_UNCONFIRMED_EXIT && !requestSignal.aborted) {
           return reject(new SeatListenerUnconfirmed("Seat route listener could not be confirmed"));
+        }
+        if (guarded && code === LISTENER_CLOSED_EXIT && !requestSignal.aborted) {
+          return reject(new SeatConnectionClosedBeforeSend("Seat route could not be reached"));
+        }
+        if (guarded && !answered && !requestSignal.aborted && !oversized && brokenCurlConnection(code, chunks)) {
+          return reject(new SeatConnectionBroken("Seat route could not be reached"));
         }
         if (guarded && code === LISTENER_NOT_SENT_EXIT && !requestSignal.aborted) {
           return reject(new SeatRequestNotSent("Seat route could not be reached"));
