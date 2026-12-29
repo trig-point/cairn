@@ -814,6 +814,7 @@ const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
 const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const POSIX_CLEAR_PROBE_WINDOW_MS = 500;
 const TYPED_SHELL_SETTLE_CEILING_MS = 5_000;
 // Prompt hooks run one after another with gaps of milliseconds, so two readings this far apart see past a gap.
 const TYPED_SHELL_QUIET_WINDOW_MS = 250;
@@ -7431,12 +7432,20 @@ export class ActionExecutor {
   private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
     if (local.readyLine === undefined || await this.awaitReadyLine(entry, local.readyLine) === "unproved") return;
     await this.clearPaneLine(entry, local);
-    await this.awaitReadyLine(entry, local.readyLine);
+    if (this.platform === "win32") {
+      await this.awaitReadyLine(entry, local.readyLine);
+      return;
+    }
+    await this.confirmPosixPromptClear(entry, local.paneId, local.readyLine);
   }
 
-  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<"ready" | "unproved"> {
+  private resumeShellDeadline(entry: PendingAction): Deadline {
     // A slow prompt hook can run during this wait. Leave the agent its own share of the start budget.
-    const deadline = Deadline.after(Math.max(0, entry.deadline.remainingMs() - RESUME_AFTER_SHELL_RESERVE_MS), this.clock);
+    return Deadline.at(entry.deadline.atMs - RESUME_AFTER_SHELL_RESERVE_MS, this.clock);
+  }
+
+  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>,
+    deadline = this.resumeShellDeadline(entry)): Promise<"ready" | "unproved"> {
     let state = await readyLine();
     while (state === "busy" && !deadline.expired()) {
       await this.waitForLaunchPoll(deadline);
@@ -7448,15 +7457,38 @@ export class ActionExecutor {
 
   private async clearPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
     const params = { pane_id: local.paneId };
-    const mac = this.platform === "darwin";
-    // Ctrl+E then Ctrl+U clears to the start of the line without risking a late SIGINT.
-    const text = `\u001b[201~${mac ? "\u0005\u0015" : ""}`;
-    await this.requestDaemon(entry, "pane.send_text", { ...params, text }, "ok", undefined, { readOnly: true });
-    if (mac) return;
+    await this.requestDaemon(entry, "pane.send_text", { ...params, text: "\u001b[201~" }, "ok", undefined, { readOnly: true });
     // PowerShell's first Ctrl+C only copies when text is selected.
-    for (let press = 0; press < 2; press += 1) {
+    const presses = this.platform === "win32" ? 2 : 1;
+    for (let press = 0; press < presses; press += 1) {
       await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
     }
+  }
+
+  private async confirmPosixPromptClear(entry: PendingAction, paneId: string,
+    readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<void> {
+    const deadline = this.resumeShellDeadline(entry);
+    const params = { pane_id: paneId };
+    while (!deadline.expired()) {
+      if (await this.awaitReadyLine(entry, readyLine, deadline) !== "ready" || deadline.expired()) break;
+      const nonce = randomUUID().replaceAll("-", "");
+      // The screen can echo the probe before it runs, so print the marker from separate arguments.
+      const text = ` printf \\\\n%s:%s\\\\n cairn-ready ${nonce}`;
+      await this.requestDaemon(entry, "pane.send_input", { ...params, text, keys: ["Enter"] },
+        "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; } });
+      const attempt = deadline.earliest(Deadline.after(POSIX_CLEAR_PROBE_WINDOW_MS, this.clock));
+      while (!attempt.expired()) {
+        const result = await this.requestDaemon(entry, "pane.read", { ...params, source: "recent", lines: 20, format: "text" },
+          "pane_read", deadline, { readOnly: true });
+        const screen = requireText(requireRecord(result.read, "Clear prompt probe"), "text", "Clear prompt probe");
+        if (screen.split(/\r?\n/u).some(line => line.trim() === `cairn-ready:${nonce}`)) {
+          if (await this.awaitReadyLine(entry, readyLine, deadline) === "ready" && !deadline.expired()) return;
+          throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
+        }
+        if (!attempt.expired()) await this.waitForLaunchPoll(attempt);
+      }
+    }
+    throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
   }
 
   private agentPermissionFlags(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): readonly string[] {

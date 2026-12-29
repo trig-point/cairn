@@ -161,6 +161,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "the checked empty shell's input line dropped before a resume's first text, no Enter",
   "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_keys":
     "the checked empty shell's input line dropped before a resume's first text, no Enter",
+  // Test contract corrected because: CAI-7932 confirms the POSIX shell has accepted a probe before resuming.
+  "packages/connector/src/actions/executor.ts :: confirmPosixPromptClear :: this.requestDaemon :: pane.send_input":
+    "nonce probe after the checked shell's interrupt, before the next resume command",
   "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
     "environment probe into the throwaway workspace it created, never an agent's pane",
   "packages/connector/src/environment-probe.ts :: observeWindows :: this.call :: pane.send_input": "environment probe into the throwaway workspace it created, never an agent's pane",
