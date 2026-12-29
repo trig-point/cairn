@@ -3155,8 +3155,8 @@ void test("a finished skip replays in ship run after the risk level and checkout
   writeFileSync(join(repo, "next.txt"), "another commit\n");
   commit();
   const shipped = await runShipReviewCommand(["run", ...args("kept-none", "--panel", "auto", ...flags)], line => output.push(line), execution);
-  assert.deepEqual([shipped, output.map(line => JSON.parse(line)), asked],
-    [0, [{ ok: true, kind: "no-panel", envelope: JSON.parse(none.output[0]!) }], []]);
+  assert.deepEqual([shipped, output.map(line => JSON.parse(line) as unknown), asked],
+    [0, [{ ok: true, kind: "no-panel", envelope: JSON.parse(none.output[0]!) as unknown }], []]);
 });
 
 void test("a caller choosing full waits for the same ID's no-panel result", posix, async context => {
@@ -3226,7 +3226,7 @@ void test("a no-panel request ID cannot start a repair", posix, async context =>
   says({ level: "none", reasons: ["harmless-text"] });
   assert.equal((await auto("no-panel-repair")).status, "not-needed");
   await assert.rejects(runPanel({ mode: "repair", requestId: "no-panel-repair", timeoutMs: 1000, start: {
-    key: "repair-fixture", fingerprint: () => "repair-fixture", run: async () => assert.fail("The repair started"),
+    key: "repair-fixture", fingerprint: () => "repair-fixture", run: () => Promise.reject(new Error("The repair started")),
   } }, "", () => assert.fail("A repair result was printed"), execution), /Request ID was used for a different review/u);
 });
 
