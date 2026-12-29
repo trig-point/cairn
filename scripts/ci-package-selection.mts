@@ -1,10 +1,46 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { loadImportScanner, readNightlyEntries, touchedNightlyFiles, type ImportScanner, type NightlyEntry } from "./ci-nightly-selection.mts";
 import { isMainModule } from "./main-module.mts";
+export const QUEUE_BRANCH_PREFIX = "mergify/merge-queue/";
+export const QUEUE_REF_PREFIX = `refs/heads/${QUEUE_BRANCH_PREFIX}`;
+export const LEFT_FOR_QUEUE = "left-for-queue";
+export type CiForm = "full" | "quick" | "queue";
+export type CiEvent = { eventName?: string | undefined; ref?: string | undefined; headRef?: string | undefined };
+export const isQueuePush = ({ eventName, ref }: CiEvent): boolean => eventName === "push" && ref?.startsWith(QUEUE_REF_PREFIX) === true;
+export const isQueuePullRequest = ({ eventName, headRef }: CiEvent): boolean => eventName === "pull_request" && headRef?.startsWith(QUEUE_BRANCH_PREFIX) === true;
+
+export function ciEvent(environment = process.env): CiEvent {
+  return { eventName: environment.GITHUB_EVENT_NAME, ref: environment.GITHUB_REF, headRef: environment.GITHUB_HEAD_REF };
+}
+
+function quickPullRequestsEnabled(read: () => string): boolean {
+  try {
+    const settings: unknown = JSON.parse(read());
+    return typeof settings === "object" && settings !== null && "quickPullRequests" in settings && settings.quickPullRequests === true;
+  } catch (error) {
+    process.stderr.write(`Quick CI setting unavailable, using full CI: ${String(error)}\n`);
+    return false;
+  }
+}
+
+function requiresFullCi(path: string): boolean {
+  return path.startsWith(".github/") || path.startsWith("ci/") ||
+    /^scripts\/(?:ci-(?:package-selection|nightly-selection|result|test-selection|lint)|quick-tests|run-package-tests|macos-test-packages)(?:\.|-)/u.test(path) ||
+    [".mergify.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "turbo.json"].includes(path);
+}
+
+export function selectCiForm(event: CiEvent, variable: string | undefined, paths: string[] | null, readSettings: () => string): CiForm {
+  if (isQueuePush(event)) return "queue";
+  if (event.eventName === "workflow_dispatch") return "full";
+  if (event.eventName !== "pull_request" || isQueuePullRequest(event)) throw new Error("Unsupported CI event or queue pull request");
+  return variable === "on" && paths !== null && paths.length > 0 && !paths.some(requiresFullCi)
+    && quickPullRequestsEnabled(readSettings) ? "quick" : "full";
+}
+
 export const IGNORED_ROOT_DATA_FILES = ["scripts/lane-allowlist.json"];
 export type WorkspacePackage = { name: string; directory: string; dependencies: string[] };
 export function selectPackages(paths: string[] | null, packages: WorkspacePackage[], push = false) {
@@ -61,9 +97,22 @@ export function readPackages(root: string): WorkspacePackage[] {
     }));
 }
 
-export function changedPaths(root: string, eventName: string | undefined): string[] | null {
-  if (eventName !== "pull_request") return null;
-  const diff = spawnSync("git", ["diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD"], { cwd: root, encoding: "utf8", windowsHide: true });
+export function ciBase(
+  root: string, event: CiEvent,
+  mergeBase: (reference: string, head: string) => string | undefined = (reference, head) => {
+    const result = spawnSync("git", ["merge-base", reference, head], { cwd: root, encoding: "utf8", windowsHide: true });
+    return result.status === 0 ? result.stdout.trim() : undefined;
+  },
+): string | undefined {
+  const reference = isQueuePush(event) ? "origin/main" : event.eventName === "pull_request" ? "HEAD^1" : undefined;
+  const base = reference === undefined ? undefined : mergeBase(reference, "HEAD");
+  return base !== undefined && /^[0-9a-f]{40}$/u.test(base) ? base : undefined;
+}
+
+export function changedPaths(root: string, eventName: string | undefined, base?: string): string[] | null {
+  const comparison = base ?? (eventName === "pull_request" ? "HEAD^1" : undefined);
+  if (comparison === undefined || comparison === "" || (base !== undefined && !/^[0-9a-f]{40}$/u.test(base))) return null;
+  const diff = spawnSync("git", ["diff", "--no-renames", "--name-only", "-z", comparison, "HEAD", "--"], { cwd: root, encoding: "utf8", windowsHide: true });
   return !diff.error && diff.status === 0 ? diff.stdout.split("\0").filter(Boolean) : null;
 }
 
@@ -92,12 +141,49 @@ export async function selectNightlyTouched(eventName: string | undefined, paths:
   return touchedNightlyFiles(paths, entries, readText, await loadScanner());
 }
 
+export function touchedQuickFiles(paths: string[], entries: NightlyEntry[], packages: WorkspacePackage[], exists: (path: string) => boolean) {
+  const nightly = new Set(entries.map(({ file }) => file));
+  const files = paths.filter(path => /\.test\.(?:[cm]?[jt]s|[jt]sx)$/u.test(path)
+    && packages.some(({ directory }) => path.startsWith(`${directory}/`)) && !nightly.has(path) && exists(path));
+  const windows = selectPlatforms(paths).windows
+    ? files.filter(path => !path.startsWith("apps/web/") && !path.startsWith("packages/journeys/")) : [];
+  return { files, windows };
+}
+
+export async function routedSelection(root: string, environment = process.env): Promise<Record<string, string>> {
+  const event = ciEvent(environment);
+  const base = ciBase(root, event);
+  const paths = changedPaths(root, undefined, base);
+  const form = selectCiForm(event, environment.MERGE_QUEUE, paths, () => readFileSync(resolve(root, "ci/merge-queue.json"), "utf8"));
+  const compared = event.eventName === "pull_request" || form === "queue";
+  const packages = readPackages(root);
+  const entries = readNightlyEntries();
+  const diff = form === "queue" && paths?.length === 0 ? null : paths;
+  const read = (file: string) => readFileSync(resolve(root, file), "utf8");
+  const nightly = !compared ? [] : diff === null ? entries.map(({ file }) => file)
+    : await selectNightlyTouched("pull_request", diff, entries, read, environment);
+  const selection = selectPackages(diff, packages);
+  const outputs = { ...selectionOutputs(diff, selection, nightly), form, base: diff === null ? "" : base ?? "" };
+  if (form !== "quick") return outputs;
+  const { files, windows } = touchedQuickFiles(paths!, entries, packages, path => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() === true);
+  return {
+    ...outputs, quick_selection: JSON.stringify(selection), quick_files: JSON.stringify(files),
+    quick_windows_files: JSON.stringify(windows), quick_windows: String(windows.length > 0),
+    cli_reason: LEFT_FOR_QUEUE, sidecar_reason: LEFT_FOR_QUEUE, build_reason: LEFT_FOR_QUEUE,
+    web_reason: LEFT_FOR_QUEUE, windows_reason: LEFT_FOR_QUEUE, macos_reason: LEFT_FOR_QUEUE,
+    storybook_reason: LEFT_FOR_QUEUE, coverage_reason: LEFT_FOR_QUEUE,
+  };
+}
+
 async function main() {
   const root = process.cwd();
-  const paths = changedPaths(root, process.env.GITHUB_EVENT_NAME);
-  const selection = selectPackages(paths, readPackages(root), process.env.GITHUB_EVENT_NAME === "push");
-  const touched = await selectNightlyTouched(process.env.GITHUB_EVENT_NAME, paths, readNightlyEntries(), (file) => readFileSync(resolve(root, file), "utf8"));
-  const outputs = selectionOutputs(paths, selection, touched);
+  const legacySelection = async () => {
+    const paths = changedPaths(root, process.env.GITHUB_EVENT_NAME);
+    const selection = selectPackages(paths, readPackages(root), process.env.GITHUB_EVENT_NAME === "push");
+    const touched = await selectNightlyTouched(process.env.GITHUB_EVENT_NAME, paths, readNightlyEntries(), (file) => readFileSync(resolve(root, file), "utf8"));
+    return selectionOutputs(paths, selection, touched);
+  };
+  const outputs = await (process.argv.includes("--merge-queue") ? routedSelection(root) : legacySelection());
   const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`).join("\n") + "\n";
   process.stdout.write(lines);
   if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");

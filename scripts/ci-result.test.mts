@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkCiResult, checkPlatformResult, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
+import { checkCiResult, checkPlatformResult, checkQueueResult, checkQuickResult, resultForm, type NeededJob, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
 import { readPackages, selectPackages, selectionOutputs } from "./ci-package-selection.mts";
 
 const quickChecks = (outcomes: Record<string, string> = {}): Record<string, string> => ({ docs_only: "false", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
@@ -236,4 +236,71 @@ void test("ci.yml gives the ci-result job the touched list and the Actions token
   assert.match(job, /CI_ACTIONS_TOKEN: .*needs\.route\.outputs\.nightly_touched != '\[\]'.*github\.token/u);
   const windowsJob = workflow.slice(workflow.indexOf("\n  windows:"), workflow.indexOf("\n  macos:"));
   for (const step of TOUCHED_NIGHTLY_STEPS) assert.ok(windowsJob.includes(`      - name: ${step}\n`), step);
+});
+
+const pull = { eventName: "pull_request", ref: "refs/pull/10/merge", headRef: "agent/work" };
+const bundle = { eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" };
+
+void test("a pull request can pass quick CI but cannot report a queue result", () => {
+  const needs = { ...passed(), "ci-result": { result: "success" }, windows: { result: "success" }, macos: { result: "success" } };
+  assert.equal(resultForm(pull, "quick"), "quick");
+  assert.equal(resultForm(pull, "full"), "full");
+  for (const form of ["queue", "quick", "full"]) {
+    const route = { ...needs.route, outputs: { ...needs.route.outputs, form, nightly_touched: "[]" } };
+    assert.throws(() => checkQueueResult({ ...needs, route }, pull), /Invalid CI form|queue-result requires/u);
+  }
+  assert.throws(() => resultForm({ ...pull, headRef: "mergify/merge-queue/draft" }, "full"), /Invalid CI form/u);
+});
+
+void test("result routing refuses unknown events and absent or unexpected forms", () => {
+  for (const form of [undefined, "", "QUICK", "unknown"]) assert.throws(() => resultForm(pull, form), /Invalid CI form/u);
+  for (const event of [{}, { eventName: "schedule" }, { eventName: "push", ref: "refs/heads/main" }, { eventName: "push", ref: "refs/heads/another/queue" }]) {
+    assert.throws(() => resultForm(event, "full"), /Invalid CI form/u);
+    assert.throws(() => resultForm(event, "queue"), /Invalid CI form/u);
+  }
+  assert.equal(resultForm(bundle, "queue"), "queue");
+  assert.throws(() => resultForm(bundle, "quick"), /Invalid CI form/u);
+  assert.equal(resultForm({ eventName: "workflow_dispatch" }, "full"), "full");
+  assert.throws(() => resultForm({ eventName: "workflow_dispatch" }, "quick"), /Invalid CI form/u);
+});
+
+void test("quick CI requires its jobs and explicit queue deferrals", () => {
+  const jobs = ["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "windows", "macos", "storybook", "coverage"];
+  const reasons = ["cli_reason", "sidecar_reason", "build_reason", "web_reason", "windows_reason", "macos_reason", "storybook_reason", "coverage_reason"];
+  const needs: Record<string, NeededJob | undefined> = {
+    ...passed(), ...Object.fromEntries(jobs.map(job => [job, { result: "skipped" }])),
+    route: { result: "success", outputs: { ...passed().route.outputs, quick_windows: "true", ...Object.fromEntries(reasons.map(key => [key, "left-for-queue"])) } },
+    "quick-tests": { result: "success" }, "quick-tests-windows": { result: "success" },
+  };
+  assert.deepEqual(checkQuickResult(needs), []);
+  assert.match(checkQuickResult(needs, true).join("\n"), /CI_PILOT/u);
+  for (const job of ["route", "checks", "quick-tests", "quick-tests-windows"]) {
+    for (const result of ["failure", "cancelled", "skipped", "unknown", undefined]) {
+      assert.match(checkQuickResult({ ...needs, [job]: result ? { result } : undefined }).join("\n"), new RegExp(job, "u"), `${job} ${result}`);
+    }
+  }
+  for (const [index, job] of jobs.entries()) {
+    for (const result of ["failure", "cancelled", "success", "unknown", undefined]) {
+      assert.match(checkQuickResult({ ...needs, [job]: result ? { result } : undefined }).join("\n"), new RegExp(job, "u"), `${job} ${result}`);
+    }
+    const outputs = { ...needs.route!.outputs, [reasons[index]!]: "not-affected" };
+    assert.match(checkQuickResult({ ...needs, route: { result: "success", outputs } }).join("\n"), /expected skipped \(left-for-queue\)/u);
+  }
+  const route = { ...needs.route, result: "success", outputs: { ...needs.route!.outputs, quick_windows: "false" } };
+  assert.deepEqual(checkQuickResult({ ...needs, route, "quick-tests-windows": { result: "skipped" } }), []);
+  assert.match(checkQuickResult({ ...needs, route }).join("\n"), /quick-tests-windows/u);
+});
+
+void test("queue CI requires upstream results and accepts only confirmed unaffected platforms", () => {
+  const outputs = { ...passed().route.outputs, form: "queue", nightly_touched: "[]", windows: "false", windows_reason: "platform-not-touched", macos: "true" };
+  const needs = { ...passed(), route: { result: "success", outputs }, "ci-result": { result: "success" }, windows: { result: "skipped" }, macos: { result: "success" } };
+  assert.deepEqual(checkQueueResult(needs, bundle), []);
+  for (const job of ["ci-result", "build-test-cli", "checks", "macos"]) {
+    for (const result of ["failure", "cancelled", "skipped", "unknown", undefined]) {
+      assert.match(checkQueueResult({ ...needs, [job]: result ? { result } : undefined }, bundle).join("\n"), new RegExp(job, "u"), `${job} ${result}`);
+    }
+  }
+  for (const output of [{ windows_reason: "left-for-queue" }, { nightly_touched: '["packages/cli/test/nightly.test.mts"]' }, { nightly_touched: "" }]) {
+    assert.notDeepEqual(checkQueueResult({ ...needs, route: { ...needs.route, outputs: { ...outputs, ...output } } }, bundle), []);
+  }
 });

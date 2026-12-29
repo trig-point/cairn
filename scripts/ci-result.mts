@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 
+import { ciEvent, isQueuePullRequest, isQueuePush, LEFT_FOR_QUEUE, type CiEvent, type CiForm } from "./ci-package-selection.mts";
+
 type EventContext = { eventName?: string | undefined };
 
-type NeededJob = { result?: string; outputs?: Record<string, string> };
+export type NeededJob = { result?: string; outputs?: Record<string, string> };
 type FastChecks = { expectedHead: string; checkedHead?: string | undefined };
 type Platform = "windows" | "macos";
 export function parseRequiredPlatforms(source: string): Platform[] {
@@ -37,28 +39,68 @@ function routeFailures(route: NeededJob | undefined, needsQuickChecks: boolean):
   const red = quickCheckFailures(route).filter((failure) => failure.endsWith(": failure"));
   return [`route: ${route?.result ?? "missing"}${red.length ? ` (${red.join(", ")}), so no test job started` : ""}`];
 }
-export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast?: FastChecks, windowsSteps?: StepStates): string[] {
+const LINUX_RESULTS: readonly [job: string, reason: string, selected: string][] = [
+  ["build-test-cli", "cli_reason", "cli_test"],
+  ["build-test-sidecar", "sidecar_reason", "sidecar_test"],
+  ["build-test-rest", "build_reason", "build_test"],
+  ["web-tests", "web_reason", "web_tests"],
+];
+const REQUIRED_LINUX_RESULTS = [...LINUX_RESULTS, ["checks", "checks_reason", ""] as const];
+const OTHER_DEFERRED: readonly [job: string, reason: string][] = [
+  ["windows", "windows_reason"], ["macos", "macos_reason"], ["storybook", "storybook_reason"], ["coverage", "coverage_reason"],
+];
+export const QUICK_TESTS_JOB = "quick-tests";
+const QUICK_WINDOWS_JOB = "quick-tests-windows";
+
+export function resultForm(event: CiEvent, form: string | undefined): CiForm {
+  if (isQueuePush(event) && form === "queue") return "queue";
+  if (event.eventName === "pull_request" && !isQueuePullRequest(event) && (form === "full" || form === "quick")) return form;
+  if (event.eventName === "workflow_dispatch" && form === "full") return "full";
+  throw new Error(`Invalid CI form "${form ?? "missing"}" for ${event.eventName ?? "missing event"} on ${event.headRef || event.ref || "missing ref"}`);
+}
+
+function deferredFailures(needs: Record<string, NeededJob | undefined>, jobs: readonly (readonly [string, string])[]): string[] {
+  return jobs.flatMap(([job, key]) => {
+    const result = needs[job]?.result;
+    const reason = needs.route?.outputs?.[key];
+    return result === "skipped" && reason === LEFT_FOR_QUEUE ? [] : [`${job}: ${result ?? "missing"} (${reason || "no skip reason"}), expected skipped (${LEFT_FOR_QUEUE})`];
+  });
+}
+
+export function checkQuickResult(needs: Record<string, NeededJob | undefined>, pilot = false): string[] {
+  const failures = routeFailures(needs.route, true);
+  if (pilot) failures.push("Quick CI cannot run with CI_PILOT enabled");
+  for (const job of ["checks", QUICK_TESTS_JOB]) {
+    if (needs[job]?.result !== "success") failures.push(`${job}: ${needs[job]?.result ?? "missing"}`);
+  }
+  const windows = needs.route?.outputs?.quick_windows;
+  const result = needs[QUICK_WINDOWS_JOB]?.result;
+  if (!((windows === "true" && result === "success") || (windows === "false" && result === "skipped"))) {
+    failures.push(`${QUICK_WINDOWS_JOB}: ${result ?? "missing"} (selected: ${windows ?? "missing"})`);
+  }
+  return [...failures, ...deferredFailures(needs, [...LINUX_RESULTS.map(([job, key]) => [job, key] as const), ...OTHER_DEFERRED])];
+}
+
+export function checkCiResult(needs: Record<string, NeededJob | undefined>, fast?: FastChecks, windowsSteps?: StepStates, queue = false): string[] {
+  return [...linuxResultFailures(needs, queue, fast), ...touchedNightlyFailures(needs.route, windowsSteps)];
+}
+
+function linuxResultFailures(needs: Record<string, NeededJob | undefined>, queue: boolean, fast?: FastChecks): string[] {
   const route = needs.route;
   const failures = routeFailures(route, true);
   if (fast && (!fast.expectedHead || fast.checkedHead !== fast.expectedHead)) failures.push("fast-ci: missing success for the PR head");
-  for (const [job, reasonKey, eligibilityKey] of [
-    ["build-test-cli", "cli_reason", "cli_test"],
-    ["build-test-sidecar", "sidecar_reason", "sidecar_test"],
-    ["build-test-rest", "build_reason", "build_test"],
-    ["web-tests", "web_reason", "web_tests"],
-    ["checks", "checks_reason", ""],
-  ] as const) {
+  for (const [job, reasonKey, eligibilityKey] of REQUIRED_LINUX_RESULTS) {
     const result = needs[job]?.result;
     if (result === "success" || (job === "checks" && fast && result === "skipped")) continue;
     // Every job stays off behind a red route, which is reported above.
     if (result === "skipped" && route?.result !== "success") continue;
     const reason = route?.outputs?.[reasonKey];
     const allowed = job !== "checks" && (reason === "docs-only" || reason === "not-affected")
-      && (!fast || route?.outputs?.[eligibilityKey] === "false");
+      && ((!fast && !queue) || route?.outputs?.[eligibilityKey] === "false");
     if (result === "skipped" && allowed) continue;
     failures.push(`${job}: ${result ?? "missing"} (${reason || "no skip reason"})`);
   }
-  return [...failures, ...touchedNightlyFailures(route, windowsSteps)];
+  return failures;
 }
 function touchedNightlyFailures(route: NeededJob | undefined, windowsSteps: StepStates | undefined): string[] {
   const touched = touchedNightlyTests(route?.outputs?.nightly_touched);
@@ -78,19 +120,35 @@ export function touchedNightlyTests(value: string | undefined): string[] | undef
   } catch { return undefined; }
 }
 export function checkPlatformResult(needs: Record<string, NeededJob | undefined>, event: EventContext, requiredPlatforms: readonly Platform[]): string[] {
+  return [...routeFailures(needs.route, false), ...platformFailures(needs, event.eventName === "pull_request" ? requiredPlatforms : [])];
+}
+
+function platformFailures(needs: Record<string, NeededJob | undefined>, requiredPlatforms: readonly Platform[]): string[] {
   const route = needs.route;
-  const failures = routeFailures(route, false);
-  if (event.eventName === "pull_request") {
-    for (const platform of requiredPlatforms) {
-      const result = needs[platform]?.result;
-      if (result === "success") continue;
-      const reason = route?.outputs?.[`${platform}_reason`];
-      if (result === "skipped" && route?.result === "success" && route.outputs?.[platform] === "false" && reason === "platform-not-touched") continue;
-      failures.push(`${platform}: ${result ?? "missing"} (${reason || "no skip reason"})`);
-    }
+  return requiredPlatforms.flatMap(platform => {
+    const result = needs[platform]?.result;
+    const reason = route?.outputs?.[`${platform}_reason`];
+    if (result === "success" || (result === "skipped" && route?.result === "success" && route.outputs?.[platform] === "false" && reason === "platform-not-touched")) return [];
+    return [`${platform}: ${result ?? "missing"} (${reason || "no skip reason"})`];
+  });
+}
+
+export function checkQueueResult(needs: Record<string, NeededJob | undefined>, event: CiEvent): string[] {
+  if (resultForm(event, needs.route?.outputs?.form) !== "queue") throw new Error("queue-result requires a queue branch push");
+  const failures = [...linuxResultFailures(needs, true), ...platformFailures(needs, ["windows", "macos"])];
+  if (needs["ci-result"]?.result !== "success") failures.push(`ci-result: ${needs["ci-result"]?.result ?? "missing"}`);
+  const nightly = needs.route?.outputs?.nightly_touched;
+  const touched = touchedNightlyTests(nightly);
+  if (nightly === undefined || touched === undefined) failures.push("route: missing or malformed nightly_touched");
+  if (touched && touched.length > 0 && needs.windows?.result !== "success") {
+    failures.push("windows: touched nightly-only tests require a successful Windows job");
+  }
+  for (const [job, key] of [...LINUX_RESULTS.map(([name, reason]) => [name, reason] as const), ...OTHER_DEFERRED]) {
+    if (needs.route?.outputs?.[key] === LEFT_FOR_QUEUE) failures.push(`${job}: ${LEFT_FOR_QUEUE} is invalid in the queue`);
   }
   return failures;
 }
+
 export function successReason(needs: Record<string, NeededJob | undefined>): string {
   const skipped = [["build-test-cli", "cli_reason"], ["build-test-sidecar", "sidecar_reason"], ["build-test-rest", "build_reason"], ["web-tests", "web_reason"], ["checks", "checks_reason"], ["windows", "windows_reason"], ["macos", "macos_reason"]]
     .filter(([job]) => needs[job!]?.result === "skipped")
@@ -147,21 +205,37 @@ export const TOUCHED_NIGHTLY_STEPS = ["Install", "Build packages before tests", 
 type StepStates = Record<string, string>;
 type JobsReply = { jobs: { name: string; status: string; conclusion: string | null; steps?: { name: string; status: string; conclusion: string | null }[] }[] };
 
+function currentRunJobs(env: NodeJS.ProcessEnv, request: NonNullable<FastLookupOptions["request"]>) {
+  const { CI_ACTIONS_TOKEN, GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = env;
+  if (!CI_ACTIONS_TOKEN || !GITHUB_API_URL || !GITHUB_REPOSITORY || !GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT) throw new Error("CI is missing GitHub Actions context");
+  const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+  return async (): Promise<JobsReply["jobs"]> => {
+    const response = await request(url, { headers: { Authorization: `Bearer ${CI_ACTIONS_TOKEN}` }, signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) throw new Error(`Job lookup failed (HTTP ${response.status})`);
+    return (await response.json() as JobsReply).jobs;
+  };
+}
+
+async function readDeferredJobs(env = process.env): Promise<Record<string, NeededJob>> {
+  const jobs = await currentRunJobs(env, fetch)();
+  return Object.fromEntries(OTHER_DEFERRED.flatMap(([name]) => {
+    const found = jobs.filter(job => job.name === name || job.name.startsWith(`${name} (`));
+    if (found.length === 0) return [];
+    return [[name, { result: found.find(job => job.conclusion !== "skipped")?.conclusion ?? (found.every(job => job.conclusion === "skipped") ? "skipped" : "incomplete") }]];
+  }));
+}
+
 /** Each required step's conclusion in this run's shard 1, or its running state, or "missing". Waits until none is still running. */
 export async function findTouchedNightlySteps(
   env = process.env,
   { request = fetch, now = () => performance.now(), wait = delay, progress }: FastLookupOptions = {},
 ): Promise<StepStates> {
-  const { CI_ACTIONS_TOKEN, GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = env;
-  if (!CI_ACTIONS_TOKEN || !GITHUB_API_URL || !GITHUB_REPOSITORY || !GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT) throw new Error("windows: missing GitHub Actions context");
-  const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+  const readJobs = currentRunJobs(env, request);
   const started = now();
   const deadline = started + 155 * 60_000;
   let waitingOn = SHARD_ONE_JOB;
   while (now() < deadline) {
-    const response = await request(url, { headers: { Authorization: `Bearer ${CI_ACTIONS_TOKEN}` }, signal: AbortSignal.timeout(15_000) });
-    if (!response.ok) throw new Error(`windows: job lookup failed (HTTP ${response.status})`);
-    const { jobs } = await response.json() as JobsReply;
+    const jobs = await readJobs();
     const shardOne = jobs.find(job => job.name === SHARD_ONE_JOB);
     // A matrix job that was skipped as a whole is reported under the plain name and never gets a shard 1.
     const skippedAsWhole = shardOne === undefined && jobs.some(job => job.name === UNSHARDED_JOB && job.status === "completed");
@@ -188,18 +262,27 @@ export async function pilotFastChecks(needs: Record<string, NeededJob | undefine
 async function main(): Promise<void> {
   const requiredPlatforms = parseRequiredPlatforms(readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"));
   const needs = JSON.parse(process.env.CI_NEEDS ?? "null") as Record<string, NeededJob | undefined>;
-  const event = { eventName: process.env.GITHUB_EVENT_NAME };
-  const touched = touchedNightlyTests(needs.route?.outputs?.nightly_touched);
-  const windowsSteps = !process.argv.includes("--platforms") && needs.route?.result === "success" && touched !== undefined && touched.length > 0
+  const event = ciEvent();
+  const platforms = process.argv.includes("--platforms");
+  const queue = process.argv.includes("--queue");
+  const form = process.argv.includes("--routed") || queue ? resultForm(event, needs.route?.outputs?.form) : "full";
+  const touchedValue = needs.route?.outputs?.nightly_touched;
+  const touched = touchedNightlyTests(touchedValue);
+  const windowsSteps = !platforms && !queue && form !== "quick" && needs.route?.result === "success" && touched !== undefined && touched.length > 0
     ? await findTouchedNightlySteps(process.env, { progress: elapsedSeconds => process.stdout.write(`Waiting for ${SHARD_ONE_JOB} (${elapsedSeconds}s elapsed)\n`) })
     : undefined;
-  const failures = process.argv.includes("--platforms")
-    ? checkPlatformResult(needs, event, requiredPlatforms)
+  const failures = queue ? checkQueueResult(needs, event)
+    : platforms ? checkPlatformResult(needs, event, form === "quick" ? [] : requiredPlatforms)
+    : form === "quick" ? checkQuickResult({ ...needs, ...await readDeferredJobs() }, process.env.CI_PILOT_PR === "true")
     : checkCiResult(needs, await pilotFastChecks(needs, process.env, {
       progress: elapsedSeconds => process.stdout.write(`Waiting for Fast CI (${elapsedSeconds}s elapsed)\n`),
-    }), windowsSteps);
-  if (failures.length) { process.stderr.write(failures.join("\n") + "\n"); process.exitCode = 1; }
-  else process.stdout.write(`CI passed: ${successReason(needs)}\n`);
+    }), windowsSteps, form === "queue");
+  if (process.argv.includes("--routed") && needs.route?.result === "success" && touchedValue === undefined) failures.push("route: missing nightly_touched");
+  if (failures.length) { process.stderr.write(failures.join("\n") + "\n"); process.exitCode = 1; return; }
+  const summary = form === "quick" && !platforms ? "Quick checks passed, the full set is left for the queue"
+    : queue ? `Queue CI passed: ${successReason(needs)}` : `CI passed: ${successReason(needs)}`;
+  process.stdout.write(`${summary}\n`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
 }
 if (isMainModule(process.argv[1], import.meta.url)) {
   const started = process.hrtime.bigint();

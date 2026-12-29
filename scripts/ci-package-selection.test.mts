@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { changedPaths, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { changedPaths, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -135,4 +135,44 @@ void test("a dispatched run on main selects every package", () => {
   const paths = changedPaths(process.cwd(), "workflow_dispatch");
   assert.equal(paths, null);
   assert.deepEqual(selectPackages(paths, packages), { mode: "full", packages: all, reason: "" });
+});
+
+void test("quick routing requires both switches and keeps control changes on full CI", () => {
+  const pull = { eventName: "pull_request" };
+  const paths = ["packages/cli/test/bin.test.mts"];
+  const on = () => '{"quickPullRequests":true}';
+  assert.equal(selectCiForm(pull, "on", paths, on), "quick");
+  for (const variable of [undefined, "", "off", "ON", "true"]) assert.equal(selectCiForm(pull, variable, paths, on), "full", variable);
+  for (const source of ['{"quickPullRequests":false}', '{"quickPullRequests":"true"}', "{}", "null", "{"]) {
+    assert.equal(selectCiForm(pull, "on", paths, () => source), "full", source);
+  }
+  assert.equal(selectCiForm(pull, "on", paths, () => { throw new Error("ENOENT"); }), "full");
+  for (const diff of [null, [], ...[".github/workflows/ci.yml", "ci/merge-queue.json", "scripts/ci-package-selection.mts"].map(file => [...paths, file])]) {
+    assert.equal(selectCiForm(pull, "on", diff, on), "full");
+  }
+  assert.equal(selectCiForm({ eventName: "workflow_dispatch" }, "on", paths, on), "full");
+  assert.equal(selectCiForm({ eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" }, "off", paths, on), "queue");
+});
+
+void test("a bundle uses the merge base of main, before any of its pull requests", () => {
+  const main = "1".repeat(40);
+  const previousMerge = "2".repeat(40);
+  const lookup = (ref: string, head: string) => {
+    assert.equal(head, "HEAD");
+    return ref === "origin/main" ? main : previousMerge;
+  };
+  assert.equal(ciBase(process.cwd(), { eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" }, lookup), main);
+  assert.equal(ciBase(process.cwd(), { eventName: "pull_request" }, lookup), previousMerge);
+  assert.equal(ciBase(process.cwd(), { eventName: "push", ref: "refs/heads/mergify/merge-queue/bundle" }, () => ""), undefined);
+});
+
+void test("quick tests select only existing touched tests and keep nightly-only files for the queue", () => {
+  const normal = "packages/connector/test/client.test.mts", nightly = "packages/connector/test/nightly.test.mts";
+  const removed = "packages/connector/test/removed.test.mts", unrelated = "packages/connector/src/client.ts";
+  const entries = [{ file: nightly, prCheck: "check", platform: "win32" as const }];
+  const selected = touchedQuickFiles([normal, nightly, removed, unrelated], entries, packages, path => path !== removed);
+  assert.deepEqual(selected, { files: [normal], windows: [normal] });
+  assert.deepEqual(touchedQuickFiles([nightly], entries, packages, () => true), { files: [], windows: [] });
+  assert.deepEqual(touchedQuickFiles(["packages/core/test/unit.test.ts"], entries, readPackages(process.cwd()), () => true),
+    { files: ["packages/core/test/unit.test.ts"], windows: [] });
 });

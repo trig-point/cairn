@@ -1,0 +1,15 @@
+merge_queue:
+  max_parallel_checks: 1
+
+queue_rules:
+  - name: main
+    queue_conditions: [base = main, check-success = ci-result, check-success = guardrails]
+    merge_conditions: [check-success = ci-result, check-success = guardrails, check-success = queue-result]
+    batch_size: 3
+    batch_max_wait_time: 5 minutes
+    merge_method: squash
+    checks_timeout: 120 minutes
+
+commands_restrictions:
+  queue:
+    conditions: [sender = mhaslinsky]
