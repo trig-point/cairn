@@ -134,7 +134,7 @@
       "name": "Web app",
       "technology": "React, static files",
       "description": "The page the operator uses: fleet rail, agent screens, terminal, Tracked Work, maps, settings, workflow changes.",
-      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
+      "details": "The sidecar serves this React app as static files. The fleet socket delivers acknowledged outage reports when the sidecar offers reporting. Each live terminal uses its own socket. Same-origin HTTP serves settings, lane templates and agent profiles. The app includes xterm terminals, chat, spawn, corpus, usage, fleet health and onboarding from repository maps. The browser keeps the local sign-in in local storage and keeps pending sign-outs separately until the host confirms. It reaches the fleet through the sidecar and shares message types with it through @cairn/contract.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract"
@@ -142,7 +142,7 @@
       "pointers": [
         {
           "path": "apps/web/src/main.tsx",
-          "symbol": "createRoot(rootElement).render("
+          "symbol": "createRoot(rootElement)"
         }
       ]
     },
@@ -175,7 +175,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "Each machine dials the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces still showing their first shell text after a Herdr restart. It restarts Claude or Gemini for mode changes and Gemini for model changes. Claude changes models in its menu. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports agent-config sync.",
+      "details": "Each machine dials the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. After a Herdr restart it closes the restored spawn workspaces that nobody used. It restarts Claude, Codex or Gemini for a role, Claude or Gemini for a mode, Gemini for a model. Claude changes models in its menu. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -217,7 +217,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup can confirm saved answers on update. It installs and uninstalls host and member services, admits and revokes machines, and starts lanes via the local connector. An install or revoke reports a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review-panel process runs the listeners pool Claude and Codex seats and the Gemini seat send model requests through.",
+      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the local connector. Install and revoke can report a sidecar restart. It makes the review database, activates and runs the review panel and the director role and crew, agent command and send, workflow-change, lane not-back, lane pull-request, tracked-work, host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "cairn setup registers it; the connector passes it to Codex lanes. The host reads the corpus folder; a member goes through its connector and the sidecar. Writes need the host the operator's record names, pass a secret scan, then wait for approval or publish live. Every agent can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, reads like ready tickets.",
+      "details": "Setup registers it; the connector passes it to Codex lanes. The host reads the corpus; a member goes through its connector and sidecar, but not for aidb_conventions. Writes need the host the operator's record names, pass a secret scan, then wait for approval or go live. Agents can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, ready-ticket reads.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -1097,6 +1097,35 @@
         {
           "path": "apps/web/src/features/settings/github-access/GitHubAccessSection.tsx",
           "symbol": "queryFn: async ("
+        }
+      ]
+    },
+    {
+      "id": "web-local-sign-in",
+      "from": "web",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Checks, starts, reports use and ends local sign-ins",
+      "pointers": [
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export async function readHostSignIn("
+        },
+        {
+          "path": "apps/web/src/app/startSignIn.ts",
+          "symbol": "export function signedInAs("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export async function redeemSignInCode("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export function reportSignInUse("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "async function confirmSignOut("
         }
       ]
     },
@@ -2377,6 +2406,23 @@
         {
           "path": "packages/connector/src/github-token-kind.ts",
           "symbol": "readGitHubTokenViaRelay("
+        }
+      ]
+    },
+    {
+      "id": "cli-agent-send",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn agent send: a message, and whether it arrived",
+      "pointers": [
+        {
+          "path": "packages/cli/src/agent-send.ts",
+          "symbol": "async function requestAgentMessage("
+        },
+        {
+          "path": "packages/sidecar/src/agent-message.ts",
+          "symbol": "export function agentMessageDisposition("
         }
       ]
     },

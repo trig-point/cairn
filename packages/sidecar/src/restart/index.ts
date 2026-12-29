@@ -28,6 +28,7 @@ import type {
 import type { InputOrigin } from "../input/index.ts";
 import { afterTakeover, type LeaseRegistry, type LeaseTakeover } from "../lease/index.ts";
 import { placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
+import { paidCodexModelAnswer } from "../paid-codex-model.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
@@ -35,7 +36,7 @@ import { type RestartAdmission, type RestartProcess } from "./holds.ts";
 
 export type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
 
-export type RestartableKind = "claude" | "gemini";
+export type RestartableKind = "claude" | "codex" | "gemini";
 type ObservedRestartProcess = RestartProcess & Readonly<{
   permissionMode?: AgentPermissionMode;
   conversation?: GeminiConversationRoute;
@@ -149,9 +150,10 @@ function errorMessage(requestId: string, code: ErrorMessage["code"], message: st
   return { type: "error", requestId, code, message };
 }
 
-/** Only a Gemini agent's model is switched by a restart. */
+/** Codex only restarts for its role, and only Gemini switches models by restarting. */
 function takes(message: RestartMessage, kind: RestartableKind): boolean {
-  return message.type === "agent.restart" || kind === "gemini";
+  if (message.type !== "agent.restart") return kind === "gemini";
+  return kind !== "codex" || message.forRole === true;
 }
 
 /** The mode a click asks to change to: a model switch and a restart for the role keep the running one. */
@@ -165,7 +167,7 @@ function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
 
 function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefined {
   const kind = agentKindForSnapshot(snapshot);
-  return kind === "claude" || kind === "gemini" ? kind : undefined;
+  return kind === "claude" || kind === "gemini" || kind === "codex" ? kind : undefined;
 }
 
 function claudeLaunchRefusal({ observed_launch: launch }: RawAgentSnapshot): AgentRestartOutcome | undefined {
@@ -248,11 +250,16 @@ export class AgentRestartHandler {
     }
   }
 
-  async #paidRowRefusal({ message, snapshot }: Switch): Promise<string | undefined> {
-    return snapshot.paid_key === undefined ? undefined : await this.#paidKeyRefusal(message.nodeId, snapshot.paid_key);
+  async #paidRowRefusal({ message, snapshot, kind, sessionId }: Switch): Promise<string | undefined> {
+    return snapshot.paid_key === undefined ? undefined : await this.#paidKeyRefusal(message.nodeId, snapshot.paid_key, kind, sessionId);
   }
 
-  async #paidKeyRefusal(nodeId: string, name: string): Promise<string | undefined> {
+  async #paidKeyRefusal(nodeId: string, name: string, kind: RestartableKind, sessionId: string): Promise<string | undefined> {
+    if (kind === "codex") {
+      const answer = await paidCodexModelAnswer(() => this.#options.port.readPaidModel?.(nodeId, { name, sessionId }),
+        error => this.#options.onDiagnostic?.(new Error("Paid model question failed", { cause: error })));
+      return typeof answer === "string" ? answer : undefined;
+    }
     return this.#options.paidKeyRefusalFor === undefined ? "Paid keys could not be read. Try again."
       : await this.#options.paidKeyRefusalFor(nodeId, name);
   }
@@ -373,7 +380,7 @@ export class AgentRestartHandler {
       ...(expectedRoute === undefined ? {} : { expectedRoute }) }, {
       feed: this.#options.feed,
       port: this.#options.switchPort,
-      paidKeyRefusalFor: async (nodeId, name) => await this.#paidKeyRefusal(nodeId, name),
+      paidKeyRefusalFor: async (nodeId, name) => await this.#paidKeyRefusal(nodeId, name, target.kind, target.sessionId),
       startRefusal: (nodeId, paid) => this.#options.gatewayStartRefusal?.(nodeId, target.kind, paid),
       inAgentOrder: this.#inAgentOrder,
       schedule: this.#schedule,

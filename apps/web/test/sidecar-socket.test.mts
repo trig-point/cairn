@@ -298,6 +298,7 @@ void test("builds the sidecar auth protocol list from UTF-8 token bytes", () => 
     `cairn-token.${Buffer.from(token, "utf8").toString("base64url")}`,
   ]);
   assert.deepEqual(createSidecarSocketProtocols(undefined), ["cairn-auth-v1"]);
+  assert.deepEqual(createSidecarSocketProtocols(token, "the-sign-in"), ["cairn-auth-v1", "cairn.sign-in.the-sign-in"], "the host takes one credential");
 });
 
 type HookCleanup = () => void;

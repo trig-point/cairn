@@ -10,6 +10,7 @@ import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {cairnFolder} from "@cairn/contract/config";
+import {CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {buildInstallConfig} from "@cairn/contract/install-config";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -133,7 +134,7 @@ export async function connectEvalHost(corpusRoot: string, environment: Readonly<
 			stderrLines.push(...chunk.toString("utf8").split("\n").filter((line) => line.length > 0));
 			stderrLines.splice(0, Math.max(0, stderrLines.length - STDERR_TAIL_LINES));
 		});
-		const client = new Client({name: "cairn-search-eval", version: "1"});
+		const client = new Client({name: CORPUS_READER_MCP_CLIENT_NAME, version: "1"});
 		await client.connect(transport);
 		return searchClientOver(client, {command: `node ${MCP_SERVER_BUNDLE}`, readRoot: AIDB_ROOT_READ_ROOT}, () => stderrLines.join("\n"), cleanup);
 	} catch (error) {

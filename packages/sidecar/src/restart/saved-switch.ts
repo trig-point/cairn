@@ -30,7 +30,7 @@ export interface SavedSwitchPort {
 
 export type SwitchTarget = Readonly<{ paneId: string; terminalId: string; sessionId: string }>;
 
-type SwitchKind = "claude" | "gemini";
+type SwitchKind = "claude" | "codex" | "gemini";
 
 export type SavedSwitchRequest = Readonly<{
   kind: SwitchKind;
@@ -178,7 +178,7 @@ function listen(deps: SavedSwitchDependencies, request: SavedSwitchRequest, targ
   const fits = (list: AuthoritativeList) => {
     const row = rowOf(request, target, list);
     return row !== undefined && list.openSwitches?.has(request.switchId) === true && restingStatus(row.status)
-      && (progress.sent || request.kind === "gemini" || row.sessionStatus === "idle");
+      && (progress.sent || request.kind !== "claude" || row.sessionStatus === "idle");
   };
   const lists = deps.feed.onAuthoritativeList((list) => {
     if (list.nodeId !== nodeId || !list.complete) return;
@@ -356,12 +356,12 @@ async function checkBox(run: Run): Promise<Stopped | "ready" | undefined> {
   return run.progress.taken && run.events.settled() ? "ready" : undefined;
 }
 
-/** agy's list says nothing of background work, so its screen says whether there is any. */
-async function geminiRest(run: Run): Promise<Stopped | "ready" | undefined> {
+/** agy's and Codex's lists say nothing of a session's rest, so the screen does. */
+async function screenRest(run: Run): Promise<Stopped | "ready" | undefined> {
   const { deps, request, target } = run;
   const screen = await deps.port.readScreen(request.nodeId, target.paneId);
   if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
-  const quiet = recognizeEmptyPrompt(screen.text, "gemini") && !geminiTaskStripShowing(screen.text);
+  const quiet = recognizeEmptyPrompt(screen.text, run.request.kind) && !geminiTaskStripShowing(screen.text);
   if (!quiet) return await sendWrapUp(run);
   return run.events.settled() ? "ready" : undefined;
 }
@@ -369,12 +369,12 @@ async function geminiRest(run: Run): Promise<Stopped | "ready" | undefined> {
 /** What a complete list decides: end the agent, stop, write, or wait for the next one. */
 async function decide(run: Run, row: ListedRow): Promise<Stopped | "ready" | undefined> {
   const { progress, events } = run;
-  // A question of agy's is the person's to answer.
-  if (row.status === "blocked" && run.request.kind === "gemini") return stopped("question");
+  // A question of agy's or Codex's, an approval too, is the person's to answer.
+  if (row.status === "blocked" && run.request.kind !== "claude") return stopped("question");
   if (row.status === "blocked") return progress.asked ? undefined : await declineQuestion(run);
   const resting = restingStatus(row.status);
   if (progress.sent) return resting ? await checkBox(run) : undefined;
-  if (resting && run.request.kind === "gemini") return await geminiRest(run);
+  if (resting && run.request.kind !== "claude") return await screenRest(run);
   if (resting && row.sessionStatus === "idle") return events.settled() ? "ready" : undefined;
   return resting || row.status === "working" ? await sendWrapUp(run) : undefined;
 }
