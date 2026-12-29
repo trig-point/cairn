@@ -594,7 +594,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks the machine, working directory and gateway account, refuses Muse bypass and orchestrators before creating a pane where it cannot read Muse, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "Checks machine, directory and gateway account, refuses Muse bypass and orchestrators where Muse is unreadable, picks a machine if asked, gives a fresh ticket its own worktree, opens a workspace, waits for shell, starts the agent and watches the feed. With the switch on, a start can wait up to 11 seconds and be refused. A failed step closes an empty pane and says why. An agent not ready after 2 minutes (5 if writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane with an undelivered brief notifies its parent.",
       "parent": "sidecar",
       "pointers": [
         {

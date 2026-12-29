@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reasonsLeft, stopReasonOf, stopReasonKey, type CoveringLift, type StartReason } from "../src/lifted-stops.ts";
+import { liftedStopsSchema, reasonsLeft, stopReasonOf, stopReasonKey, type CoveringLift, type StartReason } from "../src/lifted-stops.ts";
+import { parseSpawnRelayReply } from "../src/fleet/spawn-relay.ts";
 
 const blocker = (issueId: string, ticket = "CAI-1"): StartReason => ({ kind: "blocker", connectionId: "c", issueId, ticket, holds: true });
 const lift = (id: string, reasons: readonly StartReason[], takenBack?: object): CoveringLift =>
@@ -30,4 +31,25 @@ void test("a blocker known only by its key is never matched", () => {
   const unnamed: StartReason = { kind: "blocker", connectionId: "c", ticket: "CAI-1", holds: true };
   assert.equal(stopReasonOf(unnamed), undefined);
   assert.equal(reasonsLeft([unnamed], [lift("1", [blocker("A", "CAI-1")])]).left.length, 1);
+});
+
+void test("liftedStopsSchema carries startStops state, liftsState and per-row refused, and relay replies accept optional ticket", () => {
+  for (const state of ["on", "off", "not-read"] as const) {
+    const parsed = liftedStopsSchema.parse({
+      starts: "read",
+      liftsState: state === "not-read" ? "not-read" : "read",
+      startStops: state === "on" ? { state, by: "operator@cairn.invalid", at: "2026-12-29T10:00:00.000Z" } : { state, by: null, at: null },
+      waiting: [{ ticket: "CAI-1", outcome: "not-sent", reasons: ["Blocked by CAI-2"], liftedSince: false, refused: state === "on" }],
+      lifts: [],
+    });
+    assert.equal(parsed.startStops.state, state);
+    assert.equal(parsed.waiting[0]?.refused, state === "on");
+  }
+  assert.equal(liftedStopsSchema.safeParse({ starts: "read", waiting: [], lifts: [] }).success, false);
+  const relayRefusal = parseSpawnRelayReply(JSON.stringify({
+    relay: 1, outcome: "refused", code: "ticket-waits", ticket: "CAI-1", message: "CAI-1 can't start yet (not dispatched)",
+  }));
+  assert.deepEqual(relayRefusal, {
+    relay: 1, outcome: "refused", code: "ticket-waits", ticket: "CAI-1", message: "CAI-1 can't start yet (not dispatched)",
+  });
 });
