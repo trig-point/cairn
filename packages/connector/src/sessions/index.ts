@@ -13,6 +13,7 @@ export { CodexSessionElsewhere, SessionListRefusal, SessionSavedTwice, type Sess
 export type SessionListerOptions = Readonly<{
   claudeHome: string;
   codexServer: CodexAppServerClient;
+  codexSkills?: ((cwd: string | undefined) => Promise<readonly string[]> | readonly string[]) | undefined;
   /** Builds a dedicated serve client for each muse find; absent, a muse find refuses as unreadable. */
   startMuseServer?: (muse: MuseLaunch) => MuseSessionServer;
   /** Builds a dedicated ACP client for each gemini find; absent, a gemini find refuses as unreadable. */
@@ -47,6 +48,7 @@ export function createSessionLister(options: SessionListerOptions): SessionListe
         aliases: request.aliases,
         signal: request.signal,
         remainingMs: request.remainingMs,
+        codexSkills: options.codexSkills,
       }),
     find: async (request) => request.kind === "gemini"
       ? await findHeldGeminiSession(options, request, platform)

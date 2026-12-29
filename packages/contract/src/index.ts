@@ -1,4 +1,4 @@
-export { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
+export { CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
 export {
   isLoopbackBind,
   isSecretSafeLink,
@@ -66,6 +66,7 @@ export {
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
+export * from "./lane-model-settings.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
 export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
@@ -225,8 +226,10 @@ export {
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
   GEMINI_HELIUM_MODELS,
+  GEMINI_MODEL_EFFORT_SUFFIX,
   UNRECORDED_LAUNCH_VALUE,
   agentKindAcceptsEffort,
+  geminiEffortsInModelName,
   isAgentEffortLevel,
 } from "./agent-effort.ts";
 export type { AgentEffortLevel, CodexModelEfforts } from "./agent-effort.ts";

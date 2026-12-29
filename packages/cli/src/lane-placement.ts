@@ -48,7 +48,7 @@ export async function confirmLanePlacement(request: PlacementRequest, offer: Pla
 }
 
 export function confirmedLaneReusable(request: PlacementRequest, offer: PlacementOffer, reply: SpawnRelayReply): boolean {
-  if (reply.outcome === "refused") return ["machine-not-connected", "input-overloaded", "source-revoked", "parent-not-found", "mcp-list-unavailable", "codex-version-mismatch", "session-not-found", "stale-fence", "codex-sign-in-expired", "orchestrator-refused", "lane-team-not-connected", ...SIGN_IN_START_REFUSALS].includes(reply.code);
+  if (reply.outcome === "refused") return ["machine-not-connected", "input-overloaded", "source-revoked", "parent-not-found", "mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "stale-fence", "codex-sign-in-expired", "orchestrator-refused", "lane-team-not-connected", ...SIGN_IN_START_REFUSALS].includes(reply.code);
   if (reply.outcome !== "placement") return false;
   if (reply.status === "confirm" && validOffer(request, reply.offer)) {
     return reply.offer.nodeId !== offer.nodeId || !sameManagedRoute(reply.offer.route, offer.route);
@@ -60,7 +60,8 @@ export function confirmedLaneReusable(request: PlacementRequest, offer: Placemen
 
 export function replayedLane(reply: SpawnRelayReply): SpawnRelayReply {
   if (reply.outcome !== "placement" || reply.status !== "replay" || reply.result === undefined) return reply;
-  const { nodeId, cairnAgentId, agentId, occurrenceId, paneId, trustSeeded, route } = reply.result;
+  const { nodeId, cairnAgentId, agentId, occurrenceId, paneId, trustSeeded, route, modelUnchecked } = reply.result;
   return { relay: 1, outcome: "delivery-unconfirmed", nodeId, agentId: cairnAgentId ?? agentId, occurrenceId, paneId,
-    ...(trustSeeded === undefined ? {} : { trustSeeded }), ...(route === undefined ? {} : { route }) };
+    ...(trustSeeded === undefined ? {} : { trustSeeded }), ...(route === undefined ? {} : { route }),
+    ...(modelUnchecked === true ? { modelUnchecked: true } : {}) };
 }

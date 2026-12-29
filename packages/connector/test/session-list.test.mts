@@ -242,8 +242,8 @@ function fakeCodexServer(threads: readonly ThreadFixture[], calls: CodexAppServe
   };
 }
 
-function listCodex(server: ReturnType<typeof fakeCodexServer>, aliases: readonly string[] = [CHOSEN]) {
-  return listCodexSessions({ server, aliases, signal: new AbortController().signal, remainingMs: () => 10_000 });
+function listCodex(server: ReturnType<typeof fakeCodexServer>, aliases: readonly string[] = [CHOSEN], codexSkills?: (cwd: string | undefined) => readonly string[]) {
+  return listCodexSessions({ server, aliases, codexSkills, signal: new AbortController().signal, remainingMs: () => 10_000 });
 }
 
 void test("Codex conversations come from Codex's own index by last update, state database only", async () => {
@@ -279,4 +279,17 @@ void test("Codex aliases go to the index as one cwd filter, giving one list", as
     { id: "thread-real", updatedAt: 1, cwd: "/private/tmp/project", preview: "real" },
   ]), aliases);
   assert.deepEqual(result.entries.map((entry) => entry.sessionId), ["thread-logical", "thread-real"]);
+});
+
+void test("Codex history titles rewrite only known single-line dollar skills", async () => {
+  const result = await listCodex(fakeCodexServer([
+    { id: "skill", updatedAt: 6, cwd: CHOSEN, preview: "$Watch_1.0:beta" },
+    { id: "image", updatedAt: 5, cwd: CHOSEN, preview: "$watch\n\nAttached image: /tmp/shot.png" },
+    { id: "multiline", updatedAt: 4, cwd: CHOSEN, preview: "$watch\nsecond line" },
+    { id: "envpath", updatedAt: 3, cwd: CHOSEN, preview: "$path is set" },
+    { id: "native", updatedAt: 2, cwd: CHOSEN, preview: "$status" },
+  ]), [CHOSEN], () => ["/watch", "/Watch_1.0:beta", "/status"]);
+  assert.deepEqual(result.entries.map((entry) => entry.title), [
+    "/Watch_1.0:beta", "/watch Attached image: /tmp/shot.png", "$watch second line", "$path is set", "$status",
+  ]);
 });
