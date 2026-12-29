@@ -139,6 +139,7 @@ export function laneModelSettingsDisposition(
     let change: unknown;
     try { change = JSON.parse(operation.change); }
     catch (error) {
+      console.error("Model settings change could not be parsed:", error instanceof Error ? error.name : typeof error);
       return reply({ status: "unreadable", error: error instanceof SyntaxError ? "Invalid field: request" : "Could not read change" });
     }
     const result = await store.write(change, author);

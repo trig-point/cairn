@@ -15,6 +15,7 @@ export function modelSettingsAnswer(reply: ServerMessage): LaneModelSettingsAnsw
   try {
     return laneModelSettingsAnswerSchema.parse(JSON.parse(reply.answer));
   } catch (error) {
+    console.error("[cairn-mcp] model settings reply:", error instanceof Error ? error.name : typeof error);
     return unreadable(error instanceof SyntaxError ? "Invalid model settings JSON" : "Invalid model settings answer");
   }
 }
@@ -49,6 +50,7 @@ export async function readLaneModelSettings(
         connection.close("terminate");
       }
     } catch (error) {
+      reportCacheFailure(`Model settings host read ended (${error instanceof Error ? error.name : typeof error})`);
       const cause = error instanceof PlaneConnectionError ? error.connectCause : undefined;
       const timedOut = signal.aborted && error instanceof Error && signal.reason instanceof Error
         && error.message === signal.reason.message;
@@ -60,6 +62,7 @@ export async function readLaneModelSettings(
       return unreadable("Host did not answer and the saved copy is invalid");
     }
   } catch (error) {
+    reportCacheFailure(`Model settings could not be read (${error instanceof Error ? error.name : typeof error})`);
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return unreadable("Model settings are unavailable");
     return unreadable("Could not read model settings");
   }
