@@ -38,9 +38,10 @@ void test("an install is refused while a move is open or started on this machine
   const see = "See: cairn role-move status";
   for (const [name, record, journal, refusal, held] of [
     ["nothing", undefined, undefined, undefined, undefined],
-    ["open", entry("gateways", "open"), undefined, "Gateways are moving to studio. BY HAND", "move-stuck"],
-    ["started", entry("host", "started"), undefined, "Host is moving to studio. BY HAND", "move-stuck"],
-    ["another move's journal", entry("host", "open"), "completed", "Host is moving to studio. BY HAND", "move-stuck"],
+    ["open", entry("gateways", "open"), undefined, "Gateways are moving to studio. BY HAND", "moving"],
+    ["started", entry("host", "started"), undefined, "Host is moving to studio. BY HAND", "moving"],
+    ["another move's journal", entry("host", "open"), "completed", "Host is moving to studio. BY HAND", "moving"],
+    ["another open journal", entry("host", "open"), "unrelated", `Host is moving to studio. ${see}`, "moving"],
     ["open, with the program here", entry("gateways", "open"), null, `Gateways are moving to studio. ${see}`, "moving"],
     ["over", entry("gateways", "done"), "completed", undefined, undefined],
     ["undone", entry("host", "went-back"), "went-back", undefined, undefined],
@@ -55,7 +56,8 @@ void test("an install is refused while a move is open or started on this machine
     await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
     if (record !== undefined) await writeFile(recordPath, typeof record === "string" ? record : JSON.stringify(record), { mode: 0o600 });
     if (journal !== undefined) {
-      const run = await openProgramRun({ run: "role-move", id: "host-2", steps: ["plan", "open"] }, environment);
+      const id = name === "open, with the program here" ? "gateways-1" : "host-2";
+      const run = await openProgramRun({ run: "role-move", id, steps: ["plan", "open"] }, environment);
       const end = journal === "completed" || journal === "went-back" ? journal : null;
       await saveProgramRun({ ...run, end, steps: run.steps.map((step) => journal === "goes back" ? { ...step, state: "undone" } : step) }, environment);
     }
@@ -64,11 +66,10 @@ void test("an install is refused while a move is open or started on this machine
     const unreadable = new Map<string | undefined, string>([["record", recordPath], ["journal", journalPath]]).get(refusal);
     const byHand = `If that move is over, connect this machine to the host, or set its outcome in ${recordPath} to done if the new machine took over, or went-back if it did not. Remove receiverKey from that entry.`;
     if (unreadable === undefined) assert.equal(said, refusal?.replace("BY HAND", byHand), name);
-
     else assertUnreadableMove(said, unreadable, journalPath, name);
     const logged: string[] = [];
     assert.equal(readUpdatesHeldSync(environment, (error) => logged.push(error.message)), held, name);
-    await assertMoveCanStall(held, environment, journalPath, name);
+    await assertMoveCanStall(journal, environment, journalPath, name);
     assert.equal(logged[0]?.startsWith(`Can't read ${unreadable ?? ""}: `), unreadable === undefined ? undefined : true, name);
   }
 });
@@ -78,10 +79,11 @@ function assertUnreadableMove(said: string | undefined, path: string, journal: s
   if (path === journal) assert.ok(said?.endsWith("See: cairn role-move status"), name);
 }
 
-async function assertMoveCanStall(held: string | undefined, environment: { HOME: string }, journal: string, name: string): Promise<void> {
-  if (held !== "moving") return;
+async function assertMoveCanStall(state: string | null | undefined, environment: { HOME: string }, journal: string, name: string): Promise<void> {
+  if (state !== null && state !== "goes back" && state !== "unrelated") return;
   const seenAt = (await stat(journal)).mtimeMs;
-  assert.equal(readUpdatesHeldSync(environment, undefined, seenAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck", name);
+  const expected = state === "unrelated" ? "moving" : name === "plan" ? undefined : "move-stuck";
+  assert.equal(readUpdatesHeldSync(environment, undefined, seenAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), expected, name);
 }
 
 void test("a machine left out of a move's end takes the host's word on that move, and only on that one", async (context) => {

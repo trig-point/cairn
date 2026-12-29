@@ -23,6 +23,7 @@ export type CodexTrustSeedOptions = Readonly<{
   record?: TrustRecorder;
   /** Read, never write, the trust of a folder outside the spawn root. Only the restart sweep asks for it. */
   readTrusted?: true | undefined;
+  checkOnly?: true | undefined;
 }>;
 
 const TRUSTED_AGENT_KIND = "codex";
@@ -43,8 +44,12 @@ export async function seedCodexTrust(
   // spawn always names a directory beneath it, so an exact root match is refused rather than widened.
   try {
     if (spawnRoot === undefined || !isInsideRoot(spawnRoot, trustKey) || isSameDirectory(spawnRoot, trustKey)) {
-      const level = options.readTrusted === true ? recordedTrustLevel(await readConfiguration(configurationPath), trustKey) : undefined;
+      const level = options.readTrusted === true || options.checkOnly === true ? recordedTrustLevel(await readConfiguration(configurationPath), trustKey) : undefined;
       return level === TRUSTED_LEVEL ? "already-trusted" : "outside-spawn-root";
+    }
+    if (options.checkOnly === true) {
+      const level = recordedTrustLevel(await readConfiguration(configurationPath), trustKey);
+      return level === TRUSTED_LEVEL ? "already-trusted" : level === undefined ? "seeded" : "failed";
     }
     return await serializeByPath(
       configurationPath,

@@ -1,3 +1,4 @@
+import { AGY_PATH_KEY } from "@cairn/host-service";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -439,6 +440,18 @@ void test("the last pane reading is kept by its age, not the Herdr generation, a
   now = PANE_READING_MAX_AGE_MS + 1;
   await probe.refreshVersions();
   assert.deepEqual(probe.sample()?.claudeCode, { status: "read", value: { version: "1.0.0" } }, "past its expiry the service reading returns");
+});
+
+void test("the registered Gemini executable supplies the version when the pane has no agy", async () => {
+  const { probe } = probeIn(scratch(), {
+    serviceEnvironment: { [AGY_PATH_KEY]: "/service/bin/agy", PATH: "" },
+    readVersion: (kind) => Promise.resolve(kind === "gemini"
+      ? { status: "read", value: { version: "1.2.3" } }
+      : { status: "unknown", reason: "not-installed" }),
+  });
+  probe.acceptPaneReading(paneHarness);
+  await probe.refresh();
+  assert.deepEqual(probe.sample()?.agy, { status: "read", value: { version: "1.2.3" }, source: "service" });
 });
 
 void test("stop() passes its signal into an in-flight --version and waits for it to finish", async () => {

@@ -23,6 +23,7 @@ void test("a paid start needs that exact paid row on a machine whose Claude goes
       "The claude launch route on machine member is unusable: key file missing"],
   ] as const) {
     const refusal = createPaidKeyRefusal({ launchRoutesFor: () => routes, listAccounts: () => Promise.resolve(accounts) });
-    assert.equal(await refusal("member", "work"), expected, name);
+    const result = await refusal("member", "work");
+    assert.deepEqual(result, expected === undefined ? undefined : { message: expected, scope: expected === absent ? "start" : "machine" }, name);
   }
 });

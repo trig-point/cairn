@@ -5,7 +5,7 @@ import { createForwardWrite } from "../src/forward/forward-write.ts";
 import type { CorpusRelayLocalRequest } from "@cairn/contract/fleet";
 import type { ExchangeResult } from "../src/forward/relay-client.ts";
 
-const target = { socketPath: "/unused/corpus-relay.sock", canonicalNodeId: "canonical", replyTimeoutMilliseconds: 5_000 };
+const target = { socketPath: "/unused/corpus-relay.sock", nodeId: "member-node", canonicalNodeId: "canonical", replyTimeoutMilliseconds: 5_000 };
 const tools = ["aidb_write", "aidb_update", "create_handoff", "aidb_propose_topic"] as const;
 const toolArguments: Record<(typeof tools)[number], Record<string, unknown>> = {
   aidb_write: { relative_path: "_global/personal/cairn/notes.md", content: "notes" },

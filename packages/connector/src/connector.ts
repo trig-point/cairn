@@ -1,3 +1,4 @@
+import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
@@ -89,7 +90,7 @@ import {
   type ResizeSocketFactory,
 } from "./daemon/resize.ts";
 import type { CorpusPublisherPort } from "./corpus/publisher.ts";
-import type { CorpusReaderPort } from "./corpus/reader.ts";
+import { corpusReaderRestarting, type CorpusReaderPort } from "./corpus/reader.ts";
 import type { RoutedWriteResults } from "./corpus/operation-records.ts";
 import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
 import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
@@ -555,7 +556,8 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
   return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
-    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader };
+    claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader,
+    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
@@ -743,6 +745,7 @@ export class FleetConnector {
       return !this.stopped && link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
     });
     this.corpusRelay = options.corpusRelay === undefined ? undefined : new CorpusRelayRequester({
+      nodeId: options.credential.nodeId,
       readyLink: () => {
         const link = this.controlLink;
         return link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
@@ -1197,6 +1200,7 @@ export class FleetConnector {
       rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
+      readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
@@ -2967,12 +2971,12 @@ export class FleetConnector {
     };
     const reader = this.options.corpusReader;
     if (reader === undefined) {
-      reply({ outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+      reply({ outcome: "refused", refusal: "not-canonical-host", message: notCorpusHostMessage(this.options.credential.nodeId) });
       return;
     }
     void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
       this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
-      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" };
+      return corpusReaderRestarting(this.options.credential.nodeId);
     }).then(reply);
   }
 

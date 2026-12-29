@@ -117,12 +117,16 @@ export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env
   if (recorded === "unread") return "move-unknown";
   const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
   try {
-    const { end, steps } = runSchema.parse(JSON.parse(readFileSync(path, "utf8")));
-    const held = recorded !== undefined || (end === null && steps.some(({ name, state }) => name === "open" && state !== "waiting"));
-    if (!held) return undefined;
-    return end !== null || Math.abs(now - statSync(path).mtimeMs) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
+    const { id, end, steps } = runSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    const recordHold = recorded === undefined ? undefined : "moving";
+    if (end !== null) return recordHold;
+    const matches = recorded === undefined
+      ? steps.some(({ name, state }) => name === "open" && state !== "waiting")
+      : id === `${recorded.role}-${String(recorded.number)}`;
+    if (!matches) return recordHold;
+    return Math.abs(now - statSync(path).mtimeMs) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return recorded === undefined ? undefined : "move-stuck";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return recorded === undefined ? undefined : "moving";
     onUnreadable(new UnreadableHostFile(path, error));
     return "move-unknown";
   }

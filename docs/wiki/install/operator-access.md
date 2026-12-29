@@ -11,8 +11,28 @@ For a manual host install, pass `--access-operator-email <email>` together with
 `--access-team-domain` and `--access-audience-tag`. A rerun keeps the saved
 email. Use `--overwrite` to replace it with a different address.
 
+## Without Cloudflare
+
+A host without Cloudflare Access signs your browser in itself.
+
+1. On the host computer, run `cairn open`. Your browser opens and is signed in.
+2. If no browser opens, open the printed address on the host computer and enter the printed code
+   within 60 seconds. A code works once.
+
+The browser keeps the sign-in, and every tab uses it. It ends when you choose **Sign out**, or after
+30 days without a click or a key press in Cairn. Then the page says "Signed out. Run cairn open."
+
+**Sign in with a passphrase instead** also connects you, but Move, Workflow changes and the
+inbox then say to run `cairn open`.
+
+You can read and discard a workflow change there. Sending it to GitHub doesn't work yet.
+
+## Plain terminals
+
 Plain terminals need Cloudflare Access or the host passphrase. On a host with neither, opening one shows
 "Operator sign-in required".
+
+## Change the config by hand
 
 Edit the config by hand only on an older host with Access enabled or after a
 manual install that left out the email flag.

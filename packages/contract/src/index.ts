@@ -79,6 +79,23 @@ export {
 } from "./corpus-mcp-tools.ts";
 export type { CorpusHelperReading } from "./corpus-helper.ts";
 export {
+  corpusAvailabilityLine,
+  corpusConnectorDownMessage,
+  corpusConnectorFullMessage,
+  corpusConnectorLostMessage,
+  corpusConnectorRefusedMessage,
+  corpusNoHostMessage,
+  corpusOwnLinkLostMessage,
+  corpusWrongHostMessage,
+  corpusHostSilentMessage,
+  corpusHostUnreachableMessage,
+  corpusLinkNotReadyMessage,
+  corpusReaderRestartingMessage,
+  corpusReaderSilentMessage,
+  corpusReadLimitMessage,
+  notCorpusHostMessage,
+} from "./corpus-refusals.ts";
+export {
   ATTACHMENT_LINE_PREFIX,
   ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS,
   MAX_CLIENT_FRAME_BYTES,
@@ -296,7 +313,7 @@ export {
   type PromptDeliveryTakenAt,
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
-export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export { AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
 export {
   READINESS_CHECK_NAMES,
   REQUIRED_CHECK_ANSWERS,
