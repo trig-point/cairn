@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, extname } from "node:path";
 import { finished } from "node:stream/promises";
-import { AtomicOpenError } from "@cairn/host-service";
-import { AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
+import { AtomicOpenError, AtomicSessionError, startWindowsJobTool, type WindowsJobTool } from "@cairn/host-service/windows-job-tool";
 import type { SeatLaunchRecord } from "./seat-launch-record.ts";
 
 type ReviewJob = {
