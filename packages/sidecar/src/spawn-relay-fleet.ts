@@ -12,6 +12,8 @@ export type FleetBrief = Readonly<{
   lines(nodeId: string): readonly string[];
   /** The most the lines can add, for a check made before the machine is chosen. */
   maxBytes: number;
+  /** Longest node ID that can receive this start, for sizing lines that name the machine before placement picks one. */
+  longestNodeId: string;
 }>;
 
 // A long list is cut by bytes, so that it never uses up the room a brief has.
@@ -49,16 +51,23 @@ export function fleetMachines(source: Readonly<{
     .map(nodeId => ({ nodeId, name: source.nameFor(nodeId) ?? nodeId, connected: source.isConnected(nodeId) }));
 }
 
+function longestByBytes(candidates: readonly string[]): string {
+  return candidates.reduce((longest, candidate) =>
+    Buffer.byteLength(candidate) > Buffer.byteLength(longest) ? candidate : longest, "");
+}
+
 /** Reads the member list once, so the size check and the delivered lines agree. Never fails a start. */
 export function fleetBrief(read: ReadFleet | undefined, targetNodeId: string | undefined, onUnread: (error: unknown) => void): FleetBrief {
-  if (read === undefined) return { lines: () => [], maxBytes: 0 };
+  const fallbackNodeId = "x".repeat(LONGEST_NODE_ID);
+  if (read === undefined) return { lines: () => [], maxBytes: 0, longestNodeId: targetNodeId ?? fallbackNodeId };
   let machines: ReturnType<ReadFleet>;
   try { machines = read(); }
   catch (error) { onUnread(error); }
-  const unchosen = machines === undefined ? "x".repeat(LONGEST_NODE_ID) : undefined;
+  const unchosen = machines === undefined || machines.length === 0 ? fallbackNodeId : undefined;
   const candidates = [...machines?.map(machine => machine.nodeId) ?? [], targetNodeId ?? unchosen].filter(nodeId => nodeId !== undefined);
   return {
     lines: nodeId => machineLines(machines, nodeId, nodeId),
     maxBytes: Math.max(0, ...candidates.map(nodeId => linesBytes(machineLines(machines, nodeId, nodeId)))),
+    longestNodeId: longestByBytes(candidates),
   };
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { roleForAgentName } from "@cairn/contract";
+import { roleForAgentName, type AgentRole } from "@cairn/contract";
 import { fleetParentRefFromWire, resolveFleetParentRef } from "@cairn/contract/fleet";
 import type { PlaneConnection } from "@cairn/host-service/plane-client";
 import type { ProgressContext } from "./install-progress.ts";
@@ -22,6 +22,21 @@ export type LaneCommand = Readonly<{ name: string; action: string; budgetMillise
 export type LaneRequest = Readonly<{ lane: string; machine: string | undefined }>;
 export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined }>;
 
+// An agent with no stored role is listed as "lane", so a director's name is asked first. A restored name has no role.
+function liveRole(agent: FleetAgent): AgentRole {
+  return /(?:^|[-_])director$/u.test(agent.name.toLowerCase()) ? "director" : agent.role ?? roleForAgentName(agent.name);
+}
+
+/** True when there is no pane to look up in the fleet and the environment marks a lane. */
+export function isUnpanedLane(environment: NodeJS.ProcessEnv): boolean {
+  return (environment.HERDR_PANE_ID === undefined || environment.HERDR_PANE_ID === "")
+    && environment.CAIRN_AGENT_KIND === "lane";
+}
+
+/** Uses the caller's live role when its pane is in the fleet; falls back to the environment variable otherwise. */
+export function callerIsLane(caller: FleetAgent | undefined, environment: NodeJS.ProcessEnv): boolean {
+  return caller !== undefined ? liveRole(caller) === "lane" : environment.CAIRN_AGENT_KIND === "lane";
+}
 /** A refusal the user acts on, shown as its own line, with the exit code it ends in. */
 export class LaneRefusal extends Error {
   public readonly exitCode: number;
@@ -74,8 +89,7 @@ function findLane(command: LaneCommand, roster: FleetRoster, request: LaneReques
     throw new LaneRefusal(new Set(named.map(agent => agent.nodeId)).size > 1
       ? `${request.lane} is on several machines; add --machine` : `${request.lane} is ambiguous on ${lane.nodeId}`);
   }
-  // An agent with no stored role is listed as "lane", so a director's name is asked first. A restored name has no role.
-  const role = /(?:^|[-_])director$/u.test(lane.name.toLowerCase()) ? "director" : lane.role ?? roleForAgentName(lane.name);
+  const role = liveRole(lane);
   if (role !== "lane") {
     throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
   }
@@ -90,7 +104,7 @@ function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent
   if (pane === undefined || pane === "") return undefined;
   if (roster.feed(localNode) !== "available") throw new LaneRefusal("this machine's feed is unavailable; retry");
   const caller = roster.agents.find(agent => agent.nodeId === localNode && agent.paneId === pane);
-  if (caller === undefined || caller.role === "director") return caller;
+  if (caller === undefined || liveRole(caller) === "director") return caller;
   // Unreadable parent links can leave a stale reference, so they are not trusted for this check.
   if (lane.parentLinksUnavailable === true) throw new LaneRefusal(`${lane.name}'s parent links are unavailable; retry`);
   const parent = parentOf(roster.agents, lane);

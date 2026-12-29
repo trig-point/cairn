@@ -225,13 +225,15 @@ reply target if Herdr confirms that the command runs in it. The command says whe
 will be typed in.
 
 At the start of a session, Cairn's MCP server tells an agent when to ask you something, to read
-the plan guide when you want something new built, and to read the review guide before it reviews a
-change. `cairn guide` lists the guides for agents, and
-`cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
-from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
-this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
-priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
-`cairn guide review` prints the one about [reviews](reviews.md).
+the plan guide when you want something new built, to read the review guide before it reviews a
+change, and to read the orchestrator guide before it starts agents with Cairn. `cairn guide` lists
+the guides for agents, and `cairn guide ask` prints the one about asking. `cairn guide plan` prints
+the one that takes an agent from something you want built to a plan and tickets in your Linear; a
+Gemini agent reads it with this command, because Gemini does not have Cairn's tools yet. The guide
+files tickets without a priority. Once Cairn has read them, its notice about ready tickets doesn't
+name them. `cairn guide review` prints the one about [reviews](reviews.md). `cairn guide orchestrator`
+prints the one for an orchestrator that starts and guides other agents. Each guide ends with Cairn's
+version.
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 

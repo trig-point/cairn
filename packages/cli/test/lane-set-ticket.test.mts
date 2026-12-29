@@ -70,6 +70,7 @@ void test("a ticket change is refused before connecting for bad usage, a lane as
 void test("an approved ticket is set on a lane of this machine or another by its parent, the director or the operator", async () => {
   await installChecker();
   for (const [lane, nodeId, environment] of [["build-1", HERE, {}], ["build-1", HERE, inPane("crew-orch")], ["review-1", THERE, inPane("crew-orch")],
+    ["build-1", HERE, { ...inPane("crew-orch"), CAIRN_AGENT_KIND: "lane" }],
     ["review-1", THERE, inPane("cairn-director")]] as const) {
     const roster = ROSTER.map(entry => entry.name === "cairn-director" ? { ...entry, nodeId: HERE } : entry);
     const changed = await run([lane, "CAI-2"], environment, { roster });
@@ -88,6 +89,8 @@ void test("another crew's orchestrator, a lane that is a parent, and a name that
   for (const [lane, environment, script, code, line] of [
     ["review-1", inPane("other-orch"), {}, 1, "set-ticket refused: other-orch is not review-1's parent (crew-orch), the director, or the operator"],
     ["sub-lane", inPane("fresh-lane"), { roster }, 1, "set-ticket refused: lanes do not change tickets"],
+    ["sub-lane", { ...inPane("fresh-lane"), CAIRN_AGENT_KIND: "orchestrator" }, { roster }, 1, "set-ticket refused: lanes do not change tickets"],
+    ["build-1", { HERDR_PANE_ID: "w9:p9", CAIRN_AGENT_KIND: "lane" }, {}, 1, "set-ticket refused: lanes do not change tickets"],
     ["other-orch", {}, {}, 1, "set-ticket refused: other-orch is an orchestrator, not a lane"],
     ["build-1", {}, { roster }, 1, "build-1 is on several machines; add --machine"],
     ["build-1", {}, { feeds: [feed(HERE, "feed-available"), pending] }, 5, "machine-b's agent list has not arrived; retry"],

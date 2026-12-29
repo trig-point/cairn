@@ -104,7 +104,15 @@ void test("only the lane's parent, the director or the operator may stop it", as
   }
   assert.equal((await run(["legacy-lane"], {}, inPane("crew-orch"))).code, 0, "a legacy same-machine parentAgentId");
   const parentWithLaneRole = await run(["sub-lane"], { roster: [...ROSTER, agent("sub-lane", HERE, "lane", under("fresh-lane", HERE))] }, inPane("fresh-lane"));
-  assert.deepEqual([parentWithLaneRole.code, parentWithLaneRole.warned, kills(parentWithLaneRole.fake).map(kill => kill.agentId)], [0, [], ["sub-lane-agent"]]);
+  assert.deepEqual([parentWithLaneRole.code, parentWithLaneRole.warned, kills(parentWithLaneRole.fake)], [1, ["cairn: stop refused: lanes do not stop lanes"], []]);
+  const promoted = await run(["build-1"], { roster: [...ROSTER.filter(row => row.name !== "crew-orch"), agent("crew-orch", HERE, "orchestrator")] },
+    { ...inPane("crew-orch"), CAIRN_AGENT_KIND: "lane" });
+  assert.deepEqual([promoted.code, promoted.warned, kills(promoted.fake).map(kill => kill.agentId)], [0, [], ["build-1-agent"]]);
+  const demoted = await run(["sub-lane"], { roster: [...ROSTER, agent("sub-lane", HERE, "lane", under("fresh-lane", HERE))] },
+    { ...inPane("fresh-lane"), CAIRN_AGENT_KIND: "orchestrator" });
+  assert.deepEqual([demoted.code, demoted.warned, kills(demoted.fake)], [1, ["cairn: stop refused: lanes do not stop lanes"], []]);
+  const unlistedPaneLane = await run(["build-1"], {}, { HERDR_PANE_ID: "w9:p9", CAIRN_AGENT_KIND: "lane" });
+  assert.deepEqual([unlistedPaneLane.code, unlistedPaneLane.warned, kills(unlistedPaneLane.fake)], [1, ["cairn: stop refused: lanes do not stop lanes"], []]);
   for (const [args, environment, line] of [
     [["build-1"], inPane("other-orch"), "cairn: stop refused: other-orch is not build-1's parent (crew-orch), the director, or the operator"],
     [["build-1"], inPane("fresh-lane"), "cairn: stop refused: fresh-lane is not build-1's parent (crew-orch), the director, or the operator"],

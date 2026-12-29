@@ -16,7 +16,7 @@ import { remoteOf } from "./repository-of.ts";
 import { roundStop, roundStopReason } from "./round-stop.ts";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "./seat-login.ts";
 
-const REPAIR_USAGE = `usage: cairn review-repair --pr <number> --pr-repo <owner/name> --head <full-sha> --author <model|person> [--author ...] [--moved <finding ID>=<ticket>] [--repo <path>] --request-id <id>
+export const REPAIR_USAGE = `usage: cairn review-repair --pr <number> --pr-repo <owner/name> --head <full-sha> --author <model|person> [--author ...] [--moved <finding ID>=<ticket>] [--repo <path>] --request-id <id>
 One model that isn't an author reads what changed since the pull request's last review and answers pass or fail.
   --author: name every model that wrote part of the repair, a sub-agent's and another session's included, by its full name; "person" for a person.
   --moved: a finding that a ticket has now, so the repair may leave it open. May be repeated.
