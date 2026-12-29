@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { junit, type TestEvent } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
@@ -34,18 +34,27 @@ async function* named(source: AsyncIterable<TestEvent>): AsyncGenerator<TestEven
 
 /** Never throws, since a report must not change a test result; returns a line to print when it could not be written. */
 function writeReport(runnerTemp: string, text: string): string {
+  const directory = join(runnerTemp, TEST_REPORTS_DIRECTORY);
+  const report = join(directory, `node-${randomUUID()}.xml`);
+  const temporary = `${report}.tmp`;
   try {
-    const directory = join(runnerTemp, TEST_REPORTS_DIRECTORY);
     mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, `node-${randomUUID()}.xml`), text);
+    writeFileSync(temporary, text.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, ""), { flag: "wx" });
+    renameSync(temporary, report);
     return "";
   } catch (error) {
-    return `TEST_REPORT_UNAVAILABLE ${error instanceof Error ? error.message : String(error)}\n`;
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      rmSync(temporary, { force: true });
+    } catch (cleanupError) {
+      return `TEST_REPORT_UNAVAILABLE ${message}; cleanup failed: ${String(cleanupError)}\n`;
+    }
+    return `TEST_REPORT_UNAVAILABLE ${message}\n`;
   }
 }
 
 /**
- * Writes Node's JUnit report at the end of the run, so a run that is cut off leaves no half report.
+ * Publishes the report once Node ends its reporter. A stopped run can still omit tests.
  * @public Node loads it by its path, from TEST_REPORT_OPTIONS.
  */
 export default async function* testReport(source: AsyncIterable<TestEvent>): AsyncGenerator<string, void> {

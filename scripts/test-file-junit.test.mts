@@ -1,10 +1,12 @@
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { main } from "./run-package-tests.mts";
-import { repositoryPath, TEST_REPORT_OPTIONS, TEST_REPORTS_DIRECTORY, withTestReport } from "./test-file-junit.mts";
+import testReport, { repositoryPath, TEST_REPORT_OPTIONS, TEST_REPORTS_DIRECTORY, withTestReport } from "./test-file-junit.mts";
 
 /** Runs the given files through the package runner, as a CI job does. */
 function run(context: TestContext, files: Record<string, string>, prepare: (runnerTemp: string) => void = () => undefined) {
@@ -51,4 +53,34 @@ void test("a run keeps the reporters it had", () => {
   const own = ["--test-reporter=spec", "--test-reporter-destination=stdout"];
   assert.deepEqual(withTestReport(["--test", ...own], false), ["--test", ...own, ...TEST_REPORT_OPTIONS]);
   assert.deepEqual(withTestReport(["--test"], false), ["--test", "--test-reporter=tap", "--test-reporter-destination=stdout", ...TEST_REPORT_OPTIONS]);
+});
+
+void test("a partial report write leaves no artifact", async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-junit-partial-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  context.mock.property(process, "env", { ...process.env, RUNNER_TEMP: root });
+  const write = fs.writeFileSync;
+  context.mock.method(fs, "writeFileSync", (path: string) => {
+    write(path, "<testsuites>");
+    throw new Error("disk full");
+  });
+  syncBuiltinESMExports();
+  try {
+    const output = await Array.fromAsync(testReport((async function* () {})()));
+    assert.match(output.join(""), /TEST_REPORT_UNAVAILABLE disk full/u);
+    assert.deepEqual(readdirSync(join(root, TEST_REPORTS_DIRECTORY)), []);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("a failed test report contains only XML 1.0 characters", context => {
+  const { exit, report } = run(context, {
+    "colored.test.mts": String.raw`void test("red", () => { throw new Error("\x1b[31mred\0\x1b[0m"); });`,
+  });
+  assert.equal(exit, 1);
+  const xml = report();
+  assert.match(xml, /<failure[\s\S]*red/u);
+  assert.doesNotMatch(xml, /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u);
 });

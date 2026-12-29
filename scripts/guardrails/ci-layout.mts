@@ -212,6 +212,7 @@ function grantsIdentity(permissions: unknown): boolean {
 }
 
 function checkUploadJob(job: WorkflowJob): void {
+  if ("name" in job) throw new Error("test-results may not set a name");
   if ("uses" in job || "container" in job || "services" in job) throw new Error("test-results may not call a workflow or use containers or services");
   for (const step of job.steps ?? []) {
     if (isTestStep(step)) throw new Error("test-results may not run tests");
