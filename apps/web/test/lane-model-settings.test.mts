@@ -160,7 +160,8 @@ void test("a change during a save or a conflict reread is ignored and Keep their
   const ignoredDuringSave = setProviderMark(edit1, "gemini", "hard", 5)!;
   const theirs = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "claude", "normal", 2)!;
   const theirsLatest = setProviderMark(theirs, "codex", "normal", 2)!;
-  const ignoredDuringReread = setProviderMark(edit1, "codex", "normal", 1)!;
+  // Test contract corrected because: the ignored edit must differ from the Codex Normal default.
+  const ignoredDuringReread = setProviderMark(edit1, "codex", "normal", 3)!;
   let initialLoaded = false;
   const controller = createLaneModelSettingsController({
     read: () => {
