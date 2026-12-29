@@ -327,7 +327,7 @@ type ResumeIdentityStore = LaunchIdentityStore & Readonly<{
   forget(cairnAgentId: string, expectedLaunchId: string): Promise<boolean>;
 }>;
 
-export type ResumeIdentityRequest = Readonly<{
+type ResumeIdentityRequest = Readonly<{
   cairnAgentId: string | undefined;
   kind: "claude" | "codex" | "muse" | "gemini";
   name: string;

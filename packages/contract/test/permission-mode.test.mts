@@ -126,7 +126,7 @@ void test("live permission mode is optional and rejects unknown modes at both wi
   assert.throws(()=>parseRawFeedEvent({event:"agent.list",agents:[{...raw,live_permission_mode:null}]}),/live_permission_mode/u);
 });
 
-void test("a hello says whether the connector reads Muse conversations; absent or false means it does not", () => {
+void test("a hello says whether the connector reads Muse conversations, and absent or false means it does not", () => {
   const said = (fields: Record<string, unknown>) => {
     const frame = parseConnectorFrame(helloWith(fields));
     return frame.type === "connector.hello" ? frame.museRead : "not a hello";

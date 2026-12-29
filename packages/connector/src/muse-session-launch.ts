@@ -86,7 +86,7 @@ export async function readMuseSessionVersion(
 export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ mode?: MuseRecordedMode; cutOff?: true }>;
 
 /** `unread`: the newest permission record lacks a field, so no older one stands in. */
-export type MuseRecordedMode = "bypass" | "default" | "unread";
+type MuseRecordedMode = "bypass" | "default" | "unread";
 
 type Scan = {
   fold: ReturnType<typeof museLaunchFold>;
@@ -98,7 +98,7 @@ type Scan = {
 type Progress = { end: number; found: MuseSessionReading; scan?: Scan };
 
 /** A reader looks for the launch's model and effort, or for the permission mode alone. */
-export type MuseSought = "launch" | "mode";
+type MuseSought = "launch" | "mode";
 
 /**
  * The newest model and effort in the session log, each however far back: Muse records one only when it
