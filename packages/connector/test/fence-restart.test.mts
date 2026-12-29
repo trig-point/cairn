@@ -1293,7 +1293,7 @@ async function verifyBoundedGeminiWait(
   stores.push(storeWait);
   const waitReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
   const waitLink = { send(text: string) { waitReply.resolve(parseConnectorFrame(text)); } };
-  const waitResponses = new Map<string, unknown>([
+  const waitResponses = new Map<string, Readonly<Record<string, unknown>>>([
     ["pane.get", { pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } }],
     ["pane.read", { read: { text: "Welcome to the Antigravity CLI. You are currently not signed in.", truncated: false } }],
     ["agent.start", { agent: { pane_id: pane.paneId, terminal_id: pane.terminalId, session_id: null } }],
