@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {tmpdir} from "node:os";
-import {rm, writeFile} from "node:fs/promises";
+import {readFile, rm, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
@@ -12,7 +12,7 @@ import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type Usag
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
 import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
 import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
-import {withNativeFileHelper} from "@cairn/host-service";
+import {runWindowsServiceTool, withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -22,7 +22,9 @@ import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-support/fixture-privacy.mts";
 import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
+import {readLaneModelSettings} from "../src/lane-model-settings.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
+import {bundlePath} from "../scripts/smoke-support.mts";
 
 const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
@@ -41,6 +43,7 @@ const DIRECTOR_TOOLS = [
 	"gateway_endpoints_read",
 	"gateway_keys_read",
 	"lane_copies_read",
+	"lane_model_settings_write",
 	"lifted_stops",
 	"machines_read",
 	"paid_agents_read",
@@ -61,7 +64,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record"];
+const EVERY_AGENT_TOOLS = ["agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -145,6 +148,79 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 	return sidecar;
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
+const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
+
+void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
+	const document: unknown = JSON.parse(await readFile(new URL("../../sidecar/test/fixtures/lane-model-settings.json", import.meta.url), "utf8"));
+	const readAt = "2026-12-28T20:00:00.000Z";
+	const copy = {status: "fresh", document, revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "Operator"};
+	const answer = {...copy, notOffered: [{provider: "gemini", model: "gemini-helium"}]};
+	let replyJson = JSON.stringify(answer);
+	let refusing = false;
+	let closing = false;
+	const sidecar = await fakeSidecar((_frame, socket) => {
+		if (closing) {
+			socket.close(1000, "uplink server closing");
+			return undefined;
+		}
+		if (refusing) return {type: "error", code: "unauthorized", message: "Read refused"};
+		return modelSettingsReply(replyJson);
+	});
+	const stateHome = await makePrivateFixtureDirectory("lane-settings-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	try {
+		const {call, options} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "lane", XDG_STATE_HOME: stateHome});
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), answer);
+		const reply = await call({name: "lane_model_settings_read", arguments: {}});
+		assert.equal(reply.isError, false);
+		assert.deepEqual(JSON.parse(reply.text), answer);
+		assert.deepEqual(sidecar.connections[0]?.frames.at(-1)?.operation, {op: "read"});
+		replyJson = "{broken";
+		assert.equal((await readLaneModelSettings(options.environment, undefined, options.clock)).status, "unreadable");
+		await context.test("an orderly close uses the saved copy and an explicit refusal does not", async () => {
+			refusing = true;
+			assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock),
+				{status: "unreadable", error: "Host refused model settings request"});
+			closing = true;
+			assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
+		});
+		await sidecar.close();
+		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
+	} finally {
+		await sidecar.close();
+	}
+});
+
+void test("the built settings command returns JSON and exits before building the tool server", async context => {
+	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
+	let response: object = answer;
+	const sidecar = await host(context, () => modelSettingsReply(JSON.stringify(response)));
+	const stateHome = await makePrivateFixtureDirectory("lane-settings-command-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome, HOME: stateHome, USERPROFILE: stateHome});
+	const preload = "process.env = new Proxy(process.env, { get(target, key) { if (key === 'CAIRN_PUBLISHER_LIFETIME_FD') throw new Error('Tool server constructed'); return Reflect.get(target, key); } });";
+	const run = () => runWindowsServiceTool(process.execPath, [
+		`--import=data:text/javascript,${encodeURIComponent(preload)}`, bundlePath, "--read-lane-model-settings",
+	], options.environment);
+	const good = await run();
+	assert.equal(good.exitCode, 0, good.stderr);
+	assert.equal(good.stdout, JSON.stringify(answer) + "\n");
+	response = {status: "unreadable", error: "Saved model settings are invalid"};
+	const unreadable = await run();
+	assert.equal(unreadable.exitCode, 1);
+	assert.equal(unreadable.stdout, JSON.stringify(response) + "\n");
+});
+
+void test("lane model settings write sends the pane and change and reports an unconfirmed save", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "Write outcome unknown"}));
+	const {call} = await machine(context, sidecar.port);
+	const change = {revision: "a".repeat(64), document: null};
+	const response = await call({name: "lane_model_settings_write", arguments: change});
+	assert.deepEqual(response, {isError: true, text: JSON.stringify({status: "unreadable", error: "Model settings save unconfirmed"})});
+	assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {
+		type: "lane-model-settings.request", operation: {op: "write", paneId: PANE, change: JSON.stringify(change)},
+	});
+});
 
 void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {
 	for (const [request, operation, reply, text] of [
@@ -651,7 +727,8 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...kind === "lane" ? [] : DIRECTOR_TOOLS].sort(), String(kind));
+		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
+		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
 	}
 });
 

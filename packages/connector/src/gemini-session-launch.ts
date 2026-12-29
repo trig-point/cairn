@@ -1,7 +1,7 @@
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, GEMINI_MODEL_EFFORT_SUFFIX, type AgentEffortLevel } from "@cairn/contract";
 import type { ModelPair } from "@cairn/contract/fleet";
 
 import {
@@ -16,7 +16,6 @@ const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const DEFAULT_TAIL_BYTES = 256 * 1024;
 const SOURCE_DEADLINE_MILLISECONDS = 2_000;
 const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|max)\)\s*$/iu;
-const SLUG_EFFORT_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/iu;
 const HORIZONTAL_RULE_PATTERN = /^[─━═]{8,}$/u;
 const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
 const GEMINI_FOOTER_PATTERN = /^\? for shortcuts\s{2,}.+$/u;
@@ -58,7 +57,7 @@ export function parseGeminiModelAndEffort(value: unknown): SettingsLaunch {
   }
   const direct = plausibleModel(trimmed);
   if (direct === undefined) return {};
-  const slugMatch = SLUG_EFFORT_PATTERN.exec(direct);
+  const slugMatch = GEMINI_MODEL_EFFORT_SUFFIX.exec(direct);
   if (slugMatch !== null) {
     const base = plausibleModel(slugMatch[1]);
     if (base !== undefined) {
