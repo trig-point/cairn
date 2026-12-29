@@ -459,9 +459,9 @@ void test("the composed host writes approval only while it is canonical and Acce
     const status = () => local.messages.find((frame) => frame.type === "agent.feed.status" && frame.nodeId === nodeId && frame.status === "feed-available");
     await waitFor(() => status() !== undefined, "host feed");
     const hostStatus = status();
-    assert.ok(hostStatus?.type === "agent.feed.status" && hostStatus.status === "feed-available");
+    assert.ok(hostStatus !== undefined && "corpusApprovalEpoch" in hostStatus);
     const controlEpoch = hostStatus.corpusApprovalEpoch;
-    assert.ok(controlEpoch);
+    assert.ok(typeof controlEpoch === "string" && controlEpoch.length > 0);
     const read = await request(local, { type: "corpus.approval", requestId: "local-approval", nodeId, controlEpoch, request: { op: "read" } });
     assert.equal(read.outcome, "state");
     const input = configFor(nodeId);
