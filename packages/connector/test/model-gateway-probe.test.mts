@@ -530,11 +530,12 @@ void test("Gemini requires keyless 401 and separates catalog readiness failures 
       { keylessStatus: 401, status: 200, body: '{"data":[{"id":"gemini-4-neon"}]}', detail: /Muse has no upstream credential/u },
       { keylessStatus: 401, status: 200, body: canary, detail: /invalid Muse model catalog/u },
       { keylessStatus: 401, status: 200, body: '{"data":[{"name":"muse-spark-1.1"}]}', detail: /invalid Muse model catalog/u },
-      { keylessStatus: 401, status: 200, body: '{"data":[{"id":"muse-spark-1.1"}]}', detail: undefined },
+      { keylessStatus: 401, status: 200, body: '{"data":[{"id":"muse-spark-1.1"},{"id":"gemini-4-neon"}]}', detail: undefined },
     ]) {
       ({ keylessStatus, status, body } = attempt);
       for (const instance of [gateway, member]) {
         const reading = await instance.probe("muse", WAIT_MS);
+        if (reading.reachable) assert.deepEqual(reading.models, ["muse-spark-1.1"]);
         assert.equal(JSON.stringify(reading).includes(canary), false);
         assert.equal(reading.reachable, attempt.detail === undefined);
         if (!reading.reachable && attempt.detail !== undefined) assert.match(reading.detail, attempt.detail);

@@ -14,8 +14,8 @@ function supportedKind(kind: string): SupportedAgentKind | undefined {
 export function availableAgentKinds(
   machineFeed: Pick<MachineFeed, "feed" | "agentCliPresence"> | undefined,
 ): readonly SupportedAgentKind[] {
-  return SUPPORTED_AGENT_KINDS.filter((kind) => kind !== "muse"
-    && machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
+  return SUPPORTED_AGENT_KINDS.filter((kind) =>
+    machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
 }
 
 export function effortOptionsForKind(
@@ -53,4 +53,9 @@ export function knownModelsForKind(
 
 export function kindAcceptsEffort(kind: string, effort: string): boolean {
   return (effortOptionsForKind(kind) as readonly string[]).includes(effort);
+}
+
+/** Why this agent type cannot start in bypass on any machine. */
+export function bypassKindRefusal(kind: string | undefined): string | undefined {
+  return kind === "muse" ? "Not available for Muse" : undefined;
 }

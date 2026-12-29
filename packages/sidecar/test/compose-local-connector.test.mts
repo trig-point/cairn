@@ -29,7 +29,6 @@ import {
   type UplinkSocketFactory,
   createCodexLbAccounts,
 } from "@cairn/connector";
-import { ManualTimer } from "../../connector/test/support/manual-timer.mts";
 import {
   Deadline,
   DirectoryListing,
@@ -1775,13 +1774,14 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
     try {
       for (const [index, row] of rows.entries()) {
         const route = "label" in row ? { label: row.label, revision, ...(row.label === "Own login" ? { native: "gemini" as const } : {}) } : undefined;
-        const heartbeats = new ManualTimer();
+        const heartbeats = new ManualSourceTimer();
+        const heartbeatIntervalMs = 20;
         const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined, undefined, undefined, {
           managedRoutes: () => (route === undefined ? {} : { [row.kind]: route }),
           launchRoute: () => ({ accepted: true, flags: [] }),
           // Gemini and Muse routes travel on a heartbeat, once the host has said that it takes them.
           startAttemptStateRoot: world.root,
-          keepaliveIntervalMs: 20, keepaliveTimeoutMs: 10, keepaliveTimer: heartbeats,
+          keepaliveIntervalMs: heartbeatIntervalMs, keepaliveTimeoutMs: 10, keepaliveTimer: heartbeats,
           agentCliPresence: () => ({ [row.kind]: row.present }),
           ...("unusable" in row ? { launchRoutes: () => ({ [row.kind]: { route: "unusable" as const, reason: "route-missing" as const } }) } : {}),
           harness: { current: () => ({ ...calibrationHarness, agy: version,
@@ -1790,7 +1790,8 @@ void test("a managed Gemini or Muse start qualifies a machine by its gateway and
         connector.start();
         try {
           await waitForCondition(() => {
-            if (heartbeats.countDelay(20) > 0) heartbeats.runDelay(20);
+            const nextTimeoutMs = Math.min(...heartbeats.timeoutDelays());
+            if (nextTimeoutMs === heartbeatIntervalMs) heartbeats.advance(heartbeatIntervalMs);
             return sidecar.connectorUplink?.harnessFor(LOCAL_NODE_ID)?.freshness === "current"
               && sidecar.connectorUplink.actionCapabilitiesFor(LOCAL_NODE_ID).includes("bulk-move.hold")
               && sidecar.connectorUplink.managedRoutesFor(LOCAL_NODE_ID)?.[row.kind]?.label === route?.label;
@@ -2924,6 +2925,47 @@ void test("an Access operator's list request reaches codex-lb on the gateway mac
       await connector.stop();
       await sidecar.close();
       await daemon.close();
+    }
+  });
+});
+
+void test("the host's own Muse row takes the conversation its connector lists, and binds its record on a Mac", async () => {
+  await withLocalWorld(async (world) => {
+    const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
+    const recordId = "0b8c0eff-e5eb-469c-b79e-c548e775ac3f";
+    const muse = { terminal_id: "host-muse", agent_status: "idle", agent: "muse", name: "host-muse-lane",
+      pane_id: LOCAL_PANE_ID, workspace_id: "local-workspace" } as const;
+    const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: conversation } as const;
+    const rosterPath = join(world.root, "roster.json");
+    await writeFile(resolveAgentIdentitiesPath(rosterPath), JSON.stringify({ version: 1, records: { [recordId]: {
+      herdrSession: "default", agentKind: "muse", tuple, launchPaneId: LOCAL_PANE_ID, launchTerminalId: "host-muse",
+    } } }));
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse] });
+    await inPhase("daemon.ready", async () => (daemon.ready()));
+    const base = world.configWith([world.localRow]);
+    const composed = await inPhase("composeSidecar", async () => (composeSidecar(world,
+      { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath } }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
+    let leg: RawControlLeg | undefined;
+    let browser: BrowserSocket | undefined;
+    try {
+      browser = await inPhase("openBrowser", async () => (openBrowser(composed.address.port, "host-muse-hello")));
+      const { messages, socket } = browser;
+      socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "host-muse-feed" }));
+      const row = () => messages.findLast((message) => message.type === "agent.state" && message.nodeId === LOCAL_NODE_ID);
+      await waitForCondition(() => row() !== undefined, "the host's own Muse row");
+      leg = await inPhase("openRawControlLeg", async () => (openRawControlLeg(composed, world.lastUplinkPort, LOCAL_NODE_ID, LOCAL_SECRET, "host-muse")));
+      leg.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{ ...muse, agent_session: tuple }] } }));
+      await waitForCondition(() => {
+        const latest = row();
+        return latest?.type === "agent.state" && latest.sessionId === conversation;
+      }, "the connector's conversation on the host's row");
+      const served = row();
+      assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", process.platform === "darwin" ? recordId : undefined);
+    } finally {
+      leg?.socket.close();
+      await inPhase("browser.close", async () => (browser?.close()));
+      await inPhase("composed.close", async () => (composed.close()));
+      await inPhase("daemon.close", async () => (daemon.close()));
     }
   });
 });

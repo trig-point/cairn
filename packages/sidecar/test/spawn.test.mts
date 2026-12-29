@@ -211,6 +211,13 @@ void test("a numbered start takes the first free name, and two at once never tak
   assert.partialDeepStrictEqual(await unmanaged.handler.handleClientMessage(
     { ...SPAWN_MESSAGE, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", oneShot: true }),
     { type: "agent.spawned", name: "misc-2" });
+
+  // A page's direct start gets the next name with no capacity set and no ticket.
+  for (const kind of ["gemini", "muse"] as const) {
+    assert.partialDeepStrictEqual(await world(["misc"]).handler.handleClientMessage(
+      { ...SPAWN_MESSAGE, kind, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null }),
+      { type: "agent.spawned", name: "misc-2" }, kind);
+  }
 });
 
 void test("a browser keeps an observed start when its final write fails", async () => {

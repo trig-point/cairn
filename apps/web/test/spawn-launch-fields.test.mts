@@ -13,11 +13,11 @@ import { parseDecodedServerMessageFrame } from "../src/features/transport/hello.
 import { PROTOCOL_VERSION_MAX, type AgentStateMessage } from "@cairn/contract";
 import { emptySpawnDraft, updateSpawnDraft } from "../src/features/spawn/state.ts";
 
-void test("launch options follow the chosen harness, offer Gemini, and omit Muse", () => {
+void test("launch options follow the chosen harness and include Gemini and Muse", () => {
   assert.deepEqual(effortOptionsForKind("codex"), ["low", "medium", "high", "xhigh", "max", "ultra"]);
   const presence = { feed: "live" as const, agentCliPresence: { codex: "present" as const, muse: "present" as const, gemini: "present" as const } };
-  // Test contract corrected because: CAI-7316 lets the Automatic choice place a Gemini start.
-  assert.deepEqual(availableAgentKinds(presence), ["codex", "gemini"]);
+  // Test contract corrected because: CAI-7316 lets the Automatic choice place Gemini and Muse starts.
+  assert.deepEqual(availableAgentKinds(presence), ["codex", "muse", "gemini"]);
   assert.deepEqual(
     [...effortOptionsForKind("claude")],
     ["low", "medium", "high", "xhigh", "max"],
