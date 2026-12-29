@@ -1552,11 +1552,24 @@ export class LaneReservations {
     this.reconcileOccurrence(row, updated, binding, observed, settlement, outcome.foreground, isCurrent, onRecovered);
   }
 
+  private recordUnendedMismatchCause(row: Row, outcome: StartAttemptActionResult): void {
+    if (outcome.kind !== "bound") return;
+    const settlement = ownSettlement(row, outcome);
+    if (settlement?.kind !== "model-mismatch" || settlementProvesAgentGone(settlement, row.id)) return;
+    const line = geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, false, outcome.pane.paneId);
+    if (row.cause !== line || row.binding === undefined) {
+      this.store({ ...row, binding: row.binding ?? outcome.pane, cause: line });
+    }
+  }
+
   private reconcileSettlement(row: Row, outcome: StartAttemptActionResult, proof: ReplayProof,
     onFailure?: (failure: StartFailure) => void): void {
     const decision = decideStartReplay(row, this.replayFleet(row), proof);
     const failure = decision.kind === "replay" && "failure" in decision ? decision.failure : undefined;
-    if (failure === undefined && decision.kind !== "released") return;
+    if (failure === undefined && decision.kind !== "released") {
+      this.recordUnendedMismatchCause(row, outcome);
+      return;
+    }
     if (failure !== undefined) onFailure?.(failure);
     const refusal = reportedRefusal(outcome);
     const launch = this.readLaunch(row.id);
@@ -1865,6 +1878,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
     groupingReason: result.groupingReason, trustSeeded: result.trustSeeded, route: result.route,
     ...(result.model === undefined ? {} : { model: result.model }),
     ...(result.effort === undefined ? {} : { effort: result.effort }),
+    ...(result.modelUnchecked === true ? { modelUnchecked: true } : {}),
     ...(cairnAgentId === undefined || identity === undefined ? {} : { cairnAgentId, cairnAgentIdStatus: identity }),
     cairnAgentIdReason: result.identityReason,
   }).data;

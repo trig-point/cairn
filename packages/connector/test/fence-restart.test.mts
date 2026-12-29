@@ -22,7 +22,7 @@ import {
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSockets, type FakeSocket, type FakeSocketWorld } from "./support/fake-socket.mts";
 import { settle, waitUntil } from "./support/settle.mts";
-import { readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
+import { readGeminiGatewayLane, readLaneTickets, StartAttempts, startAttemptsPath } from "../src/actions/start-attempts.ts";
 import { ActionExecutor } from "../src/actions/executor.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import { recordGeminiRoute } from "../src/gemini-session-sync.ts";
@@ -819,16 +819,26 @@ void test("StartAttempts keeps a Gemini model mismatch refusal across a connecto
     requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high" as const,
     runtime: { workspaceId: "w1", shell: { pid: 10, startedAtMs: 50 }, kind: "gemini" as const },
   };
+  const gatewayMarker = {
+    ...marker,
+    childEnv: geminiChildEnvironment("http://127.0.0.1:4321"),
+  };
   first.consumeCreate("attempt-settled", 1);
   first.bind("attempt-settled", 1, pane);
   assert.equal(first.journalLaunch("req-settled", 1, pane.paneId, "worker", () => first.consumeStart(
     "attempt-settled", 1, pane.paneId, pane.terminalId,
-    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+    { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: gatewayMarker },
   ), "attempt-settled"), "ok");
-  assert.equal(first.settleModelMismatch("attempt-settled", marker, {
+  assert.equal(first.settleModelMismatch("attempt-settled", gatewayMarker, {
     requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false,
   }), true);
+  // While an unended refused gateway start still runs, its pane still counts as a gateway lane.
+  const dbCheck = new DatabaseSync(startAttemptsPath(root, NODE_ID), { readOnly: true });
+  context.after(() => dbCheck.close());
+  assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), true);
   assert.equal(first.markModelMismatchEnded("attempt-settled"), true);
+  // Once ended, the refused gateway pane no longer counts as a gateway lane.
+  assert.equal(readGeminiGatewayLane(dbCheck, { paneId: pane.paneId, terminalId: pane.terminalId }), false);
 
   first.consumeCreate("attempt-unsettled", 1);
   first.bind("attempt-unsettled", 1, pane);
@@ -836,6 +846,9 @@ void test("StartAttempts keeps a Gemini model mismatch refusal across a connecto
     "attempt-unsettled", 1, pane.paneId, pane.terminalId,
     { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
   ), "attempt-unsettled"), "ok");
+  // Without a verified process sample, geminiRequestedLaunch returns undefined.
+  assert.equal(first.geminiRequestedLaunch("attempt-unsettled", 5_000), undefined);
+  first.sampleStart("attempt-unsettled", 1, pane.paneId, { pid: 20, startedAtMs: 200 }, true, 500);
   first.close();
 
   const restarted = new StartAttempts(root, NODE_ID);
@@ -844,9 +857,9 @@ void test("StartAttempts keeps a Gemini model mismatch refusal across a connecto
     kind: "model-mismatch", attemptId: "attempt-settled",
     requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
   });
-  assert.equal(restarted.settleReadyLaunch("attempt-settled", marker, { pid: 20, startedAtMs: 200, sequence: 1, argvDigest: marker.argvDigest }), undefined);
+  assert.equal(restarted.settleReadyLaunch("attempt-settled", gatewayMarker, { pid: 20, startedAtMs: 200, sequence: 1, argvDigest: marker.argvDigest }), undefined);
   assert.partialDeepStrictEqual(restarted.geminiRequestedLaunch("attempt-unsettled", 5_000), {
-    requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high",
+    requestedModel: "gemini-3.1-flash-lite-preview", requestedEffort: "high", process: { pid: 20, startedAtMs: 200 },
   });
   // Past its own saved deadline, an open start is no longer checked.
   assert.equal(restarted.geminiRequestedLaunch("attempt-unsettled", 10_001), undefined);
@@ -965,9 +978,11 @@ void test("ActionExecutor checks Gemini start model once while open, never after
   assert.equal(storeOpen.journalLaunch("j-open-1", 7, pane.paneId, "worker", () => storeOpen.consumeStart(
     "open-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
   ), "open-1"), "ok");
+  storeOpen.sampleStart("open-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
   const openAfterRestart = new StartAttempts(join(root, "open"), NODE_ID);
   stores.push(openAfterRestart);
-  const openRun = runExecutor({ attempts: openAfterRestart });
+  const openRun = runExecutor({ attempts: openAfterRestart, pid: process.pid });
+  (openRun.executor as unknown as { signalProcessTerm: () => "failed" }).signalProcessTerm = () => "failed";
   const firstOpen = await openRun.sendAttempt("open-1");
   assert.ok(firstOpen.type === "connector.action.reply" && firstOpen.action === "agent.start.attempt" && firstOpen.outcome === "ok");
   assert.partialDeepStrictEqual(firstOpen.result, {
@@ -980,6 +995,43 @@ void test("ActionExecutor checks Gemini start model once while open, never after
   assert.deepEqual(secondOpen.result, firstOpen.result);
   assert.equal(openRun.sent.filter((item) => item.method === "pane.read").length, readsAfterFirst);
 
+  // 2b. Open start without a verified process: no screen read, no refusal.
+  const storeNoProc = new StartAttempts(join(root, "no-proc"), NODE_ID);
+  stores.push(storeNoProc);
+  storeNoProc.consumeCreate("noproc-1", 7);
+  storeNoProc.bind("noproc-1", 7, pane);
+  assert.equal(storeNoProc.journalLaunch("j-noproc-1", 7, pane.paneId, "worker", () => storeNoProc.consumeStart(
+    "noproc-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "noproc-1"), "ok");
+  const noProcRun = runExecutor({ attempts: storeNoProc });
+  const noProcFrame = await noProcRun.sendAttempt("noproc-1");
+  assert.ok(noProcFrame.type === "connector.action.reply" && noProcFrame.action === "agent.start.attempt" && noProcFrame.outcome === "ok");
+  assert.equal(noProcFrame.result.kind === "bound" ? noProcFrame.result.settlement : undefined, undefined);
+  assert.equal(noProcRun.sent.some((item) => item.method === "pane.read"), false);
+
+  // 2c. Open start + connector restart + footer shows another model without a warning: start is good (no refusal).
+  const footerOnlyScreen = [
+    "      ▄▀▀▄        Antigravity CLI 1.6.4",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                             Gemini 4 Neon · high",
+  ].join("\n");
+  const storeFooter = new StartAttempts(join(root, "footer-ok"), NODE_ID);
+  stores.push(storeFooter);
+  storeFooter.consumeCreate("footer-1", 7);
+  storeFooter.bind("footer-1", 7, pane);
+  assert.equal(storeFooter.journalLaunch("j-footer-1", 7, pane.paneId, "worker", () => storeFooter.consumeStart(
+    "footer-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "footer-1"), "ok");
+  storeFooter.sampleStart("footer-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const footerAfterRestart = new StartAttempts(join(root, "footer-ok"), NODE_ID);
+  stores.push(footerAfterRestart);
+  const footerRun = runExecutor({ attempts: footerAfterRestart, pid: process.pid, screen: footerOnlyScreen });
+  const footerFrame = await footerRun.sendAttempt("footer-1");
+  assert.ok(footerFrame.type === "connector.action.reply" && footerFrame.action === "agent.start.attempt" && footerFrame.outcome === "ok");
+  assert.equal(footerFrame.result.kind === "bound" ? footerFrame.result.settlement : undefined, undefined);
+
   // 3. Store refuses settleModelMismatch: no refusal and nothing ended.
   const storeRefuse = new StartAttempts(join(root, "refuse"), NODE_ID);
   stores.push(storeRefuse);
@@ -988,10 +1040,11 @@ void test("ActionExecutor checks Gemini start model once while open, never after
   assert.equal(storeRefuse.journalLaunch("j-refuse-1", 7, pane.paneId, "worker", () => storeRefuse.consumeStart(
     "refuse-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
   ), "refuse-1"), "ok");
+  storeRefuse.sampleStart("refuse-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
   const refuseAfterRestart = new StartAttempts(join(root, "refuse"), NODE_ID);
   stores.push(refuseAfterRestart);
   refuseAfterRestart.settleModelMismatch = () => false;
-  const refuseRun = runExecutor({ attempts: refuseAfterRestart });
+  const refuseRun = runExecutor({ attempts: refuseAfterRestart, pid: process.pid });
   const refuseFrame = await refuseRun.sendAttempt("refuse-1");
   assert.ok(refuseFrame.type === "connector.action.reply" && refuseFrame.action === "agent.start.attempt" && refuseFrame.outcome === "ok");
   assert.equal(refuseFrame.result.kind === "bound" ? refuseFrame.result.settlement : undefined, undefined);
@@ -1027,6 +1080,27 @@ void test("ActionExecutor checks Gemini start model once while open, never after
   });
   assert.ok(winRun.sent.some((item) => item.method === "pane.send_text" && item.params.text === "/exit"));
   assert.ok(winRun.sent.some((item) => item.method === "pane.send_keys" && Array.isArray(item.params.keys) && item.params.keys.includes("enter")));
+
+  // 4b. Windows with a draft in the input box: nothing typed, agentEnded false.
+  const storeWinDraft = new StartAttempts(join(root, "win-draft"), NODE_ID);
+  stores.push(storeWinDraft);
+  storeWinDraft.consumeCreate("win-draft-1", 7);
+  storeWinDraft.bind("win-draft-1", 7, pane);
+  assert.equal(storeWinDraft.journalLaunch("j-win-draft-1", 7, pane.paneId, "worker", () => storeWinDraft.consumeStart(
+    "win-draft-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: marker },
+  ), "win-draft-1"), "ok");
+  storeWinDraft.sampleStart("win-draft-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 500);
+  const winDraftScreen = mismatchScreen.replace("\n>\n", "\n> draft in box\n");
+  const winDraftRun = runExecutor({ attempts: storeWinDraft, platform: "win32", pid: process.pid, screen: winDraftScreen });
+  (winDraftRun.executor as unknown as { processAlive: () => boolean; provenProcessState: () => Promise<"running"> }).processAlive = () => true;
+  (winDraftRun.executor as unknown as { provenProcessState: () => Promise<"running"> }).provenProcessState = () => Promise.resolve("running");
+  const winDraftFrame = await winDraftRun.sendAttempt("win-draft-1");
+  assert.ok(winDraftFrame.type === "connector.action.reply" && winDraftFrame.action === "agent.start.attempt" && winDraftFrame.outcome === "ok");
+  assert.partialDeepStrictEqual(winDraftFrame.result, {
+    kind: "bound",
+    settlement: { kind: "model-mismatch", attemptId: "win-draft-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
+  });
+  assert.equal(winDraftRun.sent.some((item) => item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
 
   // 5. Own sign-in (writeFallbackStart) with another model on screen: refused with agentEnded false, nothing ended.
   const storeOwn = new StartAttempts(join(root, "own"), NODE_ID);
@@ -1171,7 +1245,11 @@ void test("ActionExecutor checks Gemini start model once while open, never after
     nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "late-1", revoke: false } }, lateLink);
   const lateFrame = await lateReply.promise;
   assert.ok(lateFrame.type === "connector.action.reply" && lateFrame.action === "agent.start.attempt" && lateFrame.outcome === "ok");
-  assert.partialDeepStrictEqual(lateFrame.result, { kind: "bound", settlement: { kind: "ready", attemptId: "late-1", process: "running" } });
+  assert.partialDeepStrictEqual(lateFrame.result, {
+    kind: "bound",
+    receipt: { result: { modelUnchecked: true } },
+    settlement: { kind: "ready", attemptId: "late-1", process: "running" },
+  });
   assert.equal(lateSent.includes("pane.read"), false);
   assert.ok(lateDiagnostics.some((line) => /not checked/u.test(line)));
 });

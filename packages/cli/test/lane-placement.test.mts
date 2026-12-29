@@ -258,6 +258,7 @@ void test("a start refused session-not-found keeps no journal entry", () => {
 
 void test("a replayed lane keeps the route its start was launched on", () => {
   const replayed = replayedLane({ relay: 1, outcome: "placement", status: "replay",
-    result: { nodeId: "member", agentId: "agent", occurrenceId: "occurrence", paneId: "pane", route: "gateway" } } as never);
+    result: { nodeId: "member", agentId: "agent", occurrenceId: "occurrence", paneId: "pane", route: "gateway", modelUnchecked: true } } as never);
   assert.equal("route" in replayed ? replayed.route : undefined, "gateway");
+  assert.equal("modelUnchecked" in replayed ? replayed.modelUnchecked : undefined, true);
 });

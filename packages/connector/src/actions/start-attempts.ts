@@ -28,12 +28,18 @@ type CandidateScope = { generation: number; leg: string } | { daemonIdentity: st
 export type GeminiGatewayLane = LaunchProofTarget & Readonly<{ id: string; marker: LaunchMarker; currentDaemon: boolean;
   /** The running Herdr, for a launch that was saved without one: unread, never another Herdr. */
   unsavedDaemon?: string }>;
-const GATEWAY_LANE_ROWS = `
+function gatewayLaneRows(database: DatabaseSync): string {
+  const columns = database.prepare("PRAGMA table_info(launch_settlements)").all();
+  const unendedMismatch = columns.some((column) => column.name === "model_mismatch")
+    ? " OR (outcome = 'fenced' AND json_extract(model_mismatch, '$.agentEnded') = 0)"
+    : "";
+  return `
   FROM start_attempts AS attempts JOIN start_receipts USING (id)
   LEFT JOIN launch_settlements ON attempt = attempts.id
   WHERE pane = ? AND started = 1 AND refusal IS NULL
-    AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
+    AND (outcome IS NULL OR outcome = 'ready'${unendedMismatch}) AND json_type(result, '$.launch.childEnv') = 'object'
 `;
+}
 
 const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 /** A receipt can name one conversation in each field, and both stay recorded. */
@@ -70,7 +76,7 @@ function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway"
 }
 
 function gatewayPaneIn(database: DatabaseSync, paneId: string, terminalId?: string): boolean {
-  return database.prepare(`SELECT 1 ${GATEWAY_LANE_ROWS} AND json_extract(result, '$.terminalReleased') IS NOT 1
+  return database.prepare(`SELECT 1 ${gatewayLaneRows(database)} AND json_extract(result, '$.terminalReleased') IS NOT 1
     AND terminal = COALESCE(?, terminal) LIMIT 1`).get(paneId, terminalId ?? null) !== undefined;
 }
 
@@ -429,16 +435,21 @@ export class StartAttempts {
   }
 
   /** Settles ready with its proof, or returns the matching proof an earlier settle committed. */
-  public settleReadyLaunch(attemptId: string, marker: LaunchMarker, proof: ReadyProof): ReadyProof | undefined {
+  public settleReadyLaunch(attemptId: string, marker: LaunchMarker, proof: ReadyProof, modelUnchecked = false): ReadyProof | undefined {
     const committed = this.writeReceipt(database => {
       const row = database.prepare(`
-        SELECT request, outcome FROM launch_settlements JOIN start_receipts ON attempt = id
+        SELECT request, outcome, result FROM launch_settlements JOIN start_receipts ON attempt = id
         WHERE attempt = ? AND json_extract(result, '$.launch.link') = ? AND json_extract(result, '$.launch.script') = ?
           AND json_extract(result, '$.launch.argvDigest') = ?
       `).get(attemptId, marker.link, marker.script, marker.argvDigest);
       if (row === undefined || row.outcome !== null || proof.argvDigest !== marker.argvDigest) return false;
       if (database.prepare("DELETE FROM unresolved_launches WHERE id = ?").run(String(row.request)).changes !== 1) return false;
       database.prepare("UPDATE launch_settlements SET outcome = 'ready', proof = ? WHERE attempt = ?").run(JSON.stringify(proof), attemptId);
+      if (modelUnchecked && typeof row.result === "string") {
+        const saved = JSON.parse(row.result) as ProvisionalStartReceipt;
+        database.prepare("UPDATE start_receipts SET result = ? WHERE id = ?")
+          .run(JSON.stringify({ ...saved, result: { ...saved.result, modelUnchecked: true } }), attemptId);
+      }
       return true;
     });
     const stored = this.readyProof(attemptId);
@@ -594,7 +605,7 @@ export class StartAttempts {
           COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) AS daemon,
           json_extract(result, '$.terminalReleased') AS released,
           json_extract(result, '$.result.sessionId') AS bound, json_extract(result, '$.expectedSessionId') AS expected
-        ${GATEWAY_LANE_ROWS} AND workspace = ?
+        ${gatewayLaneRows(database)} AND workspace = ?
       ) AS attempts
       WHERE (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) OR ? IN (bound, expected)
         OR id IN (SELECT start FROM gemini_conversations WHERE session = ?)
@@ -839,12 +850,12 @@ export class StartAttempts {
     return { marker, process: sample.process, ...(sample.sampledAtMs === undefined ? {} : { sampledAtMs: sample.sampledAtMs }) };
   }
 
-  /** Open Gemini launch request across connector restarts; undefined once settled or past its deadline. */
+  /** Open Gemini launch request across connector restarts; undefined without a verified process, once settled, or past deadline. */
   public geminiRequestedLaunch(id: string, nowMs: number): Readonly<{
     marker: LaunchEvidence;
     requestedModel: string;
     requestedEffort?: AgentEffortLevel;
-    process?: ProcessIdentity;
+    process: ProcessIdentity;
   }> | undefined {
     const row = this.open().prepare(`
       SELECT result, sample FROM start_receipts
@@ -853,20 +864,18 @@ export class StartAttempts {
       WHERE id = ? AND started = 1 AND refusal IS NULL AND result IS NOT NULL
         AND outcome IS NULL AND proof IS NULL
     `).get(id);
-    if (typeof row?.result !== "string") return undefined;
+    if (typeof row?.result !== "string" || typeof row.sample !== "string") return undefined;
     const marker = (JSON.parse(row.result) as ProvisionalStartReceipt).launch;
     if (marker?.runtime?.kind !== "gemini" || typeof marker.requestedModel !== "string") return undefined;
     if (typeof marker.deadlineAtMs !== "number" || nowMs > marker.deadlineAtMs) return undefined;
-    const sample = typeof row.sample === "string"
-      ? JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity }
-      : undefined;
-    const process = sample?.launchIdentity === "verified" && sample.process !== undefined
-      && sample.process.startedAtMs >= marker.notBeforeMs ? sample.process : undefined;
+    const sample = JSON.parse(row.sample) as { launchIdentity?: string; process?: ProcessIdentity };
+    if (sample.launchIdentity !== "verified" || sample.process === undefined
+      || sample.process.startedAtMs < marker.notBeforeMs) return undefined;
     return {
       marker,
       requestedModel: marker.requestedModel,
       ...(marker.requestedEffort === undefined ? {} : { requestedEffort: marker.requestedEffort }),
-      ...(process === undefined ? {} : { process }),
+      process: sample.process,
     };
   }
 
