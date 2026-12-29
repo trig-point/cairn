@@ -253,10 +253,8 @@ export async function startSidecar(
       ...(accessEmail === undefined ? {} : { accessEmail }),
       ...(operatorAccess === undefined ? {} : { operatorAccess }),
       ...(automationExpiresAt === undefined ? {} : { automationExpiresAt }),
-      ...signedInSocket(webSocket, localSignIn),
+      ...signedInSocket(webSocket, localSignIn, localSignIns?.onChange),
       localSignInHosted: localSignIns !== undefined,
-      ...(localSignIn === undefined || localSignIns === undefined || automationExpiresAt !== undefined || setupHostCurrent !== undefined
-        ? {} : { onLocalSignInsChanged: localSignIns.onChange }),
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
       sessionCommandsHosted: options.sessionCommandsHosted === true,
@@ -503,10 +501,13 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
 }
 
 /** A local sign-in's end must reach every check, as an Access session's does. */
-function signedInSocket(webSocket: WebSocket, localSignIn: LocalSignIn | undefined): Pick<BrowserSocketOptions, "identity" | "revoked"> {
+function signedInSocket(
+  webSocket: WebSocket, localSignIn: LocalSignIn | undefined, onChange: LocalSignIns["onChange"] | undefined,
+): Pick<BrowserSocketOptions, "identity" | "revoked" | "onLocalSignInsChanged"> {
   if (localSignIn === undefined) return {};
   closeWhenEnded(webSocket, localSignIn.revoked);
-  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked };
+  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked,
+    ...(onChange === undefined ? {} : { onLocalSignInsChanged: onChange }) };
 }
 
 /** Answers how a host without local sign-in signs people in, so the page asks every host the same question. */
