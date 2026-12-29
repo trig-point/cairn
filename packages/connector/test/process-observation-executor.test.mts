@@ -276,6 +276,21 @@ function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScree
   return codex === undefined ? undefined : codexScreen(codex, sent);
 }
 
+async function switchFixtureProgram(folder: string, sessionId: string, options: Readonly<{ agy?: object; codex?: Readonly<{ bareProgram?: true; realTrust?: true }> }>) {
+  const codexProgram = join(folder, "codex");
+  if (options.codex?.bareProgram === true) await symlink(process.execPath, codexProgram);
+  const codexHome = join(folder, ".codex");
+  const config = join(codexHome, "config.toml");
+  const contents = "# untouched\n";
+  if (options.codex?.realTrust === true) {
+    await mkdir(codexHome);
+    await writeFile(config, contents);
+  }
+  const program = options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? codexProgram : "claude.exe";
+  const argv = options.codex?.bareProgram === true ? ["codex", "resume", sessionId] : [program];
+  return { codexProgram, config, contents, argv };
+}
+
 async function switchEndFixture(context: test.TestContext, options: {
   platform?: NodeJS.Platform;
   /** Another Claude stands in the pane once the switch is saved. */
@@ -313,17 +328,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: sessionId },
     ...(options.agy === undefined ? {} : { agent: "agy", agent_session: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId } }),
     ...(options.codex === undefined ? {} : { agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }) };
-  const codexProgram = join(folder, "codex");
-  if (options.codex?.bareProgram === true) await symlink(process.execPath, codexProgram);
-  const codexHome = join(folder, ".codex");
-  const config = join(codexHome, "config.toml");
-  const contents = "# untouched\n";
-  if (options.codex?.realTrust === true) {
-    await mkdir(codexHome);
-    await writeFile(config, contents);
-  }
-  const program = options.agy !== undefined ? "agy.exe" : options.codex !== undefined ? codexProgram : "claude.exe";
-  const argv = options.codex?.bareProgram === true ? ["codex", "resume", sessionId] : [program];
+  const { codexProgram, config, contents, argv } = await switchFixtureProgram(folder, sessionId, options);
   const info = { shell_pid: 10, foreground_process_group_id: 11, foreground_processes: [{ pid: 11, argv }] };
   const sent: string[] = [];
   let reply = Promise.withResolvers<ConnectorActionReplyFrame>();
