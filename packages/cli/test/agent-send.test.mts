@@ -50,7 +50,7 @@ void test("agent send takes its exit code from the host's outcome and names the 
     [{ outcome: "pending", target, unsearched: ["um870"] }, 3,
       (file: string) => `pending for lane on m1; not searched: um870. The host has it and delivers it; don't send it again. To see where it stands: ${again(file)}`],
     [{ outcome: "not-confirmed", reason: "it may or may not have been typed", target }, 4,
-      (file: string) => `not confirmed for lane on m1: it may or may not have been typed. Repeat only with this ID: ${again(file)}`],
+      (file: string) => `not confirmed for lane on m1: it may or may not have been typed. Repeat only the same text with this ID: ${again(file)}`],
   ] satisfies [Reply, number, (file: string) => string][]) {
     const result = await send(context, BY_NAME, reply, { platform: "linux" });
     assert.deepEqual([result.code, result.printed], [code, ["message ID id-1", expected(result.file)]]);
@@ -76,7 +76,7 @@ void test("agent send says refused only when nothing can have been typed", async
     [first, "old-host", {}, 1, /: update Cairn on the host$/u],
     [first, {}, { inPane: false }, 1, /^refused, nothing typed to lane: /u],
     [first, {}, { environment: {} }, 1, /^refused, nothing typed to lane: /u],
-    [BY_NAME, {}, { offline: true }, 4, /^not confirmed for lane: no connection\. Repeat only with this ID: .*'--id=id-1' -- 'lane'$/u],
+    [BY_NAME, {}, { offline: true }, 4, /^not confirmed for lane: no connection\. Repeat only the same text with this ID: .*'--id=id-1' -- 'lane'$/u],
   ] as const) {
     const result = await send(context, args, reply, setup);
     assert.equal(result.code, code, result.last);
@@ -147,4 +147,16 @@ void test("agent send shows elapsed progress before it reads stdin", async conte
     stdin: Readable.from(input()), progress: line => progress.push(line),
   });
   assert.equal(result.code, 0);
+});
+
+void test("agent send explains how to proceed after a same-sender ID conflict", async context => {
+  const result = await send(context, BY_NAME, {
+    outcome: "not-confirmed",
+    reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
+  }, { platform: "linux" });
+  const file = result.file.replaceAll("'", "'\\''");
+  assert.equal(result.last, "not confirmed for lane: this ID belongs to another message, which may have arrived; "
+    + "this text was not sent, send it without --id. Repeat only the same text with this ID: "
+    + `cairn agent send '--file=${file}' '--id=id-1' -- 'lane'`);
+  assert.equal(result.code, 4);
 });

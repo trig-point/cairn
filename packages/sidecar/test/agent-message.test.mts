@@ -65,7 +65,13 @@ function host(context: TestContext) {
       if (world.fail === "after") return Promise.reject(new Error("broke after saving"));
       return Promise.resolve({ state: "pending" });
     } } },
-    inbox: { postMessage: (message) => { world.posted.push(message); return { kind: "entry" } as never; },
+    inbox: { postMessage: (message) => {
+      if (world.posted.some((saved) => saved.id === message.id && saved.text !== message.text)) {
+        return { kind: "error", code: "conflict", detail: "Entry ID already used" };
+      }
+      world.posted.push(message);
+      return { kind: "entry" } as never;
+    },
       holdsMessage: (id) => {
         if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
         return world.inbox.has(id);
@@ -90,7 +96,7 @@ function host(context: TestContext) {
     return mayStillType(fleet, message as unknown as SavedAgentMessage,
       target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
-  return { world, listed, send, recheck };
+  return { world, listed, send, recheck, store };
 }
 
 const LANE = "a lane writes only up its chain";
@@ -188,7 +194,7 @@ void test("a repeated ID answers from the saved state and distinguishes conflict
     { outcome: "pending", target: { name: "lane-a", machine: "m1" } });
   for (const other of [{ agent: "b-orch" }, { agent: "lane-a", text: "other" }, { agent: "lane-a", question: true }]) {
     assert.partialDeepStrictEqual(await send("a-orch", { ...other, requestId: "once" }), {
-      outcome: "not-confirmed", reason: "This ID belongs to another message that may have arrived. This text was not sent.",
+      outcome: "not-confirmed", reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
     });
   }
   assert.partialDeepStrictEqual(await send("b-orch", { agent: "lane-a", requestId: "once" }),
@@ -540,4 +546,17 @@ void test("a machine filter limits name search but not the machines reported for
   assert.partialDeepStrictEqual(await send("lane-a", { agent: "missing", machine }), {
     outcome: "refused", reason: `no agent named missing on ${machine}`, unsearched: [],
   });
+});
+
+void test("an inbox ID conflict is unconfirmed after its message record failed to save", async (context) => {
+  const { world, send, store } = host(context);
+  world.fail = "before";
+  context.mock.method(store, "posted", () => { throw new Error("could not save message record"); });
+  const request = { parent: true, requestId: "inbox-id" };
+  assert.equal((await send("a-orch", request)).outcome, "delivered");
+  assert.partialDeepStrictEqual(await send("a-orch", { ...request, text: "new text" }), {
+    outcome: "not-confirmed",
+    reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id",
+  });
+  assert.equal(world.posted.length, 1);
 });

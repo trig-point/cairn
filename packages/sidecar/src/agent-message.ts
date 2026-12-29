@@ -38,7 +38,7 @@ type AgentMessageOptions = Fleet & Readonly<{
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
 const conflictingId = (sameSender: boolean): Answer => sameSender
-  ? { outcome: "not-confirmed", reason: "This ID belongs to another message that may have arrived. This text was not sent." }
+  ? { outcome: "not-confirmed", reason: "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id" }
   : refused("this ID was used for something else");
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the host can't tell now who is under whom; try again";
@@ -264,7 +264,7 @@ function postToDirector(send: Send, director: DirectorDesignation, to: number): 
     ...(isOrchestrator(agents, from) || listed === undefined || listed.message.sessionId === null ? {} : { report: {
       sender: { nodeId: own.nodeId, sessionId: sender.sessionId!, occurrenceId: own.message.occurrenceId },
       target: { nodeId: listed.nodeId, sessionId: listed.message.sessionId, occurrenceId: listed.message.occurrenceId } } }) });
-  if (result.kind === "error") return refused(result.detail ?? "the director's inbox did not take it");
+  if (result.kind === "error") return result.code === "conflict" ? conflictingId(true) : refused(result.detail ?? "the director's inbox did not take it");
   const target = { name, machine: director.ref.node };
   try {
     options.messages!.store.posted({ ...request, targetKey: `director:${director.ref.node}`, sender: senderOf(send, undefined),

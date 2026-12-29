@@ -77,7 +77,7 @@ function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, 
   if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
   return answer.outcome === "pending"
     ? `pending for ${who}${why}${unsearched}. The host has it and delivers it; don't send it again. To see where it stands: ${repeat}`
-    : `not confirmed for ${who}${why}${unsearched}. Repeat only with this ID: ${repeat}`;
+    : `not confirmed for ${who}${why}${unsearched}. Repeat only the same text with this ID: ${repeat}`;
 }
 
 type Command = Readonly<{ agent: string | undefined; machine: string | undefined; question: boolean; file: string; id: string | undefined }>;
