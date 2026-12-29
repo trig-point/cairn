@@ -17,6 +17,7 @@ import {
   type SetStateAction,
 } from "react";
 import { createPortal } from "react-dom";
+import { Square } from "lucide-react";
 
 import type { AnswerRecord } from "../../answer/index.ts";
 import { NOT_SENT_NOTICE, STOP_UNCONFIRMED_NOTICE } from "../../keyboard/index.ts";
@@ -1903,9 +1904,10 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
   return (
     <>
       {stop === undefined ? null : (
-        <Button aria-label="stop agent" className={`shrink-0 in-data-[agent-header-compact]:h-[var(--spacing-5)] ${stop.visible ? "" : "invisible transition-none"}`} data-touch-exempt="agent-header"
+        <Button aria-label="stop agent" className={`shrink-0 in-data-[agent-surface-layout=phone]:w-[44px] ${stop.visible ? "" : "invisible transition-none"}`} data-touch-exempt="agent-header"
           data-walk="agent-stop" disabled={!stop.visible || stop.pending} onClick={stop.press} type="button" variant="outline">
-          Stop
+          <Square aria-hidden className="hidden fill-current in-data-[agent-surface-layout=phone]:block" />
+          <span className="in-data-[agent-surface-layout=phone]:hidden">Stop</span>
         </Button>
       )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}

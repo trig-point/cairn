@@ -722,11 +722,14 @@ void test("at phone width an open or collapsed header shows one Stop in either v
     const header = async () => (await page.locator("[data-agent-top-bar]").boundingBox())!.height;
     await page.getByRole("tab", { name: "Terminal" }).click();
     const idle = await header();
+    assert.ok(idle <= 97, "the idle header stays within its height before Stop was added");
     await page.evaluate(() => window.terminalPage.ask(null));
     await stop.waitFor();
     const working = await header();
     context.diagnostic(`390 px header height with Stop hidden: ${String(idle)} px, visible: ${String(working)} px`);
     assert.equal(working, idle, "Stop takes a place that was already there");
+    const target = (await stop.boundingBox())!;
+    assert.deepEqual([target.width, target.height], [44, 44]);
     for (const view of ["Terminal", "Chat"]) {
       await page.getByRole("tab", { name: view }).click();
       assert.equal(await stop.count(), 1, view + ", header open");

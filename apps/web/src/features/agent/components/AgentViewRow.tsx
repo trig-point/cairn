@@ -57,7 +57,7 @@ export function AgentViewRow({
           ))}
         </TabsList>
       </Tabs>
-      <label className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]">
+      <label className={`flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)] ${view === "terminal" ? "in-data-[agent-surface-layout=phone]:hidden" : ""}`}>
         <input
           checked={toolCalls}
           className="size-4"

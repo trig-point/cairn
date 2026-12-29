@@ -74,7 +74,7 @@ function BackControl({ onBack, backCount }: { onBack: (() => void) | undefined; 
 }
 
 /** While the bar is collapsed only a notice's button can show here, and it has to fit the bar's height. */
-const COLLAPSED_COMMANDS = "min-w-0 flex-1 [&_button]:h-5! [&_button]:min-w-0!";
+const COLLAPSED_COMMANDS = "min-w-0 flex-1 [&_button]:h-5! [&_button]:min-w-0! in-data-[agent-surface-layout=phone]:[&_[data-walk=agent-stop]]:h-[44px]!";
 
 /** The agent page's top bar: back, who the agent is and what it is doing, and its controls. */
 export function AgentTopBar({
@@ -108,7 +108,7 @@ export function AgentTopBar({
     <div className="min-w-0 @container/agent-header" data-agent-header-compact={compact ? "" : undefined}>
       {/* Button sizes snap instead of animating, since the terminal below refits to the header's final height. */}
       <header
-        className={`flex min-w-0 border-b border-border [&_button]:transition-colors! ${collapsed ? "h-7 items-center" : "flex-col gap-0.5 py-0.5"} ${wide ? "" : "px-2"}`}
+        className={`flex min-w-0 border-b border-border [&_button]:transition-colors! ${collapsed ? "h-7 items-center in-data-[agent-surface-layout=phone]:has-[[data-walk=agent-stop]]:h-[45px]" : "flex-col gap-0.5 py-0.5"} ${wide ? "" : "px-2"}`}
         data-agent-top-bar=""
         data-agent-header-collapsed={collapsed ? "" : undefined}
         data-walk="agent-identity"
