@@ -103,7 +103,7 @@ import { transcriptMask } from "./transcript/mask.ts";
 import { geminiTranscriptReaderFromConfig } from "./transcript/gemini/mapping.ts";
 import { createSessionLister } from "./sessions/index.ts";
 import { createSessionTokensReader } from "./sessions/tokens.ts";
-import { CodexTranscriptReader, threadListedThroughDaemon, type ListingBound } from "./transcript/codex/mapping.ts";
+import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
 import { agyHome, createPaneReaders } from "./agent-readings.ts";
 import { readGeminiNewestAnswer } from "./gemini-session-launch.ts";
@@ -443,39 +443,6 @@ function createAgentProcessReader(
  * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
  * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
  */
-const MAX_CACHED_THREAD_CWDS = 256;
-
-function codexThreadCwdReader(
-  server: CodexAppServer,
-  onDiagnostic: (message: string, cause?: unknown) => void,
-): (threadId: string, bound: ListingBound) => Promise<string | undefined> {
-  const cached = new Map<string, string>();
-  return async (threadId, bound) => {
-    const known = cached.get(threadId);
-    if (known !== undefined) return known;
-    try {
-      const reply = await server.call({
-        method: "thread/read",
-        params: { threadId, includeTurns: false },
-        remainingMs: bound.remainingMs,
-        signal: bound.signal,
-      });
-      const thread = typeof reply === "object" && reply !== null ? (reply as { thread?: unknown }).thread : undefined;
-      const cwd = typeof thread === "object" && thread !== null ? (thread as { cwd?: unknown }).cwd : undefined;
-      if (typeof cwd !== "string" || cwd.length === 0) return undefined;
-      cached.set(threadId, cwd);
-      if (cached.size > MAX_CACHED_THREAD_CWDS) {
-        const oldest = cached.keys().next().value;
-        if (oldest !== undefined) cached.delete(oldest);
-      }
-      return cwd;
-    } catch (error: unknown) {
-      onDiagnostic("Could not read Codex thread folder for skill display", error);
-      return undefined;
-    }
-  };
-}
-
 export async function buildConnector(
   config: CairnConfig,
   onRevoked: (error: ConnectorTerminalError) => void,
@@ -731,7 +698,6 @@ export async function buildConnector(
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
     report: onDiagnostic,
   });
-  const readCodexThreadCwd = codexThreadCwdReader(sharedCodexAppServer, onDiagnostic);
   const connector: FleetConnector = new FleetConnector({
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
     laneCopies,
@@ -989,7 +955,7 @@ export async function buildConnector(
       readers: {
         codex: new CodexTranscriptReader({
           server: sharedCodexAppServer,
-          codexSkills: (threadId, bound) => slashCommands.codexSkillNamesForThread(threadId, (wanted) => readCodexThreadCwd(wanted, bound)),
+          codexSkills: slashCommands.codexSkillNamesForThread.bind(slashCommands),
           threadListed: threadListedThroughDaemon(
             (deadline) => daemonClient.request(credential.nodeId, "agent.list", {}, "agent_list", { deadline }),
             monotonicNowMs,

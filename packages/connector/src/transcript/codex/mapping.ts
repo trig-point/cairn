@@ -55,7 +55,7 @@ export type CodexTranscriptReaderOptions = Readonly<{
   server: CodexTranscriptServer;
   /** Whether any pane herdr lists on this machine names the thread; a rejection means unknown. */
   threadListed: (threadId: string, bound: ListingBound) => Promise<boolean>;
-  codexSkills?: ((threadId: string, bound: ListingBound) => Promise<readonly string[]> | readonly string[]) | undefined;
+  codexSkills?: ((threadId: string) => Promise<readonly string[]> | readonly string[]) | undefined;
   onDiagnostic: (message: string) => void;
   openMask: OpenMask;
   /** The executor's clip and frame limits, so repeats never push the anchor out of a reply. */
@@ -141,9 +141,14 @@ export class CodexTranscriptReader implements TranscriptReader {
     const threadId = request.sessionId.toLowerCase();
     const cursor = request.cursor === undefined ? undefined : decodeCursor(request.cursor, threadId);
     const deadline = this.#now() + CODEX_TRANSCRIPT_READ_CAP_MS;
-    const skills = this.#options.codexSkills === undefined
-      ? []
-      : await this.#options.codexSkills(threadId, { signal: request.signal, remainingMs: () => deadline - this.#now() });
+    let skills: readonly string[] = [];
+    if (this.#options.codexSkills !== undefined) {
+      try {
+        skills = await this.#options.codexSkills(threadId);
+      } catch (error: unknown) {
+        this.#options.onDiagnostic(`codex skill lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     const context: ReadContext = {
       mask: this.#options.openMask(),
       threadId,

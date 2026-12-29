@@ -539,8 +539,16 @@ void test("Codex root lookup reports a .git read error and thread lookup reads l
       }],
     });
     await reader.refresh();
+    const pastThread = "01a0ede1-7102-7b33-a371-0587ae9a5f35";
+    const startedAt = new Date(Number.parseInt(pastThread.replace("-", "").slice(0, 12), 16));
+    const dayFolder = join(options.codexHome, "sessions", String(startedAt.getFullYear()),
+      String(startedAt.getMonth() + 1).padStart(2, "0"), String(startedAt.getDate()).padStart(2, "0"));
+    await write(join(dayFolder, `rollout-2026-10-01-${pastThread}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { cwd: pastCwd } })}\n`);
+    const archivedThread = "00000000-0000-4000-8000-0000000000aa";
+    await write(join(options.codexHome, "archived_sessions", `rollout-2026-10-01-${archivedThread}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { cwd: pastCwd } })}\n`);
     assert.deepEqual(await reader.codexSkillNamesForThread("thread-live"), ["/watch", "/parent-skill"]);
-    assert.deepEqual(await reader.codexSkillNamesForThread("thread-past", () => Promise.resolve(pastCwd)), ["/watch", "/past-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread(pastThread), ["/watch", "/past-skill"]);
+    assert.deepEqual(await reader.codexSkillNamesForThread(archivedThread), ["/watch", "/past-skill"]);
     assert.deepEqual(await reader.codexSkillNamesForThread("thread-unknown"), ["/watch"]);
     assert.deepEqual(await reader.readCodexSkillNames(pastCwd), ["/watch", "/past-skill"]);
     reader.stop();

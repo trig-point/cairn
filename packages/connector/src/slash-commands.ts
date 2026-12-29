@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { ATTACHMENT_LINE_PREFIX, CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, supportedAgentKindFor, type SlashCommand, type MachineSlashCommands, type SupportedAgentKind } from "@cairn/contract";
 import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { containsPath, LinkResolver, pathKey, refused, unlinkedPath, type Resolution } from "./slash-command-paths.ts";
+import { codexSessionFile } from "./sessions/tokens.ts";
 
 type ScopeKind = "user" | "project" | "plugin";
 /** One problem found by a scan, named by its root and root-relative path, never the resolved target. */
@@ -62,7 +63,57 @@ const MAX_SCAN_DEPTH = 16;
 const HEADER_BYTES = 16_384;
 const MAX_VISITED_ENTRIES = 5_000;
 const MAX_LOGGED_PROBLEMS = 1_000;
+const MAX_SESSION_META_BYTES = 1_048_576;
 const REFRESH_MS = 60_000;
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+async function archivedCodexSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
+  if (!UUID_SHAPE.test(sessionId)) return undefined;
+  const folder = join(codexHome, "archived_sessions");
+  const names = await readdir(folder).catch((error: unknown) => {
+    if (missing(error)) return [];
+    throw error;
+  });
+  const name = names.find((candidate) => candidate.startsWith("rollout-") && candidate.endsWith(`-${sessionId}.jsonl`));
+  return name === undefined ? undefined : join(folder, name);
+}
+
+async function readFirstLine(filePath: string): Promise<string | undefined> {
+  const handle = await open(filePath, "r");
+  try {
+    const chunk = Buffer.alloc(64 * 1024);
+    let line = Buffer.alloc(0);
+    while (line.length < MAX_SESSION_META_BYTES) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, line.length);
+      if (bytesRead > 0) line = Buffer.concat([line, chunk.subarray(0, bytesRead)]);
+      const end = line.indexOf("\n");
+      if (end >= 0 || bytesRead === 0) {
+        return line.length === 0 ? undefined : (end < 0 ? line : line.subarray(0, end)).toString("utf8");
+      }
+    }
+    return undefined;
+  } finally { await handle.close(); }
+}
+
+async function readCodexSessionCwd(
+  codexHome: string,
+  sessionId: string,
+  onDiagnostic: (message: string) => void,
+): Promise<string | undefined> {
+  try {
+    const filePath = await codexSessionFile(codexHome, sessionId) ?? await archivedCodexSessionFile(codexHome, sessionId);
+    if (filePath === undefined || !(await lstat(filePath)).isFile()) return undefined;
+    const text = await readFirstLine(filePath);
+    const first = text === undefined ? undefined : object(JSON.parse(text));
+    const cwd = first?.type === "session_meta" ? object(first.payload)?.cwd : undefined;
+    return typeof cwd === "string" && cwd.length > 0 ? cwd : undefined;
+  } catch (error: unknown) {
+    if (!missing(error)) {
+      onDiagnostic(`Slash commands: cannot read Codex session folder (${error instanceof Error ? error.name : typeof error})`);
+    }
+    return undefined;
+  }
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -507,16 +558,15 @@ export class SlashCommandReader {
     return [...entries.values()].slice(0, MAX_SLASH_COMMANDS).map(({ name }) => name);
   }
 
-  public async codexSkillNamesForThread(
-    threadId: string,
-    readThreadCwd?: (threadId: string) => Promise<string | undefined>,
-  ): Promise<readonly string[]> {
+  public async codexSkillNamesForThread(threadId: string): Promise<readonly string[]> {
     const wanted = threadId.toLowerCase();
     const match = this.#lastListing?.agents.find((agent) =>
       projectCommandKind(agent.agent) === "codex"
       && agent.agent_session?.kind === "id"
       && agent.agent_session.value.trim().toLowerCase() === wanted);
-    const cwd = match?.cwd ?? (readThreadCwd === undefined ? undefined : await readThreadCwd(wanted));
+    const cwd = match?.cwd ?? await readCodexSessionCwd(this.#options.codexHome, wanted, (message) => {
+      this.#options.onDiagnostic(message);
+    });
     return await this.readCodexSkillNames(cwd);
   }
 
