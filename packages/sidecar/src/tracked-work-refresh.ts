@@ -816,7 +816,7 @@ export class TrackedWorkRefresher {
   #coversNamed(projectRef: ExternalRef, named: ReadonlySet<string>, since: number): boolean {
     const asked = (row: Observation<"links" | "open-links">) => "latest" in row && Date.parse(row.latest.startedAt) >= since && !OPEN_LINKS_REFUSALS.has(row.latest.failure ?? "");
     const completed = [...this.#completedMembers(projectRef).values()].filter(({ issueRef }) => named.has(issueRef.externalId));
-    const open = this.#merges === undefined ? [] : this.#ticketsToRead(projectRef).filter(({ externalId }) => named.has(externalId));
+    const open = this.#merges === undefined ? [] : this.ticketsToRead(projectRef).filter(({ externalId }) => named.has(externalId));
     return completed.every(({ issueRef, completion }) => asked(this.#store.readObservation(issueRef, { role: "links", completion })))
       && open.every((issueRef) => asked(this.#store.readObservation(issueRef, { role: "open-links" })));
   }
@@ -1255,7 +1255,7 @@ export class TrackedWorkRefresher {
   }
 
   /** The one rule for whose pull requests are read: the project's started tickets, then its ready ones. */
-  #ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
+  ticketsToRead(projectRef: ExternalRef): ExternalRef[] {
     const { members, outside } = this.#readyTickets();
     const own = membersToRead(this.#store.readObservation(projectRef, { role: "membership" }), members);
     // A moved ticket can be both a member under its new key and outside under the plan's old one.
@@ -1293,12 +1293,12 @@ export class TrackedWorkRefresher {
   /** The one rule for the shared status read: the item is tracked, not held, has a driver and has a started or ready ticket. */
   #isActive(item: TrackedItem): boolean {
     const { connectionId } = item.projectRef;
-    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.#ticketsToRead(item.projectRef).length > 0;
+    return !this.#held.has(connectionId) && this.#driverOf(connectionId) !== undefined && this.ticketsToRead(item.projectRef).length > 0;
   }
 
   /** Each pull request linked by the given items' started and ready tickets, once, with one item that links it. */
   #linkedPrs(items: readonly TrackedItem[]): Map<string, Readonly<{ ref: ExternalRef; itemId: string }>> {
-    return new Map(items.flatMap((item) => this.#ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
+    return new Map(items.flatMap((item) => this.ticketsToRead(item.projectRef).flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => [refKey(prRef), { ref: prRef, itemId: item.itemId }] as const))));
   }
 
   #statusOf(): (ref: ExternalRef) => string | undefined {
@@ -1588,7 +1588,7 @@ export class TrackedWorkRefresher {
     const tickAt = this.#latestTick();
     const started = new Set(startedMembers(this.#store.readObservation(item.projectRef, { role: "membership" })).map(refKey));
     const intervalOf = (issue: ExternalRef) => started.has(refKey(issue)) ? OPEN_LINKS_INTERVAL_MS : READY_LINKS_INTERVAL_MS;
-    const due = this.#ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
+    const due = this.ticketsToRead(item.projectRef).filter((issue) => named?.has(issue.externalId) === true || (dueOnTick(tickAt, this.#linkTicks.get(refKey(issue)), intervalOf(issue))
       && (sweep || this.#linksNeverRead(issue))));
     let names: RepositoryNames | undefined;
     for (let index = 0; index < due.length; index += LIGHT_BATCH) {
@@ -1852,7 +1852,7 @@ export async function startTrackedWork(options: Readonly<{
     logged = next.diagnostics.join("\n");
     webhooks?.connect(snapshot);
     refresher?.reconcile(snapshot.registry, snapshot.policies, replaced);
-    return Promise.all(gone.map(async (name) => { await Promise.all([mayStarts.forget(name), refresher?.passConnection(name)]); }));
+    return Promise.all(gone.map(async (name) => { await Promise.all([mayStarts.forget(name), freshTicketReads.forget(name), refresher?.passConnection(name)]); }));
   };
   const discover = () => {
     if (settled || discovering !== undefined || !open || vault === undefined) return;
@@ -1884,6 +1884,7 @@ export async function startTrackedWork(options: Readonly<{
   const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
+  const freshTicketReads = new KeptReads<TicketRead>(0);
   const lookups = new AbortController();
   const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
@@ -1912,7 +1913,7 @@ export async function startTrackedWork(options: Readonly<{
       const generations = new Map(prior.map((row) => [row.name, row.generation]));
       const replaced = next.filter((row) => kept.has(row.name) && !Object.hasOwn(connections, row.name) && generations.has(row.name) && generations.get(row.name) !== row.generation).map((row) => row.name);
       const retiring = [...removed, ...replaced];
-      for (const name of retiring) await Promise.all([refresher?.hold(name), mayStarts.forget(name)]);
+      for (const name of retiring) await Promise.all([refresher?.hold(name), mayStarts.forget(name), freshTicketReads.forget(name)]);
       try {
         await write();
       } catch (error) {
@@ -1960,6 +1961,7 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
+        ticketsToRead: (project) => refresher?.ticketsToRead(project) ?? [], ticketReads: freshTicketReads,
         choose, schedule, shutdown: lookups.signal, diagnostics }),
       readRepositoryNames: () => refresher?.readRepositoryNames(),
       linearUpdatesPaused: () => webhooks?.paused() ?? [],

@@ -96,7 +96,7 @@ const rows: readonly (readonly [string, Commit, string, BranchChecks?])[] = [
   ["a conflict", { contexts: [[OLD_PASS]], mergeable: "CONFLICTING" }, "conflict"],
   ["a merge state GitHub has not worked out", { contexts: [[OLD_PASS]], mergeable: "UNKNOWN" }, "not-read"],
   ["a list of required checks that was not read", { contexts: [[OLD_PASS]] }, "list-not-read", { failure: "http-403" }],
-  ["a private repository that refuses single checks", { errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0] }] }, "not-read"],
+  ["a private repository that refuses single checks", { errors: [{ type: "FORBIDDEN", path: ["repository", "object", "statusCheckRollup", "contexts", "nodes", 0] }] }, "not-read"],
   ["a head that moved", { head: "def", contexts: [[OLD_PASS]] }, "not-read"],
   ["a branch that requires nothing", {}, "nothing-required", required()],
 ];

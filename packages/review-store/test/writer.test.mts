@@ -2435,7 +2435,7 @@ void test("the board's read answers a head commit from the count of its stored r
   const passed = round(7, { head })!;
   assert.deepEqual([passed.number, passed.result, passed.missing], [1, "SHIP", undefined]);
   assert.equal(round(7)!.result, "HOLD", "without a head the typed result, as before");
-  assert.equal(round(7, { head, targetBranch: "release" })!.result, "not-recorded");
+  assert.deepEqual(round(7, { head, targetBranch: "release" }), round(7));
   assert.deepEqual(round(7, { head: unreviewed }), round(7, { head }), "a head without a stored run answers with the last reviewed commit's count");
   // What another commit's round found says nothing about this one.
   assert.equal(round(7)!.worst, "none");
@@ -2476,6 +2476,7 @@ void test("the board's read answers a head commit from the count of its stored r
   assert.deepEqual([round(10, { head: earlier })!.commit, round(10, { head: earlier })!.result], [earlier, "SHIP"]);
   record(8, laterCommit, "pr:8 later", laterRound);
   assert.equal(round(8)!.commit, laterCommit);
+  assert.deepEqual(round(8, { head: clean, targetBranch: "release" }), round(8));
   assert.deepEqual([round(8, { head: clean })!.commit, round(8, { head: clean })!.result], [clean, "SHIP"]);
 
   const twice = "3".repeat(40);

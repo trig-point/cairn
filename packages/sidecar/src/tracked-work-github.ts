@@ -6,7 +6,7 @@ import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { githubLimitEnd, LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -293,15 +293,16 @@ export class GitHubMergeReader {
     const ahead = slots.get(owner) ?? Promise.resolve();
     const held = Promise.withResolvers<void>();
     slots.set(owner, ahead.then(() => held.promise));
-    try {
-      await settledOnAbort(ahead, signal, () => undefined);
-      if (signal.aborted) return aborted();
-      const sending = send();
-      // The live read's final check needs the slot even if an aborted dependency never settles.
-      return await (slots === this.#freshSlots ? settledOnAbort(sending, signal, aborted) : sending);
-    } finally {
-      held.resolve();
-    }
+    const run = async () => {
+      try {
+        await settledOnAbort(ahead, signal, () => undefined);
+        return signal.aborted ? aborted() : await send();
+      } finally {
+        held.resolve();
+      }
+    };
+    const sending = run();
+    return slots === this.#freshSlots ? settledOnAbort(sending, signal, aborted) : sending;
   }
 
   async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
@@ -528,13 +529,14 @@ export class GitHubMergeReader {
   async #post(owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, request: Readonly<{ query: string; variables: Fields; aliases: number }>, signal: AbortSignal, time: RunsTime = runsTime()): Promise<Readonly<{ failure: string }> | Readonly<{ data: Fields; errors: Fields[]; report: SendReport; readAt: Date }>> {
     const gate = this.#gateFor(owner);
     let response: Response;
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
     try {
       response = await this.#fetch(GITHUB_GRAPHQL_ENDPOINT, {
         method: "POST",
         headers: { authorization: `Bearer ${access.token}`, accept: "application/vnd.github+json", "content-type": "application/json" },
         body: JSON.stringify({ query: request.query, variables: request.variables }),
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        signal: requestSignal,
       });
     } catch {
       return { failure: signal.aborted ? "aborted" : "unreachable" };
@@ -548,11 +550,21 @@ export class GitHubMergeReader {
     const retryAfter = Number(response.headers.get("retry-after"));
     const secondaryUntil = this.#now().getTime() + Math.max(retryAfter > 0 ? retryAfter * 1000 : 0, SECONDARY_LIMIT_MINIMUM_MS);
     // Read before the body so an interrupted body cannot let the next chunk send; 401 and 5xx keep their own paths.
-    if (retryAfter > 0 && (response.status === 200 || response.status === 403 || response.status === 429)) {
+    if (response.status === 429 || (retryAfter > 0 && (response.status === 200 || response.status === 403))) {
       gate.coolDown(gated, secondaryUntil);
       return { failure: RATE_LIMITED_SENT };
     }
-    const body: unknown = await response.json().catch(() => undefined);
+    const assumeLimit = () => gate.coolDown(gated, secondaryUntil);
+    if (response.status === 403) {
+      if (requestSignal.aborted) {
+        assumeLimit();
+        return { failure: RATE_LIMITED_SENT };
+      }
+      requestSignal.addEventListener("abort", assumeLimit, { once: true });
+    }
+    const decoded = await response.json().then((body: unknown) => ({ body }), (error: unknown) => ({ error }))
+      .finally(() => requestSignal.removeEventListener("abort", assumeLimit));
+    const body = "body" in decoded ? decoded.body : undefined;
     const reply = record(body) ?? {};
     const errors = Array.isArray(reply.errors) ? reply.errors.map((error) => record(error) ?? {}) : [];
     const data = record(reply.data);
@@ -562,7 +574,7 @@ export class GitHubMergeReader {
       gate.latch(gated, GITHUB_NO_ACCESS);
       return { failure: GITHUB_NO_ACCESS };
     }
-    const limited = response.status === 429 || (response.status === 403 && response.headers.has("retry-after"))
+    const limited = response.status === 403 && ("error" in decoded || response.headers.has("retry-after"))
       || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || namesRateLimit(error.message));
     if (limited) {
       gate.coolDown(gated, secondaryUntil);
@@ -571,7 +583,8 @@ export class GitHubMergeReader {
     if (!response.ok) return { failure: `http-${response.status}` };
     if (data === undefined) return { failure: "malformed-response" };
     const readAt = this.#now();
-    const report: SendReport = { owner, aliases: request.aliases, cost: count(limit?.cost), remaining: count(limit?.remaining), limit: count(limit?.limit), resetsAt: resetTime(limit?.resetAt) };
+    const report: SendReport = { owner, aliases: request.aliases, cost: count(limit?.cost), remaining: count(limit?.remaining), limit: count(limit?.limit),
+      resetsAt: limit === undefined ? null : githubLimitEnd(readAt.getTime(), resetTime(limit.resetAt)) };
     if (report.remaining !== null && report.limit !== null && report.remaining < report.limit * this.#caps.reservePercent / 100) {
       gate.coolDown(gated, report.resetsAt);
     }

@@ -44,6 +44,11 @@ export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interv
   return lastTickAt === undefined || tickAt - lastTickAt >= interval;
 }
 export const RATE_LIMIT_FALLBACK_MS = 15 * 60_000;
+export const GITHUB_HOUR_MS = 60 * 60_000;
+
+export function githubLimitEnd(now: number, until: number | null): number {
+  return until !== null && Number.isFinite(until) && until > now ? Math.min(until, now + GITHUB_HOUR_MS) : now + RATE_LIMIT_FALLBACK_MS;
+}
 /** GitHub can report a rate limit by its message alone, on a status a missing right also gets. */
 export const namesRateLimit = (message: unknown): boolean => /rate limit/iu.test(String(message));
 
@@ -79,7 +84,7 @@ export class SendGate {
   coolDown(read: GatedRead, until: number | null): void {
     this.latch(read, "rate-limited");
     const now = this.#now().getTime();
-    this.#retryAt = Math.max(this.#retryAt, until !== null && until > now ? until : now + RATE_LIMIT_FALLBACK_MS);
+    this.#retryAt = Math.max(this.#retryAt, githubLimitEnd(now, until));
   }
 }
 /** The sweep ticks this many times an interval, so a due poll or link read starts at most one tick late. */

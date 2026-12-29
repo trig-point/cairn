@@ -4,7 +4,7 @@ import test from "node:test";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { sourceSnapshotSchemas, type ExternalRef } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "../src/github-access.ts";
-import { RATE_LIMIT_FALLBACK_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
+import { GITHUB_HOUR_MS, RATE_LIMIT_FALLBACK_MS, SendGate, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS } from "../src/tracked-work-limits.ts";
 import { WORKFLOW_RUNS_KEPT_MS } from "../src/github-workflow-runs.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { refKey } from "../src/tracked-work-state.ts";
@@ -1027,4 +1027,48 @@ void test("a plan of a renamed repository is read by the present name and refuse
     return [calls[0]!.variables.owner, calls[0]!.variables.name, result.outcome === "failed" ? result.failure : result.outcome];
   };
   assert.deepEqual([await asked(7), await asked(8)], [["new-owner", "engine", "read"], ["new-owner", "engine", "repository-mismatch"]]);
+});
+
+test("Keeps a longer GitHub pause when a shorter pause arrives", () => {
+  let now = START;
+  const gate = new SendGate(() => new Date(now));
+  gate.coolDown({ refusal: null }, now + 300_000);
+  gate.coolDown({ refusal: null }, now + 60_000);
+  now += 120_000;
+  assert.equal(gate.admit({ refusal: null }, () => null), "rate-limited");
+  now += 180_000;
+  assert.equal(gate.admit({ refusal: null }, () => null), null);
+});
+
+test("Pauses the GraphQL owner when a forbidden response body is interrupted", async () => {
+  const { promise: bodyStarted, resolve: startBody } = Promise.withResolvers<void>();
+  const world = setup({ respond: (call) => new Response(new ReadableStream({
+    start(controller) {
+      call.signal?.addEventListener("abort", () => controller.error(call.signal?.reason), { once: true });
+      startBody();
+    },
+  }), { status: 403 }) });
+  const abort = new AbortController();
+  const call = { query: "query { rateLimit { cost } }", variables: {} };
+  const running = world.reader.freshSource("trig-point", abort.signal).query(call);
+  await bodyStarted;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  abort.abort();
+  await running;
+  const next = await world.reader.sendCall("trig-point", call, new AbortController().signal);
+  assert.ok("failure" in next);
+  assert.equal(next.failure, "rate-limited");
+  assert.equal(world.calls.length, 1);
+});
+
+test("Caps a GraphQL cooldown at an hour and falls back for an invalid reset", () => {
+  let now = START;
+  const gate = new SendGate(() => new Date(now));
+  gate.coolDown({ refusal: null }, now + 2 * GITHUB_HOUR_MS);
+  now += GITHUB_HOUR_MS;
+  assert.equal(gate.admit({ refusal: null }, () => null), null);
+  gate.coolDown({ refusal: null }, Number.POSITIVE_INFINITY);
+  assert.equal(gate.admit({ refusal: null }, () => null), "rate-limited");
+  now += RATE_LIMIT_FALLBACK_MS;
+  assert.equal(gate.admit({ refusal: null }, () => null), null);
 });

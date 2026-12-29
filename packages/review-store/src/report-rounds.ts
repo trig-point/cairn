@@ -294,7 +294,7 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
   };
 }
 
-/** Each asked pull request's last round. Its number counts the rounds no later record replaced. */
+/** Each requested commit's round, or the pull request's last recorded round when no commit was requested. */
 export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"],
   required: readonly ReviewCompany[] = []): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
@@ -332,12 +332,12 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
   }
   const { count, at, unjudged } = counted;
   if (count.result === "not-read") throw new Error(count.missing.join("; "));
-  if (count.result === "not-recorded" && last === null) return null;
+  if (at === undefined) return last;
   const findings = openFindings(counted.rounds.flatMap((round) => round.findings ?? []),
     counted.rounds.length > 0 && counted.rounds.every((round) => round.findings !== null));
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
   return { number: Math.max(1, rounds + (unjudged ? 1 : 0)), result: COUNTED_ROUND_RESULTS[count.result], commit,
-    at: at ?? last!.at, ...findings, ...(lacking && { missing: lacking }) };
+    at, ...findings, ...(lacking && { missing: lacking }) };
 }

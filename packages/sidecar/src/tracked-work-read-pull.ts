@@ -1,15 +1,15 @@
 import { MAY_START_LIMIT_MS, type LinearTicket, type ReadinessChecks } from "@cairn/contract";
-import type { SourceSnapshot } from "@cairn/contract/tracked-work";
+import type { ExternalRef, SourceSnapshot } from "@cairn/contract/tracked-work";
 import { readReviews, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
-import type { chooseTicketConnection } from "./linear-ticket-lookup.ts";
+import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import { readReadinessChecks, type CommitAddress } from "./readiness-checks-reader.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
-import { confirmedMembers } from "./tracked-work-attention.ts";
+import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { readRequiredBranch } from "./tracked-work-required-checks.ts";
-import { refKey } from "./tracked-work-state.ts";
+import { newestConfirmed, refKey } from "./tracked-work-state.ts";
 import type { BranchChecks, TrackedWorkStore } from "./tracked-work-store.ts";
 
 type NotRead = Readonly<{ kind: "not-read"; reason: string }>;
@@ -17,7 +17,7 @@ type Fact<Value> = NotRead | Readonly<{ kind: "read"; value: Value; readAt: stri
 type ReviewRound = NonNullable<SourceSnapshot<"reviews">["pullRequests"][number]["round"]>;
 type Review = Readonly<{ kind: "round"; round: ReviewRound }> | Readonly<{ kind: "none-for-this-commit"; olderCommit: string | null }>;
 type Link = Readonly<{ key: string; readAt: string }>;
-type Ticket = Readonly<{ kind: "no-tracked-ticket" }> | Readonly<{ kind: "linked"; link: Link; state: Fact<LinearTicket> }>;
+type Ticket = Readonly<{ kind: "no-stored-link" }> | Readonly<{ kind: "linked"; link: Link; state: Fact<LinearTicket>; otherLinksNotRead?: string }>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 
 export type FreshPullReading = NotRead
@@ -30,6 +30,8 @@ type Options = Readonly<{
   github: Pick<GitHubMergeReader, "freshSource"> | undefined;
   reviews: HostReviewRead | undefined;
   store: () => TrackedWorkStore | undefined;
+  ticketsToRead: (project: ExternalRef) => readonly ExternalRef[];
+  ticketReads: KeptReads<TicketRead>;
   choose: (teamKey: string) => ReturnType<typeof chooseTicketConnection>;
   schedule: LeaseScheduler;
   shutdown: AbortSignal;
@@ -76,31 +78,57 @@ async function review(options: Options, repository: string, address: CommitAddre
     : { kind: "none-for-this-commit", olderCommit: round?.commit ?? null }, result.readAt);
 }
 
-function linkedTickets(store: TrackedWorkStore, address: string): Link[] {
+function knownTickets(store: TrackedWorkStore, project: ExternalRef, members: SourceSnapshot<"membership">["members"], expected: readonly ExternalRef[]) {
+  const known = new Map(members.flatMap((member) => member.presence === "present"
+    ? [[refKey(member.issueRef), { issueRef: member.issueRef, identifier: member.identifier }] as const] : []));
+  const outside = new Map([...store.outsideTickets(project.connectionId).values()].flatMap(({ answer }) =>
+    answer?.ticket ? [[answer.ticket.issueId, answer.ticket.key] as const] : []));
+  for (const issueRef of expected) {
+    const key = refKey(issueRef);
+    if (!known.has(key)) known.set(key, { issueRef, identifier: outside.get(issueRef.externalId) ?? issueRef.externalId });
+  }
+  return known.values();
+}
+
+function linkedTickets(store: TrackedWorkStore, address: string, ticketsToRead: Options["ticketsToRead"]) {
   const names = storedRepositoryNames(store);
   const filed = filedAddress(address, names).toLowerCase();
   const links = new Map<string, Link>();
+  let reason: string | undefined;
+  let oldest: string | undefined;
+  const include = (at: string) => { if (oldest === undefined || at < oldest) oldest = at; };
   store.withObservationRows(() => {
     for (const { projectRef } of store.listItems()) {
-      const members = confirmedMembers({ project: store.listObservations("project", projectRef),
-        membership: store.listObservations("membership", projectRef) });
-      for (const { issueRef, identifier } of members ?? []) {
-        for (const row of [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)]) {
-          const confirmed = row.confirmed;
-          if (confirmed?.outcome !== "read" || !confirmed.snapshot.links.some(({ prRef }) =>
-            filedAddress(prRef.externalId, names).toLowerCase() === filed)) continue;
-          const key = refKey(issueRef);
-          if ((links.get(key)?.readAt ?? "") < confirmed.readAt) links.set(key, { key: identifier, readAt: confirmed.readAt });
+      const membership = store.readObservation(projectRef, { role: "membership" });
+      const confirmed = "confirmed" in membership ? membership.confirmed : null;
+      if (confirmed?.outcome !== "read" || !("latest" in membership) || membership.latest.outcome !== "read") {
+        reason ??= `Membership of ${projectRef.externalId} was not read`;
+      } else include(confirmed.readAt);
+      const expected = ticketsToRead(projectRef);
+      const required = new Set(expected.map(refKey));
+      for (const { issueRef, identifier } of knownTickets(store, projectRef, confirmed?.snapshot?.members ?? [], expected)) {
+        const key = refKey(issueRef);
+        const rows = [...store.listObservations("open-links", issueRef), ...store.listObservations("links", issueRef)];
+        const newest = newestConfirmed<"open-links" | "links">(rows);
+        if (newest?.outcome === "read" && newest.snapshot.links.some(({ prRef }) =>
+          filedAddress(prRef.externalId, names).toLowerCase() === filed)) {
+          links.set(key, { key: identifier, readAt: newest.readAt });
         }
+        if (!required.has(key)) continue;
+        const latest = rows.reduce<typeof rows[number] | undefined>((best, row) =>
+          best === undefined || row.latest.sequence > best.latest.sequence ? row : best, undefined);
+        if (newest?.outcome !== "read" || latest?.latest.outcome !== "read") reason ??= `Pull request links of ${identifier} were not read`;
+        else include(newest.readAt);
       }
     }
   });
-  return [...links.values()];
+  return { links: [...links.values()], reason, oldest };
 }
 
 export function createReadPullNow(options: Options): ReadPullNow {
   const now = options.now ?? (() => new Date());
   let running = 0;
+  let asked = 0;
   return async (repository, number) => {
     if (running >= MAX_IN_FLIGHT) return notRead("busy");
     const githubReader = options.github;
@@ -133,6 +161,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       }
     };
     running++;
+    const request = ++asked;
     try {
       const github = githubReader.freshSource(owner, sourceSignal);
       const first = await within(() => head(github, owner, name, number));
@@ -142,18 +171,23 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
-        const links = linkedTickets(store, `${present}#${number}`);
-        const readAt = now().toISOString();
+        const { links, reason, oldest } = linkedTickets(store, `${present}#${number}`, options.ticketsToRead);
         const [link] = links;
         if (links.length > 1) return notRead("Two tracked tickets link the pull request");
-        if (link === undefined) return read({ kind: "no-tracked-ticket" }, readAt);
+        if (link === undefined) {
+          return reason !== undefined ? notRead(reason) : oldest === undefined ? notRead("No tracked membership has been read")
+            : read({ kind: "no-stored-link" }, oldest);
+        }
         const state = await within(async (): Promise<Fact<LinearTicket>> => {
           const chosen = options.choose(link.key.slice(0, link.key.lastIndexOf("-")));
           if ("refusal" in chosen) return notRead(chosen.refusal);
-          const result = await chosen.reader.readTicket(link.key, sourceSignal);
+          const answer = await options.ticketReads.read(chosen.scope, `fresh pull ${request}`,
+            async (readSignal) => ({ value: await chosen.reader.readTicket(link.key, readSignal), keep: false }), sourceSignal);
+          if (answer === undefined || answer.dropped()) return notRead(sourceSignal.aborted ? "Read timed out" : "Linear connection changed");
+          const result = answer.value;
           return result.kind === "read" ? read(result.ticket, now().toISOString()) : notRead("reason" in result ? result.reason : result.kind);
         });
-        return read({ kind: "linked", link, state }, readAt);
+        return read({ kind: "linked", link, state, ...(reason === undefined ? {} : { otherLinksNotRead: reason }) }, link.readAt);
       })().catch((error: unknown) => {
         options.diagnostics(error);
         return notRead("Tracked ticket links could not be read");

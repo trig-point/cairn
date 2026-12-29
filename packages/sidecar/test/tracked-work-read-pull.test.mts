@@ -5,7 +5,8 @@ import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
-import { SendGate } from "../src/tracked-work-limits.ts";
+import { KeptReads } from "../src/operator-lookup.ts";
+import { membersToRead } from "../src/tracked-work-pr-status.ts";
 import { createReadPullNow } from "../src/tracked-work-read-pull.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 
@@ -26,10 +27,10 @@ function trackedStore(context: TestContext, linkCount: number) {
   assert.equal(opened.kind, "opened");
   const { store } = opened;
   context.after(() => store.close());
-  const put = (subject: ExternalRef, scope: RefreshScope, snapshot: object) => {
-    const started = store.beginRefresh(subject, scope, STORED_AT);
+  const put = (subject: ExternalRef, scope: RefreshScope, snapshot: object, readAt = STORED_AT) => {
+    const started = store.beginRefresh(subject, scope, readAt);
     assert.equal(started.kind, "begun");
-    assert.equal(store.commitRefresh(started.ticket, { outcome: "read", readAt: STORED_AT, sourceChangedAt: null, snapshot } as never).kind, "accepted");
+    assert.equal(store.commitRefresh(started.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot } as never).kind, "accepted");
   };
   assert.equal(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
   const issues = Array.from({ length: linkCount }, (_unused, index) => ({ ...ISSUE, externalId: `${ISSUE.externalId}-${index}` }));
@@ -38,12 +39,12 @@ function trackedStore(context: TestContext, linkCount: number) {
     category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null })) });
   for (const issue of issues) put(issue, { role: "open-links" }, { links: [{ prRef: { connectionId: "github", externalId: `${REPO}#1` } }] });
   assert.equal(store.saveRequiredChecks(REPO, { branches: new Map([["main", { checks: [REQUIRED] }]]) }, STORED_AT).kind, "saved");
-  return store;
+  return { store, put, issues };
 }
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean } = {}) {
-  const store = trackedStore(context, options.linkCount ?? 1);
+  const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
   const verified = Promise.withResolvers<void>();
   const rulesEntered = Promise.withResolvers<void>();
@@ -78,9 +79,12 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : HEAD,
       baseRefName: options.retargeted && final ? "next" : "main" } };
   };
-  const answerRules = async () => {
+  const answerRules = async (signal: AbortSignal | null | undefined) => {
     rulesEntered.resolve();
-    if (options.hangRules) return new Promise<Response>(() => undefined);
+    if (options.hangRules) return new Promise<Response>((_resolve, reject) => {
+      assert.ok(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
     if (options.rulesDown) return Response.json({}, { status: 503 });
     const requiredStatusChecks = [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])]
       .map((check) => ({ context: check, integrationId: null }));
@@ -103,7 +107,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       if (query.includes("ReadinessHead")) {
         repository = await answerHead();
       } else if (query.includes("RequiredChecks")) {
-        return answerRules();
+        return answerRules(init?.signal);
       } else {
         assert.match(query, /object\(expression: \$head\)/u);
         assert.equal(variables.head, HEAD);
@@ -117,6 +121,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
     schedule: (delay, callback) => { deadlines.set(callback, delay); return () => { deadlines.delete(callback); }; },
+    ticketsToRead: (project) => membersToRead(store.readObservation(project, { role: "membership" }), new Set()),
+    ticketReads: new KeptReads(0),
     choose: () => ({ scope: { holder: "linear", context: "fixture" }, reader: {
       readTicket: async () => {
         ticketEntered.resolve();
@@ -126,7 +132,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
   return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
-    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification };
+    advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues };
 }
 
 test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
@@ -268,19 +274,57 @@ test("Distinguishes no tracked ticket from two tracked tickets", async (context)
   const unlinked = await fixture(context, { linkCount: 0 }).read();
   assert.equal(unlinked.kind, "reading");
   assert.equal(unlinked.ticket.kind, "read");
-  assert.deepEqual(unlinked.ticket.value, { kind: "no-tracked-ticket" });
+  assert.deepEqual(unlinked.ticket.value, { kind: "no-stored-link" });
   const shared = await fixture(context, { linkCount: 2 }).read();
   assert.equal(shared.kind, "reading");
   assert.deepEqual(shared.ticket, { kind: "not-read", reason: "Two tracked tickets link the pull request" });
 });
 
-test("Keeps a longer GitHub pause when a shorter pause arrives", () => {
-  let now = LIVE_TIME;
-  const gate = new SendGate(() => new Date(now));
-  gate.coolDown({ refusal: null }, now + 300_000);
-  gate.coolDown({ refusal: null }, now + 60_000);
-  now += 120_000;
-  assert.equal(gate.admit({ refusal: null }, () => null), "rate-limited");
-  now += 180_000;
-  assert.equal(gate.admit({ refusal: null }, () => null), null);
+test("Reports unread membership alongside a stored ticket match", async (context) => {
+  const world = fixture(context);
+  world.store.register({ projectRef: { ...PROJECT, externalId: "unread" }, words: "unread", tier: "now", doneCheck: { kind: "merged-prs" } });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.ticket.value.kind, "linked");
+  assert.equal(answer.ticket.value.otherLinksNotRead, "Membership of unread was not read");
+});
+
+test("Reports unread membership instead of saying there is no stored link", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  world.store.register({ projectRef: { ...PROJECT, externalId: "unread" }, words: "unread", tier: "now", doneCheck: { kind: "merged-prs" } });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Membership of unread was not read" });
+});
+
+test("Reports a started ticket whose latest link read failed", async (context) => {
+  const world = fixture(context);
+  const started = world.store.beginRefresh(world.issues[0]!, { role: "open-links" }, new Date(LIVE_TIME).toISOString());
+  assert.equal(started.kind, "begun");
+  world.store.commitRefresh(started.ticket, { outcome: "failed", readAt: new Date(LIVE_TIME).toISOString(), failure: "quota" });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.ticket.kind, "read");
+  assert.equal(answer.ticket.value.kind, "linked");
+  assert.equal(answer.ticket.value.otherLinksNotRead, "Pull request links of CAI-1 were not read");
+});
+
+test("Uses the newest link row and dates no stored link from the oldest evidence", async (context) => {
+  const world = fixture(context);
+  world.put(world.issues[0]!, { role: "links" }, { links: [] }, new Date(LIVE_TIME).toISOString());
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "read", value: { kind: "no-stored-link" }, readAt: STORED_AT });
+});
+
+
+test("Refuses to infer no stored link from a started ticket that has never been read", async (context) => {
+  const world = fixture(context, { linkCount: 0 });
+  world.put(PROJECT, { role: "membership" }, { members: [{ issueRef: ISSUE, presence: "present", identifier: TICKET.key,
+    title: TICKET.title, url: TICKET.url, teamId: "team", workflowStateId: "state", workflowStateName: "In Progress",
+    category: "started", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: STORED_AT, completedAt: null }] });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.deepEqual(answer.ticket, { kind: "not-read", reason: "Pull request links of CAI-1 were not read" });
 });

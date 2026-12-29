@@ -1,6 +1,6 @@
 /** GitHub's REST requests, and the one pause they share after a rate limit or a refusal. */
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
-import { namesRateLimit, RATE_LIMIT_FALLBACK_MS, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
+import { githubLimitEnd, namesRateLimit, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
 
 /** What a fine-grained key is given or refused one at a time. */
 export type GitHubRestResource = "actions" | "branches";
@@ -29,9 +29,20 @@ export class GitHubRest {
         redirect: "error",
         signal,
       });
-      // An unreadable refusal names no limit, so it stays a refusal of this resource.
-      const refusal: unknown = response.status === 403 ? await response.json().catch((error: unknown) => ({ error })) : undefined;
-      this.#pauseAfter(owner, resource, response, namesRateLimit((refusal as { message?: unknown } | null | undefined)?.message));
+      if (response.status === 403) {
+        const assumeLimit = () => this.#pauseAfter(owner, resource, response, true);
+        signal.addEventListener("abort", assumeLimit, { once: true });
+        try {
+          if (signal.aborted) assumeLimit();
+          else {
+            const refusal = await response.json().then((body: unknown) => ({ body }), (error: unknown) => ({ error }));
+            this.#pauseAfter(owner, resource, response, "error" in refusal ||
+              namesRateLimit((refusal.body as { message?: unknown } | null)?.message));
+          }
+        } finally {
+          signal.removeEventListener("abort", assumeLimit);
+        }
+      } else this.#pauseAfter(owner, resource, response, false);
       return response.ok ? { body: await response.json() as unknown } : { failure: `http-${response.status}` };
     } catch (error) {
       return { failure: "unreachable", error };
@@ -48,12 +59,12 @@ export class GitHubRest {
     const retryAfter = Number(response.headers.get("retry-after"));
     if (response.headers.get("x-ratelimit-remaining") === "0") {
       const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
-      this.#pause(owner, reset > now ? reset : now + RATE_LIMIT_FALLBACK_MS, "rate-limited");
+      this.#pause(owner, githubLimitEnd(now, reset), "rate-limited");
     } else if (retryAfter > 0 || response.status === 403 || response.status === 429) {
       // A bare 403 is what a key without the right gets, so it holds back only what was refused, and says so.
       const refused = response.status === 403 && !(retryAfter > 0) && !limited;
       this.#pause(refused ? `${owner} ${resource}` : owner,
-        now + Math.max(retryAfter * 1000 || 0, SECONDARY_LIMIT_MINIMUM_MS), refused ? "http-403" : "rate-limited");
+        githubLimitEnd(now, now + Math.max(retryAfter * 1000 || 0, SECONDARY_LIMIT_MINIMUM_MS)), refused ? "http-403" : "rate-limited");
     }
   }
 }
