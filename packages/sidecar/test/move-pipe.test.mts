@@ -19,10 +19,7 @@ import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { type MachineCredentialVerifier, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { createMovePipe, MOVE_PIPE_CHECK_MILLISECONDS, MOVE_PIPE_WAIT_MILLISECONDS } from "../src/move-pipe.ts";
 import { startUplink } from "./connector-uplink-harness.mts";
-import { awaitUplinkOperation, UPLINK_TEST_DEADLINE_MS, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
-
-// Below the fixture ceiling so a timed-out wait names the lines that arrived instead of hitting the outer timeout.
-const PIPE_WAIT_MILLISECONDS = Math.min(30_000, Math.floor(UPLINK_TEST_DEADLINE_MS / 2));
+import { awaitUplinkOperation, waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const KEY = "a".repeat(64), OTHER_KEY = "b".repeat(64);
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open", receiverKey: KEY };
@@ -94,28 +91,43 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
   let sealed = false;
   const verifier: MachineCredentialVerifier = { availability: () => sealed ? "unavailable" : registry.availability(), resolve: (secret) => registry.resolve(secret), resolveHash: (hash) => registry.resolveHash(hash) };
   const diagnostics: string[] = [];
-  await withBoundedUplinkFixture(
-    async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier, onDiagnostic: (message) => { diagnostics.push(message); },
-      movePipe: createMovePipe(seenByHost, (line) => lines.push(line), clock) }),
-    async (server) => {
-      const hungUp = new AbortController();
-      const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
-      const logged = async (pattern: RegExp) => {
-        try {
-          await waitForUplinkCondition(() => lines.some((line) => pattern.test(line)), String(pattern), PIPE_WAIT_MILLISECONDS);
-        } catch (error) {
-          const seen = lines.length === 0 ? "(none)" : lines.join("\n");
-          throw new Error(`Expected log ${String(pattern)} did not arrive. Lines seen:\n${seen}`, { cause: error });
-        }
-      };
-      const both = async () => {
-        const sender = await dial("old"), receiver = await dial("new");
-        await logged(/are connected/u);
-        return { sender, receiver };
-      };
-      try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
-    },
-  );
+  const seenLines = () => (lines.length === 0 ? "(none)" : lines.join("\n"));
+  let waitingForLog: RegExp | undefined;
+  try {
+    await withBoundedUplinkFixture(
+      async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier, onDiagnostic: (message) => { diagnostics.push(message); },
+        movePipe: createMovePipe(seenByHost, (line) => lines.push(line), clock) }),
+      async (server) => {
+        const hungUp = new AbortController();
+        const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
+        const logged = async (pattern: RegExp) => {
+          waitingForLog = pattern;
+          try {
+            await waitForUplinkCondition(() => lines.some((line) => pattern.test(line)), String(pattern));
+          } catch (error) {
+            throw new Error(`Expected log ${String(pattern)} did not arrive. Lines seen:\n${seenLines()}`, { cause: error });
+          } finally {
+            waitingForLog = undefined;
+          }
+        };
+        const both = async () => {
+          const sender = await dial("old"), receiver = await dial("new");
+          await logged(/are connected/u);
+          return { sender, receiver };
+        };
+        try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
+      },
+    );
+  } catch (error) {
+    // Attach arrived log lines when a wait or outer fixture deadline rejects before `logged` throws its own error.
+    if (error instanceof Error && !(error instanceof assert.AssertionError) && !error.message.includes("Lines seen:")) {
+      const detail = waitingForLog === undefined
+        ? `${error.message}. Lines seen:\n${seenLines()}`
+        : `Expected log ${String(waitingForLog)} did not arrive (${error.message}). Lines seen:\n${seenLines()}`;
+      throw new Error(detail, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** Everything until the pipe ends, and how it ended. */
@@ -123,7 +135,7 @@ const drain = (end: MovePipeEnd) => awaitUplinkOperation((async () => {
   const pieces: Buffer[] = [];
   try { for await (const piece of end.received) pieces.push(piece); } catch (error) { return { bytes: Buffer.concat(pieces), error: (error as Error).message }; }
   return { bytes: Buffer.concat(pieces), error: "none" };
-})(), "the pipe's end", PIPE_WAIT_MILLISECONDS);
+})(), "the pipe's end");
 
 const take = (end: MovePipeEnd, length: number) => awaitUplinkOperation(takeBytes(end, length), `${String(length)} bytes`);
 async function takeBytes(end: MovePipeEnd, length: number): Promise<Buffer> {
