@@ -107,7 +107,7 @@ function validateHostNodeId(nodeId: string): void {
   if (!validHostNodeId(nodeId)) throw new Error("invalid --node-id");
 }
 
-export function webAddressFlags(request: ParsedHostInstallRequest): string[] {
+function webAddressFlags(request: ParsedHostInstallRequest): string[] {
   const flags: string[] = [];
   const named = [
     ["--browser-origin", request.browserOrigin],

@@ -479,17 +479,22 @@ async function completeHostAdmission(front: Extract<AdmissionFrontDoor, { kind: 
   return { status: "refused", reason: `host install unfinished: repair completed while unloaded; launchctl bootstrap gui/${process.getuid?.()} '${definition.path.replace(/'/gu, "'\\''")}'; then rerun the same host install command` };
 }
 
-async function savedHostMode(configPath: string, operations?: ConfigWriteOperations): Promise<HostInstallMode | undefined> {
+async function savedHostMode(configPath: string, operations?: ConfigWriteOperations): Promise<Readonly<{ mode: HostInstallMode | undefined }> | Readonly<{ reason: string; cause?: unknown }>> {
+  let text: string | undefined;
   try {
-    const text = operations?.readSnapshot === undefined
+    text = operations?.readSnapshot === undefined
       ? await readOptionalText(configPath)
       : (await readConfigFileSnapshot(configPath, undefined, operations)).text;
-    if (text === undefined) return undefined;
-    const parsed = configSchema.safeParse(JSON.parse(text));
-    return parsed.success ? hostInstallMode(parsed.data) : undefined;
   } catch (error) {
     if (error instanceof ConfigPublicationError) throw error;
-    return undefined;
+    return { reason: `cannot read ${configPath}`, cause: error };
+  }
+  if (text === undefined) return { mode: undefined };
+  try {
+    const parsed = configSchema.safeParse(JSON.parse(text));
+    return parsed.success ? { mode: hostInstallMode(parsed.data) } : { reason: `invalid config ${configPath}` };
+  } catch (error) {
+    return { reason: `invalid config ${configPath}`, cause: error };
   }
 }
 
@@ -515,8 +520,9 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   }, () => ` path=built-targets-and-service-closures result=${releaseResult}${releaseTimings}`);
   const nodeProgram = context.nodeProgram ?? process.execPath;
   if (!(await regularFile(nodeProgram))) problems.push(`invalid pinned node executable at ${nodeProgram}`);
-  const existingMode = request.local === true ? undefined : await savedHostMode(paths.configPath, context.writeOperations);
-  const requiresCloudflared = expectedHostCompletion(request.local === true ? "local" : existingMode ?? "web-address").requiresCloudflared;
+  const existingMode = request.local === true ? { mode: undefined } : await savedHostMode(paths.configPath, context.writeOperations);
+  if ("reason" in existingMode) return { reason: `${existingMode.reason}; nothing was written` };
+  const requiresCloudflared = expectedHostCompletion(request.local === true ? "local" : existingMode.mode ?? "web-address").requiresCloudflared;
   const programs = new Map<string, string>();
   const saved = await lookUpHostPrograms(request, context, requiresCloudflared, programs, problems);
   const herdr = programs.get("herdr");

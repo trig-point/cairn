@@ -33,7 +33,7 @@ import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
 import { readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
-import { hostServiceTarget } from "../src/host-install-services.ts";
+import { hostServiceTarget, requiredHostServices } from "../src/host-install-services.ts";
 import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
 import { plutilStyle } from "./support/plutil-layout.mts";
@@ -1570,4 +1570,16 @@ void test("a local host installs, checks, and reruns without cloudflared or a tu
   const rerunOutcome = await runInstall(rerun, context);
   assert.equal(rerunOutcome.status, "written", rerunOutcome.status === "refused" ? rerunOutcome.reason : "");
   assert.equal(hostInstallMode(configSchema.parse(await rawConfig(fixture))), "local");
+}));
+
+void test("requiredHostServices refuses tunnel config when cloudflared is absent", async () => sandbox(async (fixture) => {
+  await installed(fixture);
+  const configText = await readFile(fixture.paths.configPath, "utf8");
+  const config = configSchema.parse(JSON.parse(configText));
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const problems: string[] = [];
+  const hostContext = { ...fixture.context, ...fixture.context.host, servicePrefix: fixture.context.host!.servicePrefix! };
+  const services = await requiredHostServices(config, configText, "tunnel: test\n", fixture.paths, hostContext, undefined, process.execPath, problems, record);
+  assert.deepEqual(services, []);
+  assert.deepEqual(problems, ["cannot register tunnel service without cloudflared"]);
 }));

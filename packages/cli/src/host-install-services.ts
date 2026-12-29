@@ -15,6 +15,10 @@ import { definitionRoot, withReleaseLink } from "./definition-root.ts";
 import { recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 
 export async function requiredHostServices(config: CairnConfig, configText: string, tunnelText: string | undefined, paths: HostPaths, context: HostInstallContext, cloudflared: string | undefined, herdr: string, problems: string[], record: InstallRecord): Promise<readonly Readonly<{ spec: ServiceSpec; digest: string }>[]> {
+  if (tunnelText !== undefined && cloudflared === undefined) {
+    problems.push("cannot register tunnel service without cloudflared");
+    return [];
+  }
   const { uncertain } = await recordInstalledAgentKinds(record, problems, context.resolveCli);
   if (uncertain || record.agentKinds?.length === 0) return [];
   const previousProblems = problems.length;

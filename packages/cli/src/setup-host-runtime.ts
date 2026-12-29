@@ -109,15 +109,14 @@ function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallCo
   return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
 }
 
-async function checkedCloudflaredProgram(
+function checkedCloudflaredProgram(
   request: HostInstallRequest,
   context: HostInstallContext,
-  resolver: NonNullable<HostInstallContext["resolveCli"]>,
+  lookup: Readonly<{ found: false } | { found: true; directory: string }>,
   requiresCloudflared: boolean,
-): Promise<{ found: boolean; program: string | undefined }> {
+): { found: boolean; program: string | undefined } {
   if (!requiresCloudflared) return { found: true, program: undefined };
   if (request.cloudflared !== undefined) return { found: true, program: request.cloudflared };
-  const lookup = await resolver("cloudflared");
   if (!lookup.found) return { found: false, program: undefined };
   const pathsFor = context.platform === "win32" ? win32 : { join };
   return { found: true, program: pathsFor.join(lookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") };
@@ -136,8 +135,10 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const recorded = await checkedHerdr(request, context, manager);
     if (recorded?.state === "broken") return conflict(recorded.reason);
     const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
+    const requiresCloudflared = expectedHostCompletion(hostInstallMode(parsed.data)).requiresCloudflared;
+    const tunnelLookup = requiresCloudflared && request.cloudflared === undefined ? await resolver("cloudflared") : { found: false as const };
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
-    const cloudflared = await checkedCloudflaredProgram(request, context, resolver, expectedHostCompletion(hostInstallMode(parsed.data)).requiresCloudflared);
+    const cloudflared = checkedCloudflaredProgram(request, context, tunnelLookup, requiresCloudflared);
     if (herdr === undefined || !cloudflared.found) return unknown();
     const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared.program, herdr, problems, record);
     if (problems.length > 0 || services.length === 0) {
