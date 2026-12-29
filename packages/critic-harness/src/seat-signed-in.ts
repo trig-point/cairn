@@ -30,7 +30,7 @@ export const signedInReviewSeatPins: Readonly<Record<SeatKind, SeatPin>> = Objec
   codex: Object.freeze({ command: "codex", model: "gpt-6.2-sol", effort: "xhigh" }),
   sonnet: Object.freeze({ command: "claude", model: "claude-sonnet-5-6", effort: "high" }),
   conventions: Object.freeze({ command: "claude", model: "claude-sonnet-5-6", effort: "high" }),
-  muse: Object.freeze({ command: "muse", model: "muse-ember-1.1", effort: "max" }),
+  muse: Object.freeze({ command: "muse", model: "muse-wonder-1.0", effort: "high" }),
 });
 
 export interface SignedInReviewSeatInput {
