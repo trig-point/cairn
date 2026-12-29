@@ -88,15 +88,15 @@ void test("a machine left out of a move's end takes the host's word on that move
     assert.equal(readEndedMoveSync({ role: "gateways", number: 2 }, host), undefined, "a move the host doesn't know");
     const ended = readEndedMoveSync(open, host);
     assert.deepEqual(ended, { role: "gateways", number: 1, machine: "studio", at: START, outcome });
-    for (const other of [{ ...ended!, at: LATER }, { ...ended!, machine: "desk" }, { ...ended!, role: "host" as const }]) assert.equal(await followEndedMove(other, left), false);
+    for (const other of [{ ...ended, at: LATER }, { ...ended, machine: "desk" }, { ...ended, role: "host" as const }]) assert.equal(await followEndedMove(other, left), false);
     const run = await openProgramRun({ run: "role-move", id: "gateways-1", steps: ["open"] }, left);
-    assert.equal(await followEndedMove(ended!, left), false, "the program here ends it");
+    assert.equal(await followEndedMove(ended, left), false, "the program here ends it");
     await saveProgramRun({ ...run, end: "completed" }, left);
     assert.ok(await readInstallMoveRefusal(left) !== undefined);
-    assert.equal(await followEndedMove(ended!, left), true);
+    assert.equal(await followEndedMove(ended, left), true);
     assert.deepEqual(await readRecordEntries(left), [{ ...open, outcome }]);
     assert.equal(await readInstallMoveRefusal(left), undefined);
-    assert.equal(await followEndedMove(ended!, left), false, "nothing runs any more");
+    assert.equal(await followEndedMove(ended, left), false, "nothing runs any more");
   }
   const ahead = { HOME: join(root, "went-back-false", "ahead") };
   await mkdir(dirname(resolveHostRecordPaths(ahead).recordPath), { recursive: true, mode: 0o700 });
