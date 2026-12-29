@@ -2860,3 +2860,25 @@ void test("CAI-6951: the last connector's claude behind a start script is not an
     assert.equal(launchdPathStillServes(path("system"), today, [], { path: path(connector), kinds: ["claude"] }), expected, connector);
   }
 });
+
+void test("removeSelf unlinks the plist before calling launchctl bootout without polling own PID", MACOS_ONLY, async (context) => {
+  const events: string[] = [];
+  const { launchd, manager, definitionPath } = await harness(context, resolveInstalled, fake => ({
+    runTool(program, args) {
+      if (args[0] === "bootout") events.push(`bootout:plistExists=${String(existsSync(definitionPath))}`);
+      return fake.runTool(program, args);
+    },
+  }));
+  assert.equal((await manager.register(spec({ agentCommands: [], run: { kind: "every", intervalSeconds: 60 } }))).outcome, "registered");
+  assert.equal(existsSync(definitionPath), true);
+
+  const removed = await manager.removeSelf!(spec().target);
+  assert.deepEqual(removed, { outcome: "removed", name: LABEL, definitionPath });
+  assert.equal(existsSync(definitionPath), false);
+  assert.equal(launchd.loaded.has(LABEL), false);
+  assert.deepEqual(events, ["bootout:plistExists=false"]);
+
+  const again = await manager.removeSelf!(spec().target);
+  assert.equal(again.outcome, "refused");
+  assert.equal(again.outcome === "refused" && again.reason, "not-registered");
+});

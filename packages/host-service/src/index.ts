@@ -23,6 +23,14 @@ export type {
   VerifiedAntigravityPaths,
 } from "./service.ts";
 export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
+export {
+  isRoleMoveServiceDefinition, resolveRoleMoveLockPath, ROLE_MOVE_INTERVAL_SECONDS, ROLE_MOVE_SERVICE_NAME,
+  roleMoveServiceSpec, roleMoveServiceTarget, type RoleMoveServiceOptions,
+} from "./role-move-service.ts";
+export {
+  DEFAULT_ROLE_MOVE_STEPS, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_START_COMMAND, roleMoveId, runRoleMove,
+  type RoleMoveRequest, type RoleMoveRunOptions, type RoleMoveRunOutcome, type RoleMoveStepFactory, type RoleMoveStepRegistry,
+} from "./role-move-runner.ts";
 export { askReceiverKey, remoteRecordCopy } from "./move-record-remote.ts";
 export { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
 export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
@@ -79,7 +87,7 @@ export type { AccessEntry, KeyDescriptor, KeyDescriptorReading } from "./windows
 export { WINDOWS_SECURITY_DESCRIPTOR_TYPE, ACCESS_ALLOWED_ACE_TYPE, WINDOWS_FILE_DESCRIPTOR_OPERATION, WINDOWS_FILE_DESCRIPTOR_LIMIT_MS, readWindowsFileDescriptor } from "./windows-key-acl.ts";
 export type { PlaneService, PlaneServiceOptions } from "./plane-services.ts";
 export { PLANE_SERVICES, planeServiceSpecs, tunnelProgramArguments } from "./plane-services.ts";
-export { launcherLineValue, recordedLaunchCommand, recordedProgramArguments, runsThroughServiceLog, systemdCommandWords } from "./recorded-arguments.ts";
+export { launcherArgumentsLine, launcherLineValue, recordedLaunchCommand, recordedProgramArguments, runsThroughServiceLog, systemdCommandWords } from "./recorded-arguments.ts";
 export { serviceLogCommand, serviceProgramArguments } from "./service-log.ts";
 export type { ConnectorServiceOptions } from "./connector-service.ts";
 export { connectorServiceSpec } from "./connector-service.ts";

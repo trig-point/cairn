@@ -181,6 +181,11 @@ export interface ServiceManager {
   replace(spec: ServiceSpec, beforeStop?: () => Promise<string | undefined>, apply?: ServiceApplyOptions, beforeRestore?: BeforeServiceRestore, restartHerdr?: boolean): Promise<ServiceResult>;
   remove(target: ServiceTarget, expected?: readonly ServiceDefinition[]): Promise<ServiceResult>;
   /**
+   * Removes a scheduled service from inside its own running process without cutting that process off
+   * before its definition is gone.
+   */
+  removeSelf?(target: ServiceTarget): Promise<ServiceResult>;
+  /**
    * Starts an installed service whose definitions on disk equal `expected`. It never renders, rewrites or stops
    * anything, and it succeeds without acting when the supervisor already runs those definitions.
    */

@@ -377,6 +377,29 @@
       ]
     },
     {
+      "id": "role-move",
+      "kind": "program",
+      "name": "Role move program",
+      "technology": "Node.js, 60-second OS service",
+      "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler, outside the sidecar, relay, connector and Herdr. Each tick takes a SQLite run lock in program-runs, reads the move journal and runs steps through continueRoleMove with per-role builders. After a crash, kill or reboot it resumes on its next tick. Once the journal ends and is confirmed on disk, it removes its job under the lock: macOS unlinks the plist before launchctl bootout ends the process; Windows disables, unregisters and deletes its files without stopping its job. Start, end and uninstall remove owned jobs.",
+      "parent": "cairn",
+      "libraries": [
+        "@cairn/contract",
+        "@cairn/host-service"
+      ],
+      "pointers": [
+        {
+          "path": "packages/host-service/src/role-move-runner.ts",
+          "symbol": "export async function runRoleMove("
+        },
+        {
+          "path": "packages/host-service/src/role-move-service.ts",
+          "symbol": "export function roleMoveServiceSpec("
+        }
+      ]
+    },
+    {
       "id": "corpus-folder",
       "kind": "store",
       "name": "Corpus folder",
@@ -2642,7 +2665,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves and restores stores; shows or ends a move; finds keys",
+      "label": "Saves/restores stores; starts, shows or ends a move; keys",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2653,8 +2676,29 @@
           "symbol": "export async function runRoleMoveCommand("
         },
         {
+          "path": "packages/cli/src/role-move-start.ts",
+          "symbol": "export async function startRoleMove("
+        },
+        {
           "path": "packages/cli/src/host-state.ts",
           "symbol": "export async function restoreHostState("
+        }
+      ]
+    },
+    {
+      "id": "role-move-fleet-state",
+      "from": "role-move",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Journal, run lock, plan, yes and host record",
+      "pointers": [
+        {
+          "path": "packages/host-service/src/role-move-runner.ts",
+          "symbol": "export async function runRoleMove("
+        },
+        {
+          "path": "packages/host-service/src/move-record.ts",
+          "symbol": "export async function continueRoleMove("
         }
       ]
     },
@@ -2940,7 +2984,8 @@
             "model-relay",
             "model-gateway",
             "yo-adapter",
-            "notify"
+            "notify",
+            "role-move"
           ]
         }
       ]

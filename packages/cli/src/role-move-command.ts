@@ -1,19 +1,66 @@
+import { realpathSync } from "node:fs";
+import { join, win32 } from "node:path";
+import { parseArgs } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
+import type { RetryClock } from "@cairn/contract/connect-retry";
 import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes } from "@cairn/contract/host-move";
-import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
+import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { canStillStartASide, endMoveByHand, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import {
+  createLaunchdServiceManager, createWindowsTaskServiceManager, DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal,
+  protectInstallLock, readRunLockHolder, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget,
+  runRoleMove, tryTakeRunLock, type RoleMoveStepRegistry, type ServiceManager, type ServiceTarget,
+} from "@cairn/host-service";
+import type { AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
+import { definitionRoot, type ReleaseLinkPaths } from "./definition-root.ts";
+import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
+import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
+import { removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
-export const ROLE_MOVE_USAGE = "  cairn role-move <status|end [--give-up <move>]> (a move of the host or the gateways on this machine)";
+const ROLE_MOVE_END_COMMAND = "cairn role-move end";
 
-type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; now?: () => number }>;
+export const ROLE_MOVE_USAGE = "  cairn role-move <status|end [--give-up <move>]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)";
+
+type Context = Output & Readonly<{
+  environment: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  repositoryRoot?: string;
+  releaseLinkFs?: ReleaseLinkFileSystem;
+  nodeProgram?: string;
+  cliPath?: string;
+  serviceName?: string;
+  agentsDirectory?: string;
+  launchersDirectory?: string;
+  manager?: ServiceManager;
+  steps?: RoleMoveStepRegistry;
+  writeOperations?: ConfigWriteOperations;
+  clock?: RetryClock;
+  progress?: InstallProgress;
+  progressClock?: Pick<AdmissionClock, "now" | "schedule">;
+  waitTimeoutMilliseconds?: number;
+  pollIntervalMilliseconds?: number;
+  now?: () => number;
+  emitTelemetry?: typeof emitCommandRun;
+  exit?: (code: number) => void;
+}>;
 
 export async function runRoleMoveCommand(args: readonly string[], context: Context): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
+  let telemetrySent = false;
+  const emitTelemetryOnce = async (code: number): Promise<void> => {
+    if (telemetrySent) return;
+    telemetrySent = true;
+    await (context.emitTelemetry ?? emitCommandRun)("role-move-command.ts", started, code, context.environment);
+  };
   try {
     const [action, flag, giveUp] = args;
+    if (action === "start") return exitCode = await runStart(args.slice(1), context);
+    if (action === "run") return exitCode = await runWorker(args.slice(1), context, emitTelemetryOnce);
     const isKnown = args.length === 1 ? action === "status" || action === "end" : args.length === 3 && action === "end" && flag === "--give-up";
     if (!isKnown) {
       context.warn(ROLE_MOVE_USAGE);
@@ -24,7 +71,160 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
     context.warn(error instanceof Error ? error.message : String(error));
     if (error instanceof UnreadableHostFile && args[0] === "status") context.warn(`See ${recordGuide("gateways")}`);
     return exitCode;
-  } finally { await emitCommandRun("role-move-command.ts", started, exitCode, context.environment); }
+  } finally { await emitTelemetryOnce(exitCode); }
+}
+
+function parseRole(value: string | undefined): MoveReference["role"] | undefined {
+  return value === "host" || value === "gateways" ? value : undefined;
+}
+
+function hasServiceManager(context: Context): boolean {
+  return context.manager !== undefined || context.platform === "darwin" || context.platform === "win32";
+}
+
+function moveTarget(context: Context): ServiceTarget {
+  return roleMoveServiceTarget(context.platform ?? process.platform, context.serviceName ?? ROLE_MOVE_SERVICE_NAME);
+}
+
+function serviceManagerFor(context: Context): ServiceManager {
+  if (context.manager !== undefined) return context.manager;
+  const platform = context.platform ?? process.platform;
+  const paths = resolveHostInstallPaths(context.environment, "");
+  if (platform === "win32") return createWindowsTaskServiceManager({ launcherDirectory: win32.join(paths.cairnState, "launchers") });
+  return createLaunchdServiceManager({ agentsDirectory: context.agentsDirectory ?? join(paths.home, "Library", "LaunchAgents") });
+}
+
+/** Resolves the CLI entry and optional Windows `releases\current` link, matching host services. */
+function resolveMoveEntry(context: Context): Readonly<{ cliPath: string; releaseLink?: ReleaseLinkPaths }> | Readonly<{ error: string }> {
+  const platform = context.platform ?? process.platform;
+  if (context.repositoryRoot !== undefined) {
+    let resolved: ReturnType<typeof definitionRoot>;
+    try {
+      resolved = definitionRoot(
+        { platform, repositoryRoot: context.repositoryRoot, environment: context.environment },
+        context.releaseLinkFs,
+      );
+    } catch (error) {
+      if (error instanceof ReleaseLinkError) return { error: error.message };
+      throw error;
+    }
+    const defaultCli = platform === "win32"
+      ? win32.join(resolved.root, "packages", "cli", "dist", "bin.js")
+      : join(resolved.root, "packages", "cli", "dist", "bin.js");
+    if (resolved.link === undefined) return { cliPath: context.cliPath ?? defaultCli };
+    const releasePrefix = `${resolved.link.release.toLowerCase()}\\`;
+    const cliPath = context.cliPath === undefined ? defaultCli
+      : context.cliPath.toLowerCase().startsWith(releasePrefix)
+        ? `${resolved.link.current}${context.cliPath.slice(resolved.link.release.length)}`
+        : context.cliPath;
+    return { cliPath, releaseLink: resolved.link };
+  }
+  const cliPath = context.cliPath ?? (process.argv[1] === undefined ? "" : realpathSync(process.argv[1]));
+  return cliPath === "" ? { error: "Can't tell which cairn entry point is running." } : { cliPath };
+}
+
+async function runStart(args: readonly string[], context: Context): Promise<number> {
+  let values: Readonly<Record<string, string | undefined>>;
+  try {
+    ({ values } = parseArgs({
+      args: [...args], strict: true, allowPositionals: false,
+      options: { role: { type: "string" }, to: { type: "string" } },
+    }));
+  } catch (error) {
+    context.warn(error instanceof Error ? error.message : ROLE_MOVE_USAGE);
+    return 64;
+  }
+  const role = parseRole(values.role);
+  const targetMachine = values.to?.trim();
+  if (role === undefined || targetMachine === undefined || targetMachine === "") {
+    context.warn("Usage: cairn role-move start --role <host|gateways> --to <machine>");
+    return 64;
+  }
+  const steps = context.steps ?? DEFAULT_ROLE_MOVE_STEPS;
+  if (steps[role] === undefined) {
+    context.warn(`Moving ${role} is not available yet.`);
+    return 1;
+  }
+  const entry = resolveMoveEntry(context);
+  if ("error" in entry) {
+    context.warn(entry.error);
+    return 1;
+  }
+  return startRoleMove(
+    { role, targetMachine },
+    {
+      environment: context.environment, platform: context.platform ?? process.platform,
+      nodeProgram: context.nodeProgram ?? process.execPath, cliPath: entry.cliPath,
+      ...(context.serviceName === undefined ? {} : { serviceName: context.serviceName }),
+      ...(context.launchersDirectory === undefined ? {} : { launchersDirectory: context.launchersDirectory }),
+      ...(entry.releaseLink === undefined ? {} : { releaseLink: entry.releaseLink }),
+      manager: serviceManagerFor(context), steps,
+      ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }),
+      ...(context.clock === undefined ? {} : { clock: context.clock }),
+      ...(context.progress === undefined ? {} : { progress: context.progress }),
+      ...(context.progressClock === undefined ? {} : { progressClock: context.progressClock }),
+      ...(context.waitTimeoutMilliseconds === undefined ? {} : { waitTimeoutMilliseconds: context.waitTimeoutMilliseconds }),
+      ...(context.pollIntervalMilliseconds === undefined ? {} : { pollIntervalMilliseconds: context.pollIntervalMilliseconds }),
+      print: context.print, warn: context.warn,
+    },
+  );
+}
+
+async function runWorker(args: readonly string[], context: Context, emitTelemetryOnce: (code: number) => Promise<void>): Promise<number> {
+  let values: Readonly<Record<string, string | undefined>>;
+  try {
+    ({ values } = parseArgs({
+      args: [...args], strict: true, allowPositionals: false,
+      options: { role: { type: "string" }, to: { type: "string" }, number: { type: "string" } },
+    }));
+  } catch (error) {
+    context.warn(error instanceof Error ? error.message : ROLE_MOVE_USAGE);
+    return 64;
+  }
+  const role = parseRole(values.role);
+  const targetMachine = values.to?.trim();
+  const number = values.number !== undefined && /^[1-9]\d*$/u.test(values.number) ? Number(values.number) : undefined;
+  if (role === undefined || targetMachine === undefined || targetMachine === "" || number === undefined) {
+    context.warn("Usage: cairn role-move run --role <host|gateways> --to <machine> --number <n>");
+    return 64;
+  }
+  const target = moveTarget(context);
+  // Install the exit-0 SIGTERM handler only during self-removal so SIGTERM ends a step normally.
+  // Normal returns emit their real exit code in runRoleMoveCommand's finally; only SIGTERM emits 0 early.
+  let sigtermInstalled = false;
+  let sigtermExiting = false;
+  const exitProcess = context.exit ?? ((code: number) => { process.exit(code); });
+  const onSigterm = () => {
+    if (sigtermExiting) return;
+    sigtermExiting = true;
+    void emitTelemetryOnce(0).then(
+      () => { exitProcess(0); },
+      (error: unknown) => {
+        context.warn(error instanceof Error ? error.message : String(error));
+        exitProcess(0);
+      },
+    );
+  };
+  try {
+    const result = await runRoleMove({
+      request: { role, targetMachine, number }, target, manager: serviceManagerFor(context),
+      steps: context.steps ?? DEFAULT_ROLE_MOVE_STEPS, environment: context.environment,
+      ...(context.writeOperations === undefined ? {} : { operations: context.writeOperations }),
+      ...(context.clock === undefined ? {} : { clock: context.clock }),
+      report: context.print,
+      onSelfRemoveStart: () => {
+        if (!sigtermInstalled) {
+          sigtermInstalled = true;
+          process.on("SIGTERM", onSigterm);
+        }
+      },
+    });
+    if (result.outcome === "failed") return 1;
+    if ("removed" in result && !result.removed) return 1;
+    return 0;
+  } finally {
+    if (sigtermInstalled) process.removeListener("SIGTERM", onSigterm);
+  }
 }
 
 const localTime = (time: string): string => new Date(time).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "long" });
@@ -40,19 +240,88 @@ function describe(run: ProgramRun): string[] {
   ];
 }
 
-async function showMove({ environment, print, warn, now = Date.now }: Context): Promise<number> {
+type LockActivity =
+  | Readonly<{ kind: "free" }>
+  | Readonly<{ kind: "busy"; reason: string }>
+  | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
+
+async function readLockActivity(environment: ConfigEnvironment): Promise<LockActivity> {
+  const lockPath = resolveRoleMoveLockPath(environment);
+  try {
+    const holder = await readRunLockHolder(lockPath);
+    return holder === undefined ? { kind: "free" } : { kind: "busy", reason: `${holder.command} is running.` };
+  } catch (error) {
+    return { kind: "unreadable", path: lockPath, cause: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function isJournalRecentlySeen(environment: ConfigEnvironment, now: number): Promise<boolean> {
+  const seenAt = await programRunSeenAt(ROLE_MOVE_RUN, environment);
+  return seenAt !== undefined && Math.abs(now - seenAt) < PROGRAM_RUN_SILENT_AFTER_MILLISECONDS;
+}
+
+async function unreadableJournalHint(context: Context, now: number): Promise<string | undefined> {
+  const recorded = await readRunningMove(context.environment);
+  if (recorded !== undefined) return `Can't end it: moving ${recorded.role} to ${recorded.machine} (number ${String(recorded.number)}) is ${recorded.outcome}.`;
+  const lock = await readLockActivity(context.environment);
+  if (lock.kind === "busy") return `Can't end it: ${lock.reason}`;
+  if (lock.kind === "unreadable") return `Can't end it: can't read the move lock ${lock.path}: ${lock.cause}`;
+  if (!hasServiceManager(context) && await isJournalRecentlySeen(context.environment, now)) {
+    return `Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`;
+  }
+  return undefined;
+}
+
+async function showOpenMove(openRun: ProgramRun, lock: Exclude<LockActivity, Readonly<{ kind: "unreadable" }>>, context: Context, now: number): Promise<number> {
+  const { environment, print, warn } = context;
+  let showWayOut = false;
+  if (hasServiceManager(context)) {
+    const manager = serviceManagerFor(context);
+    const waitContext = { ...(context.progress === undefined ? {} : { progress: context.progress }), print, elapsed: true, heartbeat: true };
+    const inspected = await installWait(
+      waitContext,
+      "checking the move service",
+      context.progressClock ?? installProgressClock,
+      () => manager.inspect(moveTarget(context)),
+      (result) => result.status !== "unreadable",
+    );
+    if (inspected.status === "unreadable") {
+      warn(`Can't tell whether the move program is running: can't read the move service: ${inspected.message}`);
+      for (const line of describe(openRun)) print(line);
+      return 1;
+    }
+    const jobCanRun = inspected.status === "present" && inspected.loaded;
+    if (!jobCanRun && lock.kind === "free") {
+      print(`${openRun.id} is open, no program behind it.`);
+      showWayOut = true;
+    } else if (lock.kind === "free" && isStuck(openRun)) {
+      showWayOut = true;
+    }
+  } else if (lock.kind === "free" && (isStuck(openRun) || !await isJournalRecentlySeen(environment, now))) {
+    showWayOut = true;
+  }
+  for (const line of describe(openRun)) print(line);
+  if (showWayOut) for (const line of await wayOut(openRun, environment)) print(line);
+  return 0;
+}
+
+async function showMove(context: Context): Promise<number> {
+  const { environment, print, warn, now = Date.now } = context;
   const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (reading.kind === "unreadable") {
     warn(`Can't read ${reading.path}: ${reading.cause}`);
-    warn(await whyItMustStay(environment, now()) ?? "To remove it: cairn role-move end");
+    warn(await unreadableJournalHint(context, now()) ?? "To remove it: cairn role-move end");
     return 1;
   }
-  for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
-  if (reading.kind === "none" || reading.run.end !== null) for (const line of await withoutProgram(environment, reading.kind === "none")) print(line);
-  if (reading.kind === "run" && reading.run.end === null
-    && (isStuck(reading.run) || await whoIsAtWork(environment, now()) === undefined)) {
-    for (const line of await wayOut(reading.run, environment)) print(line);
+  const lock = await readLockActivity(environment);
+  if (lock.kind === "unreadable") {
+    warn(`Can't tell whether the move program is running: can't read ${lock.path}: ${lock.cause}`);
+    for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
+    return 1;
   }
+  if (reading.kind === "run" && reading.run.end === null) return showOpenMove(reading.run, lock, context, now());
+  for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
+  for (const line of await withoutProgram(environment, reading.kind === "none")) print(line);
   return 0;
 }
 
@@ -120,51 +389,97 @@ function leftBehind(run: ProgramRun, entries: Entries): string[] {
   ];
 }
 
-/** Why `end` leaves everything as it is, line by line, or undefined. */
-async function whyNotEnd(run: ProgramRun | undefined, entries: Entries, giveUp: string | undefined, environment: ConfigEnvironment, now: number): Promise<string[] | undefined> {
+/** Why `end` leaves everything as it is under the held move lock, line by line, or undefined. */
+async function whyNotEndUnderLock(run: ProgramRun | undefined, entries: Entries, giveUp: string | undefined, context: Context, now: number): Promise<string[] | undefined> {
   const halfway = run === undefined ? undefined : findHalfway(run, entries);
   const isAhead = run !== undefined && whoIsAhead(run, entries) !== undefined;
   if (run !== undefined && (isAhead || (halfway !== undefined && giveUp !== run.id))) {
     const why = isAhead ? "a machine is ahead" : `${run.id} still ${halfway ?? "waits"}`;
-    return [`Can't end it: ${why}.`, ...describe(run).slice(1), ...await wayOut(run, environment)];
+    return [`Can't end it: ${why}.`, ...describe(run).slice(1), ...await wayOut(run, context.environment)];
   }
-  const refusal = halfway === undefined ? await whyItMustStay(environment, now) : await whoIsAtWork(environment, now);
-  return refusal === undefined ? undefined : [refusal];
-}
-
-/** Throws away what nobody goes on with. Who may run is decided by the record alone, so a move that stands there stays. */
-async function endMove({ environment, print, warn, now = Date.now }: Context, giveUp?: string): Promise<number> {
-  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
-  const run = reading.kind === "run" ? reading.run : undefined;
-  const entries = await readRecordEntries(environment);
-  const refusal = await whyNotEnd(run, entries, giveUp, environment, now());
-  if (refusal !== undefined) {
-    for (const line of refusal) warn(line);
-    return 1;
+  if (halfway === undefined) {
+    const recorded = await readRunningMove(context.environment);
+    if (recorded !== undefined) return [`Can't end it: moving ${recorded.role} to ${recorded.machine} (number ${String(recorded.number)}) is ${recorded.outcome}.`];
   }
-  const own = run === undefined ? undefined : ownEntry(run, entries);
-  if (own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
-  if (run !== undefined) for (const line of describe(run)) print(line);
-  const yes = await removeMoveYes(environment);
-  const plan = await removeHostMove(environment);
-  // A program that died while it asked leaves its question, which the next move would serve.
-  await removeMoveQuestion(environment);
-  await removeMoveAnswer(environment);
-  // Last, so that an end that broke off still shows the move.
-  const journal = await removeProgramRun(ROLE_MOVE_RUN, environment);
-  print(yes || plan || journal ? "Ended." : "No move is running.");
-  if (run !== undefined) for (const line of leftBehind(run, entries)) print(line);
-  return 0;
+  if (!hasServiceManager(context) && await isJournalRecentlySeen(context.environment, now)) {
+    return [`Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`];
+  }
+  return undefined;
 }
 
-async function whyItMustStay(environment: ConfigEnvironment, now: number): Promise<string | undefined> {
-  const recorded = await readRunningMove(environment);
-  if (recorded !== undefined) return `Can't end it: moving ${recorded.role} to ${recorded.machine} (number ${String(recorded.number)}) is ${recorded.outcome}.`;
-  return whoIsAtWork(environment, now);
+async function acquireEndLock(environment: ConfigEnvironment, warn: (line: string) => void) {
+  const lockPath = resolveRoleMoveLockPath(environment);
+  const attempt = await tryTakeRunLock(lockPath, ROLE_MOVE_END_COMMAND);
+  if (attempt.kind === "busy") {
+    warn(attempt.holder !== undefined
+      ? `Can't end it: ${attempt.holder.command} is running.`
+      : "Can't end it: another move start or program is running.");
+    return undefined;
+  }
+  if (attempt.kind !== "held") {
+    warn(`Can't end it: ${describeLockRefusal(attempt)}.`);
+    return undefined;
+  }
+  return { lock: attempt.lock, lockPath };
 }
 
-async function whoIsAtWork(environment: ConfigEnvironment, now: number): Promise<string | undefined> {
-  const seenAt = await programRunSeenAt(ROLE_MOVE_RUN, environment);
-  if (seenAt === undefined || Math.abs(now - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS) return undefined;
-  return `Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`;
+async function removeMoveServiceForEnd(
+  context: Context,
+  manager: ServiceManager,
+): Promise<Readonly<{ ok: true; removed: boolean }> | Readonly<{ ok: false }>> {
+  const target = moveTarget(context);
+  const launchersDir = target.kind === "windows-task"
+    ? (context.launchersDirectory ?? join(resolveHostInstallPaths(context.environment, "").cairnState, "launchers"))
+    : undefined;
+  const waitContext = { ...(context.progress === undefined ? {} : { progress: context.progress }), print: context.print, elapsed: true, heartbeat: true };
+  const removal = await installWait(
+    waitContext,
+    "removing the move service",
+    context.progressClock ?? installProgressClock,
+    () => removeOwnedMoveJob(manager, target, launchersDir),
+    (result) => result.ok,
+  );
+  if (!removal.ok) {
+    context.warn(`Can't end it: ${removal.message}`);
+    return { ok: false };
+  }
+  return { ok: true, removed: removal.removed };
+}
+
+/** Throws away what nobody goes on with, under the move lock after removing and confirming the OS job absent. */
+async function endMove(context: Context, giveUp?: string): Promise<number> {
+  const { environment, print, warn, now = Date.now } = context;
+  const held = await acquireEndLock(environment, warn);
+  if (held === undefined) return 1;
+  try {
+    await protectInstallLock(held.lockPath);
+    const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+    const run = reading.kind === "run" ? reading.run : undefined;
+    const entries = await readRecordEntries(environment);
+    const refusal = await whyNotEndUnderLock(run, entries, giveUp, context, now());
+    if (refusal !== undefined) {
+      for (const line of refusal) warn(line);
+      return 1;
+    }
+    const serviceRemoval = hasServiceManager(context)
+      ? await removeMoveServiceForEnd(context, serviceManagerFor(context))
+      : { ok: true as const, removed: false };
+    if (!serviceRemoval.ok) return 1;
+    const removedJob = serviceRemoval.removed;
+    const own = run === undefined ? undefined : ownEntry(run, entries);
+    if (own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
+    if (run !== undefined) for (const line of describe(run)) print(line);
+    const yes = await removeMoveYes(environment);
+    const plan = await removeHostMove(environment);
+    // A program that died while it asked leaves its question, which the next move would serve.
+    await removeMoveQuestion(environment);
+    await removeMoveAnswer(environment);
+    // Last, so that an end that broke off still shows the move.
+    const journal = await removeProgramRun(ROLE_MOVE_RUN, environment);
+    print(yes || plan || journal || removedJob ? "Ended." : "No move is running.");
+    if (run !== undefined) for (const line of leftBehind(run, entries)) print(line);
+    return 0;
+  } finally {
+    held.lock.release();
+  }
 }

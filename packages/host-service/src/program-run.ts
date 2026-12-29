@@ -126,7 +126,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     }
     if (direction === "again") return "again";
     if (direction === "on") {
-      await save({ end: "completed" });
+      await save({ end: "completed", reason: null });
       return "completed";
     }
   }

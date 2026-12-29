@@ -7,7 +7,8 @@ import { LEGACY_SNAPSHOT_PRODUCER_LABEL, resolveSnapshotProducerPaths, SNAPSHOT_
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { fixtureNodeProgram, treeBytes, deadSocket, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
-import { serviceName, type ServiceTarget } from "@cairn/host-service";
+import { launcherArgumentsLine, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, serviceName, type ServiceTarget } from "@cairn/host-service";
+import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import * as uninstallServices from "../src/uninstall-services.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
@@ -512,6 +513,94 @@ void test("CAI-3712: a host uninstall keeps an unmarked producer pair and remove
         assert.ok(fixture.output.some((line) => line.startsWith(`Kept ${path}: install found it and did not make it.`) && line.includes("Remove it with:")), fixture.output.join("\n"));
       }
     }
+  });
+});
+
+void test("CAI-7385: uninstall removes an owned cairn.role-move service and its journals on macOS and Windows, and refuses a foreign one", async () => {
+  // macOS: owned move service + journal removed.
+  await sandbox(async (fixture) => {
+    const moveSpec = roleMoveServiceSpec({
+      target: roleMoveServiceTarget("darwin"),
+      nodeProgram: fixtureNodeProgram,
+      cliPath: join(fixture.root, "release", "packages", "cli", "dist", "bin.js"),
+      role: "host", targetMachine: "next", number: 2, homeDirectory: fixture.paths.home,
+      logPath: join(fixture.paths.logDirectory, "role-move.log"),
+    });
+    assert.equal((await fixture.launchctl.manager.register(moveSpec)).outcome, "registered");
+    await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-2", steps: ["open"] }, fixture.context.environment);
+    const journalPath = resolveProgramRunPath(ROLE_MOVE_RUN, fixture.context.environment);
+    let journalPresentWhenStopped: boolean | undefined;
+    const baseContext = uninstallContext(fixture);
+    const baseManager = baseContext.manager!;
+    const wrappedContext = {
+      ...baseContext,
+      manager: {
+        ...baseManager,
+        remove: async (target: ServiceTarget, expected?: readonly import("@cairn/host-service").ServiceDefinition[]) => {
+          if (serviceName(target) === ROLE_MOVE_SERVICE_NAME) {
+            journalPresentWhenStopped = await lstat(journalPath).then(() => true, () => false);
+          }
+          return baseManager.remove(target, expected);
+        },
+      },
+    };
+    assert.equal(await runUninstallCommand(["--yes"], wrappedContext), 0, fixture.output.join("\n"));
+    assert.equal(journalPresentWhenStopped, true, "journal must still be on disk when uninstall stops the move job");
+    assert.equal(fixture.launchctl.loaded.has(ROLE_MOVE_SERVICE_NAME), false);
+    await assert.rejects(lstat(join(fixture.agents, `${ROLE_MOVE_SERVICE_NAME}.plist`)), { code: "ENOENT" });
+    await assert.rejects(lstat(journalPath), { code: "ENOENT" });
+  });
+
+  // macOS: foreign unrecorded cairn.role-move service is refused and kept.
+  await sandbox(async (fixture) => {
+    const foreignSpec = {
+      target: roleMoveServiceTarget("darwin"),
+      program: fixtureNodeProgram,
+      arguments: [join(fixture.root, "foreign.js")],
+      workingDirectory: fixture.paths.home,
+      environment: { HOME: fixture.paths.home },
+      agentCommands: [],
+      run: { kind: "every" as const, intervalSeconds: 60 },
+    };
+    assert.equal((await fixture.launchctl.manager.register(foreignSpec)).outcome, "registered");
+    assert.equal(await uninstall(fixture), 1);
+    assert.equal(fixture.launchctl.loaded.has(ROLE_MOVE_SERVICE_NAME), true);
+    assert.ok(fixture.output.some((line) => line.startsWith(`Left service ${ROLE_MOVE_SERVICE_NAME}: unrecorded.`)), fixture.output.join("\n"));
+  });
+
+  // Windows: owned move task + journal removed.
+  await sandbox(async (fixture) => {
+    const windows = await windowsServices(fixture);
+    const launcherPath = join(fixture.paths.cairnState, "launchers", `${ROLE_MOVE_SERVICE_NAME}.ps1`);
+    const winArgs = ["C:\\Cairn\\cli.js", "role-move", "run", "--role", "gateways", "--to", "gw-2", "--number", "3"];
+    const definitions = [
+      { path: `windows-task:\\${ROLE_MOVE_SERVICE_NAME}`, text: `Task/Actions/Exec/Command=${Buffer.from("powershell.exe").toString("base64")}\nTask/Actions/Exec/Arguments=${Buffer.from(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${launcherPath}"`).toString("base64")}\nTask/Settings/Enabled=dHJ1ZQ==` },
+      { path: launcherPath, text: ["$program = 'C:\\Cairn\\node.exe'", launcherArgumentsLine(winArgs), ""].join("\r\n") },
+    ];
+    await put(launcherPath, definitions[1]!.text);
+    windows.tasks.set(ROLE_MOVE_SERVICE_NAME, definitions);
+    windows.running.add(ROLE_MOVE_SERVICE_NAME);
+    await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-3", steps: ["open"] }, fixture.context.environment);
+    const winJournalPath = resolveProgramRunPath(ROLE_MOVE_RUN, fixture.context.environment);
+    let winJournalPresentWhenStopped: boolean | undefined;
+    const winBaseManager = windows.context.manager;
+    const winWrappedContext = {
+      ...windows.context,
+      manager: {
+        ...winBaseManager,
+        remove: async (target: ServiceTarget, expected?: readonly import("@cairn/host-service").ServiceDefinition[]) => {
+          if (serviceName(target) === ROLE_MOVE_SERVICE_NAME) {
+            winJournalPresentWhenStopped = await lstat(winJournalPath).then(() => true, () => false);
+          }
+          return winBaseManager.remove(target, expected);
+        },
+      },
+    };
+    assert.equal(await runUninstallCommand(["--yes"], winWrappedContext), 0, fixture.output.join("\n"));
+    assert.equal(winJournalPresentWhenStopped, true, "journal must still be on disk when Windows uninstall stops the move task");
+    assert.equal(windows.tasks.has(ROLE_MOVE_SERVICE_NAME), false);
+    await assert.rejects(lstat(launcherPath), { code: "ENOENT" });
+    await assert.rejects(lstat(winJournalPath), { code: "ENOENT" });
   });
 });
 

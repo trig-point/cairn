@@ -212,6 +212,12 @@ export function createLaunchdServiceManager(options: LaunchdServiceOptions = {})
       if (scope.problem !== undefined) return refused(serviceName(target), "replacement-blocked", scope.problem);
       return scope.current.manager.remove(target, expected);
     },
+    async removeSelf(target) {
+      const scope = await select(target);
+      if (scope.problem !== undefined) return refused(serviceName(target), "replacement-blocked", scope.problem);
+      if (scope.current === daemon) return refused(serviceName(target), "unsupported-target", "self-removal is only supported for LaunchAgents");
+      return scope.current.manager.removeSelf!(target);
+    },
     async start(target, expected) {
       const scope = await select(target);
       if (scope.problem !== undefined) return refused(serviceName(target), "replacement-blocked", scope.problem);
@@ -1181,6 +1187,32 @@ function createLaunchdDomain(options: LaunchdServiceOptions, daemon?: LaunchdDae
         return refused(name, "not-registered", `${name} is not registered`);
       }
       return finishRemoval(name, path, guard, existing);
+    },
+
+    // The move lock is what makes sure that the job is ours.
+    async removeSelf(target: ServiceTarget) {
+      const name = serviceName(target);
+      const unsupported = targetProblem(target, platform, "remove");
+      if (unsupported !== undefined) return refused(name, "unsupported-target", unsupported);
+      if (daemon !== undefined) return refused(name, "unsupported-target", "self-removal is only supported for LaunchAgents");
+      if (!LABEL_PATTERN.test(name)) return refused(name, "invalid-spec", `invalid launchd label: ${name}`);
+      const existing = await readDefinition(name);
+      if (typeof existing === "object") return failed(name, existing);
+      let loaded: boolean;
+      try { loaded = await isLoaded(name); }
+      catch (error) { return failed(name, { step: "read", message: errorText(error) }); }
+      if (!loaded && existing === undefined) return refused(name, "not-registered", `${name} is not registered`);
+      const path = definitionPathFor(name);
+      // Unlink the plist first: bootout delivers SIGTERM to this running job before returning.
+      try { await files.remove(path); }
+      catch (error) { return failed(name, { step: "delete", message: `${name} definition could not be deleted: ${errorText(error)}` }); }
+      if (loaded) {
+        const result = await runTool(launchctl, ["bootout", `${domain()}/${name}`]);
+        if (result.exitCode !== 0 && !missingLaunchdService(result, missingGui)) {
+          return failed(name, { step: "bootout", message: `launchctl bootout exited ${String(result.exitCode)}: ${result.stderr.trim()}` });
+        }
+      }
+      return { outcome: "removed", name, definitionPath: path };
     },
 
     async start(target: ServiceTarget, expected: readonly ServiceDefinition[]) {

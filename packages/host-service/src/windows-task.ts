@@ -587,6 +587,31 @@ export function createWindowsTaskServiceManager(options: WindowsTaskServiceOptio
       }
       return withGracefulStop(await removedResult(name, launcherPath), stop);
     },
+
+    // The move lock is what makes sure that the job is ours.
+    async removeSelf(target: ServiceTarget) {
+      const identity = windowsTaskIdentity(target, options.launcherDirectory);
+      if ("outcome" in identity) return identity;
+      const { name, launcherPath } = identity;
+      const unsupported = targetProblem(target, platform, "remove");
+      if (unsupported !== undefined) return refused(name, "unsupported-target", unsupported);
+      const intervalPath = `${launcherPath}.interval`;
+      const outcome = await run("remove-self", removeSelfScript(name, launcherPath, intervalPath), name);
+      if ("failure" in outcome) {
+        const partial = outcome.answer === undefined ? undefined : formatRemoveSelfIncomplete(name, launcherPath, intervalPath, outcome.answer, outcome.failure.message);
+        return failed(name, partial === undefined ? outcome.failure : { step: outcome.failure.step, message: partial });
+      }
+      const { status, step, taskRemains, launcherRemains, intervalRemains } = outcome.answer;
+      if (status === "not-registered") {
+        return refused(name, "not-registered", `${name} is not a scheduled task, so there is nothing to remove`);
+      }
+      if (status === "removed" && taskRemains === false && launcherRemains === false && intervalRemains === false) {
+        return removedResult(name, launcherPath);
+      }
+      const partial = formatRemoveSelfIncomplete(name, launcherPath, intervalPath, outcome.answer);
+      if (partial === undefined) return failed(name, unreadable("remove-self", outcome.answer));
+      return failed(name, { step: typeof step === "string" && step !== "" ? step : "verify", message: partial });
+    },
   };
 }
 
@@ -1220,6 +1245,125 @@ ${jobReadBackLines(name)}
   Emit @{ status = 'removed'; taskRemains = ($null -ne (Find-Task $name)); launcherRemains = (Test-Path -LiteralPath $launcherPath); jobActive = $jobActive }
 } catch {
   Emit @{ status = 'failed'; step = $step; message = $_.Exception.Message }
+  exit 1
+}
+`;
+}
+
+function formatRemoveSelfIncomplete(
+  name: WindowsTaskName,
+  launcherPath: string,
+  intervalPath: string,
+  answer: Readonly<Record<string, unknown>>,
+  fallbackError?: string,
+): string | undefined {
+  const { status, errors, taskRemains, launcherRemains, intervalRemains } = answer;
+  if (status !== "incomplete" && status !== "failed") return undefined;
+  const known = (value: unknown): boolean | undefined => typeof value === "boolean" ? value : undefined;
+  const task = known(taskRemains);
+  const launcher = known(launcherRemains);
+  const interval = known(intervalRemains);
+  const left = [
+    task === true ? "the scheduled task" : undefined,
+    launcher === true ? `the launcher ${launcherPath}` : undefined,
+    interval === true ? `the interval seed ${intervalPath}` : undefined,
+  ].filter((item): item is string => item !== undefined);
+  const details = Array.isArray(errors) && errors.length > 0
+    ? errors.filter((entry): entry is string => typeof entry === "string")
+    : fallbackError === undefined ? [] : [fallbackError];
+  const prefix = task === false && left.length > 0
+    ? `the scheduled task ${name} is gone, but left behind ${left.join(" and ")}`
+    : left.length > 0
+      ? `after self-removal Windows still shows ${left.join(" and ")}`
+      : `self-removal of ${name} did not finish`;
+  return details.length > 0 ? `${prefix} (${details.join("; ")})` : prefix;
+}
+
+// Proven self-removal order: disable, unregister, launcher, interval. Never stops its own job so this process finishes cleanly.
+function removeSelfScript(name: WindowsTaskName, launcherPath: string, intervalPath: string): string {
+  return `$name = ${quote(name)}
+$launcherPath = ${quote(launcherPath)}
+$intervalPath = ${quote(intervalPath)}
+$errors = New-Object System.Collections.Generic.List[string]
+$firstStep = $null
+$step = 'find'
+$taskRemains = $null
+$launcherRemains = $null
+$intervalRemains = $null
+try {
+  $hadTask = $null -ne (Find-Task $name)
+  $step = 'check-files'
+  $hadLauncher = Test-Path -LiteralPath $launcherPath
+  $hadInterval = Test-Path -LiteralPath $intervalPath
+  if (-not $hadTask -and -not $hadLauncher -and -not $hadInterval) {
+    Emit @{ status = 'not-registered' }
+    exit 0
+  }
+  $taskCleared = -not $hadTask
+  if ($hadTask) {
+    $step = 'disable'
+    $disabled = $false
+    try { Disable-ScheduledTask -TaskPath '\\' -TaskName $name | Out-Null; $disabled = $true }
+    catch { $firstStep = $step; $errors.Add("$($step): $($_.Exception.Message)") }
+    if ($disabled) {
+      $step = 'unregister'
+      $unregistered = $false
+      try { Unregister-ScheduledTask -TaskPath '\\' -TaskName $name -Confirm:$false; $unregistered = $true }
+      catch { $firstStep = $step; $errors.Add("$($step): $($_.Exception.Message)") }
+      if ($unregistered) {
+        $step = 'check-after-unregister'
+        try { $taskCleared = $null -eq (Find-Task $name) }
+        catch { if ($null -eq $firstStep) { $firstStep = $step }; $errors.Add("$($step): $($_.Exception.Message)") }
+      }
+      if (-not $taskCleared) {
+        if ($null -eq $firstStep) { $firstStep = 'unregister' }
+        $step = 're-enable'
+        try { Enable-ScheduledTask -TaskPath '\\' -TaskName $name | Out-Null }
+        catch { $errors.Add("$($step): $($_.Exception.Message)") }
+        $step = 'check-after-re-enable'
+        try {
+          if ($null -eq (Find-Task $name)) { $taskCleared = $true }
+        } catch { $errors.Add("$($step): $($_.Exception.Message)") }
+      }
+    }
+  }
+  $taskRemains = -not $taskCleared
+  if ($taskCleared) {
+    if (Test-Path -LiteralPath $launcherPath) {
+      $step = 'delete-launcher'
+      try { Remove-Item -LiteralPath $launcherPath -Force }
+      catch { if ($null -eq $firstStep) { $firstStep = $step }; $errors.Add("$($step): $($_.Exception.Message)") }
+    }
+    if (Test-Path -LiteralPath $intervalPath) {
+      $step = 'delete-interval'
+      try { Remove-Item -LiteralPath $intervalPath -Force }
+      catch { if ($null -eq $firstStep) { $firstStep = $step }; $errors.Add("$($step): $($_.Exception.Message)") }
+    }
+  }
+  $step = 'read-back'
+  $taskRemains = $null -ne (Find-Task $name)
+  $launcherRemains = Test-Path -LiteralPath $launcherPath
+  $intervalRemains = Test-Path -LiteralPath $intervalPath
+  Emit @{
+    status = $(if ($errors.Count -eq 0 -and -not $taskRemains -and -not $launcherRemains -and -not $intervalRemains) { 'removed' } else { 'incomplete' })
+    step = $firstStep
+    errors = @($errors)
+    taskRemains = $taskRemains
+    launcherRemains = $launcherRemains
+    intervalRemains = $intervalRemains
+  }
+} catch {
+  if ($null -eq $firstStep) { $firstStep = $step }
+  $errors.Add("$($step): $($_.Exception.Message)")
+  Emit @{
+    status = 'failed'
+    step = $firstStep
+    message = ($errors -join '; ')
+    errors = @($errors)
+    taskRemains = $taskRemains
+    launcherRemains = $launcherRemains
+    intervalRemains = $intervalRemains
+  }
   exit 1
 }
 `;

@@ -844,6 +844,14 @@
       "arguments": "launch",
       "reason": "revokeMachine: a parameter reaches readConfig; stores a PowerShell value callers can reach"
     },
+    "packages/cli/src/role-move-command.ts#runRoleMoveCommand": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runRoleMoveCommand: a parameter reaches runStart"
+    },
     "packages/cli/src/setup-adopt.ts#adoptExistingConnector": {
       "value": [
         ""
@@ -2601,7 +2609,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "createWindowsTaskServiceManager: a parameter reaches ownedRemovalRunner; stores a PowerShell value callers can reach"
+      "reason": "createWindowsTaskServiceManager: a parameter reaches run; stores a PowerShell value callers can reach"
     },
     "packages/host-service/src/windows-task.ts#launcherRunsProgram": {
       "value": [
@@ -3315,8 +3323,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 41,
-      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runReviewRepairCommand in runCli; runRevokeCommand in runCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 43,
+      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runReviewRepairCommand in runCli; runRevokeCommand in runCli; runRoleMoveCli in runCli; runRoleMoveCommand in runRoleMoveCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -3533,6 +3541,10 @@
     "packages/cli/src/revoke.ts": {
       "count": 56,
       "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless; observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in finishRevoke; readCleanup in observeRowless; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readHost; readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; reload in finishRevoke; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
+    },
+    "packages/cli/src/role-move-command.ts": {
+      "count": 10,
+      "reason": "createWindowsTaskServiceManager in serviceManagerFor; endMove in runRoleMoveCommand; runStart in runRoleMoveCommand; runWorker in runRoleMoveCommand; serviceManagerFor in endMove; serviceManagerFor in runStart; serviceManagerFor in runWorker; serviceManagerFor in showOpenMove; showMove in runRoleMoveCommand; showOpenMove in showMove"
     },
     "packages/cli/src/setup-adopt.ts": {
       "count": 3,
@@ -3975,8 +3987,8 @@
       "reason": "a PowerShell string in windowsTaskXml (2)"
     },
     "packages/host-service/src/windows-task.ts": {
-      "count": 106,
-      "reason": "awaitReceipt in putBack; awaitReceipt in register; awaitReceipt in replaceTask; createWindowsAgentCliResolver in createWindowsTaskServiceManager; createWindowsAgentCliResolver in prepare; disable in remove; disable in replaceTask; disable in stop; disable in undoRegistration; disable in undoReplacement; discardHost in register; discardHost in replace; discardHost in undoRegistration; guardReplacement in replace; hashHostFile in hostProblem; hashHostFile in readHostHealth; hostProblem in putBack; hostProblem in register; hostProblem in replaceTask; ownedRemovalRunner in remove; ownedRemovalRunner in replaceTask; ownedRemovalRunner in stop; ownedRemovalRunner in undoRegistration; ownedRemovalRunner in undoReplacement; prepare in register; prepare in render; prepare in replace; putBack in replaceTask (2); putBack in undoReplacement; readHostHealth in readStableTask; renderPrepared in guardReplacement; renderPrepared in register; renderPrepared in render; replaceTask in replace; revalidate in guardReplacement; revalidate in register; run in discardHost; run in guardReplacement; run in hashHostFile; run in hostProblem; run in inspect; run in prepare; run in putBack; run in readHostHealth; run in readStableTask (2); run in reapHosts; run in register; run in remove; run in renderPrepared; run in replace; run in replaceTask; run in start; run in undoRegistration; run in verifyPair; runScript in checkWindowsTaskTimeLimits; runScript in disable; runScript in remove; runScript in run; runToolProcess in awaitReceipt (2); runToolProcess in checkWindowsTaskTimeLimits; runToolProcess in createWindowsTaskServiceManager (2); runToolProcess in disable (2); runToolProcess in ownedRemovalRunner; runToolProcess in remove (5); runToolProcess in replaceTask (3); runToolProcess in resolveTaskHost; runToolProcess in run; runToolProcess in stop; runToolProcess in undoRegistration (4); runToolProcess in undoReplacement (4); samePathOrdinalIgnoreCase in launcherRunsProgram; scriptInvocation in ownedRemovalRunner (5); stopTaskJob in remove; stopTaskJob in replaceTask; stopTaskJob in stop; stopTaskJob in undoRegistration; stopTaskJob in undoReplacement; undoRegistration in register (2); undoReplacement in replaceTask; verifyPair in prepare; verifyPair in revalidate; windowsTaskHostAsset in packagedTaskHost; windowsTaskXml in prepare; withPowerShellScript in ownedRemovalRunner"
+      "count": 107,
+      "reason": "awaitReceipt in putBack; awaitReceipt in register; awaitReceipt in replaceTask; createWindowsAgentCliResolver in createWindowsTaskServiceManager; createWindowsAgentCliResolver in prepare; disable in remove; disable in replaceTask; disable in stop; disable in undoRegistration; disable in undoReplacement; discardHost in register; discardHost in replace; discardHost in undoRegistration; guardReplacement in replace; hashHostFile in hostProblem; hashHostFile in readHostHealth; hostProblem in putBack; hostProblem in register; hostProblem in replaceTask; ownedRemovalRunner in remove; ownedRemovalRunner in replaceTask; ownedRemovalRunner in stop; ownedRemovalRunner in undoRegistration; ownedRemovalRunner in undoReplacement; prepare in register; prepare in render; prepare in replace; putBack in replaceTask (2); putBack in undoReplacement; readHostHealth in readStableTask; renderPrepared in guardReplacement; renderPrepared in register; renderPrepared in render; replaceTask in replace; revalidate in guardReplacement; revalidate in register; run in discardHost; run in guardReplacement; run in hashHostFile; run in hostProblem; run in inspect; run in prepare; run in putBack; run in readHostHealth; run in readStableTask (2); run in reapHosts; run in register; run in remove; run in removeSelf; run in renderPrepared; run in replace; run in replaceTask; run in start; run in undoRegistration; run in verifyPair; runScript in checkWindowsTaskTimeLimits; runScript in disable; runScript in remove; runScript in run; runToolProcess in awaitReceipt (2); runToolProcess in checkWindowsTaskTimeLimits; runToolProcess in createWindowsTaskServiceManager (2); runToolProcess in disable (2); runToolProcess in ownedRemovalRunner; runToolProcess in remove (5); runToolProcess in replaceTask (3); runToolProcess in resolveTaskHost; runToolProcess in run; runToolProcess in stop; runToolProcess in undoRegistration (4); runToolProcess in undoReplacement (4); samePathOrdinalIgnoreCase in launcherRunsProgram; scriptInvocation in ownedRemovalRunner (5); stopTaskJob in remove; stopTaskJob in replaceTask; stopTaskJob in stop; stopTaskJob in undoRegistration; stopTaskJob in undoReplacement; undoRegistration in register (2); undoReplacement in replaceTask; verifyPair in prepare; verifyPair in revalidate; windowsTaskHostAsset in packagedTaskHost; windowsTaskXml in prepare; withPowerShellScript in ownedRemovalRunner"
     },
     "packages/host-service/src/windows-tunnel-strays.ts": {
       "count": 14,
