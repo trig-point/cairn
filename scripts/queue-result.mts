@@ -14,7 +14,7 @@ type RequestCheck = (url: string, options: RequestInit) => Promise<Response>;
 type BundleMember = { number: number; head: string };
 type BundleCheck = { id: number; member: BundleMember };
 type CheckEndpoint = { repositoryApi: string; token: string; runUrl: string };
-type CheckRun = { id: number; name: string; head_sha: string; status: string; conclusion?: string | null; app?: { id: number }; details_url?: string | null };
+type CheckRun = { id: number; name: string; head_sha: string; status: string; conclusion?: string | null; app?: { id: number }; output?: { summary?: string | null } | null };
 type PollOptions = { now?: () => number; wait?: (milliseconds: number) => Promise<void>; progress?: (message: string) => void };
 const guardrailsDeadlineMs = 90_000;
 const checkRequestTimeoutMs = 5_000;
@@ -105,10 +105,10 @@ async function retryCheck<Answer>(operation: () => Promise<Answer>, recover?: (e
   }
 }
 
-function checkReceipt(value: unknown, member: BundleMember, runUrl: string, status: string, conclusion?: string): number {
+function checkReceipt(value: unknown, member: BundleMember, summary: string, status: string, conclusion?: string): number {
   const receipt = value as CheckRun | null;
   if (!receipt || !Number.isSafeInteger(receipt.id) || receipt.id <= 0 || receipt.name !== resultName || receipt.head_sha !== member.head ||
-    receipt.app?.id !== githubActionsApp || receipt.details_url !== runUrl || receipt.status !== status ||
+    receipt.app?.id !== githubActionsApp || receipt.output?.summary !== summary || receipt.status !== status ||
     (conclusion === undefined ? receipt.conclusion != null : receipt.conclusion !== conclusion)) {
     throw new Error(`GitHub did not confirm the Actions ci-result on the tested head for PR #${member.number}`);
   }
@@ -123,9 +123,11 @@ export async function publishBundleChecks(history: string, head: string, base: s
   await awaitGuardrails(api, head, poll);
   const created: BundleCheck[] = [];
   let unresolvedCreate: BundleMember | undefined;
+  const summaryFor = (member: BundleMember) =>
+    `Tested PR #${member.number} at ${member.head} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl})`;
   const complete = ({ id, member }: BundleCheck, conclusion: "success" | "failure") => retryCheck(async () => {
     const receipt = await api("PATCH", `/check-runs/${id}`, 200, { status: "completed", conclusion }, `Updating ${resultName} for PR #${member.number}`);
-    if (checkReceipt(receipt, member, endpoint.runUrl, "completed", conclusion) !== id) throw new Error(`GitHub returned a different check for PR #${member.number}`);
+    if (checkReceipt(receipt, member, summaryFor(member), "completed", conclusion) !== id) throw new Error(`GitHub returned a different check for PR #${member.number}`);
   });
   const rollbackChecks = async (checks: BundleCheck[]) => {
     const results = await Promise.allSettled(checks.map(check => complete(check, "failure")));
@@ -134,8 +136,8 @@ export async function publishBundleChecks(history: string, head: string, base: s
   const recoverCreate = async (member: BundleMember, createError: unknown) => {
     try {
       const checks = await actionsChecks(api, member.head, resultName);
-      if (checks.some(check => check.details_url === undefined)) throw new Error("GitHub omitted the check run details URL");
-      const owned = checks.filter(check => check.details_url === endpoint.runUrl && !(check.status === "completed" && check.conclusion === "failure"));
+      const summary = summaryFor(member);
+      const owned = checks.filter(check => check.output?.summary === summary && !(check.status === "completed" && check.conclusion === "failure"));
       const failures = await rollbackChecks(owned.map(({ id }) => ({ id, member })));
       if (failures.length) throw new AggregateError(failures.map(failure => failure.error), "Could not close unconfirmed check runs");
     } catch (error) {
@@ -145,10 +147,11 @@ export async function publishBundleChecks(history: string, head: string, base: s
   };
   try {
     for (const member of members) {
+      const summary = summaryFor(member);
       const id = await retryCheck(async () => checkReceipt(await api("POST", "/check-runs", 201, {
-        name: resultName, head_sha: member.head, status: "in_progress", details_url: endpoint.runUrl,
-        output: { title: "Merge queue CI", summary: `Tested PR #${member.number} at ${member.head} in bundle ${head}.` },
-      }, `Creating ${resultName} for PR #${member.number}`), member, endpoint.runUrl, "in_progress"), error => recoverCreate(member, error));
+        name: resultName, head_sha: member.head, status: "in_progress",
+        output: { title: "Merge queue CI", summary },
+      }, `Creating ${resultName} for PR #${member.number}`), member, summary, "in_progress"), error => recoverCreate(member, error));
       created.push({ id, member });
     }
     for (const check of created) {

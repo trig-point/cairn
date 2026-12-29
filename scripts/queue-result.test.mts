@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { publishBundleChecks } from "./queue-result.mts";
 
 // The first-parent history of the no-draft trial bundle, from its tested push.
@@ -15,9 +16,17 @@ const history = [
   second, `${first} ${testedHeads[1]}`, "Merge of PR 20",
   first, `${base} ${oldHead}`, "Merge of PR 19", "",
 ].join("\0");
-const endpoint = { repositoryApi: "/repos/owner/repo", token: "fixture", runUrl: "/actions/runs/42" };
-type ActionCheck = { id: number; name: string; head_sha: string; status: string; conclusion?: string; details_url?: string; app: { id: number } };
+const repositoryUrl = GITHUB_WEB_ORIGIN + "/owner/repo";
+const endpoint = { repositoryApi: "/repos/owner/repo", token: "fixture", runUrl: repositoryUrl + "/actions/runs/42" };
+type ActionCheck = { id: number; name: string; head_sha: string; status: string; conclusion?: string; details_url?: string; output?: { title?: string; summary?: string | null } | null; app?: { id: number } };
 type RequestOverride = (path: string, options: RequestInit, checks: ActionCheck[]) => Response | undefined;
+
+function rememberCheck(checks: ActionCheck[], request: ActionCheck): ActionCheck {
+  const id = checks.length + 2;
+  const check = { ...request, id, app: request.app ?? { id: 15368 }, details_url: repositoryUrl + "/runs/" + id };
+  checks.push(check);
+  return check;
+}
 
 function checksApi(override?: RequestOverride) {
   const checks: ActionCheck[] = [];
@@ -41,10 +50,8 @@ function checksApi(override?: RequestOverride) {
       assert.equal(path, `${endpoint.repositoryApi}/check-runs`);
       assert.equal(check.name, "ci-result");
       assert.equal(check.status, "in_progress");
-      assert.equal(check.details_url, endpoint.runUrl);
-      const created = { ...check, id: checks.length + 2, app: { id: 15368 } };
-      checks.push(created);
-      return Promise.resolve(Response.json(created, { status: 201 }));
+      assert.ok(!("details_url" in check));
+      return Promise.resolve(Response.json(rememberCheck(checks, check), { status: 201 }));
     }
     assert.equal(options.method, "PATCH");
     const id = Number(path.split("/").at(-1));
@@ -61,6 +68,10 @@ void test("a bundle posts checks to its tested second parents even when a PR has
   const receipt = await publishBundleChecks(history, head, base, endpoint, api.request);
   assert.deepEqual(receipt.map(member => member.number), [19, 20, 21]);
   assert.deepEqual(api.checks.map(check => check.head_sha), testedHeads);
+  assert.deepEqual(api.checks.map(check => check.details_url), [2, 3, 4].map(id => repositoryUrl + "/runs/" + id));
+  for (const [index, check] of api.checks.entries()) {
+    assert.equal(check.output?.summary, `Tested PR #${19 + index} at ${testedHeads[index]} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl})`);
+  }
   assert.ok(api.checks.every(check => check.conclusion === "success" && check.head_sha !== newerHead));
   assert.ok(!api.requests.some(path => path.includes("/pulls/")));
 });
@@ -76,14 +87,13 @@ void test("a broken or incomplete bundle history posts no checks", async () => {
 });
 
 void test("a publish reply must confirm the GitHub Actions check on the exact tested head", async () => {
-  for (const override of [{ head_sha: newerHead }, { app: { id: 42 } }, { details_url: "/actions/runs/99" }, { conclusion: "neutral" }]) {
+  for (const override of [{ head_sha: newerHead }, { app: { id: 42 } }, { output: { summary: "Unexpected run" } }, { conclusion: "neutral" }]) {
     const api = checksApi((_path, options, checks) => {
       if (options.method !== "POST") return undefined;
       assert.ok(typeof options.body === "string");
       const check = JSON.parse(options.body) as ActionCheck;
       if (check.head_sha !== oldHead) return undefined;
-      const created = { ...check, id: checks.length + 2, app: { id: 15368 } };
-      checks.push(created);
+      const created = rememberCheck(checks, check);
       return Response.json({ ...created, ...override }, { status: 201 });
     });
     await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /did not confirm/u);
@@ -166,22 +176,33 @@ void test("unconfirmed creates close only this run's checks before retrying or g
       if (check.head_sha !== oldHead) return undefined;
       attempts += 1;
       if (attempts === 1) {
-        for (const other of [{ details_url: "/actions/runs/99" }, { head_sha: newerHead }, { app: { id: 42 } }, { name: "another-check" }]) {
-          checks.push({ ...check, id: checks.length + 2, app: { id: 15368 }, status: "completed", conclusion: "success", ...other });
-        }
+        const { output, ...withoutOutput } = check;
+        const summary = output?.summary;
+        assert.ok(summary);
+        const unrelated = [
+          { ...check, output: { summary: summary.replace(endpoint.runUrl, repositoryUrl + "/actions/runs/99") } },
+          { ...check, output: { summary: summary.replace(head, newerHead) } },
+          { ...check, output: { summary: summary.replace("#19", "#29") } },
+          { ...check, output: { summary: summary.replace(oldHead, newerHead) } },
+          { ...check, head_sha: newerHead },
+          { ...check, app: { id: 42 } },
+          { ...check, name: "another-check" },
+          withoutOutput,
+        ];
+        for (const other of unrelated) rememberCheck(checks, { ...other, status: "completed", conclusion: "success" });
       } else {
         assert.equal(checks.at(-1)?.conclusion, "failure", "the first unconfirmed check should be closed before the retry");
         if (!giveUp) return undefined;
       }
-      checks.push({ ...check, id: checks.length + 2, app: { id: 15368 } });
+      rememberCheck(checks, check);
       return new Response(null, { status: 502 });
     });
     const result = publishBundleChecks(history, head, base, endpoint, api.request);
     if (giveUp) await assert.rejects(result, /failed twice.*502/u);
     else await result;
     assert.equal(attempts, 2);
-    assert.deepEqual(api.checks.slice(0, 4).map(check => check.conclusion), ["success", "success", "success", "success"]);
-    assert.deepEqual(api.checks.slice(4).map(check => check.conclusion), giveUp ? ["failure", "failure"] : ["failure", "success", "success", "success"]);
+    assert.deepEqual(api.checks.slice(0, 8).map(check => check.conclusion), Array.from({ length: 8 }, () => "success"));
+    assert.deepEqual(api.checks.slice(8).map(check => check.conclusion), giveUp ? ["failure", "failure"] : ["failure", "success", "success", "success"]);
   }
 });
 
