@@ -298,5 +298,5 @@ void test("plain ruling list says when clearing words were not stored", { timeou
   const exitCode = await runRulingCommand(["list", "--include-ended"], { stdin: Readable.from([]), environment,
     print: text => { printed.push(text); return Promise.resolve(); }, warn: () => undefined });
   assert.equal(exitCode, 0);
-  assert.match(printed.join(""), /^  Ended with: not stored$/mu);
+  assert.match(printed.join(""), /^ {2}Ended with: not stored$/mu);
 });
