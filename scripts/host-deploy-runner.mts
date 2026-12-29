@@ -1359,6 +1359,13 @@ async function announceUpdate({ go, paths, receipt }: Pick<Run, "go" | "paths" |
   } catch (error) { receipt.updateNoticeProblem = message(error); }
 }
 
+function clearUpdateNotice(receipt: Record<string, unknown>, keepPath = false): void {
+  if (typeof receipt.updateNotice !== "string") return;
+  const notice = receipt.updateNotice;
+  if (!keepPath) delete receipt.updateNotice;
+  try { rmSync(notice, { force: true }); } catch (error) { receipt.updateNoticeProblem = message(error); }
+}
+
 /**
  * Stops the Cairn tasks and saves the host's state with the target's command into a new private folder. On a failure it starts
  * the tasks again: a host back on the rollback release is Refused; anything else is FAILED.
@@ -1406,11 +1413,18 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   catch (error) { throw new Refused(`running tasks are unreadable: ${message(error)}`, { cause: error }); }
   // The reads may take their whole time. Outside the try, because no task has stopped yet.
   requireTimeToSwitch({ left, receipt });
-  const lookedAt = io.now();
-  if (liveJudges(checked) !== undefined) return undefined;
-  run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
-  try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
   await announceUpdate({ go, paths, receipt }, io);
+  let lookedAt: number;
+  try {
+    requireTimeToSwitch({ left, receipt });
+    lookedAt = io.now();
+    if (liveJudges(checked) !== undefined) { clearUpdateNotice(receipt); return undefined; }
+    run.go = { ...go, expectedTasks: [...new Set([...go.expectedTasks, ...running])] };
+    try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
+  } catch (error) {
+    clearUpdateNotice(receipt);
+    throw error;
+  }
   let stopped = false;
   try {
     step("stop-tasks");
@@ -1834,11 +1848,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
       }
     }
     // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
-    if (typeof receipt.updateNotice === "string") {
-      try {
-        rmSync(receipt.updateNotice, { force: true });
-      } catch (error) { receipt.updateNoticeProblem = message(error); }
-    }
+    clearUpdateNotice(receipt, true);
     const body = `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     for (const folder of folders) (over ? replaceFile : writeOnce)(join(folder, `${digest}.json`), body);
     return EXIT_CODES[outcome];

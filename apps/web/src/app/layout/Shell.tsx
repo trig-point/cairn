@@ -315,7 +315,7 @@ function useBuildRevisionBanner(): ReactNode {
   return (
     <BuildRevisionNotice
       onDismiss={buildRevisionContext.dismiss}
-      onReload={() => window.location.reload()}
+      onReload={buildRevisionContext.reload}
     />
   );
 }

@@ -1,7 +1,6 @@
 import {
   LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
 } from "@cairn/contract";
-import { clearKeptDrafts } from "../../shared/keptDrafts.ts";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
 const PENDING_SIGN_OUT_KEY = "cairn.pending-sign-outs";
@@ -135,8 +134,7 @@ async function finishSignOut(signIn: string, send: typeof fetch, storage: SignIn
 }
 
 /** Keeps a sign-out available across reloads before removing it from active use. */
-export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch, storage = browserStorage(), draftStorage?: Pick<Storage, "removeItem">): Promise<string> {
-  clearKeptDrafts(draftStorage);
+export async function endLocalSignIn(signIn: string, send: typeof fetch = fetch, storage = browserStorage()): Promise<string> {
   try {
     if (storage === undefined) throw new Error("Sign-out storage unavailable");
     savePendingSignOuts(storage, [...new Set([...pendingSignOuts(storage), signIn])]);

@@ -42,28 +42,42 @@ export function resetChangedFields(): void {
   changed.clear();
 }
 
-/** True when any still-mounted changed field holds unsent text, a password, a picked file, or a marked choice. */
-export function changedFieldsHoldUnsentWork(hasMarker = (): boolean => typeof document !== "undefined" && document.querySelector("[data-unsent-work]") !== null): boolean {
-  if (hasMarker()) return true;
+/** The one check asked at reload time: true when any open field, picked file, marked choice, or store work would be lost. */
+export function isSomethingOpen(extraOpen?: () => boolean): boolean {
+  if (typeof document !== "undefined" && document.querySelector("[data-unsent-work]") !== null) return true;
   for (const field of [...changed]) {
     if (field.isConnected === false) { changed.delete(field); continue; }
     if (field.type === "file") { if ((field.files?.length ?? 0) > 0) return true; continue; }
     const current = field.value ?? field.textContent ?? "";
     if (current.trim() !== "" && current !== (initialValues.get(field) ?? field.defaultValue ?? "")) return true;
   }
-  return false;
+  return extraOpen?.() === true;
+}
+
+/** Keeps message-box text and reloads when the person clicks the build banner's Reload button. */
+export function reloadWithDrafts(
+  storage: Pick<Storage, "setItem">,
+  keepDrafts: (storage: Pick<Storage, "setItem">) => void,
+  reload: () => void,
+): void {
+  try {
+    keepDrafts(storage);
+  } catch (error) {
+    console.warn("drafts not kept before reload", error);
+  }
+  reload();
 }
 
 export type UpdateReload = Readonly<{
   storage: Pick<Storage, "getItem" | "setItem">;
-  hasUncarriedWork: () => boolean;
+  isOpen: () => boolean;
   keepDrafts: (storage: Pick<Storage, "setItem">) => void;
   reload: () => void;
 }>;
 
-/** Decides whether the page may reload itself once for a build without losing unsent work. */
-export function reloadForBuild(revision: string, { storage, hasUncarriedWork, keepDrafts, reload }: UpdateReload): boolean {
-  if (changedFieldsHoldUnsentWork() || hasUncarriedWork()) return false;
+/** Decides whether the page may reload itself once for a build without losing open work. */
+export function reloadForBuild(revision: string, { storage, isOpen, keepDrafts, reload }: UpdateReload): boolean {
+  if (isSomethingOpen(isOpen)) return false;
   try {
     if (storage.getItem(RELOADED_FOR_KEY) === revision) return false;
     storage.setItem(RELOADED_FOR_KEY, revision);

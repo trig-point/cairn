@@ -14,10 +14,19 @@ import type { InputLineRows } from "@cairn/contract";
 
 import { clearPhotoNote, refusePhoto, takePhotoNote, type PhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
-import { keepDrafts, onClearKeptDrafts, takeDrafts, takeDroppedPrompt, type KeptComposerDraft } from "../../shared/keptDrafts.ts";
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.ts";
 import { useFleetSource } from "../../shared/fleet/source.ts";
+
+const KEPT_DRAFTS_KEY = "cairn.drafts-kept";
+
+type KeptComposerDraft = Readonly<{
+  paneKey: string;
+  text: string;
+  route: string | null;
+  terminalId?: string;
+  occurrenceIds?: readonly string[];
+}>;
 
 /** A sent message, kept until the machine says whether it refused it. */
 export type HeldDraft = Readonly<{ requestId: string; text: string; route: string; drafts: readonly DraftAttachment[] }> & {
@@ -96,12 +105,12 @@ export class ComposerDrafts {
     this.#createImages = createImages;
   }
 
-  /** True when a reload would lose attached pictures or an in-flight/refused picture send; never for a lost-photo note or settled sends. */
+  /** True when a reload would lose attached pictures or an unsettled held send; never for a lost-photo note or settled sends. */
   public holdsUncarried(sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean {
     return [...this.#drafts.values()].some((draft) => draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading
       || draft.held.some((sent) => {
         const status = sendStore?.get(sent.requestId)?.status;
-        return status === "sent" || (sent.drafts.length > 0 && status === "failed");
+        return status === "sent" || status === "unknown" || status === "failed";
       }));
   }
 
@@ -110,12 +119,18 @@ export class ComposerDrafts {
       const owner = this.#owners.get(paneKey);
       return { paneKey, text, route, ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }) };
     });
-    keepDrafts(storage, composers);
+    storage.setItem(KEPT_DRAFTS_KEY, JSON.stringify(composers));
   }
 
   public restore(storage: Pick<Storage, "getItem" | "removeItem">): void {
-    for (const { paneKey, text, route, terminalId, occurrenceIds } of takeDrafts(storage).composers) {
-      this.#drafts.set(paneKey, { id: this.#nextId, paneKey, photoLost: false, text, route, images: this.#createImages(), held: [] });
+    const stored = storage.getItem(KEPT_DRAFTS_KEY);
+    if (stored === null) return;
+    storage.removeItem(KEPT_DRAFTS_KEY);
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return;
+    for (const { paneKey, text, route, terminalId, occurrenceIds } of parsed as KeptComposerDraft[]) {
+      if (typeof paneKey !== "string" || typeof text !== "string" || text === "") continue;
+      this.#drafts.set(paneKey, { id: this.#nextId, paneKey, photoLost: false, text, route: route ?? null, images: this.#createImages(), held: [] });
       this.#nextId += 1;
       if (terminalId !== undefined) this.#owners.set(paneKey, { terminalId, occurrenceIds: new Set(occurrenceIds) });
     }
@@ -135,14 +150,11 @@ export class ComposerDrafts {
     const existing = this.#drafts.get(paneKey);
     // An unclaimed draft was opened under another agent, so the returning owner's text replaces it.
     if (existing !== undefined && (lost === null || this.#owners.has(paneKey))) {
-      const dropped = existing.text === "" && typeof occupant.sessionId === "string" ? takeDroppedPrompt(occupant.machine, occupant.sessionId) : undefined;
-      if (dropped !== undefined) { existing.text = dropped; existing.route = "prompt"; }
       return existing;
     }
-    const dropped = lost === null && typeof occupant.sessionId === "string" ? takeDroppedPrompt(occupant.machine, occupant.sessionId) : undefined;
     const created: ComposerDraft = {
       id: this.#nextId, paneKey, photoLost: lost !== null,
-      text: lost?.text ?? dropped ?? "", route: lost?.route ?? (dropped === undefined ? null : "prompt"), images: this.#createImages(), held: [],
+      text: lost?.text ?? "", route: lost?.route ?? null, images: this.#createImages(), held: [],
     };
     this.#nextId += 1;
     this.#drafts.set(paneKey, created);
@@ -228,20 +240,6 @@ export class ComposerDrafts {
     }
   }
 
-  public clear(): void {
-    for (const draft of this.#drafts.values()) {
-      draft.images.dispose();
-      for (const held of draft.held) draft.images.discard(held.drafts);
-      draft.held = [];
-    }
-    this.#drafts.clear();
-    this.#owners.clear();
-    this.#handledDepartures.clear();
-    this.#lostPhoto = null;
-    if (typeof sessionStorage !== "undefined") clearPhotoNote();
-    for (const listener of this.#listeners) listener();
-  }
-
   #release(paneKey: string): boolean {
     this.#owners.delete(paneKey);
     const draft = this.#drafts.get(paneKey);
@@ -268,7 +266,6 @@ const browserPreviews = {
 };
 
 const pageComposerDrafts = new ComposerDrafts(() => new DraftImageList(browserPreviews));
-onClearKeptDrafts(() => pageComposerDrafts.clear());
 try {
   if (typeof sessionStorage !== "undefined") pageComposerDrafts.restore(sessionStorage);
 } catch (error) {

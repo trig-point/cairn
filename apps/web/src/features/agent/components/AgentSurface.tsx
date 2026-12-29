@@ -37,7 +37,6 @@ import {
 } from "./PromptAttachments.tsx";
 import { formatAsOf, machineUnavailablePredicate } from "../../../shared/chromeFormat.js";
 import { beginLayoutMove } from "../../../shared/layoutSettling.ts";
-import { answerDraftKey, getAnswerDraft, setAnswerDraft } from "../../../shared/keptDrafts.ts";
 import { useLayoutRange } from "../../../shared/layoutRange.ts";
 import { isSlashPrompt, promptDeliveryChoices, type PromptDeliveryChoices, type PromptDeliveryTakenAt, type PromptDeliveryWay } from "@cairn/contract";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/index.ts";
@@ -1082,6 +1081,8 @@ function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: 
   };
 }
 
+const carriedPromptRoute = (route: string): true | undefined => (route === "prompt" ? true : undefined);
+
 function PromptInput({
   pageRef,
   customCommands,
@@ -1280,7 +1281,7 @@ function PromptInput({
     "aria-multiline": true,
     "aria-label": "Message to the agent",
     "data-walk": "agent-composer",
-    "data-carried-draft": true,
+    "data-carried-draft": carriedPromptRoute(sendRoute),
     id: "agent-send-prompt",
     value: prompt,
     onChange: (changeEvent: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -1662,7 +1663,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const { boxHidden, boxShown } = useBoxPlace(hasChat, viewState.view, showPrompt);
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
-  restoreQuestionComposerDraft(agent, question, composerDraft);
   const killState: KillState = props.killState ?? "idle";
   const effectiveFeedState = agent.feed;
   const keyboardDisabledReason = keyboardDisabledHint({
@@ -1992,31 +1992,21 @@ function SurfaceHeadSlots({
   );
 }
 
-/** Moves a dropped free-text question answer back into an empty composer. */
-function restoreQuestionComposerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfaceProps["question"], draft: ComposerDraft): void {
-  if (question?.acceptsText !== true || draft.text !== "") return;
-  const key = answerDraftKey(agent.machine, agent.sessionId, question.id);
-  const restored = getAnswerDraft(key);
-  if (restored === "") return;
-  draft.text = restored;
-  draft.route = composerRouteFor(question);
-  setAnswerDraft(key, "");
-}
-
-/** Keeps the text typed for a question in the carried draft store until another question comes or an answer to it is taken. */
+/** Keeps the text typed for a question until another question comes or an answer to it is taken. */
 function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfaceProps["question"], record: AnswerRecord | undefined) {
   const held = useRef({ key: "", text: "" });
-  const key = question == null ? null : answerDraftKey(agent.machine, agent.sessionId, question.id);
+  const key = question == null ? null : JSON.stringify([agent.machine, agent.sessionId, question.id]);
   const taken = question != null && record?.questionId === question.id && record.status === "accepted";
-  if (key !== null && taken) { setAnswerDraft(key, ""); held.current = { key, text: "" }; }
-  else if (key !== null && key !== held.current.key) held.current = { key, text: getAnswerDraft(key) };
+  if (key !== null && (key !== held.current.key || taken)) {
+    held.current = { key, text: "" };
+  }
   return held;
 }
 
 /** The answer box in its row, with the sign that the question starts out of sight where the person answers. */
-function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ key?: string; text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
   return (
-    <div className={`relative ${className}`} data-carried-draft="" data-question-id={answer.question.id}>
+    <div className={`relative ${className}`} data-question-id={answer.question.id}>
       {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
       <SurfaceQuestion answer={answer} draft={draft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
     </div>
@@ -2024,11 +2014,10 @@ function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answ
 }
 
 /** The answer's text and send state live here, above the range's classes, so unfolding keeps them. */
-function SurfaceQuestion({ answer, draft, wide, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ key?: string; text: string }>; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
+function SurfaceQuestion({ answer, draft, wide, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
   const form = useAnswerForm({ ...answer, initialAnswer: draft.current.text });
   useLayoutEffect(() => {
     draft.current.text = form.answer;
-    if (draft.current.key) setAnswerDraft(draft.current.key, form.answer);
   }, [draft, form.answer]);
   // The box takes rows from the terminal, and a pane refit to fewer rows can push the question off
   // the agent screen, which closes the box. The fit waits until the box closes. CAI-3785.

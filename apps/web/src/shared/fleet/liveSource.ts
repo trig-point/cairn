@@ -17,6 +17,9 @@ import type { FleetSource } from "./source.js";
 
 import { inputInferenceAvailable, withoutScreenInference } from "./inputReading.ts";
 
+/** Cap for "Updating" when past update duration is unknown, so a stuck notice falls back to lost connection. */
+const UNKNOWN_UPDATE_NOTICE_MAX_MS = 10 * 60 * 1_000;
+
 export interface LiveFleetSourceOptions {
   initialSnapshot?: FleetSnapshot;
   now?: () => string;
@@ -277,9 +280,9 @@ export class LiveFleetSource implements FleetSource {
     }
     const usual = message.usualSeconds === undefined ? {} : { usualSeconds: message.usualSeconds };
     this.setUpdate({ ...usual, late: false });
-    if (message.usualSeconds !== undefined) {
-      this.cancelLate = this.after(message.usualSeconds * 1_500, () => this.setUpdate({ ...usual, late: true }));
-    }
+    this.cancelLate = message.usualSeconds === undefined
+      ? this.after(UNKNOWN_UPDATE_NOTICE_MAX_MS, () => this.setUpdate(undefined))
+      : this.after(message.usualSeconds * 1_500, () => this.setUpdate({ ...usual, late: true }));
   }
 
   public clearUpdateNotice(): void {

@@ -11,19 +11,20 @@ import {
   type BuildRevisionNoticeState,
 } from "./buildRevision.ts";
 import { keepComposerDrafts } from "../features/agent/index.ts";
-import { noteChangedField, noteFieldFocus, reloadForBuild } from "./updateReload.ts";
+import { noteChangedField, noteFieldFocus, reloadForBuild, reloadWithDrafts } from "./updateReload.ts";
 
 declare const __CAIRN_BUILD_REVISION__: string;
 
 interface BuildRevisionContextValue {
   readonly notice: BuildRevisionNoticeState;
   readonly dismiss: () => void;
+  readonly reload: () => void;
 }
 
 interface BuildRevisionProviderProps {
   readonly children: ReactNode;
   readonly connectionStatus: AgentSocketStatus;
-  readonly hasUncarriedWork?: () => boolean;
+  readonly isOpen?: () => boolean;
 }
 
 const BuildRevisionContext = createContext<BuildRevisionContextValue | null>(null);
@@ -34,20 +35,20 @@ const currentBuildRevision = typeof __CAIRN_BUILD_REVISION__ === "undefined"
 export function BuildRevisionProvider({
   children,
   connectionStatus,
-  hasUncarriedWork = () => false,
+  isOpen = () => false,
 }: BuildRevisionProviderProps): React.JSX.Element {
   const [notice, setNotice] = useState<BuildRevisionNoticeState>(null);
-  const uncarriedRef = useRef(hasUncarriedWork);
+  const openRef = useRef(isOpen);
   useEffect(() => {
-    uncarriedRef.current = hasUncarriedWork;
-  }, [hasUncarriedWork]);
+    openRef.current = isOpen;
+  }, [isOpen]);
   const runner = useRef<((reconnected?: boolean) => Promise<void>) | null>(null);
   runner.current ??= createBuildRevisionRunner({
     check: () => checkServedBuildRevision(currentBuildRevision, webConfig.buildRevisionUrlPath),
     // An old page may not be able to read a newer host, so after a reconnect it loads the new one.
     onReconnectUpdate: (revision) => reloadForBuild(revision, {
       storage: window.sessionStorage,
-      hasUncarriedWork: () => uncarriedRef.current(),
+      isOpen: () => openRef.current(),
       keepDrafts: keepComposerDrafts,
       reload: () => window.location.reload(),
     }),
@@ -100,9 +101,12 @@ export function BuildRevisionProvider({
   const dismiss = useCallback((): void => {
     setNotice(dismissBuildRevisionNotice);
   }, []);
+  const reload = useCallback((): void => {
+    reloadWithDrafts(window.sessionStorage, keepComposerDrafts, () => window.location.reload());
+  }, []);
   const contextValue = useMemo<BuildRevisionContextValue>(
-    () => ({ notice, dismiss }),
-    [dismiss, notice],
+    () => ({ notice, dismiss, reload }),
+    [dismiss, notice, reload],
   );
 
   return (

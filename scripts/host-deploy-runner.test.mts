@@ -1346,7 +1346,8 @@ void test("what an update stops is on disk before the first stop, and a stop tha
   wire(steps, releaseDir, fake.io);
   assert.equal(await runGo(paths, steps), EXIT_CODES.REFUSED);
   const tasks = ["cairn.relay", "cairn.sidecar", "cairn.tunnel", "cairn.connector"];
-  assert.deepEqual(atStop, [{ digest: sha256(readFileSync(paths.go)), at: new Date(0).toISOString(), target, rollback, tasks }]);
+  // Test contract corrected because: announceUpdate pauses 2s before the final judge look and writeStopped.
+  assert.deepEqual(atStop, [{ digest: sha256(readFileSync(paths.go)), at: new Date(2_000).toISOString(), target, rollback, tasks }]);
   assert.deepEqual(fake.events, [`stop ${tasks.join()}`, `start ${tasks.join()}`]);
 });
 
@@ -2264,4 +2265,71 @@ void test("a notice that can't be removed leaves the update's outcome and receip
   assert.equal(await runGo(paths, steps), 0);
   const receipt = receiptsIn(paths.receipts.run)[0] as { outcome: string; updateNoticeProblem?: string };
   assert.deepEqual([receipt.outcome, typeof receipt.updateNoticeProblem], ["DONE", "string"]);
+});
+
+void test("the update notice goes out before the last judge look and is removed when a judge starts or writing stops fails", async (context) => {
+  // Normal run: announce happens before lookedAt, so pause does not sit between lookedAt and stopTasks.
+  const { paths: cleanPaths, steps: cleanSteps, releaseDir: cleanRelease } = harness(context, trackGo("cairn"));
+  const cleanState = join(cleanPaths.root, "state");
+  mkdirSync(cleanState, { recursive: true });
+  const cleanNotice = join(cleanState, runner.UPDATE_NOTICE_FILE);
+  const cleanFake = fakeIo();
+  cleanFake.io.releasePaths = { releases: currentNames(cleanPaths, cleanRelease), recordPath: join(cleanState, "install-record.json") };
+  let sawNoticeAtLook = false;
+  const basePreflight = cleanSteps.preflight;
+  cleanSteps.preflight = async (run, archive) => ({
+    ...await basePreflight(run, archive),
+    readJudges: () => { sawNoticeAtLook = sawNoticeAtLook || existsSync(cleanNotice); return undefined; },
+  });
+  wire(cleanSteps, cleanRelease, cleanFake.io);
+  assert.equal(await runGo(cleanPaths, cleanSteps), 0);
+  assert.equal(sawNoticeAtLook, true, "notice is already written when the last judge look runs");
+  const cleanReceipt = receiptOf(cleanPaths) as { judgeLook?: { gapMs?: number } };
+  assert.equal(cleanReceipt.judgeLook?.gapMs, 0, "the 2-second notice pause does not sit between lookedAt and stopTasks");
+
+  // Judge starts between preflight and the last look: notice is removed while waiting for the judge.
+  const { paths: waitPaths, steps: waitSteps, releaseDir: waitRelease } = harness(context, trackGo("cairn"));
+  const waitState = join(waitPaths.root, "state");
+  mkdirSync(waitState, { recursive: true });
+  const waitNotice = join(waitState, runner.UPDATE_NOTICE_FILE);
+  const waitStart = Date.now();
+  let waitNow = waitStart;
+  let looks = 0;
+  let noticeDuringJudgeWait: boolean | undefined;
+  const waitFake = fakeIo();
+  waitFake.io.releasePaths = { releases: currentNames(waitPaths, waitRelease), recordPath: join(waitState, "install-record.json") };
+  waitFake.io.now = () => waitNow;
+  waitFake.io.pause = (milliseconds) => { waitNow += milliseconds; return Promise.resolve(); };
+  const baseWaitPreflight = waitSteps.preflight;
+  waitSteps.preflight = async (run, archive) => ({
+    ...await baseWaitPreflight(run, archive),
+    readJudges: () => {
+      looks += 1;
+      return looks >= 2 && waitNow < waitStart + 60_000 ? { rounds: ["r1"], endsAt: waitStart + 60_000 } : undefined;
+    },
+  });
+  wire(waitSteps, waitRelease, waitFake.io);
+  const waitClock = {
+    now: () => waitNow,
+    pause: (milliseconds: number) => {
+      noticeDuringJudgeWait ??= existsSync(waitNotice);
+      waitNow += milliseconds;
+      return Promise.resolve();
+    },
+  };
+  assert.equal(await runGo(waitPaths, waitSteps, waitClock), 0);
+  assert.equal(noticeDuringJudgeWait, false, "notice is removed while waiting for a judge that started");
+  assert.equal(existsSync(waitNotice), false);
+
+  // Writing the stopped-tasks list fails: notice is removed and update refuses.
+  const { paths: failPaths, steps: failSteps, releaseDir: failRelease } = harness(context, trackGo("cairn"));
+  const failState = join(failPaths.root, "state");
+  mkdirSync(failState, { recursive: true });
+  const failNotice = join(failState, runner.UPDATE_NOTICE_FILE);
+  const failFake = fakeIo();
+  failFake.io.releasePaths = { releases: currentNames(failPaths, failRelease), recordPath: join(failState, "install-record.json") };
+  mkdirSync(join(failPaths.owned, `${sha256(readFileSync(failPaths.go))}.stopped.json`), { recursive: true });
+  wire(failSteps, failRelease, failFake.io);
+  assert.equal(await runGo(failPaths, failSteps), EXIT_CODES.REFUSED);
+  assert.equal(existsSync(failNotice), false, "notice is removed when writing the stopped list fails");
 });

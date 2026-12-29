@@ -3,7 +3,6 @@ import type {
   QuestionAnswerAcceptedMessage,
   ServerMessage,
 } from "@cairn/contract";
-import { answerDraftKey, setAnswerDraft } from "../../shared/keptDrafts.ts";
 
 export type AnswerStatus =
   | "sent"
@@ -67,9 +66,9 @@ export class AnswerStateStore {
     return this.records.get(requestId);
   }
 
-  /** True while a sent answer can still receive its reply. */
+  /** True while any answer send is unsettled (in flight or dropped without a reply). */
   public hasPending(): boolean {
-    return [...this.records.values()].some((record) => record.status === "sent");
+    return [...this.records.values()].some((record) => record.status === "sent" || record.status === "unknown");
   }
 
   public latest(
@@ -161,9 +160,6 @@ export class AnswerStateStore {
       ...currentRecord,
       status: message.outcome === "partial-delivery" ? "partial" : "accepted",
     });
-    if (message.outcome !== "partial-delivery") {
-      setAnswerDraft(answerDraftKey(currentRecord.nodeId, currentRecord.sessionId, currentRecord.questionId), "");
-    }
     this.publish();
     return true;
   }
@@ -174,7 +170,6 @@ export class AnswerStateStore {
       if (record.status !== "sent") {
         continue;
       }
-      setAnswerDraft(answerDraftKey(record.nodeId, record.sessionId, record.questionId), record.answer);
       this.records.set(requestId, {
         ...record,
         status: "unknown",

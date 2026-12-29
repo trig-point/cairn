@@ -128,6 +128,8 @@ void test("a regular build check in flight at reconnect still reloads, and a fai
     "hold",
     { kind: "update", revision: "rev-2" },
     "hold",
+    { kind: "update", revision: "rev-3b" },
+    "hold",
     { kind: "unavailable" },
     { kind: "update", revision: "rev-4" },
     { kind: "unavailable" },
@@ -152,22 +154,29 @@ void test("a regular build check in flight at reconnect still reloads, and a fai
   await first;
   assert.deepEqual(reloaded, ["rev-2"], "queued reconnect runs a fresh check and reloads");
 
+  // Periodic check started before reconnect resolves with match -> must NOT clear reload permission for reconnect's own check.
+  const preReconnectMatch = runner(false);
+  void runner(true);
+  hold?.({ kind: "match", revision: currentRevision });
+  await preReconnectMatch;
+  assert.deepEqual(reloaded, ["rev-2", "rev-3b"], "a match to a pre-reconnect check does not end reload permission");
+
   // Periodic check in flight observes update while reconnect lands -> reloads immediately.
   const second = runner(false);
   void runner(true);
   hold?.({ kind: "update", revision: "rev-3" });
   await second;
-  assert.deepEqual(reloaded, ["rev-2", "rev-3"]);
+  assert.deepEqual(reloaded, ["rev-2", "rev-3b", "rev-3"]);
 
   // Reconnect read fails -> permission stays until the next read succeeds with an update.
   await runner(true);
   await runner(false);
-  assert.deepEqual(reloaded, ["rev-2", "rev-3", "rev-4"], "a failed reconnect read keeps reload permission");
+  assert.deepEqual(reloaded, ["rev-2", "rev-3b", "rev-3", "rev-4"], "a failed reconnect read keeps reload permission");
 
   // Reconnect read fails, then a match succeeds -> permission is consumed, later update shows banner only.
   await runner(true);
   await runner(false);
   await runner(false);
-  assert.deepEqual(reloaded, ["rev-2", "rev-3", "rev-4"]);
+  assert.deepEqual(reloaded, ["rev-2", "rev-3b", "rev-3", "rev-4"]);
   assert.deepEqual(results.at(-1), { kind: "update", revision: "rev-5" });
 });
