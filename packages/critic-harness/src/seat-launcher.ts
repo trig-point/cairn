@@ -8,7 +8,7 @@ import type { CriticProviderUrls } from "./core/provider-route.ts";
 import type { TerminalResult } from "./core/terminal.ts";
 import { servedModelIdentity, type UsageRecord } from "./core/usage.ts";
 import { reviewPreparation, type SeatProcessGate } from "./seat-cli-process.ts";
-import { gatewayRefusalCodes, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
+import { isGatewayRefusal, openSeatTransport, providerEndpoint, SeatGatewayRejected, SeatListenerUnconfirmed, SeatReceiptLost, SeatRequestNotSent, SeatRouteUnavailable, windowsCurlDirectory,
   type CredentialProviderRoute, type SeatProviderRoute } from "./seat-transport.ts";
 import { resolveWindowsReviewGit } from "./review-launcher.ts";
 import { discoverSeatTools, externalToolPath, seatToolDependencies, type ReviewSeatTools, type UnavailableSeatTool } from "./seat-tools.ts";
@@ -56,6 +56,7 @@ export interface ReviewSeatLaunch {
   readonly unverifiedDrain?: (words: string) => void;
   readonly gitCommand?: string;
   readonly exclusion?: PatchExclusion;
+  readonly withCommitMessages?: boolean;
 }
 
 interface SeatArtifacts {
@@ -272,7 +273,7 @@ async function reportingRouteRefusal(
     });
     if (gatewayModel !== undefined && !response.ok) {
       const body = await response.clone().text();
-      gateway = answered(response.status, gatewayRefusalCodes.has(body) ? body : undefined);
+      gateway = answered(response.status, isGatewayRefusal(body) ? body : undefined);
     }
     return response;
   });
@@ -319,6 +320,7 @@ async function runHarness(
       ...(preparation && { preparation }),
       ...(baseCommit === undefined ? {} : { baseCommit }),
       ...(input.exclusion && { exclusion: input.exclusion }),
+      ...(input.withCommitMessages && { withCommitMessages: true }),
     });
     const result = await main({
       ...dependencies,

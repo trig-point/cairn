@@ -4,7 +4,6 @@ import {
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
   GEMINI_HELIUM_MODELS,
-  isDirectStartKind,
   SUPPORTED_AGENT_KINDS,
   agentKindAcceptsEffort,
   type AgentEffortLevel,
@@ -18,10 +17,9 @@ function supportedKind(kind: string): SupportedAgentKind | undefined {
 
 export function availableAgentKinds(
   machineFeed: Pick<MachineFeed, "feed" | "agentCliPresence"> | undefined,
-  explicitMachine = true,
 ): readonly SupportedAgentKind[] {
-  return SUPPORTED_AGENT_KINDS.filter((kind) => (explicitMachine || !isDirectStartKind(kind))
-    && machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
+  return SUPPORTED_AGENT_KINDS.filter((kind) =>
+    machineFeed?.feed === "live" && machineFeed.agentCliPresence?.[kind] === "present");
 }
 
 export function effortOptionsForKind(
