@@ -2384,7 +2384,9 @@ void test("the guarded transport identifies gateway resets before and after send
   for (const [mode, frame, broken] of frames) {
     const sockets = new Set<Socket>();
     let bytes = 0;
+    let onAccept: (() => void) | undefined;
     const server = createSocketServer(socket => {
+      onAccept?.();
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
       socket.on("error", () => {});
@@ -2417,12 +2419,17 @@ void test("the guarded transport identifies gateway resets before and after send
       if (mode === "on accept") {
         const repo = join(scratch, "review");
         const head = checkout(repo);
+        const timeoutMs = 60_000;
+        const startedAt = Date.now();
+        let now = startedAt;
+        const clock = context.mock.method(Date, "now", () => now);
+        onAccept = () => { now = startedAt + timeoutMs - 2_000; };
         const result = await launchReviewSeat({
           repo, head, baseRef: "HEAD", input: { prompt: "Review fixture" },
           provider: "fixture", model: "fixture", providerUrls: { gateway: new URL(baseUrl) },
           route: { kind: "gateway", baseUrl, credentialHeaderFile }, reasoningEffort: "default", maxCompletionTokens: 2000,
-          timeoutMs: 2_900,
-        });
+          timeoutMs,
+        }).finally(() => clock.mock.restore());
         assert.equal(result.status === "unavailable" && result.reason, "Gateway connection broke, asked 1 times");
       }
       assert.equal(bytes > 0, mode !== "on accept");
