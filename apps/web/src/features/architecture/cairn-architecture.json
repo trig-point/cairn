@@ -806,7 +806,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar with the machine credential and keeps the link alive.",
-      "details": "Uplink is the WebSocket client that dials the sidecar. It pings and sends heartbeats, so a dead link shows behind a proxy. Each heartbeat carries load, gateway health and which agents get Cairn's tools, and asks how a move ended that the machine's record still has open. Where usage is on, it reads each balancer's account limits every minute and publishes them. For Settings, as admin, it lists, adds, renames, removes and signs in codex-lb and TeamClaude accounts, edits CLIProxyAPI endpoints, adds Gemini and paid keys and signs a Google account in. On request it reads request counts of Google accounts and Gemini keys. A refused dial reports why; a close redials.",
+      "details": "WebSocket pings detect dead links behind a proxy. Heartbeats carry load, gateway health and which agents get Cairn's tools. They also ask how a move ended if the local record still shows it open. When usage reporting is enabled, the uplink publishes balancer account limits every minute. Admins use it to manage codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Google sign-in, and Gemini and paid keys. It reads Google account and Gemini key request counts on demand, reports refused connections and reconnects after a close.",
       "parent": "connector",
       "pointers": [
         {
