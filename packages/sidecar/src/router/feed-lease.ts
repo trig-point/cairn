@@ -409,6 +409,7 @@ export class FeedLeaseRouterController {
       "receipt-check.request": { kind: "unsupported" },
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
+      "agent.message.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
       "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
@@ -645,7 +646,8 @@ export class FeedLeaseRouterController {
     if (revoked?.aborted === true) {
       this.releaseLaneLeases(context);
     } else {
-      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true });
+      // One sign-in outlives many page connections, so a closed one stops listening.
+      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true, signal: this.connectionSignal(context) });
     }
   }
 
