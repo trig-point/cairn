@@ -14,6 +14,7 @@ import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
 import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
+import { isBusy, STORE_BUSY_TIMEOUT_MS } from "../tracked-work-store.ts";
 import { settlementProvesAgentGone } from "./start-refusal-codes.ts";
 
 export type ReservationPolicy = Readonly<{
@@ -280,12 +281,21 @@ function keyOf(row: Row): string { return rowKey(row.placement?.startId ?? row.r
 
 const MAX_ATTEMPTS = 100_000;
 
+function retryBusyOnce<Result>(operation: () => Result): Result {
+  try { return operation(); }
+  catch (error) {
+    if (!isBusy(error)) throw error;
+    return operation();
+  }
+}
+
 export class LaneReservations {
   public readonly bulkMoves: BulkMoveStore;
   public readonly launches: Launches;
   #launchGeneration: ((nodeId: string) => number | undefined) | undefined;
   readonly #rows = new Map<string, Row>();
   readonly #active = new Map<string, Pick<Row, "principal" | "digest" | "ticket"> & { name: string; machine: string | undefined; since: string }>();
+  readonly #abandonedHolds = new Set<string>();
   #liveFleet: ((nodeId: string) => LiveFleetInventory) | undefined;
   readonly #charged = new Map<string, Set<string>>();
   readonly #endedBySession = new Map<string, Set<string>>();
@@ -340,6 +350,7 @@ export class LaneReservations {
   public static open(path: string, policy: ReservationPolicy | undefined, occupancy: () => ReturnType<typeof readFleetOccupancy>): LaneReservations {
     const database = new DatabaseSync(path);
     try {
+      database.exec(`PRAGMA busy_timeout = ${STORE_BUSY_TIMEOUT_MS}`);
       const reservations = new LaneReservations(database, policy, occupancy);
       syncDirectory(dirname(path), process.platform);
       return reservations;
@@ -395,8 +406,9 @@ export class LaneReservations {
         if (required) throw error;
         return undefined;
       }
-      this.#launchFailed = true;
-      if (required) throw new ReservationRefused("Launch storage unavailable", { cause: error });
+      const busy = isBusy(error);
+      if (!busy) this.#launchFailed = true;
+      if (required) throw new ReservationRefused(busy ? "Launch storage busy" : "Launch storage unavailable", { cause: error });
     }
     if (required) throw new ReservationRefused("Launch storage unavailable");
     return undefined;
@@ -573,9 +585,11 @@ export class LaneReservations {
           const current = this.#rows.get(key);
           if (current?.operatorRelease !== undefined) return current.reply === undefined ? "released" : undefined;
           if (current?.phase === "held" && current.id === row?.id) {
-            this.write(() => this.database.prepare("DELETE FROM lane_attempts WHERE request_id = ?").run(current.request.requestId));
             this.#charged.get(current.request.nodeId)?.delete(key);
             this.#rows.delete(key);
+            const storageId = current.request.requestId;
+            this.#abandonedHolds.add(storageId);
+            this.deleteAbandonedHold(storageId);
           } else if (reply !== undefined && current?.reply === undefined) {
             transition({ reply });
             observeLatest();
@@ -604,8 +618,9 @@ export class LaneReservations {
         if (onboarding !== undefined) this.requireUnclaimed(onboarding);
         this.checkCapacity(nodeId, 1);
         if (this.#rows.size >= MAX_ATTEMPTS) throw new ReservationRefused("Start history is full");
+        for (const abandoned of this.#abandonedHolds) this.deleteAbandonedHold(abandoned);
         const storageId = managed ? reservation.id : requestId;
-        if (this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId) !== undefined) {
+        if (this.useStorage(() => this.database.prepare("SELECT 1 FROM lane_attempts WHERE request_id = ?").get(storageId)) !== undefined) {
           throw new StartIdUsed("Start ID already used");
         }
         // No await between this choice and the store, so two starts cannot both take one name.
@@ -952,7 +967,7 @@ export class LaneReservations {
       .run(row.request.requestId, JSON.stringify(row));
     if (saveLaunch === undefined || this.withLaunchStore(required, launches => launches.transaction(() => {
       saveLaunch(); save(); return true;
-    })) !== true) this.write(save);
+    })) !== true) this.useStorage(save);
     this.index(row);
     if (confirmed) this.#onProof?.(row.id, "started");
   }
@@ -961,10 +976,16 @@ export class LaneReservations {
     if (this.#writeFailed || this.#closed) throw new ReservationRefused("Lane reservation storage unavailable");
   }
 
-  private write(operation: () => unknown): void {
+  private deleteAbandonedHold(storageId: string): void {
+    this.useStorage(() => this.database.prepare("DELETE FROM lane_attempts WHERE request_id = ?").run(storageId));
+    this.#abandonedHolds.delete(storageId);
+  }
+
+  private useStorage<Result>(operation: () => Result): Result {
     this.requireStorage();
-    try { operation(); }
+    try { return retryBusyOnce(operation); }
     catch (error) {
+      if (isBusy(error)) throw new ReservationRefused("Lane reservation storage busy", { cause: error });
       this.#writeFailed = true;
       throw new ReservationRefused("Lane reservation storage unavailable", { cause: error });
     }
@@ -1270,8 +1291,8 @@ export class LaneReservations {
 
   private storeDeparture(row: Row, endedAt: string, phase: Row["phase"]): Readonly<{ ok: true; updated: true }> | Readonly<{ ok: false; error: unknown }> {
     try {
-      this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
-        .run(row.request.requestId, JSON.stringify({ ...row, phase, endedAt }));
+      retryBusyOnce(() => this.database.prepare("INSERT INTO lane_attempts VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET state = excluded.state")
+        .run(row.request.requestId, JSON.stringify({ ...row, phase, endedAt })));
     } catch (error: unknown) {
       return { ok: false, error };
     }
