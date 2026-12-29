@@ -114,7 +114,7 @@ export class CompactPresses {
   public start(pressId: string, target: CompactTarget, sender: PromptSender, anyway = false): string | undefined {
     const found = this.#find(target);
     if (found === undefined) return "Agent session changed";
-    const { entry, terminalId } = found;
+    const { entry, terminalId, occurrenceId } = found;
     if (entry.message.agentKind !== "claude") return "Not supported";
     if (!this.#options.isConnected(target.nodeId)) return "Machine not connected";
     if (!this.#options.capabilitiesFor(target.nodeId).includes("agent.compact.proof")) return "Update Cairn on that machine";
@@ -123,7 +123,7 @@ export class CompactPresses {
     const run: Run = { pressId, ...target, terminalId, sender, abort: new AbortController(), sent: false,
       view: { step: anyway ? "compacting" : "handoff" } };
     try {
-      if (!this.#options.identities.beginCompactPress({ pressId, ...target, occurrenceId: entry.message.occurrenceId!,
+      if (!this.#options.identities.beginCompactPress({ pressId, ...target, occurrenceId,
         caller: { nodeId: target.nodeId, paneId: CALLER_PANE, sender } })) return "Compact already running";
     } catch (error: unknown) {
       this.#options.diagnostics(error);
@@ -244,7 +244,7 @@ export class CompactPresses {
     };
     try {
       const answer = await this.#options.input.handleClientMessage(
-        { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId: found.entry.message.occurrenceId!, epoch: 0, prompt },
+        { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId: found.occurrenceId, epoch: 0, prompt },
         ownerId, undefined, undefined, run.abort.signal, "operator", claim, () => { if (compacting) run.sent = true; }, undefined,
         { receiptOnly: true, observeWireSend: true, sender: run.sender, current: () => !this.#closing.signal.aborted,
           // Read again at the write: a cancel may have come while this waited its turn.
@@ -284,7 +284,7 @@ export class CompactPresses {
       .find((candidate) => candidate.nodeId === nodeId && candidate.message.sessionId === sessionId);
     const terminalId = entry === undefined ? undefined : this.#options.feed.rosterTargets(nodeId)
       ?.find((listed) => listed.occurrenceId === entry.message.occurrenceId)?.terminalId;
-    return entry?.message.occurrenceId === undefined || terminalId === undefined ? undefined : { entry, terminalId };
+    return entry?.message.occurrenceId === undefined || terminalId === undefined ? undefined : { entry, terminalId, occurrenceId: entry.message.occurrenceId };
   }
 
   async #pause(run: Run): Promise<boolean> {

@@ -183,6 +183,7 @@ void test("an agent that is working, asking or running background work gets noth
   for (const [agent, refusal] of [[{ state: "running" }, "Agent is busy"], [{ questionId: "q" }, "A menu, approval, or question is open"],
     [{ background: true }, "Background work is running"]] as const) {
     const press = host(context, await storePath(context), { agent: { ...idleAgent(), ...agent } });
+    press.identities.settleCompactPresses();
     assert.equal(press.presses.start("press-1", TARGET, SENDER), refusal);
     assert.deepEqual(press.commands(), []);
     assert.deepEqual(press.stored(), []);
