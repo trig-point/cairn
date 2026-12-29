@@ -17,7 +17,7 @@ import { LANE_TEMPLATES_FILE_NAME } from "./lane-templates.ts";
 export { absentPathIdentity, reviewRoundTokenDirectoryAllowed, reviewRoundTokenHome, validLocalDirectoryPath } from "./review-round-token-directory.ts";
 
 export { ownReleasePath, runningRelease } from "./own-release.ts";
-export { readConnectorRuntimeDigest, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, readNotificationRuntimeDigest, readModelRelayRuntimeDigest } from "./runtime-release.ts";
+export { readConnectorRuntimeDigest, readSidecarRuntimeDigest, readReleaseDigests, readNotificationRuntimeDigest, readModelRelayRuntimeDigest, type ReleaseDigests } from "./runtime-release.ts";
 
 export {
   configSchema,

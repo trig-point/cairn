@@ -52,6 +52,7 @@ export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-opera
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
@@ -59,6 +60,7 @@ export {
   agentKindReportForPeer,
   herdrAgentKindFor,
   herdrSessionSourceFor,
+  isDirectStartKind,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
@@ -195,7 +197,7 @@ export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } fr
 export { DEFAULT_LOW_DISK_LIMIT, DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type DiskSpace, type LowDiskLimit, type MachineDisks } from "./machine-disk.ts";
 export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
-export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
+export { CAIRN_PROGRAMS, cairnCommandWords, CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
@@ -289,3 +291,10 @@ export {
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
 export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  READINESS_CHECK_NAMES,
+  REQUIRED_CHECK_ANSWERS,
+  type JudgedCheck,
+  type ReadinessChecks,
+  type RequiredCheckAnswer,
+} from "./readiness-checks.ts";
