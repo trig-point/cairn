@@ -41,10 +41,11 @@ void test("every allowed row move across all default lines is reversible and val
   assert.ok(allowedCount > 0 && refusedCount > 0);
   // Gemini row 5 (Hard + ceiling) up would leave Normal above ceiling; refused with null.
   assert.equal(moveProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 4, -1), null);
+  // Test contract corrected because: the four-row Claude line puts the retry ceiling at index 3.
   let claudeWalk = DEFAULT_LANE_MODEL_SETTINGS;
-  for (let index = 0; index < 4; index += 1) claudeWalk = moveProviderStep(claudeWalk, "claude", index, 1)!;
-  assert.equal(moveProviderStep(claudeWalk, "claude", 4, 1), null);
-  for (let index = 4; index > 0; index -= 1) claudeWalk = moveProviderStep(claudeWalk, "claude", index, -1)!;
+  for (let index = 0; index < 2; index += 1) claudeWalk = moveProviderStep(claudeWalk, "claude", index, 1)!;
+  assert.equal(moveProviderStep(claudeWalk, "claude", 2, 1), null);
+  for (let index = 2; index > 0; index -= 1) claudeWalk = moveProviderStep(claudeWalk, "claude", index, -1)!;
   assert.deepEqual(claudeWalk, DEFAULT_LANE_MODEL_SETTINGS);
 });
 
@@ -62,7 +63,12 @@ void test("removing a marked row hands its marks and ceiling past Only by hand t
   const removedSecond = removeProviderStep(manualFirst, "gemini", 1);
   assert.ok(removedSecond !== null);
   assert.equal(removedSecond.providers.gemini.starts.helper, 1);
-  assert.deepEqual([canRemoveStep(DEFAULT_LANE_MODEL_SETTINGS.providers.muse, 0), removeProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", 0)], [false, null]);
+  // Test contract corrected because: Muse now starts with three rows, so trim it to test the last-row guard.
+  const twoMuseRows = removeProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", 0);
+  assert.ok(twoMuseRows);
+  const oneMuseRow = removeProviderStep(twoMuseRows, "muse", 0);
+  assert.ok(oneMuseRow);
+  assert.deepEqual([canRemoveStep(oneMuseRow.providers.muse, 0), removeProviderStep(oneMuseRow, "muse", 0)], [false, null]);
   assert.equal(toggleStepManualOnly(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 3), null);
   assert.equal(toggleStepManualOnly(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 6)?.providers.gemini.steps[6]?.neverByItself, undefined);
 });
@@ -98,7 +104,8 @@ void test("model and effort choices reuse machine reports, flag unoffered models
   assert.equal(providerEffortChoices("muse", "muse-ember-1.1", []).includes("max"), true);
   assert.equal(addProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", "muse-wonder-full-1.0", "high").ok, true);
   assert.deepEqual(updateProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "gemini", 5, "gemini-4-neon", "max"), { ok: false, error: "Effort not supported for this model" });
-  assert.deepEqual(moveNewLaneProvider(DEFAULT_LANE_MODEL_SETTINGS, "gemini", -1)?.newLanes.providers, ["codex", "gemini", "claude", "muse"]);
+  // Test contract corrected because: Gemini starts third, after Muse and Codex.
+  assert.deepEqual(moveNewLaneProvider(DEFAULT_LANE_MODEL_SETTINGS, "gemini", -1)?.newLanes.providers, ["muse", "gemini", "codex", "claude"]);
   let trimmed = DEFAULT_LANE_MODEL_SETTINGS;
   for (const kind of ["claude", "gemini", "muse"] as const) trimmed = toggleNewLaneProvider(trimmed, kind)!;
   assert.equal(toggleNewLaneProvider(trimmed, "codex"), null);
@@ -115,14 +122,32 @@ void test("first save from not-set writes nothing on load, saves on change, and 
   const controller = createLaneModelSettingsController(transport);
   await controller.load();
   assert.deepEqual([writes.length, controller.getSnapshot().notice, controller.getSnapshot().displayed], [0, "Not saved yet", DEFAULT_LANE_MODEL_SETTINGS]);
+  // Test contract corrected because: an unset host displays the approved model lines in the new provider order.
+  const displayed = controller.getSnapshot().displayed;
+  assert.ok(displayed);
+  const { providers, newLanes } = displayed;
+  assert.deepEqual(newLanes.providers, ["muse", "codex", "gemini", "claude"]);
+  assert.deepEqual(Object.fromEntries(newLanes.providers.map(provider => [
+    provider, providers[provider].steps.map(({ model, effort }) => `${model} ${effort}`),
+  ])), {
+    muse: ["muse-ember-1.1 high", "muse-ember-1.1 xhigh", "muse-ember-1.1 max"],
+    codex: ["gpt-6.1-terra high", "gpt-6.1-terra xhigh", "gpt-6.2-sol medium", "gpt-6.2-sol high", "gpt-6.2-sol xhigh", "gpt-6.2-sol max"],
+    gemini: ["gemini-helium minimal", "gemini-helium low", "gemini-helium medium", "gemini-helium high", "gemini-helium xhigh", "gemini-4-neon high", "gemini-4-neon xhigh"],
+    claude: ["claude-opus-5-6 low", "claude-opus-5-6 medium", "claude-opus-5-6 high", "claude-opus-5-6 xhigh"],
+  });
   const firstEdit = setProviderMark(DEFAULT_LANE_MODEL_SETTINGS, "gemini", "normal", 4)!;
   await controller.save(firstEdit);
   assert.deepEqual([writes[0], controller.getSnapshot().notice, controller.getSnapshot().canUndo], [{ revision: LANE_MODEL_SETTINGS_UNSET, document: firstEdit }, "Saved", true]);
   await controller.undo();
   assert.deepEqual([writes[1], controller.getSnapshot().notice, controller.getSnapshot().canUndo], [{ revision: rev1, document: null }, "Not saved yet", false]);
   await controller.save(firstEdit);
-  currentRead = freshAnswer(DEFAULT_LANE_MODEL_SETTINGS, "2".repeat(64), "Director");
+  // Test contract corrected because: a saved Wonder line must take priority over the new defaults.
+  const savedWonder = updateProviderStep(DEFAULT_LANE_MODEL_SETTINGS, "muse", 0, "muse-wonder-full-1.0", "high");
+  assert.ok(savedWonder.ok);
+  currentRead = freshAnswer(savedWonder.settings, "2".repeat(64), "Director");
   await controller.load();
+  assert.deepEqual(controller.getSnapshot().displayed, savedWonder.settings);
+  assert.equal(writes.length, 3);
   assert.equal(controller.getSnapshot().canUndo, false);
 });
 
