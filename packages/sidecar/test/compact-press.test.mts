@@ -62,22 +62,22 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
     leases: { claim: () => ({ type: "lease.granted", epoch: 1 }), release: () => undefined },
     holderOf: () => undefined,
     holdsOperatorView: () => false,
-    input: { handleClientMessage: async (...args: unknown[]) => {
+    input: { handleClientMessage: (...args: unknown[]) => {
       const { prompt } = args[0] as { prompt: string };
       const claim = args[6] as () => unknown;
       const issued = args[7] as () => void;
-      const dispatch = args[9] as { canDispatch: () => boolean; idleEmpty: { onMark(mark: number): void } & Record<string, unknown> };
+      const dispatch = args[9] as { canDispatch: () => boolean; idleEmpty: { onMark: (mark: number) => void } & Record<string, unknown> };
       claim();
       state.onSend(prompt);
-      if (!dispatch.canDispatch()) return { type: "error", code: "operator-session-required", message: "not sent" };
+      if (!dispatch.canDispatch()) return Promise.resolve({ type: "error", code: "operator-session-required", message: "not sent" });
       issued();
       const refusal = state.refuse(prompt);
-      if (refusal !== undefined) return { type: "error", code: "validation-failed", message: refusal };
+      if (refusal !== undefined) return Promise.resolve({ type: "error", code: "validation-failed", message: refusal });
       const { onMark, ...guard } = dispatch.idleEmpty;
       delete guard.claudeSessionId;
       typed.push({ prompt, guard });
       if (prompt !== "/compact" || !state.noCompactMark) onMark(prompt === "/compact" ? 200 : 100);
-      return { type: "prompt.delivered" };
+      return Promise.resolve({ type: "prompt.delivered" });
     } },
     authority: { dispatch: (...args: unknown[]) => {
       const { pressId } = args[3] as { pressId?: string };

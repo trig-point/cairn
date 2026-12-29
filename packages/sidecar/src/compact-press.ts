@@ -268,7 +268,7 @@ export class CompactPresses {
       { deadline: Deadline.after(PROOF_DEADLINE_MILLISECONDS, this.#options.deadlineClock ?? monotonicNowMs), mutation: false });
     if (outcome.kind === "refused") return undefined;
     const { settlement } = await outcome.settled;
-    return settlement.outcome === "ok" ? (settlement.result as AgentCompactProof).state : undefined;
+    return settlement.outcome === "ok" ? settlement.result.state : undefined;
   }
 
   /** The press's agent as the feed lists it now: the same conversation in the same terminal. */

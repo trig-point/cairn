@@ -148,7 +148,7 @@ function openDatabase(path: string): DatabaseSync {
     }
     const commandColumns = new Set(db.prepare("PRAGMA table_info(agent_commands)").all().map(column => column.name));
     for (const column of ["session_id TEXT", "press_step TEXT", "press_open INTEGER"]) {
-      if (!commandColumns.has(column.split(" ")[0]!)) db.exec(`ALTER TABLE agent_commands ADD COLUMN ${column}`);
+      if (!commandColumns.has(column.split(" ")[0])) db.exec(`ALTER TABLE agent_commands ADD COLUMN ${column}`);
     }
     // One open Compact press for a conversation, whichever process or page asks.
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS agent_commands_open_press ON agent_commands (node_id, session_id) WHERE press_open = 1");
