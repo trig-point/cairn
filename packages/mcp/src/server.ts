@@ -34,7 +34,13 @@ import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
 import {createToolRegistrar} from "./tool-registrar.ts";
 
 if (process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings") {
-	const answer = await readLaneModelSettings(process.env, line => process.stderr.write(`${line}\n`));
+	const started = performance.now();
+	const progress = setInterval(() => {
+		const seconds = Math.floor((performance.now() - started) / 1000);
+		process.stderr.write(`cairn: Reading lane model settings (${seconds}s)\n`);
+	}, 2_000).unref();
+	const answer = await readLaneModelSettings(process.env, line => process.stderr.write(`${line}\n`))
+		.finally(() => clearInterval(progress));
 	await new Promise<void>(resolve => process.stdout.write(`${JSON.stringify(answer)}\n`, () => resolve()));
 	process.exit(answer.status === "unreadable" ? 1 : 0);
 }

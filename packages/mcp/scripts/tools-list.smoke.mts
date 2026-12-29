@@ -131,6 +131,11 @@ try {
 		report("LANE TOOLS", names);
 		assert.deepEqual(names, EXPECTED.map(([name]) => name).filter((name) => !HIDDEN_FROM_LANES.includes(name)));
 	} finally { await lane.close(); }
+	const orchestrator = await connectBundle({...environment, CAIRN_AGENT_KIND: "orchestrator"});
+	try {
+		const names = (await orchestrator.listTools()).tools.map(tool => tool.name).sort();
+		assert.deepEqual(names, EXPECTED.map(([name]) => name));
+	} finally { await orchestrator.close(); }
 	const {tools} = await client.listTools();
 	const names = tools.map((tool) => tool.name).sort();
 	report("TOOLS", names);

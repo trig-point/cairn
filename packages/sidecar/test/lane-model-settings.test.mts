@@ -18,7 +18,7 @@ void test("lane model settings survive a host restart and reset a broken file at
   const config = sidecarConfig({ authToken: VALID_TOKEN });
   let reported = true;
   const open = () => startHandshakeTestSidecar(config, {
-    laneModelSettings: createLaneModelSettings(path, () => reported ? [{ gemini: ["gemini-helium-minimal"] }, { muse: [] }] : [], () => undefined),
+    laneModelSettings: createLaneModelSettings(path, () => reported ? [{ gemini: ["gemini-3.8-flash"] }, { muse: [] }] : [], () => undefined),
   });
   let host = await open();
   context.after(() => closeTestSidecar(host));
@@ -82,6 +82,22 @@ void test("lane model settings survive a host restart and reset a broken file at
     assert.deepEqual(await response.json(), { error: "Invalid field: document.providers.gemini.steps.5.effort" });
     assert.equal((await read()).status, "not-set");
   });
+});
+
+void test("an unexpected model settings route error is reported before the HTTP 503", async context => {
+  const failure = new Error("Settings read failed");
+  const errors: unknown[] = [];
+  const store = createLaneModelSettings("unused", () => [], error => errors.push(error));
+  const host = await startHandshakeTestSidecar(sidecarConfig({ authToken: VALID_TOKEN }), {
+    laneModelSettings: { ...store, read: () => Promise.reject(failure) },
+  });
+  context.after(() => closeTestSidecar(host));
+  const response = await fetch(`http://${host.address.host}:${host.address.port}${LANE_MODEL_SETTINGS_PATH}`, {
+    headers: { authorization: `Bearer ${VALID_TOKEN}` },
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "Model settings unavailable" });
+  assert.deepEqual(errors, [failure]);
 });
 
 void test("the named director can save and an ordinary lane can only read model settings", async context => {

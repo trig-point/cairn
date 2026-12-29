@@ -155,7 +155,16 @@ void test("lane model settings read uses machine admission before a pane exists 
 	const copy = {status: "fresh", document, revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "Operator"};
 	const answer = {...copy, notOffered: [{provider: "gemini", model: "gemini-helium"}]};
 	let replyJson = JSON.stringify(answer);
-	const sidecar = await fakeSidecar(() => modelSettingsReply(replyJson));
+	let refusing = false;
+	let closing = false;
+	const sidecar = await fakeSidecar((_frame, socket) => {
+		if (closing) {
+			socket.close(1000, "uplink server closing");
+			return undefined;
+		}
+		if (refusing) return {type: "error", code: "unauthorized", message: "Read refused"};
+		return modelSettingsReply(replyJson);
+	});
 	const stateHome = await makePrivateFixtureDirectory("lane-settings-");
 	context.after(() => rm(stateHome, {recursive: true, force: true}));
 	try {
@@ -167,6 +176,13 @@ void test("lane model settings read uses machine admission before a pane exists 
 		assert.deepEqual(sidecar.connections[0]?.frames.at(-1)?.operation, {op: "read"});
 		replyJson = "{broken";
 		assert.equal((await readLaneModelSettings(options.environment, undefined, options.clock)).status, "unreadable");
+		await context.test("an orderly close uses the saved copy and an explicit refusal does not", async () => {
+			refusing = true;
+			assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock),
+				{status: "unreadable", error: "Host refused model settings request"});
+			closing = true;
+			assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
+		});
 		await sidecar.close();
 		assert.deepEqual(await readLaneModelSettings(options.environment, undefined, options.clock), {status: "saved-copy", copy});
 	} finally {
@@ -703,7 +719,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await client.connect(near);
 		context.after(() => client.close());
 		const listed = (await client.listTools()).tools.map(tool => tool.name);
-		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => kind !== "orchestrator" || name !== "lane_model_settings_write");
+		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
 		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
 	}
 });

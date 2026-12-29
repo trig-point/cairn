@@ -37,6 +37,7 @@ function hostDidNotAnswer(error: unknown, signal: AbortSignal): boolean {
   if (error instanceof PlaneConnectionError) {
     const cause = error.connectCause;
     return cause === undefined || connectCauseRetryable(cause)
+      || ("close" in cause && cause.close === 1000)
       || ("errno" in cause && ["ENETUNREACH", "ENETDOWN", "EHOSTUNREACH", "EHOSTDOWN", "ETIMEDOUT"].includes(cause.errno))
       || ("status" in cause && [521, 522, 523, 524, 530].includes(cause.status));
   }

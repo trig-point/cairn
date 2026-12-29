@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import {
-  LANE_MODEL_SETTINGS_PATH, LANE_MODEL_SETTINGS_UNSET, laneModelSettingsFileSchema,
+  GEMINI_HELIUM_MODELS, LANE_MODEL_SETTINGS_PATH, LANE_MODEL_SETTINGS_UNSET, laneModelSettingsFileSchema,
   laneModelSettingsWriteSchema, type LaneModelSettingsAnswer,
   type LaunchModels,
 } from "@cairn/contract";
@@ -38,6 +38,7 @@ export function createLaneModelSettings(
           const lists = reported.flatMap(report => report[provider] === undefined ? [] : [report[provider]]);
           if (lists.length === 0) return [];
           return [...new Set(line.steps.map(step => step.model))]
+            .filter(model => provider !== "gemini" || !GEMINI_HELIUM_MODELS.some(helium => helium === model))
             .filter(model => !lists.some(list => list.some(offer => offer === model
               || (provider === "gemini" && line.steps.some(step => step.model === model && offer === `${model}-${step.effort}`)))))
             .map(model => ({ provider, model }));
@@ -86,7 +87,7 @@ export function createLaneModelSettings(
     pending = result.then(() => undefined);
     return await result;
   }
-  return { read, write };
+  return { read, write, onError };
 }
 
 export function laneModelSettingsRoute(
@@ -112,6 +113,7 @@ export function laneModelSettingsRoute(
       const result = await store.write(body, () => live() ? "Operator" : undefined);
       replySettings(response, result.status, result.body);
     })().catch((error: unknown) => {
+      store.onError(error);
       if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Model settings unavailable" });
       else if (!response.destroyed) response.destroy(error instanceof Error ? error : new Error("Model settings unavailable", { cause: error }));
     });

@@ -923,7 +923,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "Reads the host's settings or the saved copy on this machine.",
 		annotations: {readOnlyHint: true},
 	}, async () => modelSettingsResult(await readLaneModelSettings(options.environment, undefined, options.clock)));
-	if (given.environment.CAIRN_AGENT_KIND !== "orchestrator") registrar.registerTool("lane_model_settings_write", {
+	registrar.registerTool("lane_model_settings_write", {
 		roles: ROLES,
 		title: "Save fleet lane model settings",
 		description: "Save a document at the revision read from the host. Send null to restore defaults.",
