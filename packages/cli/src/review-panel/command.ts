@@ -10,7 +10,7 @@ import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
-  type ReviewRequestResult, type ReviewRequestState, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
+  type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
 } from "@cairn/critic-harness";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
@@ -373,7 +373,8 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : [])])).digest("hex");
 }
 
-function automaticFingerprint(options: PanelOptions, prompt: string): string {
+function automaticFingerprint(options: StartOptions, prompt: string, calibration: string | undefined): string | undefined {
+  if (calibration !== undefined || options.mode !== undefined || options.panel !== "auto") return undefined;
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
   return createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", repo, targetBranch, baseRemote, expectedHead, timeoutMs,
     toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt])).digest("hex");
@@ -442,54 +443,68 @@ async function recordNoPanel(options: PanelOptions, picked: NoPanel & { change: 
   admission: ReviewAdmission, fingerprint: string, { execution, signal }: RiskChoice) {
   const { change, said } = picked;
   const replay = await acceptRequest(admission, change.runId, null, fingerprint, signal, options.timeoutMs);
-  if (replay) return { replay };
+  if (replay) {
+    announceReplay(change.runId);
+    return replay;
+  }
   let result: ReviewRequestResult | undefined;
   try {
-    if (!await stillClean(options, change.commit)) return { fallback: fullPanel("the checkout changed while choosing the panel", said) };
+    if (!await stillClean(options, change.commit)) return fullPanel("the checkout changed while choosing the panel", said);
     const stored = await (execution.sendPanelRun ?? sendPanelRun)({ name: "review_no_panel_record", arguments: change,
       operationId: `no-panel-${createHash("sha256").update(change.runId).digest("hex")}` }, AbortSignal.any([signal, AbortSignal.timeout(DELIVERY_LIMIT_MILLISECONDS)]));
     signal.throwIfAborted();
-    if (!await stillClean(options, change.commit)) return { fallback: fullPanel("the checkout changed while recording no panel", said) };
-    if (stored.kind !== "stored") return { fallback: fullPanel(`"no panel" was not stored: ${stored.why}`, said) };
+    if (!await stillClean(options, change.commit)) return fullPanel("the checkout changed while recording no panel", said);
+    if (stored.kind !== "stored") return fullPanel(`"no panel" was not stored: ${stored.why}`, said);
     result = { exitCode: 0, stdout: JSON.stringify(noPanelEnvelope(change, said)), stderr: "" };
-    return { result };
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ReviewCheckoutChanged) throw error;
-    return { fallback: fullPanel(errorWords(error), said) };
+    return fullPanel(errorWords(error), said);
   } finally {
     await admission.finish(change.runId, true, result);
   }
+  process.stderr.write(`Review panel: no panel needed, ${picked.why}\n`);
+  return result;
 }
 
-/** Waits for the existing request, or claims a free ID when a profile is given. Null claims it without a panel. */
-async function acceptRequest(admission: ReviewAdmission, id: string, profile: string | null | undefined, fingerprint: string,
+/** Claims a free ID or replays the owner. A null profile claims it without a panel. */
+async function acceptRequest(admission: ReviewAdmission, id: string, profile: string | null, fingerprint: string,
   signal: AbortSignal, timeoutMs: number, beforeAccept?: () => Promise<void>): Promise<ReviewRequestResult | undefined> {
   // Wall time, so a sleep counts: the caller's credentials run out on it.
   const began = admission.wall();
-  let shown = performance.now();
+  const progress = { shown: performance.now() };
   for (;;) {
-    let state: ReviewRequestState | undefined = profile === undefined ? admission.lookup(id, fingerprint) : admission.admit(id, profile, fingerprint);
-    if (state?.kind === "queued") {
-      if (profile === null) return undefined;
-      // A caller that takes over keeps the limit it started with, as do its credentials.
-      try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs, beforeAccept); return undefined; }
-      catch (error) { if (error instanceof ReviewRequestTaken) continue; throw error; }
+    const state = admission.admit(id, profile, fingerprint);
+    if (state.kind !== "queued") {
+      const replay = await waitForRequest(admission, id, fingerprint, signal, timeoutMs, began, progress, state);
+      if (replay) return replay;
+      continue;
     }
-    while (state?.kind === "wait") {
-      const elapsed = admission.wall() - began;
-      // The first caller may wait for a slot and then run.
-      if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
-      if (performance.now() - shown >= 2_000) {
-        process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
-        shown = performance.now();
-      }
-      await delay(250, undefined, { signal });
-      state = admission.lookup(id, fingerprint);
-    }
-    if (state?.kind === "finished") return state.result;
-    if (profile === undefined) return undefined;
+    if (profile === null) return undefined;
+    // A caller that takes over keeps the limit it started with, as do its credentials.
+    try { await admission.grant(id, signal, sampleCalibrationHost, reviewSlotWaitMs - (admission.wall() - began), timeoutMs, beforeAccept); return undefined; }
+    catch (error) { if (!(error instanceof ReviewRequestTaken)) throw error; }
   }
+}
+
+async function waitForRequest(admission: ReviewAdmission, id: string, fingerprint: string, signal: AbortSignal, timeoutMs: number,
+  began = admission.wall(), progress = { shown: performance.now() }, state = admission.lookup(id, fingerprint)): Promise<ReviewRequestResult | undefined> {
+  while (state?.kind === "wait") {
+    const elapsed = admission.wall() - began;
+    // The first caller may wait for a slot and then run.
+    if (elapsed >= reviewSlotWaitMs + timeoutMs + 60_000) throw new Error(`Timed out waiting for review run ${id}; retry with the same request ID`);
+    if (performance.now() - progress.shown >= 2_000) {
+      process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
+      progress.shown = performance.now();
+    }
+    await delay(250, undefined, { signal });
+    state = admission.lookup(id, fingerprint);
+  }
+  return state?.kind === "finished" ? state.result : undefined;
+}
+
+function announceReplay(id: string): void {
+  process.stderr.write(`Returned recorded run ${id}; a new run needs a new --request-id\n`);
 }
 
 function emit(result: ReviewRequestResult, output: (text: string) => void): number {
@@ -622,10 +637,53 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   return { result, unwritten };
 }
 
+async function planAutomatic(options: PanelOptions, admission: ReviewAdmission, fingerprint: string, choice: RiskChoice) {
+  const commits = await requestedCommits(options);
+  let picked = await pickPanel(options, commits, choice);
+  choice.signal.throwIfAborted();
+  if (picked.panel === "none") {
+    const saved = await recordNoPanel(options, picked, admission, fingerprint, choice);
+    if ("exitCode" in saved) return { result: saved };
+    picked = saved;
+  }
+  const round: PanelOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
+    ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
+  const auto: AutomaticRun = { fingerprint, commits: picked.panel === "quick" ? commits : await requestedCommits(options),
+    recordRisk: picked.recordRisk === true, message: `Review panel: ${picked.panel} panel, ${picked.why}\n` };
+  return { round, auto };
+}
+
+async function replayAutomatic(admission: ReviewAdmission, options: StartOptions, fingerprint: string | undefined, signal: AbortSignal) {
+  if (fingerprint === undefined) return undefined;
+  const recorded = await waitForRequest(admission, options.requestId, fingerprint, signal, options.timeoutMs);
+  if (recorded) announceReplay(options.requestId);
+  return recorded;
+}
+
+async function preparePanelRequest(options: StartOptions, prompt: string, admission: ReviewAdmission, execution: ReviewExecution,
+  signal: AbortSignal, autoFingerprint: string | undefined, initialBilling: Billing["requested"] | undefined) {
+  const recorded = await replayAutomatic(admission, options, autoFingerprint, signal);
+  if (recorded) return { result: recorded };
+  const billing = autoFingerprint === undefined ? initialBilling : requestedBilling();
+  const config = readReviewConfig();
+  admission.panelSlots = reviewPanelSlots(config);
+  const routes = providerRoutes();
+  const plan = options.mode === undefined && autoFingerprint !== undefined
+    ? await planAutomatic(options, admission, autoFingerprint, { billing, routes, config, execution, signal }) : undefined;
+  if (plan?.result) return { result: plan.result };
+  const start = await prepareStart(plan?.round ?? options, prompt, billing, routes, execution, config, plan?.auto);
+  if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
+  if (execution.calibration !== undefined) return { start, fingerprint: "" };
+  const fingerprint = await start.fingerprint();
+  const refusal = autoFingerprint === undefined && admission.lookup(options.requestId, fingerprint) ? undefined : await start.patchRefusal?.(signal);
+  if (!refusal) return { start, fingerprint, message: plan?.auto?.message };
+  const winner = await replayAutomatic(admission, options, autoFingerprint, signal);
+  return { result: winner ?? { exitCode: 2, stdout: "", stderr: `Review panel: no seat started. ${refusal.id}: ${refusal.reason}` } };
+}
+
 export async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
   execution: ReviewExecution): Promise<number> {
-  const autoFingerprint = execution.calibration === undefined && options.mode === undefined && options.panel === "auto"
-    ? automaticFingerprint(options, prompt) : undefined;
+  const autoFingerprint = automaticFingerprint(options, prompt, execution.calibration);
   const initialBilling = options.mode === undefined && autoFingerprint === undefined ? requestedBilling() : undefined;
   const runId = options.requestId;
   const abort = new AbortController();
@@ -641,64 +699,21 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
     // Before admission, so a refused start still removes an ended panel's login copy.
     removeEndedSeatScratch(reviewSeatScratchRoot());
     admission = await (execution.openAdmission?.() ?? ReviewAdmission.open());
-    const signal = abort.signal;
-    const replay = (result: ReviewRequestResult) => {
-      process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
-      return emit(result, output);
-    };
-    if (autoFingerprint !== undefined) {
-      const recorded = await acceptRequest(admission, runId, undefined, autoFingerprint, signal, options.timeoutMs);
-      if (recorded) return replay(recorded);
-    }
-    const billing = autoFingerprint === undefined ? initialBilling : requestedBilling();
-    const config = readReviewConfig();
-    const routes = providerRoutes();
-    admission.panelSlots = reviewPanelSlots(config);
-    let startOptions = options;
-    let auto: AutomaticRun | undefined;
-    if (options.mode === undefined && autoFingerprint !== undefined) {
-      const choice = { billing, routes, config, execution, signal };
-      const commits = await requestedCommits(options);
-      let picked = await pickPanel(options, commits, choice);
-      signal.throwIfAborted();
-      if (picked.panel === "none") {
-        const saved = await recordNoPanel(options, picked, admission, autoFingerprint, choice);
-        if (saved.replay) return replay(saved.replay);
-        if (saved.result) {
-          process.stderr.write(`Review panel: no panel needed, ${picked.why}\n`);
-          return emit(saved.result, output);
-        }
-        picked = saved.fallback;
-      }
-      startOptions = { ...options, ...(picked.said && { panelChoice: { panel: picked.panel, ...picked.said } }),
-        ...(picked.panel === "quick" && { seats: picked.seats, aloneSeats: [] }) };
-      auto = { fingerprint: autoFingerprint, commits: picked.panel === "quick" ? commits : await requestedCommits(options),
-        recordRisk: picked.recordRisk === true, message: `Review panel: ${picked.panel} panel, ${picked.why}\n` };
-    }
-    const start = await prepareStart(startOptions, prompt, billing, routes, execution, config, auto);
+    const prepared = await preparePanelRequest(options, prompt, admission, execution, abort.signal, autoFingerprint, initialBilling);
+    if (prepared.result) return emit(prepared.result, output);
+    const { start, fingerprint, message } = prepared;
     const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
-    if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
-      const fingerprint = await start.fingerprint();
-      const refusal = autoFingerprint === undefined && admission.lookup(runId, fingerprint) ? undefined : await start.patchRefusal?.(signal);
-      if (refusal) {
-        if (autoFingerprint !== undefined) {
-          const recorded = await acceptRequest(admission, runId, undefined, fingerprint, signal, options.timeoutMs);
-          if (recorded) return replay(recorded);
-        }
-        process.stderr.write(`Review panel: no seat started. ${refusal.id}: ${refusal.reason}\n`);
-        return 2;
-      }
-      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, signal, options.timeoutMs, start.beforeAccept);
+      const recorded = await acceptRequest(admission, runId, start.key, fingerprint, abort.signal, options.timeoutMs, start.beforeAccept);
       if (recorded) {
         start.verifyReplay?.(recorded);
-        process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
+        announceReplay(runId);
         return await settle(recorded);
       }
     }
     held = true;
-    if (auto) process.stderr.write(auto.message);
+    if (message) process.stderr.write(message);
     const budget = AbortSignal.timeout(options.timeoutMs);
     const deadline = Date.now() + options.timeoutMs;
     const run: PanelRun = await start.run(admission, abort, budget, () => { drained = false; }, deadline)

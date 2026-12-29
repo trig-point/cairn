@@ -660,7 +660,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runPanel: a parameter reaches pickPanel"
+      "reason": "runPanel: a parameter reaches preparePanelRequest"
     },
     "packages/cli/src/review-panel/command.ts#runReviewPanelCommand": {
       "value": [
@@ -3430,8 +3430,8 @@
       "reason": "runCalibrationPanel in module scope"
     },
     "packages/cli/src/review-panel/command.ts": {
-      "count": 17,
-      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; pickPanel in runPanel; prepareStart in runPanel; readRiskAnswer in pickPanel; recordFindings in runReviewPanelCommand; recordNoPanel in runPanel; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; sendPanelRun in recordNoPanel; storeSavedRun in runReviewPanelCommand"
+      "count": 19,
+      "reason": "askRiskQuestion in runReservedPanel; deliverPanelRuns in runPullRequestPanel; nameRecordCommand in runPullRequestPanel; openSeatLogins in runReservedPanel; pickPanel in planAutomatic; planAutomatic in preparePanelRequest; preparePanelRequest in runPanel; prepareStart in preparePanelRequest; readRiskAnswer in pickPanel; recordFindings in runReviewPanelCommand; recordNoPanel in planAutomatic; runPanel in runCalibrationPanel; runPanel in runPullRequestPanel; runPanel in runReviewPanelCommand; runPullRequestPanel in runReviewPanelCommand; runReservedApproach in run; runReservedPanel in run; sendPanelRun in recordNoPanel; storeSavedRun in runReviewPanelCommand"
     },
     "packages/cli/src/review-panel/record-findings.ts": {
       "count": 7,

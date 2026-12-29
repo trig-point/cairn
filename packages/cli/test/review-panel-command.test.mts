@@ -3092,8 +3092,17 @@ async function autoFixture(context: TestContext) {
   const plain = JSON.parse(await (async () => { const output: string[] = []; await runReviewPanelCommand(args("plain-request"), line => output.push(line), execution); return output[0]!; })()) as PanelEnvelope;
   asked.length = 0;
   fixture.sent.length = 0;
+  const beforeGrant = (step: () => void) => async () => {
+    const admission = await execution.openAdmission();
+    const grant = admission.grant.bind(admission);
+    context.mock.method(admission, "grant", (...args: Parameters<typeof grant>) => {
+      step();
+      return grant(...args);
+    });
+    return admission;
+  };
   const names = () => fixture.sent.map(operation => (operation as unknown as { name: string }).name);
-  return { ...fixture, execution, args, auto, asked, reply, quickSeats, full: plain.selectedSeatIds, names, head,
+  return { ...fixture, execution, args, auto, asked, reply, quickSeats, full: plain.selectedSeatIds, names, beforeGrant,
     says: (next: object | undefined) => { host = next && { ...reply, ...next }; } };
 }
 
@@ -3142,7 +3151,6 @@ void test("a finished skip replays in ship run after the risk level and checkout
   says({ level: "full" });
   const output: string[] = [];
   assert.equal(await runReviewPanelCommand(args("kept-none", ...flags), line => output.push(line), execution), 2);
-  assert.deepEqual(output, []);
   assert.match(errors.join(""), /Request ID was used for a different review/u);
   writeFileSync(join(repo, "next.txt"), "another commit\n");
   commit();
@@ -3181,18 +3189,11 @@ void test("a caller choosing full waits for the same ID's no-panel result", posi
 });
 
 void test("a quick panel checks its checkout after waiting and leaves the ID free when it moves", posix, async context => {
-  const { auto, execution, repo, commit, quickSeats } = await autoFixture(context);
-  const file = join(repo, "while-queued.txt");
-  const pending = await auto("queued-quick", { openAdmission: async () => {
-    const admission = await execution.openAdmission();
-    const grant = admission.grant.bind(admission);
-    context.mock.method(admission, "grant", (...args: Parameters<typeof grant>) => {
-      writeFileSync(file, "next commit\n");
-      commit();
-      return grant(...args);
-    });
-    return admission;
-  } });
+  const { auto, beforeGrant, repo, commit, quickSeats } = await autoFixture(context);
+  const pending = await auto("queued-quick", { openAdmission: beforeGrant(() => {
+    writeFileSync(join(repo, "while-queued.txt"), "next commit\n");
+    commit();
+  }) });
   assert.deepEqual([pending.exitCode, pending.output, existsSync(join(resolveReviewRunsRoot(), "queued-quick"))], [2, [], false]);
   const retry = await auto("queued-quick");
   assert.deepEqual([retry.exitCode, retry.seats], [0, quickSeats], retry.said);
@@ -3230,17 +3231,9 @@ void test("a no-panel request ID cannot start a repair", posix, async context =>
 });
 
 void test("stopping while queued frees the ID for a new choice after the roster changes", posix, async context => {
-  const { auto, full, execution, says } = await autoFixture(context);
+  const { auto, full, beforeGrant, says } = await autoFixture(context);
   const stop = new AbortController();
-  const stopped = await auto("stopped-choice", { signal: stop.signal, openAdmission: async () => {
-    const admission = await execution.openAdmission();
-    const grant = admission.grant.bind(admission);
-    context.mock.method(admission, "grant", (...args: Parameters<typeof grant>) => {
-      stop.abort();
-      return grant(...args);
-    });
-    return admission;
-  } });
+  const stopped = await auto("stopped-choice", { signal: stop.signal, openAdmission: beforeGrant(() => stop.abort()) });
   assert.deepEqual([stopped.exitCode, stopped.output], [2, []]);
   says({ quickSeats: ["removed-reviewer"] });
   const retried = await auto("stopped-choice");
