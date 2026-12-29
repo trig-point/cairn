@@ -153,7 +153,9 @@ try {
 			} else if (name === "tracked_work_set_orchestrator" && field === "name") {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: ["string", "null"]});
 			} else if (name === "lane_model_settings_write" && field === "document") {
-				const options = schema.properties?.[field]?.anyOf;
+				const document: unknown = schema.properties?.[field];
+				assert.ok(typeof document === "object" && document !== null && "anyOf" in document);
+				const options = document.anyOf;
 				assert.ok(Array.isArray(options) && options.some((entry: unknown) =>
 					typeof entry === "object" && entry !== null && "type" in entry && entry.type === "null"));
 			} else {

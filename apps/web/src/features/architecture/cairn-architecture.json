@@ -151,8 +151,8 @@
       "kind": "program",
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
-      "description": "The one server on the host: serves the page, routes every action, holds leases.",
-      "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus, and stores fleet lane model settings. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
+      "description": "The host server serves the page, routes actions, holds leases and stores lane model settings.",
+      "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; the connector passes it to Codex lanes. The host reads the corpus; a member goes through its connector and sidecar, but not for aidb_conventions. Writes need the host the operator's record names, pass a secret scan, then wait for approval or go live. Agents can read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in a workflow change (not on a Mac host). Every agent can read the fleet lane model settings. The named director can save them. Non-lanes get director tools: Tracked work, role, crew and endpoint changes (checked pane; not a Mac host), repo renames, repair checks by the cairn command, ready-ticket reads.",
+      "details": "Setup registers it, and the connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. Writes need the designated host and a secret scan, then await approval or go live. Agents read guides (guide_read, cairn guide), record design decisions, ask who works on a PR and hand in workflow changes (except on Mac hosts). Agents read lane model settings. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (checked pane, except on Mac hosts), repo renames, CLI repair checks and ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
