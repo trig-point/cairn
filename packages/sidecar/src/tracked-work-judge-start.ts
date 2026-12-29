@@ -101,13 +101,18 @@ function createSharedPlanRead(github: Pick<GitHubMergeReader, "readPlansNow"> | 
         if (fetched.outcome === "failed" && fetched.failure === KEEL_NOT_FOUND) return undefined;
         if (fetched.outcome !== "read") throw new Error(fetched.outcome === "failed" ? fetched.failure : fetched.outcome);
         return { tasks: fetched.snapshot.tasks, where: { repository: source.repository, change: source.changeId } };
-      }).finally(() => { inFlight.delete(key); });
+      }).finally(() => { if (inFlight.get(key)?.abort === abort) inFlight.delete(key); });
       entry = { promise, waiters: 0, abort };
       inFlight.set(key, entry);
     }
     entry.waiters += 1;
     const current = entry;
-    const onAbort = () => { if (--current.waiters <= 0) current.abort.abort(); };
+    const onAbort = () => {
+      if (--current.waiters <= 0) {
+        if (inFlight.get(key) === current) inFlight.delete(key);
+        current.abort.abort();
+      }
+    };
     signal.addEventListener("abort", onAbort, { once: true });
     return within(signal, current.promise).finally(() => { signal.removeEventListener("abort", onAbort); });
   };

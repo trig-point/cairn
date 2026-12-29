@@ -277,7 +277,7 @@ type PlacementResponse = (status: AgentSpawnPlacementMessage["status"],
 
 function managedPlacementResult(response: PlacementResponse, requestId: string, result: ServerMessage, reservation: LaneReservation,
   nodeId: string, recorded: boolean, browserOutcome: boolean): ServerMessage {
-  if (result.type === "error" && result.code === "ticket-waits" && recorded && !reservation.dispatched()) return result;
+  if (result.type === "error" && result.code === "ticket-waits" && !reservation.dispatched()) return result;
   if (browserOutcome) {
     if (result.type === "agent.spawn.pending" || result.type === "agent.spawned") return result;
     const failure = reservation.failure();

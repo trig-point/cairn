@@ -2,7 +2,7 @@ import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
@@ -1709,6 +1709,40 @@ void test("start switch off never waits, and on refuses each hold reason on web 
   const refusedCount = (database.prepare("SELECT COUNT(*) AS total FROM refused_starts WHERE cause = 'ticket-waits'").get() as { total: number }).total;
   database.close();
   assert.equal(refusedCount, 5);
+
+  // Managed refusal still returns ticket-waits when recording the reservation settlement fails.
+  nextReasons = {
+    issue: { connectionId: "work", issueId: "uuid-CAI-1" }, keys: ["CAI-1"], status: "unstarted", factsAt: 0,
+    reasons: [{ kind: "blocker", connectionId: "work", issueId: "uuid-CAI-2", ticket: "CAI-2", holds: true }], unread: [],
+  };
+  for (const [index, browserOutcome] of ([true, false] as const).entries()) {
+    const failingPath = join(dirname(startsPath), `failing-reservations-${String(index)}.sqlite`);
+    const failingPool = LaneReservations.open(failingPath, { ceilings: { "machine-a": 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    try {
+      const triggerDb = new DatabaseSync(failingPath);
+      try { triggerDb.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON lane_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END"); }
+      finally { triggerDb.close(); }
+      const route = { label: "Own login", revision: "a".repeat(64) };
+      const failingDiagnostics: string[] = [];
+      const failingHandler = new SpawnHandler({
+        starts, startStops: lifts, reservations: failingPool,
+        accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
+        directoryResolver: { resolve: (_node, path) => Promise.resolve({ absolutePath: path }) },
+        placement: { nodes: () => ["machine-a"], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
+        onDiagnostic: (message) => failingDiagnostics.push(message),
+      });
+      const startId = `24a3b319-dded-49aa-b61e-47eca196ffc${String(index)}`;
+      const managedMsg: AgentSpawnManagedMessage = { ...SPAWN_MESSAGE, type: "agent.spawn.managed", requestId: `m-fail-${String(index)}`, name: "shared-lane", placement: { version: "1", mode: "explicit", nodeId: "machine-a", startId } };
+      const preview = await failingHandler.handleManagedMessage(managedMsg, caller, undefined, undefined, browserOutcome);
+      assert.ok(preview.type === "agent.spawn.placement" && preview.offer !== undefined);
+      const refused = await failingHandler.handleManagedMessage({ ...managedMsg, placement: { ...managedMsg.placement, confirmation: preview.offer } }, caller, undefined, undefined, browserOutcome);
+      assert.equal(refused.type, "error");
+      assert.deepEqual([refused.code, refused.fieldPath, refused.dispatch], ["ticket-waits", "ticket", NOT_DISPATCHED]);
+      assert.ok(failingDiagnostics.some((line) => line.includes("Could not record start settlement")), failingDiagnostics.join("\n"));
+    } finally { failingPool.close(); }
+  }
 });
 
 void test("start wait handles 11s timeout, 9.9s judgment, switch off, sender disconnect, and lift given during wait", async (context) => {

@@ -3,12 +3,12 @@ import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { before, type TestContext } from "node:test";
 import {
   LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
-  liftedStopsSchema, startStopsSwitchSchema, ticketStopsSchema, type StartReason,
+  liftedStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema, type StartReason,
 } from "@cairn/contract/lifted-stops";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
@@ -243,6 +243,23 @@ void test("the start switch retries an unreadable file, updates on operator chan
   const reopened = new LiftedStopStore(filePath);
   assert.equal(reopened.startStops().state, "on");
   reopened.close();
+
+  const legacyPath = join(dirname(filePath), "legacy-lifts.sqlite");
+  const legacyLift = {
+    id: "legacy-lift-1", subject: { kind: "start" as const, connectionId: "work", issueId: "uuid-CAI-1" }, ticket: "CAI-1",
+    reasons: [{ reason: { kind: "blocker" as const, connectionId: "work", issueId: "uuid-CAI-8" }, text: "Blocked by CAI-8" }],
+    why: "before switch", by: OPERATOR, at: "2027-01-15T18:30:00.000Z",
+  };
+  const legacyDb = new DatabaseSync(legacyPath);
+  try {
+    legacyDb.exec("CREATE TABLE lifts (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT; CREATE INDEX lifts_subject ON lifts (subject);");
+    legacyDb.prepare("INSERT INTO lifts VALUES (?, ?, ?)").run(legacyLift.id, stopSubjectKey(legacyLift.subject), JSON.stringify(legacyLift));
+  } finally { legacyDb.close(); }
+  const migrated = new LiftedStopStore(legacyPath);
+  try {
+    assert.deepEqual([migrated.startStops().state, migrated.setStartStops(true, OPERATOR).state, migrated.list(legacyLift.subject).map(({ id }) => id)],
+      ["off", "on", [legacyLift.id]]);
+  } finally { migrated.close(); }
 
   const tamper = new DatabaseSync(filePath);
   tamper.exec("DROP TABLE lifts");
