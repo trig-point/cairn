@@ -3002,8 +3002,23 @@ void test("the host's own Muse row takes the conversation its connector lists, a
     const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse] });
     await inPhase("daemon.ready", async () => (daemon.ready()));
     const base = world.configWith([world.localRow]);
+    // A real Mac host has a connector section; without it museRead stays false and no Muse record binds.
+    const connectorSection = configSchema.parse({ ...base, sidecar: { ...base.sidecar, authToken: null }, connector: {
+      paths: { stateRoot: world.root },
+      uplink: {
+        url: "ws://127.0.0.1:1/connector", bindHost: "127.0.0.1", port: 1, credentialPath: world.localRow.credentialPath,
+        helloTimeoutMilliseconds: 5_000, keepaliveIntervalMilliseconds: 25_000, keepaliveTimeoutMilliseconds: 10_000,
+        reconnectInitialDelayMilliseconds: 250, reconnectMaxDelayMilliseconds: 1_000,
+      },
+      daemon: { clientSocketUrl: world.daemonSocketUrl, protocolVersion: 20, forkCommit: "0000000",
+        helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
+      session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576,
+        reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 10_000 },
+      transcript: { claudeHome: join(world.root, "claude-home") },
+    } }).connector;
     const composed = await inPhase("composeSidecar", async () => (composeSidecar(world,
-      { ...base, fleet: { ...base.fleet, dispatchRosterPath: rosterPath } }, { onDiagnostic: (message) => world.diagnostics.push(message) })));
+      { ...base, connector: connectorSection, fleet: { ...base.fleet, dispatchRosterPath: rosterPath } },
+      { onDiagnostic: (message) => world.diagnostics.push(message) })));
     let leg: RawControlLeg | undefined;
     let browser: BrowserSocket | undefined;
     try {
@@ -3016,7 +3031,8 @@ void test("the host's own Muse row takes the conversation its connector lists, a
       leg.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", agents: [{ ...muse, agent_session: tuple }] } }));
       await waitForCondition(() => {
         const latest = row();
-        return latest?.type === "agent.state" && latest.sessionId === conversation;
+        return latest?.type === "agent.state" && latest.sessionId === conversation
+          && (process.platform !== "darwin" || latest.cairnAgentId === recordId);
       }, "the connector's conversation on the host's row");
       const served = row();
       assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", process.platform === "darwin" ? recordId : undefined);

@@ -27,7 +27,7 @@ export type LaneSetParentRuntime = Readonly<{
 /** A refusal the user acts on, shown as its own line rather than as a failure. */
 class Refusal extends Error {}
 
-function parseRequest(args: readonly string[]): Request | undefined {
+export function parseLaneSetParentRequest(args: readonly string[]): Request | undefined {
   let parsed;
   try {
     parsed = parseArgs({ args: [...args], allowPositionals: true, strict: true,
@@ -43,7 +43,7 @@ function parseRequest(args: readonly string[]): Request | undefined {
 }
 
 export async function runLaneSetParentCommand(args: readonly string[], runtime: LaneSetParentRuntime): Promise<number> {
-  const request = parseRequest(args);
+  const request = parseLaneSetParentRequest(args);
   if (request === undefined) {
     runtime.warn(`cairn: invalid lane set-parent command\n${LANE_SET_PARENT_USAGE}`);
     return 2;

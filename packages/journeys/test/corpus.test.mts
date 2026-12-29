@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { readFile, writeFile, access } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { test } from "../support/fixtures.mts";
 import type { JourneyHarness } from "../support/harness.mts";
@@ -85,5 +85,31 @@ test.describe("local operator", () => {
     assert.equal(reply.type, "corpus.discarded", JSON.stringify(reply));
     await assert.rejects(access(join(harness.corpusRoot, "_inbox", discarded)), { code: "ENOENT" });
     await assert.rejects(access(join(harness.corpusRoot, discarded)), { code: "ENOENT" });
+
+    const nodeId = harness.plane!.members[0]!;
+    const offered = await client.wait(message => message.type === "agent.feed.status" && message.nodeId === nodeId
+      && message.status === "feed-available" && message.corpusApprovalEpoch !== undefined, "Local approval was not offered");
+    assert.ok(offered.type === "agent.feed.status" && offered.corpusApprovalEpoch !== undefined);
+    const controlEpoch = offered.corpusApprovalEpoch;
+    const approval = async (requestId: string, request: Extract<Parameters<typeof client.send>[0], { type: "corpus.approval" }>["request"]) => {
+      client.send({ type: "corpus.approval", nodeId, controlEpoch, requestId, request });
+      const reply = await client.wait(message => message.type === "corpus.approval.result" && message.requestId === requestId, "Approval did not settle");
+      assert.equal(reply.type, "corpus.approval.result");
+      assert.equal(reply.result.outcome, "state", JSON.stringify(reply.result));
+      return reply.result;
+    };
+    const { rootId } = await approval("read-approval", { op: "read" });
+    const saveOff = randomUUID();
+    const saveOn = randomUUID();
+    assert.equal((await approval("turn-approval-off", { op: "save", saveId: saveOff, rootId, approvalRequired: false })).approvalRequired, false);
+    const direct = "local-direct.md";
+    await writer.call("aidb_write", { relative_path: direct, content: "# Local publish\n\nLive text.\n" });
+    assert.match(await readFile(join(harness.corpusRoot, direct), "utf8"), /Live text/u);
+    assert.equal((await approval("turn-approval-on", { op: "save", saveId: saveOn, rootId, approvalRequired: true })).approvalRequired, true);
+    const policyDirectory = dirname(harness.corpusEnvironment!.AIDB_CORPUS_CONFIG!);
+    for (const saveId of [saveOff, saveOn]) {
+      const audit = JSON.parse(await readFile(join(policyDirectory, `approval-${saveId}.outcome.json`), "utf8")) as { accessIdentity: string };
+      assert.equal(audit.accessIdentity, "local operator");
+    }
   });
 });
