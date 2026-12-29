@@ -495,13 +495,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       await runHostInstall("finalize-launcher", { ...options, runningNodeVersion: process.versions.node });
       return 0;
     }
-    requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
-    signal.throwIfAborted();
-    const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
-    refuseUnnamedExpectation(values);
-    const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
-    if (confirmSaved) refuseConfirmConflict(values, selected);
-    validateSetupOptions(values, selected);
+    const { selected, confirmSaved } = setupSelection(values, positionals, signal);
     const jobs = adoptJobs(values["adopt-connector"], values["adopt-herdr"]);
     if (jobs !== undefined) requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
@@ -539,13 +533,20 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     });
 }
 
-function validateSetupOptions(values: SetupValues, selected: SetupPart | undefined): void {
+function setupSelection(values: SetupValues, positionals: readonly string[], signal: AbortSignal) {
+  requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
+  signal.throwIfAborted();
+  const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
+  refuseUnnamedExpectation(values);
+  const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
+  if (confirmSaved) refuseConfirmConflict(values, selected);
   // `check` and `connect` refuse the flag with their own lines.
   requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
   if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
     requireSetup(selected !== "agents" && selected !== "check" && !values["print-join"] && !values["save-admit-line"],
       "Use gateway client ports with setup, install or connect.");
   }
+  return { selected, confirmSaved };
 }
 
 async function refuseKeptGateways({ environment }: SetupCommandOptions): Promise<void> {
