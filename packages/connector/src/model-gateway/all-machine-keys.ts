@@ -27,6 +27,10 @@ export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions)
     codex: gatewayState("codex", sweep, options),
     gemini: gatewayState("gemini", sweep, options),
   } satisfies Record<ModelBalancerId, GatewayKeyRemovalState>;
+  if (sweep.expiredAt !== undefined) {
+    const balancer = sweep.expiredAt;
+    gateways[balancer] = { state: "unconfirmed", reason: "deadline-expired", keys: named(latestRemovals(balancer, sweep)) };
+  }
   return { complete: MODEL_BALANCER_IDS.every(balancer => {
     const { state } = gateways[balancer];
     return state === "cleared" || state === "absent";
@@ -36,7 +40,6 @@ export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions)
 function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions): GatewayKeyRemovalState {
   const removals = latestRemovals(balancer, sweep);
   const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named(removals)) => ({ state, reason, keys });
-  if (sweep.expiredAt === balancer) return failed("unconfirmed", "deadline-expired");
   if (sweep.absent.includes(balancer)) return { state: "absent" };
   const last = sweep.passes.at(-1);
   if (last?.kind !== "ok") return failed("unreadable", last?.code ?? "no time was left");
