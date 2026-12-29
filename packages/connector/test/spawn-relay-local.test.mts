@@ -287,11 +287,14 @@ void privateFixtureTest("key loading refuses a redirected ancestor while accepti
     // Without a listener the key isn't even looked for, as that starts PowerShell on Windows.
     await askGatewaysMoving({ ...connector, uplink: { ...connector.uplink, credentialPath: join(stateRoot, "missing.json") } }, undefined, (error) => failures.push(error));
     assert.equal((failures.at(-1) as NodeJS.ErrnoException).syscall, "connect");
-    let moving = true, hostSays = true;
+    let moving = true;
+    let hostSays: boolean | "move-unknown" = true;
     const listener = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(stateRoot), key: deriveLaneStartKey(secret),
       relay: () => Promise.reject(new Error("unused")), gatewaysMoving: () => moving, hostSaysMoving: () => hostSays });
     try {
       assert.deepEqual([await ask(), await hostSaysGatewaysMove(connector)], ["moving", true]);
+      hostSays = "move-unknown";
+      assert.equal(await hostSaysGatewaysMove(connector), "move-unknown");
       hostSays = false;
       assert.deepEqual([await ask(), await hostSaysGatewaysMove(connector)], ["moving", false], "the host is away");
       moving = false;

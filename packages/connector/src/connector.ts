@@ -1316,8 +1316,11 @@ export class FleetConnector {
   }
 
   /** Only while the host is connected: what it said before the connection broke must not block a repair of this machine. */
-  public hostSaysMoving(): boolean {
-    return this.receiptAdmittedLink !== undefined && this.receiptAdmittedLink === this.controlLink && this.options.gatewayMove?.hostSaysMoving() === true;
+  private hostMoveUnknown = false;
+
+  public hostSaysMoving(): boolean | "move-unknown" {
+    if (this.receiptAdmittedLink === undefined || this.receiptAdmittedLink !== this.controlLink) return false;
+    return this.hostMoveUnknown ? "move-unknown" : this.options.gatewayMove?.hostSaysMoving() === true;
   }
 
   public resumeReady(): boolean {
@@ -1832,6 +1835,7 @@ export class FleetConnector {
         const frame = parseSidecarFrame(text, { onFieldDropped: fields => this.onDiagnostic(fields.join(", ")) });
         if (frame.type !== "connector.heartbeat.ack") return;
         // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
+        this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
         this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
         if (frame.endedMove !== undefined) this.options.recordedMove?.ended(frame.endedMove);
         this.reconcileAgentProfile(link);
@@ -2877,6 +2881,7 @@ export class FleetConnector {
 
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
+      this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
       this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);

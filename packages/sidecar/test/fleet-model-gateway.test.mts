@@ -34,7 +34,7 @@ import { readReportedMachines } from "@cairn/host-service";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { buildInstallConfig, installLockDiagnosticPaths } from "@cairn/contract/install-config";
-import { readMoveRefusal, recordMoveOutcome, recordOpenMove, type AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -653,5 +653,7 @@ void test("a gateways move is said on every acknowledgment, a connected machine 
       assert.equal("gatewaysMoving" in (await heartbeat(before, "over", { gatewaysMovingHeard: true }))!, false, "a late echo of the ended move");
       await recordOpenMove({ role: "gateways", machine: "new-node", previousMachine: GATEWAY.nodeId, by: "operator", how: "button" }, process.env);
       assert.ok(server.machinesNotHeard().includes(GATEWAY.nodeId), "heard the last move, not this one");
+      await writeFile(resolveHostRecordPaths(process.env).recordPath, "{");
+      assert.equal((await heartbeat(before, "unreadable"))?.gatewaysMoving, "move-unknown");
     } finally { await composed.close(); }
   }));

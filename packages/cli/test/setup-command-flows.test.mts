@@ -713,6 +713,17 @@ await test("setup refuses under its lock, before it changes a byte, while a move
       assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`], command.join(" "));
       assert.deepEqual(await treeBytes(root), before, command.join(" "));
     }
+    if (answers.role === "member") {
+      const lines: string[] = [];
+      let recovered = false;
+      assert.equal(await runSetupCommand(["--take-over-herdr"], {
+        ...updateSetupOptions(root, environment, lines),
+        recoverHerdr: async () => { recovered = true; return undefined; },
+      }), 1);
+      assert.equal(recovered, true);
+      assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`]);
+      assert.deepEqual(await treeBytes(root), before);
+    }
   }
 });
 

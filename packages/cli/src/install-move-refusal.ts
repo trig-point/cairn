@@ -22,8 +22,10 @@ export async function checkMoveRefusal(environment: ConfigEnvironment): Promise<
   const connector = await installedConnector(environment);
   if (connector === undefined) return undefined;
   const answer = hostSaysGatewaysMove(connector);
-  return await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true },
-    "checking whether the gateways are moving", admissionClock, () => answer)
+  const moving = await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true },
+    "checking whether the gateways are moving", admissionClock, () => answer);
+  if (moving === "move-unknown") return "The host can't tell whether a move is running. On the host, see: cairn role-move status";
+  return moving
     ? "The host says the gateways are moving. On the host, see: cairn role-move status" : undefined;
 }
 

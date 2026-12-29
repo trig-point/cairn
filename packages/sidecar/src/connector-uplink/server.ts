@@ -273,7 +273,7 @@ export type ConnectorUplinkServerOptions = Readonly<{
   /** The fleet's gateway choice for every hello acknowledgment, read at each one. */
   modelGatewayFor?: () => ConnectorHelloAckFrame["modelGateway"];
   /** Read at every acknowledgement; true only while a gateways move is open. */
-  gatewaysMoving?: () => boolean;
+  gatewaysMoving?: () => boolean | "move-unknown";
   /** How a move ended that a machine's own record still has running; undefined while it runs. */
   endedMove?: (move: RoleNumber) => EndedMove | undefined;
   /** This host's corpus.canonicalNodeId, named on every hello acknowledgment so members learn it. */
@@ -1755,11 +1755,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       .catch(error => this.onDiagnostic(`Cannot save machine name for ${leg.nodeId}.`, error));
   }
 
-  private tellMove(leg: AdmittedLeg): { gatewaysMoving?: true } {
-    const moving = this.gatewaysMoving?.() === true;
+  private tellMove(leg: AdmittedLeg): { gatewaysMoving?: true | "move-unknown" } {
+    const moving = this.gatewaysMoving?.();
     // Heard is about this move: an answer without the flag forgets it.
-    if (!moving) leg.gatewaysMovingHeard = false;
-    return moving ? { gatewaysMoving: true } : {};
+    if (moving !== true) leg.gatewaysMovingHeard = false;
+    return moving === true || moving === "move-unknown" ? { gatewaysMoving: moving } : {};
   }
 
   /**

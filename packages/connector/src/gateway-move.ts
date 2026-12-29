@@ -25,8 +25,9 @@ export async function askGatewaysMoving(
 }
 
 /** Whether the host says now that the gateways move. No answer, or a host that isn't connected, counts as no. */
-export async function hostSaysGatewaysMove(connector: NonNullable<CairnConfig["connector"]>, signal?: AbortSignal): Promise<boolean> {
-  return (await askConnector(connector, signal, () => undefined)).hostSays === true;
+export async function hostSaysGatewaysMove(connector: NonNullable<CairnConfig["connector"]>, signal?: AbortSignal): Promise<boolean | "move-unknown"> {
+  const { hostSays } = await askConnector(connector, signal, () => undefined);
+  return hostSays === "move-unknown" ? hostSays : hostSays === true;
 }
 
 /** Throws unless something listens there. */

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { endedMoveOf } from "../src/fleet/role-number.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
-import { followEndedMove, openProgramRun, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
+import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
@@ -38,9 +38,9 @@ void test("an install is refused while a move is open or started on this machine
   const see = "See: cairn role-move status";
   for (const [name, record, journal, refusal, held] of [
     ["nothing", undefined, undefined, undefined, undefined],
-    ["open", entry("gateways", "open"), undefined, "Gateways are moving to studio. BY HAND", "moving"],
-    ["started", entry("host", "started"), undefined, "Host is moving to studio. BY HAND", "moving"],
-    ["another move's journal", entry("host", "open"), "completed", "Host is moving to studio. BY HAND", "moving"],
+    ["open", entry("gateways", "open"), undefined, "Gateways are moving to studio. BY HAND", "move-stuck"],
+    ["started", entry("host", "started"), undefined, "Host is moving to studio. BY HAND", "move-stuck"],
+    ["another move's journal", entry("host", "open"), "completed", "Host is moving to studio. BY HAND", "move-stuck"],
     ["open, with the program here", entry("gateways", "open"), null, `Gateways are moving to studio. ${see}`, "moving"],
     ["over", entry("gateways", "done"), "completed", undefined, undefined],
     ["undone", entry("host", "went-back"), "went-back", undefined, undefined],
@@ -64,9 +64,14 @@ void test("an install is refused while a move is open or started on this machine
     const unreadable = new Map<string | undefined, string>([["record", recordPath], ["journal", journalPath]]).get(refusal);
     const byHand = `If that move is over, connect this machine to the host, or set its outcome in ${recordPath} to done if the new machine took over, or went-back if it did not. Remove receiverKey from that entry.`;
     if (unreadable === undefined) assert.equal(said, refusal?.replace("BY HAND", byHand), name);
+    else if (refusal === "journal") assert.ok(said?.endsWith(see), name);
     else assert.ok(said?.startsWith(`Can't read ${unreadable}: `), name);
     const logged: string[] = [];
     assert.equal(readUpdatesHeldSync(environment, (error) => logged.push(error.message)), held, name);
+    if (held === "moving") {
+      const seenAt = (await stat(journalPath)).mtimeMs;
+      assert.equal(readUpdatesHeldSync(environment, undefined, seenAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck", name);
+    }
     assert.equal(logged[0]?.startsWith(`Can't read ${unreadable ?? ""}: `), unreadable === undefined ? undefined : true, name);
   }
 });

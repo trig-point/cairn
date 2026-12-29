@@ -2182,7 +2182,7 @@ export type ConnectorHelloAckFrame = Readonly<{
   startOnlyRelay?: true;
   type: "connector.hello.ack";
   /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
-  gatewaysMoving?: true;
+  gatewaysMoving?: true | "move-unknown";
   geminiKind?: true;
   directorRole?: true;
   startLaunchProof?: true;
@@ -2284,7 +2284,7 @@ export type HeartbeatCorpusPublication =
 type ConnectorHeartbeatAckFrame = Readonly<{
   type: "connector.heartbeat.ack";
   /** Present only while a gateways move is open: no start that needs a gateway until an ack comes without it. */
-  gatewaysMoving?: true;
+  gatewaysMoving?: true | "move-unknown";
   /** The answer to `openMove`, once that move ended. */
   endedMove?: EndedMove;
   nonce: string;
@@ -4405,7 +4405,7 @@ function parseHelloAckFrame(record: Record<string, unknown>, onDropped?: LaunchM
     ...(record.startOnlyRelay === true ? { startOnlyRelay: true as const } : {}),
     ...(record.managedPlacement === 1 ? { managedPlacement: 1 as const } : {}),
     ...(record.judgeHistory === true ? { judgeHistory: true as const } : {}),
-    ...gatewaysMoveField(record, "gatewaysMoving"),
+    ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     protocolVersion,
     nodeId: requiredString(record, "nodeId"),
     fence: requiredNonNegativeInteger(record, "fence"),
@@ -6448,7 +6448,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
     type: "connector.heartbeat.ack",
     ...(endedMove === undefined ? {} : { endedMove }),
     nonce,
-    ...(record.gatewaysMoving === true ? { gatewaysMoving: true as const } : {}),
+    ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
     ...(record.laneCalibrationSupported === true ? { laneCalibrationSupported: true } : {}),
     ...heartbeatSignInPairReply(record),

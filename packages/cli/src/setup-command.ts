@@ -28,7 +28,7 @@ import { keptGatewaysRefusal } from "./kept-gateways.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
-import { memberAdmitLine } from "./install-member.ts";
+import { memberAdmitLine, recoverSetupHerdr } from "./install-member.ts";
 import { reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
 import { installHome, markInstallReceipt, receiptSite, newFolderRecords, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
@@ -76,6 +76,8 @@ interface SetupCommandOptions {
   /** Consent to restart Herdr, which ends its panes; setup sets the install request's field from it. */
   restartHerdr?: boolean;
   takeOverHerdr?: boolean;
+  /** Uses the installed state when a move holds back a fresh takeover. */
+  recoverHerdr?: typeof recoverSetupHerdr;
   hostOnly?: boolean;
   addGateway?: boolean;
   environment: ConfigEnvironment & NodeJS.ProcessEnv;
@@ -513,7 +515,15 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       const moving = selected === "check" ? undefined : await installMoveRefusal(options.environment, heldLock.lock, resolveSetupLockPath(options.environment));
-      if (moving !== undefined) throw new SetupInputError(moving);
+      if (moving !== undefined) {
+        if (values["take-over-herdr"] === true) {
+          const recovery = await (options.recoverHerdr ?? recoverSetupHerdr)({
+            ...options, runningNodeVersion: process.versions.node, progress: bindInstallProgress(),
+          });
+          if (recovery?.status === "refused") throw new SetupInputError(recovery.reason);
+        }
+        throw new SetupInputError(moving);
+      }
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
       if (confirmSaved && lockedAnswers === undefined) await reportUnusableAnswers(options, readError);

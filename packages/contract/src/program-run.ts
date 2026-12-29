@@ -1,10 +1,11 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { stat, utimes } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema } from "./fleet/role-number.ts";
+import type { UpdateHold } from "./machine-update.ts";
 import type { EndedMove } from "./fleet/role-number.ts";
 import { endRunningMove, movingLine, readHostFile, readRunningMove, readRunningMoveSync, removeHostFile, resolveHostRecordPaths, UnreadableHostFile, type HostRecordEntry } from "./host-record.ts";
 
@@ -98,8 +99,8 @@ export async function readInstallMoveRefusal(environment: ConfigEnvironment = pr
   }
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
   const isOpen = journal.kind === "run" && journal.run.end === null;
-  if (move !== undefined) return movingLine(move, isOpen || journal.kind === "unreadable" ? undefined : endMoveByHand(environment));
-  if (journal.kind === "unreadable") return `Can't read ${journal.path}: ${journal.cause}`;
+  if (journal.kind === "unreadable") return `Can't read ${journal.path}: ${journal.cause}. See: cairn role-move status`;
+  if (move !== undefined) return movingLine(move, isOpen ? undefined : endMoveByHand(environment));
   return isOpen ? `The move ${journal.run.id} isn't over. See: cairn role-move status` : undefined;
 }
 
@@ -111,15 +112,17 @@ export async function followEndedMove(ended: EndedMove, environment: ConfigEnvir
 }
 
 /** Why the host holds back a click on Update, or undefined. On the way back the record says "went-back" before the move is over, so the journal counts too, from "open" on: a plan that waits for its yes holds nothing back. */
-export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined): "moving" | "move-unknown" | undefined {
+export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined, now = Date.now()): UpdateHold | undefined {
   const recorded = readRunningMoveSync(environment, onUnreadable);
-  if (recorded !== undefined) return recorded === "unread" ? "move-unknown" : "moving";
+  if (recorded === "unread") return "move-unknown";
   const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
   try {
     const { end, steps } = runSchema.parse(JSON.parse(readFileSync(path, "utf8")));
-    return end === null && steps.some(({ name, state }) => name === "open" && state !== "waiting") ? "moving" : undefined;
+    const held = recorded !== undefined || (end === null && steps.some(({ name, state }) => name === "open" && state !== "waiting"));
+    if (!held) return undefined;
+    return end !== null || Math.abs(now - statSync(path).mtimeMs) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return recorded === undefined ? undefined : "move-stuck";
     onUnreadable(new UnreadableHostFile(path, error));
     return "move-unknown";
   }

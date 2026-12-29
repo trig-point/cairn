@@ -63,6 +63,7 @@ const NO_UPDATE: Failure = { code: "validation-failed", message: "No update for 
 const NO_TERMINAL: Failure = { code: "machine-not-connected", message: "Machine cannot open a terminal" };
 const HELD: Readonly<Record<UpdateHold, Failure>> = {
   "moving": { code: "validation-failed", message: updateHoldReason("moving") },
+  "move-stuck": { code: "validation-failed", message: updateHoldReason("move-stuck") },
   "move-unknown": { code: "validation-failed", message: updateHoldReason("move-unknown") },
 };
 const NEEDS_PASSWORD: Failure = { code: "validation-failed", message: "Needs the Mac password" };
@@ -392,6 +393,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
         && options.runsCommands(nodeId)) return "updating";
       const checked = check(nodeId, options.runsCommands);
       if (checked === HELD.moving) return "moving";
+      if (checked === HELD["move-stuck"]) return "move-stuck";
       if (checked === HELD["move-unknown"]) return "move-unknown";
       if (checked === NEEDS_PASSWORD) return "mac-password";
       return checked === NO_TERMINAL ? "no-terminal" : undefined;

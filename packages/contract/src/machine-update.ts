@@ -7,8 +7,8 @@ export const UPDATE_RUNNING_CLOSE = "Update is running. Stop it?";
 export const CANNOT_RUN_COMMANDS = "Can't run commands";
 
 /** What holds back every machine's update: the host or the gateways move, or the host can't read whether they do. */
-export type UpdateHold = "moving" | "move-unknown";
-const UPDATE_HOLDS: Readonly<Record<UpdateHold, string>> = { "moving": "A move is running", "move-unknown": "Can't tell whether a move is running" };
+export type UpdateHold = "moving" | "move-unknown" | "move-stuck";
+const UPDATE_HOLDS: Readonly<Record<UpdateHold, string>> = { "moving": "A move is running", "move-stuck": "Move stuck. Run cairn role-move status", "move-unknown": "Can't tell whether a move is running" };
 export const updateHoldReason = (hold: UpdateHold): string => UPDATE_HOLDS[hold];
 const isHold = (blocked: MachineUpdateStatus["updateBlocked"]): blocked is UpdateHold => blocked !== undefined && blocked in UPDATE_HOLDS;
 

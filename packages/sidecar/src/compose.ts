@@ -124,7 +124,7 @@ import {
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
 import { gatewayMoveAgentsDisposition } from "./gateway-move-agents.ts";
-import { readEndedMoveSync, readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readEndedMoveSync, readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
 import { composeGatewayKeys, watchGatewayKeyReadiness } from "./gateway-keys/compose.ts";
 import { createProviderAccountsDispatch, PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS } from "./provider-accounts.ts";
 import { createProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -1323,8 +1323,10 @@ async function composeStartedSidecar(
         onGatewayKeyReport: (nodeId, report) => gatewayKeys?.reportReceived(nodeId, report),
         onHarnessInputChange: () => harnessStatus.inputsChanged(),
         ...fleetModelGateway,
-        gatewaysMoving: () => readGatewaysMovingSync(options.stateEnvironment ?? process.env,
-          (error) => diagnostics(new Error("The host record can't be read", { cause: error }))),
+        gatewaysMoving: () => {
+          const move = readRunningMoveSync(options.stateEnvironment ?? process.env, diagnostics);
+          return move === "unread" ? "move-unknown" : move?.role === "gateways";
+        },
         endedMove: (move) => readEndedMoveSync(move, options.stateEnvironment ?? process.env,
           (error) => diagnostics(error)),
         onCorpusTools: (nodeId, report) => {

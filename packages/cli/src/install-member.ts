@@ -14,7 +14,7 @@ import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, openInstallReceipt, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
-import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord, HERDR_ADDITION_KEPT } from "./host-install-record.ts";
+import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord, HERDR_ADDITION_KEPT } from "./host-install-record.ts";
 import { antigravityRecordMatches, plannedAntigravity, recordAntigravityRegistration } from "./install-antigravity.ts";
 import { windowsHostPathProblem } from "./windows-host-config.ts";
 import { checkWindowsInstallerToken } from "./windows-host-principal.ts";
@@ -199,7 +199,24 @@ function serviceRefusal(problems: readonly string[]): InstallOutcome {
   return problems.includes(INTERRUPTED_TAKE_OVER) ? { status: "refused", reason: INTERRUPTED_TAKE_OVER } : conflicts(problems);
 }
 
-async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: MemberInstallAttempt, planned: MemberConfigPlan): Promise<InstallOutcome | undefined> {
+/** Restores an interrupted takeover from the installed member's state before setup refuses new writes. */
+export async function recoverSetupHerdr(supplied: MemberInstallContext): Promise<InstallOutcome | undefined> {
+  if (supplied.platform !== "darwin") return undefined;
+  const request: MemberInstallRequest = { role: "member", overwrite: false, takeOverHerdr: true };
+  const paths = resolveMemberInstallPaths(supplied.environment, "pending");
+  const problems: string[] = [];
+  await checkMemberPaths(paths, supplied.platform, problems);
+  if (problems.length > 0) return conflicts(problems);
+  const record = await readInstallRecord(paths.recordPath, problems);
+  if (problems.length > 0) return conflicts(problems);
+  if (record.member?.externalHerdr === undefined) return undefined;
+  const context = resolveMemberContext(withOwnCommandGroup(request, supplied));
+  const planned = await planMemberConfig(request, context, problems);
+  if (planned === undefined || problems.length > 0) return conflicts(problems);
+  return recoverTakeOverUnderLock(request, context, planned);
+}
+
+async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: ResolvedMemberContext, planned: MemberConfigPlan): Promise<InstallOutcome | undefined> {
   const external = planned.record.member?.externalHerdr;
   if (external === undefined) return;
   if (request.takeOverHerdr !== true) return;

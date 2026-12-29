@@ -2897,7 +2897,7 @@ export type AgentFeedStatusMessage = {
   } | undefined;
   updateCommand?: string | undefined;
   updateBuild?: string | undefined;
-  updateBlocked?: "mac-password" | "move-unknown" | "moving" | "no-terminal" | "updating" | undefined;
+  updateBlocked?: "mac-password" | "move-stuck" | "move-unknown" | "moving" | "no-terminal" | "updating" | undefined;
   hostUpdate?: {
     build: string;
     updateFirst?: Array<string> | undefined;

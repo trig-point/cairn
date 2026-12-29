@@ -49,10 +49,9 @@ async function showMove({ environment, print, warn, now = Date.now }: Context): 
   }
   for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
   if (reading.kind === "none" || reading.run.end !== null) for (const line of await withoutProgram(environment, reading.kind === "none")) print(line);
-  if (reading.kind === "run" && isStuck(reading.run)) for (const line of await wayOut(reading.run, environment)) print(line);
-  else if (reading.kind === "run" && reading.run.end === null && await whoIsAtWork(environment, now()) === undefined) {
-    const entries = await readRecordEntries(environment);
-    if (await whyNotEnd(reading.run, entries, undefined, environment, now()) === undefined) print("To end it: cairn role-move end");
+  if (reading.kind === "run" && reading.run.end === null
+    && (isStuck(reading.run) || await whoIsAtWork(environment, now()) === undefined)) {
+    for (const line of await wayOut(reading.run, environment)) print(line);
   }
   return 0;
 }

@@ -184,7 +184,7 @@ void test("role-move end refuses while a move still goes back or finishes, names
       assert.deepEqual(warnings.slice(-2), [hasFailed ? `Reason: ${waits}` : "Next: started.", "To give it up: cairn role-move end --give-up gateways-7"], name);
     }
     assert.equal(await command("status"), 0, name);
-    if (hasFailed) assert.equal(lines.at(-1), "To give it up: cairn role-move end --give-up gateways-7", name);
+    assert.equal(lines.at(-1), "To give it up: cairn role-move end --give-up gateways-7", name);
     await programSeen(29);
     assert.equal(await command("end", "--give-up", "gateways-7"), 1, name);
     assert.equal(warnings.at(-1), "Can't end it: the move program was at work in the last 30 seconds.");
