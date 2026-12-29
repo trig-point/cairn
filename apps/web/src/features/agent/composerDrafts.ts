@@ -14,7 +14,7 @@ import type { InputLineRows } from "@cairn/contract";
 
 import { clearPhotoNote, refusePhoto, takePhotoNote, type PhotoNote } from "./photoNote.ts";
 import { DraftImageList, type DraftAttachment } from "../send/index.ts";
-import { keepDrafts, takeDrafts, takeDroppedPrompt, type KeptComposerDraft } from "../../shared/keptDrafts.ts";
+import { keepDrafts, onClearKeptDrafts, takeDrafts, takeDroppedPrompt, type KeptComposerDraft } from "../../shared/keptDrafts.ts";
 import { machineRosterComplete } from "../../shared/fleet/derive.ts";
 import type { AgentRow, FleetSnapshot } from "../../shared/fleet/model.ts";
 import { useFleetSource } from "../../shared/fleet/source.ts";
@@ -228,6 +228,20 @@ export class ComposerDrafts {
     }
   }
 
+  public clear(): void {
+    for (const draft of this.#drafts.values()) {
+      draft.images.dispose();
+      for (const held of draft.held) draft.images.discard(held.drafts);
+      draft.held = [];
+    }
+    this.#drafts.clear();
+    this.#owners.clear();
+    this.#handledDepartures.clear();
+    this.#lostPhoto = null;
+    if (typeof sessionStorage !== "undefined") clearPhotoNote();
+    for (const listener of this.#listeners) listener();
+  }
+
   #release(paneKey: string): boolean {
     this.#owners.delete(paneKey);
     const draft = this.#drafts.get(paneKey);
@@ -254,6 +268,7 @@ const browserPreviews = {
 };
 
 const pageComposerDrafts = new ComposerDrafts(() => new DraftImageList(browserPreviews));
+onClearKeptDrafts(() => pageComposerDrafts.clear());
 try {
   if (typeof sessionStorage !== "undefined") pageComposerDrafts.restore(sessionStorage);
 } catch (error) {

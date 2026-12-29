@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { applyBuildRevisionResult, createBuildRevisionRunner, type BuildRevisionNoticeState } from "../src/app/buildRevision.ts";
+import { resetAppSessionState } from "../src/app/session.ts";
 import {
   changedFieldsHoldUnsentWork,
   noteChangedField,
@@ -12,19 +13,23 @@ import {
 } from "../src/app/updateReload.ts";
 import { ComposerDrafts } from "../src/features/agent/composerDrafts.ts";
 import { AnswerStateStore } from "../src/features/answer/state.ts";
+import { LeaseStateStore } from "../src/features/lease/state.ts";
 import { DraftImageList, hasDraftImages } from "../src/features/send/draftImages.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
 import { SpawnStateStore, emptySpawnDraft } from "../src/features/spawn/state.ts";
+import { LOCAL_SIGN_IN_STORAGE_KEY, clearLocalSignIn } from "../src/features/transport/localSignIn.ts";
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { formatHostUpdateNotice, formatTransportNotice } from "../src/shared/fleet/transport.ts";
 import {
   answerDraftKey,
+  clearKeptDrafts,
   getAnswerDraft,
   keepDrafts,
-  resetKeptDrafts,
   setAnswerDraft,
+  setDroppedPrompt,
   takeDrafts,
+  takeDroppedPrompt,
 } from "../src/shared/keptDrafts.ts";
 
 function memory() {
@@ -107,9 +112,9 @@ void test("expired sign-in and version mismatch replace an active update notice 
 });
 
 void test("dropped answer and slash command reload and keep text; a dropped start keeps the banner visible", async (context) => {
-  context.after(() => { resetChangedFields(); resetKeptDrafts(); });
+  context.after(() => { resetChangedFields(); clearKeptDrafts(); });
   resetChangedFields();
-  resetKeptDrafts();
+  clearKeptDrafts();
   const storage = memory();
   const sendStore = new SendStateStore();
   const answerStore = new AnswerStateStore();
@@ -148,7 +153,7 @@ void test("dropped answer and slash command reload and keep text; a dropped star
   assert.equal(reloadForBuild("b1", page), true, "dropped answer and slash command reload the page");
   assert.equal(reloads, 1);
 
-  resetKeptDrafts();
+  clearKeptDrafts();
   const afterReload = new ComposerDrafts(() => new DraftImageList(fakePreviews));
   afterReload.restore(storage);
   assert.equal(afterReload.draftFor({ machine: "m1", paneId: "p1", id: "ag-1", sessionId: "sess-1" }).text, "/compact");
@@ -156,9 +161,9 @@ void test("dropped answer and slash command reload and keep text; a dropped star
 });
 
 void test("a settled prompt on another agent, a lost-photo note, and a saved template name never stop the reload", async (context) => {
-  context.after(() => { resetChangedFields(); resetKeptDrafts(); });
+  context.after(() => { resetChangedFields(); clearKeptDrafts(); });
   resetChangedFields();
-  resetKeptDrafts();
+  clearKeptDrafts();
   const storage = memory();
   const sendStore = new SendStateStore();
   const composers = new ComposerDrafts(() => new DraftImageList(fakePreviews));
@@ -212,9 +217,9 @@ void test("a settled prompt on another agent, a lost-photo note, and a saved tem
 });
 
 void test("an off-screen answer survives reload; operator-ask option, password and picked file keep the banner and never enter storage", async (context) => {
-  context.after(() => { resetChangedFields(); resetKeptDrafts(); });
+  context.after(() => { resetChangedFields(); clearKeptDrafts(); });
   resetChangedFields();
-  resetKeptDrafts();
+  clearKeptDrafts();
   const storage = memory();
   let reloads = 0;
   let notice: BuildRevisionNoticeState = null;
@@ -255,14 +260,14 @@ void test("an off-screen answer survives reload; operator-ask option, password a
   assert.equal(reloadForBuild("b3", page), true);
   assert.equal(reloads, 1);
 
-  resetKeptDrafts();
+  clearKeptDrafts();
   takeDrafts(storage);
   assert.equal(getAnswerDraft(key), "use plan B", "typed answer survives reload even while question box was away");
 });
 
 void test("half-written composer text and its terminal are kept for the page that loads next, and read once", (context) => {
-  context.after(() => resetKeptDrafts());
-  resetKeptDrafts();
+  context.after(() => clearKeptDrafts());
+  clearKeptDrafts();
   const storage = memory();
   keepDrafts(storage, [
     { paneKey: "m p", text: "not sent yet", route: "claude", terminalId: "terminal", occurrenceIds: ["one"] },
@@ -272,4 +277,54 @@ void test("half-written composer text and its terminal are kept for the page tha
     { paneKey: "m p", text: "not sent yet", route: "claude", terminalId: "terminal", occurrenceIds: ["one"] },
   ]);
   assert.deepEqual(takeDrafts(storage).composers, []);
+});
+
+void test("sign-out and session reset clear kept drafts from memory and storage, while an update reload keeps them", (context) => {
+  const session = memory();
+  context.after(() => {
+    resetChangedFields();
+    clearKeptDrafts(session);
+  });
+  resetChangedFields();
+  clearKeptDrafts(session);
+
+  const key = answerDraftKey("m1", "s1", "q-1");
+  const local = memory();
+  local.setItem(LOCAL_SIGN_IN_STORAGE_KEY, "sign-in-1");
+
+  // Reload for an update keeps drafts in sessionStorage.
+  const composers = new ComposerDrafts(() => new DraftImageList(fakePreviews));
+  const draft = composers.draftFor({ machine: "m1", paneId: "p1", id: "t1", sessionId: "s1" });
+  draft.text = "draft composer";
+  setAnswerDraft(key, "draft answer");
+  setDroppedPrompt("m1", "s1", "draft prompt");
+  assert.equal(reloadForBuild("b-update", {
+    storage: session,
+    hasUncarriedWork: () => false,
+    keepDrafts: (target) => composers.keep(target),
+    reload: () => undefined,
+  }), true);
+  assert.notEqual(session.allText(), "", "update reload keeps drafts in sessionStorage");
+
+  // Clearing an older sign-in does not wipe a newer sign-in's drafts.
+  clearLocalSignIn("older-sign-in", local, session);
+  assert.equal(getAnswerDraft(key), "draft answer");
+  assert.notEqual(session.allText(), "");
+
+  // Ending the active local sign-in wipes both memory and sessionStorage.
+  clearLocalSignIn("sign-in-1", local, session);
+  assert.equal(getAnswerDraft(key), "", "clearLocalSignIn clears in-memory answer drafts");
+  assert.equal(takeDroppedPrompt("m1", "s1"), undefined, "clearLocalSignIn clears in-memory dropped prompts");
+  assert.deepEqual(takeDrafts(session), { composers: [], answers: {}, prompts: {} }, "clearLocalSignIn removes stored drafts");
+
+  // Session reset (clearSession in App.tsx) wipes kept drafts even when localStorage was already cleared by another tab.
+  setAnswerDraft(key, "another answer");
+  setDroppedPrompt("m1", "s1", "another prompt");
+  keepDrafts(session, [{ paneKey: "m1 p1", text: "another composer", route: "prompt" }]);
+  resetAppSessionState({ queryClient: { clear: () => undefined }, leaseStore: new LeaseStateStore(), keptDraftsStorage: session });
+  composers.clear();
+  assert.equal(composers.draftFor({ machine: "m1", paneId: "p1", id: "t1", sessionId: "s1" }).text, "", "ComposerDrafts.clear removes in-memory composer text");
+  assert.equal(getAnswerDraft(key), "", "resetAppSessionState clears in-memory answer drafts");
+  assert.equal(takeDroppedPrompt("m1", "s1"), undefined, "resetAppSessionState clears in-memory dropped prompts");
+  assert.deepEqual(takeDrafts(session), { composers: [], answers: {}, prompts: {} }, "resetAppSessionState removes stored drafts");
 });

@@ -7,11 +7,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./app/index.ts";
-import { readStoredAuthToken } from "./app/auth.ts";
+import { isAuthenticatedContext, readStoredAuthToken } from "./app/auth.ts";
 import { startSignIn } from "./app/startSignIn.ts";
 import { browserServedLocation, isTunnelServedOrigin } from "./app/tunnelSession.ts";
 import { applyStoredTheme, applyStoredUiZoom, followTheme, followUiZoomAcrossTabs } from "./features/settings/index.ts";
 import { readLocalSignIn, signedFetch } from "./features/transport/localSignIn.ts";
+import { clearKeptDrafts } from "./shared/keptDrafts.ts";
 import "./styles.css";
 
 applyStoredUiZoom();
@@ -41,11 +42,15 @@ async function start(): Promise<void> {
     developing: import.meta.env.DEV,
     onWaiting: (text) => root.render(<main className="page-shell"><p role="status">{text}</p></main>),
   });
+  const entryAuth = { ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) };
+  if (entryAuth.signInMode !== undefined && entryAuth.signInMode !== "local-unavailable" && !isAuthenticatedContext(entryAuth)) {
+    clearKeptDrafts();
+  }
   let signRequests = signIn.signInMode === "local";
   window.fetch = signedFetch(window.fetch.bind(window), window.location.origin, () => signRequests ? readLocalSignIn() : undefined);
   root.render(
     <StrictMode>
-      <App auth={{ ...signIn, ...(entryToken === undefined ? {} : { token: entryToken }) }} setSigningRequests={(enabled) => { signRequests = enabled; }} />
+      <App auth={entryAuth} setSigningRequests={(enabled) => { signRequests = enabled; }} />
     </StrictMode>,
   );
 }

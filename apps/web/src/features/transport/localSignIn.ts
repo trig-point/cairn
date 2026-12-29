@@ -1,6 +1,7 @@
 import {
   LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
 } from "@cairn/contract";
+import { clearKeptDrafts } from "../../shared/keptDrafts.ts";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
 const PENDING_SIGN_OUT_KEY = "cairn.pending-sign-outs";
@@ -42,8 +43,11 @@ export const readLocalSignIn = (storage = browserStorage()): string | undefined 
 };
 
 /** Removes only the sign-in that ended: another tab may have stored a newer one. */
-export function clearLocalSignIn(signIn: string, storage = browserStorage()): void {
-  if (storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) === signIn) storage.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
+export function clearLocalSignIn(signIn: string, storage = browserStorage(), draftStorage?: Pick<Storage, "removeItem">): void {
+  if (storage?.getItem(LOCAL_SIGN_IN_STORAGE_KEY) === signIn) {
+    storage.removeItem(LOCAL_SIGN_IN_STORAGE_KEY);
+    clearKeptDrafts(draftStorage);
+  }
 }
 
 /** Takes the code from behind the # and clears the address, so that no history entry keeps the code. */

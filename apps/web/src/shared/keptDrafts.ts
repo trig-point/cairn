@@ -16,6 +16,20 @@ type KeptDrafts = Readonly<{
 
 const answers = new Map<string, string>();
 const droppedPrompts = new Map<string, string>();
+const clearListeners = new Set<() => void>();
+
+export function onClearKeptDrafts(listener: () => void): void {
+  clearListeners.add(listener);
+}
+
+function browserSessionStorage(): Pick<Storage, "removeItem"> | undefined {
+  try {
+    return typeof sessionStorage === "undefined" ? undefined : sessionStorage;
+  } catch (error) {
+    console.warn("kept drafts storage unavailable", error);
+    return undefined;
+  }
+}
 
 export const answerDraftKey = (machine: string, sessionId: string | null, questionId: string): string =>
   JSON.stringify([machine, sessionId, questionId]);
@@ -41,9 +55,16 @@ export function takeDroppedPrompt(nodeId: string, sessionId: string): string | u
   return text;
 }
 
-export function resetKeptDrafts(): void {
+/** Clears carried drafts in memory and browser storage when a sign-in ends or signs out. */
+export function clearKeptDrafts(storage = browserSessionStorage()): void {
   answers.clear();
   droppedPrompts.clear();
+  for (const listener of clearListeners) listener();
+  try {
+    storage?.removeItem(KEPT_DRAFTS_KEY);
+  } catch (error) {
+    console.warn("kept drafts not cleared", error);
+  }
 }
 
 /** Writes carried non-secret drafts (composers, agent answers, dropped prompts) once for the next load. */
