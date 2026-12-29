@@ -270,6 +270,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    * It does not check the sender's crew or right to write: the caller does.
    */
   postMessage(message: DirectorInboxMessage): Result;
+  /** Whether this sender's message is already stored under the ID with this text. */
+  holdsMessage(id: string, sender: AgentRoleRef, text: string): boolean;
   close(): void;
 } {
   let db: DatabaseSync | undefined;
@@ -396,6 +398,13 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         announceStored(options.attempts, message);
       }
       return result;
+    },
+    holdsMessage(id, sender, text) {
+      if (closed) return false;
+      const found = store().prepare("SELECT record FROM entries WHERE id = ?").get(id);
+      if (found === undefined) return false;
+      const entry = entrySchema.parse(JSON.parse(String(found.record)));
+      return refKey(entry.sender) === refKey(sender) && entry.body.kind === "message" && entry.body.text === text;
     },
     close() { closed = true; db?.close(); db = undefined; },
   };

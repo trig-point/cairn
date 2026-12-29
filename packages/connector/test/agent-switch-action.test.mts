@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-  CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
+  CONNECTOR_PROTOCOL_VERSION, parseConnectorFrame, parseSidecarFrame, serializeFrame, type AgentSwitchActionPayload, type FeedEventListener, type RawAgentSnapshot,
 } from "@cairn/contract/fleet";
 
 import {
@@ -55,6 +55,7 @@ async function scratch(t: test.TestContext, over: Partial<AgentSwitchDependencie
     allowBypass: true,
     readMode: () => Promise.resolve("default"),
     geminiRoute: () => undefined,
+    settingsBypass: () => Promise.resolve("none"),
     refuse: (code, words) => new Error(`${code}: ${words}`),
     ...over,
   };
@@ -808,4 +809,62 @@ void test("a Gemini save whose conversation route cannot be read saves nothing",
   const { path, deps } = await geminiScratch(t, [], () => { throw new Error("unrecorded"); });
   await assert.rejects(runAgentSwitch(save, deps), /Conversation unreadable/u);
   assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+});
+
+void test("the role and the restart's mark cross the wire both ways", () => {
+  const payload = { ...save, agentRole: null, forRole: true } as const;
+  const request = parseSidecarFrame(serializeFrame({ type: "connector.action.request", requestId: "save", nodeId: "gateway",
+    action: "agent.switch", budgetMs: 1_000, fence: 0, daemonGeneration: 1, payload }));
+  assert.ok(request.type === "connector.action.request");
+  assert.deepEqual(request.payload, payload);
+  const shown = { id: "switch-1", permissionMode: "default", state: "waiting", forRole: true } as const;
+  const reply = parseConnectorFrame(serializeFrame({ type: "connector.action.reply", requestId: "save",
+    action: "agent.switch", outcome: "ok", result: { switch: shown } }));
+  assert.ok(reply.type === "connector.action.reply" && reply.outcome === "ok");
+  assert.deepEqual(reply.result, { switch: shown });
+});
+
+void test("a restart for the role reads the mode itself: the record, then the arguments, then the settings", async (t) => {
+  const running = (...args: string[]) => ({ processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
+    foreground_processes: [{ pid: 11, argv: ["claude", ...args] }] }) });
+  const unrecorded = { readMode: () => Promise.resolve(undefined) };
+  for (const [over, permissionMode, keptMode] of [
+    [{ readMode: () => Promise.resolve("auto"), ...running("--dangerously-skip-permissions") }, "default", "auto"],
+    [{ readMode: () => Promise.resolve("bypass") }, "bypass", undefined],
+    [{ ...unrecorded, ...running("--permission-mode", "plan") }, "default", "plan"],
+    [{ ...unrecorded, ...running("--permission-mode", "manual") }, "default", "default"],
+    [{ ...unrecorded, ...running("--settings", "{}") }, "default", undefined],
+    [{ ...unrecorded, ...running("--dangerously-skip-permissions") }, "bypass", undefined],
+    [{ ...unrecorded, settingsBypass: () => Promise.resolve("named" as const) }, "bypass", undefined],
+    [unrecorded, "default", undefined],
+  ] as const) {
+    const { path, deps } = await scratch(t, over);
+    // The request names the other mode.
+    await runAgentSwitch({ ...save, forRole: true, permissionMode: permissionMode === "bypass" ? "default" : "bypass" }, deps);
+    const read = await readAgentIdentities(path);
+    assert.ok(read.kind === "ok");
+    assert.deepEqual([read.records[0]?.switch?.permissionMode, read.records[0]?.switch?.keptMode], [permissionMode, keptMode]);
+  }
+});
+
+void test("a restart for the role saves nothing where the mode is unread or is a bypass this machine does not allow", async (t) => {
+  const unrecorded = { readMode: () => Promise.resolve(undefined) };
+  const running = (...args: string[]) => ({ processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
+    foreground_processes: [{ pid: 11, argv: ["claude", ...args] }] }) });
+  const folder = await mkdtemp(join(tmpdir(), "cairn-switch-settings-"));
+  t.after(async () => await rm(folder, { recursive: true, force: true }));
+  const settings = join(folder, "settings.json");
+  await writeFile(settings, JSON.stringify({ permissions: { defaultMode: "plan" } }));
+  for (const [over, words] of [
+    [{ ...unrecorded, ...running("--permission-mode", "later-mode") }, /can't read this agent's permission mode/u],
+    [{ ...unrecorded, ...running("--settings", settings) }, /can't read this agent's permission mode/u],
+    [{ readMode: () => Promise.reject(new Error("unreadable transcript")) }, /can't read this agent's permission mode/u],
+    [{ ...unrecorded, settingsBypass: () => Promise.resolve("unread" as const) }, /can't read this agent's permission mode/u],
+    [{ ...unrecorded, settingsBypass: () => Promise.resolve("warns" as const) }, /can't read this agent's permission mode/u],
+    [{ readMode: () => Promise.resolve("bypass"), allowBypass: false }, /Bypass not allowed here/u],
+  ] as const) {
+    const { path, deps } = await scratch(t, over);
+    await assert.rejects(runAgentSwitch({ ...save, forRole: true, permissionMode: "default" }, deps), words);
+    assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+  }
 });

@@ -500,3 +500,39 @@ void test("a catalog with names but no effort levels keeps the last levels and s
   assert.deepEqual(probe.codexEfforts(), [{ model: "gpt-6-luna", efforts: ["low"] }]);
   assert.deepEqual(diagnostics, ["codex debug models named no effort levels; keeping the last codex effort levels"]);
 });
+
+void test("muse models are listed once the gateway serves them, and absent while it does not", async () => {
+  const timer = new ManualTimer();
+  const answers = [undefined, new Error("closed"), new Error("closed"), ["muse-spark-1.3"]];
+  const diagnostics: string[] = [];
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: timer,
+    readMuse: () => {
+      const answer = answers.shift();
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+    },
+    runCodex: () => Promise.resolve({ kind: "output", stdout: capturedCatalog("windows") }),
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  try {
+    assert.equal(probe.reading().muse, undefined);
+    await setImmediate();
+    assert.equal(probe.reading().muse, undefined);
+    assert.equal(answers.length, 3);
+    for (const left of [2, 1]) {
+      timer.runDelay(60_000);
+      probe.reading();
+      await setImmediate();
+      assert.equal(answers.length, left);
+    }
+    assert.deepEqual(diagnostics, ["Muse models unavailable (closed); Muse launch list absent"]);
+    timer.runDelay(60_000);
+    probe.reading();
+    await setImmediate();
+    assert.deepEqual(probe.reading().muse, ["muse-spark-1.3"]);
+    assert.equal(timer.countDelay(agyIntervalMs), 1);
+  } finally {
+    probe.stop();
+  }
+  assert.equal(timer.countDelay(agyIntervalMs), 0);
+});

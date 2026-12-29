@@ -1,6 +1,6 @@
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
+import { herdrAgentKindFor, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
 import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
@@ -54,7 +54,7 @@ import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.
 import { isKnownStartupScreen, startupAsksFor, type StartupAsks } from "./router/startup-asks.ts";
 import { checkNamedDirector } from "./named-director.ts";
 import { askOwner, openTicketAsks, operatorAskDisposition, readStoredDirectorDesignation, ticketAskStates, type DirectorDesignation } from "./operator-asks.ts";
-import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup } from "./sender-identity.ts";
+import { createAgentRolesDisposition, SenderIdentityStore, resumeRolesLookup, storedRoleLookup, type AgentRoleRef } from "./sender-identity.ts";
 import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
@@ -114,6 +114,7 @@ import {
   resolveAgentParentLinksPath,
   resolveClaudeHome,
   stampFeedEvent,
+  withMuseSession,
   stampLaneTickets,
   stampGeminiRoute,
 } from "@cairn/connector";
@@ -157,6 +158,7 @@ import {
   type FeedEventListener,
   type FeedSourceLifecycle,
   type FeedUnsubscribe,
+  type RawAgentSnapshot,
   type RawFeedEvent,
 } from "./feed/index.ts";
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
@@ -200,6 +202,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType } from "./agent-message.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
 import { SessionTranscriptReader } from "./transcript/index.ts";
@@ -315,6 +318,49 @@ export type ComposeSidecarOptions = Readonly<{
   drainTimer?: ShutdownTimer;
 }>;
 
+type MuseConversation = NonNullable<RawAgentSnapshot["agent_session"]>;
+
+/**
+ * The conversations the host's own connector proved for this machine's Muse panes, by terminal. The
+ * host reads Herdr itself, which lists none for a Muse.
+ */
+class HostMuseConversations {
+  readonly #known = new Map<string, MuseConversation>();
+  /** Terminals the current connection has named a conversation for: only there is a bare row news. */
+  readonly #carried = new Set<string>();
+
+  public newConnection(): void {
+    this.#carried.clear();
+  }
+
+  /** True when a row of this machine's now reads differently. */
+  public heard(event: RawFeedEvent): boolean {
+    if (event.event !== "agent.list") return false;
+    const muses = new Map(event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse"))
+      .map((agent) => [agent.terminal_id, agent.agent_session ?? undefined]));
+    let changed = false;
+    for (const [terminalId, session] of muses) {
+      if (session === undefined) continue;
+      this.#carried.add(terminalId);
+      changed ||= this.#known.get(terminalId)?.value !== session.value;
+      this.#known.set(terminalId, session);
+    }
+    for (const terminalId of this.#carried) {
+      if (muses.get(terminalId) === undefined) changed = this.#known.delete(terminalId) || changed;
+    }
+    return changed;
+  }
+
+  /** This machine's own list, with each Muse row's conversation; a terminal without a Muse loses it. */
+  public apply(event: RawFeedEvent): RawFeedEvent {
+    if (event.event !== "agent.list") return event;
+    const muses = new Set(event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse")).map((agent) => agent.terminal_id));
+    for (const terminalId of this.#known.keys()) if (!muses.has(terminalId)) this.#known.delete(terminalId);
+    const proven = (terminalId: string) => this.#known.get(terminalId)?.value;
+    return { ...event, agents: event.agents.map((agent) => withMuseSession(agent, proven)) };
+  }
+}
+
 /**
  * The sidecar's own node, read straight from its daemon. Each complete list is stamped with Cairn
  * agent IDs from the store the local connector writes, then merged with the roster and the parent
@@ -332,6 +378,9 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #laneTickets: LaneTicketReader | undefined;
   readonly #activeRuns: ActiveRunReader | undefined;
   readonly #paneReaders: PaneReaders | undefined;
+  readonly #connectorFeed: DaemonFeedSource | undefined;
+  readonly #museRead: boolean;
+  readonly #muse = new HostMuseConversations();
   readonly #diagnostics: (message: unknown) => void;
 
   public constructor(options: Readonly<{
@@ -346,12 +395,18 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     activeRuns?: ActiveRunReader;
     /** Stamps the launch and the live permission mode, as a connector would (CAI-6757). */
     paneReaders?: PaneReaders;
+    /** The lists this machine's own connector sends the host, which carry its Muse conversations. */
+    connectorFeed?: DaemonFeedSource;
+    /** True where the connector reads Muse conversations, so a Muse record binds its row. */
+    museRead?: boolean;
     diagnostics: (message: unknown) => void;
   }>) {
     this.#source = options.source;
     this.#sessionStatus = options.claudeSessionStatus;
     this.#activeRuns = options.activeRuns;
     this.#paneReaders = options.paneReaders;
+    this.#connectorFeed = options.connectorFeed;
+    this.#museRead = options.museRead === true;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
     this.nodeId = options.source.nodeId;
@@ -389,16 +444,23 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   ): FeedUnsubscribe {
     this.#roster?.start();
     let unsubscribe: FeedUnsubscribe;
+    let unsubscribeConnector: FeedUnsubscribe | undefined;
     try {
+      const renewed = () => { this.#muse.newConnection(); };
+      unsubscribeConnector = this.#connectorFeed?.subscribe((event) => {
+        if (this.#muse.heard(event)) this.#source.refresh?.();
+      }, { open: renewed, closed: renewed, inventorySession: renewed, error: () => undefined });
       unsubscribe = this.#source.subscribe((event, position) => {
-        listener(stampAgentReadings(event, this.#readings()), position);
+        listener(stampAgentReadings(this.#muse.apply(event), this.#readings()), position);
       }, lifecycle);
     } catch (error: unknown) {
+      unsubscribeConnector?.();
       this.#roster?.stop();
       throw error;
     }
     return () => {
       unsubscribe();
+      unsubscribeConnector?.();
       this.#roster?.stop();
       this.#laneTickets?.close();
     };
@@ -443,7 +505,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   #stamp(event: RawFeedEvent): RawFeedEvent {
     return this.#identities === undefined
       ? event
-      : stampFeedEvent(event, this.#identities.cache.current(), this.#identities.herdrSession).event;
+      : stampFeedEvent(event, this.#identities.cache.current(), this.#identities.herdrSession, undefined, undefined, undefined, this.#museRead).event;
   }
 }
 
@@ -481,7 +543,8 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
 function createLocalMetadataFeedSource(options: Readonly<{
   config: CairnConfig;
   daemonClient: HerdrDaemonClient;
-  hasUplink: boolean;
+  /** Present exactly where the host has an uplink for its own connector. */
+  connectorFeed: DaemonFeedSource | undefined;
   diagnostics: (message: unknown) => void;
   timer?: HerdrSocketFeedSourceOptions["timer"];
   appliedPaneGeometry?: AppliedPaneGeometry;
@@ -513,7 +576,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
     session: herdrSession,
     onDiagnostic: (message, error) => options.diagnostics(error ?? message),
   });
-  if (!options.hasUplink) {
+  if (options.connectorFeed === undefined) {
     return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
@@ -524,6 +587,9 @@ function createLocalMetadataFeedSource(options: Readonly<{
     ...paneReaders,
     activeRuns,
     rosterPath,
+    connectorFeed: options.connectorFeed,
+    // The connector reads Muse conversations on a Mac only (connector bin.ts).
+    museRead: process.platform === "darwin",
     ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
     // The same path and session the local connector's binder reads (connector bin.ts).
     identities: {
@@ -1312,7 +1378,7 @@ async function composeStartedSidecar(
   const source = createLocalMetadataFeedSource({
     config,
     daemonClient,
-    hasUplink: uplink !== undefined,
+    connectorFeed: uplink?.feedSourceFor(config.daemon.nodeId),
     diagnostics,
     claudeSessionStatus: localSessionStatus,
     ...(options.feedTimer === undefined ? {} : { timer: options.feedTimer }),
@@ -1778,6 +1844,7 @@ async function composeStartedSidecar(
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
+    storedRoleFor: storedRoleLookup(senderIdentity, diagnostics),
     ...composeRestartLaunches(reservations, launchTarget),
     wrapUpWaitMs: RESTART_WRAP_UP_WAIT_MS,
     inAgentOrder: (nodeId, sessionId, occurrenceId, operation) =>
@@ -1893,10 +1960,16 @@ async function composeStartedSidecar(
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
     diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
+    savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
+    // Built at each call: the terminal protection is composed further down.
+    hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
+  const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
-    machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    machines: agentMessageMachines,
   });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   // A message between agents counts as its lane's report, however the host delivers it.
@@ -2113,6 +2186,7 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
+      "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages, inbox, diagnostics }),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],

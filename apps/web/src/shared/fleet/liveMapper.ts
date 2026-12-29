@@ -727,5 +727,6 @@ function launchModelsOf(
     ...(launchModels.claude === undefined ? {} : { claude: [...launchModels.claude] }),
     ...(launchModels.codex === undefined ? {} : { codex: [...launchModels.codex] }),
     ...(launchModels.gemini === undefined ? {} : { gemini: [...launchModels.gemini] }),
+    ...(launchModels.muse === undefined ? {} : { muse: [...launchModels.muse] }),
   };
 }

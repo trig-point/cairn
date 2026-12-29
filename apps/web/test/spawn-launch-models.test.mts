@@ -208,3 +208,9 @@ void test("Confirm and start says that the named machine does not take the level
   assert.equal(retry.effort, undefined);
   assert.deepEqual(retry.placement.confirmation, offer);
 });
+
+void test("a machine's reported muse models replace the built-in list", () => {
+  const snapshot = reduceFleetMessage(emptySnapshot(), feedStatus("member", { muse: ["muse-reported-1"] }), OBSERVED_AT);
+  const feed = snapshot.feeds.find((candidate) => candidate.machine === "member");
+  assert.deepEqual(knownModelsForKind("muse", feed), ["muse-reported-1"]);
+});

@@ -83,7 +83,7 @@ void test("Windows CI gives ordinary and touched nightly-only tests independent 
   assert.equal(ordinary["timeout-minutes"], 12);
   assert.match(ordinary.run!, /--task test .*--ceiling-minutes 11 --budget-minutes 11\b/u);
   assert.equal(ordinary.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
-  assert.deepEqual(windows.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4, 5, 6] } });
+  assert.deepEqual(windows.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4, 5, 6, 7] } });
   assert.equal(nightly["timeout-minutes"], 45);
   assert.match(nightly.run!, /--touched-nightly-only --budget-minutes 44\b/u);
   const route = "${{ needs.route.outputs.nightly_touched }}";
@@ -259,7 +259,7 @@ void test("only a sharded test step marks its coverage folder", async (context) 
 
 void test("the macOS job splits its test files into shards, names a cut-off run's files, and a platform that is required fails on a failed shard", async () => {
   const job = (await readWorkflow("ci.yml")).workflow.jobs.macos!;
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3] } });
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4, 5] } });
   assert.equal(job["continue-on-error"], undefined);
   const tests = job.steps.find(step => step.id === "tests")!;
   assert.equal(tests.env?.CAIRN_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
@@ -333,7 +333,7 @@ void test("platform paths select native suites without selecting ordinary PRs", 
     assert.equal(selectPlatforms([file]).macos, true, file);
   }
   // The macOS job tests only packages with changed files, so it would start for these and test nothing.
-  for (const file of ["scripts/test-process-guard.mts", "test-support/home-variables.mts"]) assert.deepEqual(selectPlatforms([file]), { windows: true, macos: false }, file);
+  for (const file of ["scripts/test-process-guard.mts", "test-support/home-variables.mts", "test-support/remove-scratch.mts"]) assert.deepEqual(selectPlatforms([file]), { windows: true, macos: false }, file);
   assert.deepEqual(selectPlatforms(null), { windows: true, macos: true });
 });
 void test("nightly inventory filters PR files, preserves nightly files and rejects malformed entries", () => {
@@ -768,7 +768,9 @@ void test("the proof job runs only on main in its environment, where one step re
   for (const step of [checkout, node]) assert.match(step!.uses!, /^actions\/[a-z-]+@[0-9a-f]{40}$/u);
   assert.equal(prove!.env!.BUILD_COMMIT, "${{ inputs.commit }}");
   assert.deepEqual([Object.keys(workflow.jobs), job.environment, job.permissions], [["prove"], "build-proof", { actions: "read", contents: "write" }]);
-  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency], Array(2).fill({ group: "clean-builds", "cancel-in-progress": false, queue: "max" }));
+  // A clean-up may wait or be replaced; a proof waits only for another proof and is never dropped.
+  assert.deepEqual([job.concurrency, (await readWorkflow("build-archive.yml")).workflow.jobs.clean!.concurrency],
+    [{ group: "build-proof", "cancel-in-progress": false, queue: "max" }, { group: "clean-builds", "cancel-in-progress": false }]);
   const on = (ref: string) => evaluateJob(job, { github: { event_name: "workflow_dispatch", ref } });
   assert.deepEqual([on("refs/heads/main"), on("refs/heads/agent/example")], [true, false]);
   assert.deepEqual(job.steps.filter(step => Object.values(step.env ?? {}).some(value => value.includes("secrets."))).map(step => step.run), ['node scripts/build-proof.mts --commit "$BUILD_COMMIT"']);

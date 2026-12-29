@@ -663,6 +663,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return this.machines.get(nodeId)?.rosterComplete === true ? this.feedGenerationFor(nodeId) : undefined;
   }
 
+  /** Whether the machine could not read its dispatch roster for this agent, which may then name no parent it has. */
+  public parentRosterUnread(nodeId: string, agentId: string): boolean {
+    const machine = this.machines.get(nodeId);
+    return machine !== undefined && present(machine, agentId)?.snapshot.dispatch_roster_unavailable === true;
+  }
+
   /** True when an agent missing from the machine's roster is known to be gone, not hidden by a partial successor list or a lost feed. */
   public absenceProvenFor(nodeId: string): boolean {
     const machine = this.machines.get(nodeId);
@@ -2358,8 +2364,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private holdAway(machine: MachineState, agentId: string, record: InternalAgentRecord, open: OpenSwitch): void {
     this.discardQuestionPane(machine, record.paneId);
     this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, "snapshot-absent");
-    const { id, permissionMode, state, reason, detail } = open;
-    const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }) };
+    const { id, permissionMode, state, reason, detail, forRole } = open;
+    const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
+      ...(forRole === undefined ? {} : { forRole }) };
     const shown = (message: AgentStateMessage | undefined) => message === undefined ? undefined : { ...message, agentSwitch, away: true };
     const message = shown(record.message);
     const screenMessage = shown(record.screenMessage);
