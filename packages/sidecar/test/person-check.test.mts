@@ -20,6 +20,7 @@ import { savePersonSetupPermit, type PersonState } from "../src/person-check-sto
 const HOUR = 60 * 60_000;
 const ORIGIN = "http://localhost:8319";
 const ACTION = "save-key";
+const ASSERTION_TYPE = "webauthn.get";
 const CONTENT = JSON.stringify({ slot: "operator" });
 const hash = (input: string | Buffer) => createHash("sha256").update(input).digest();
 const clientData = (type: string, challenge: string, origin = ORIGIN) => Buffer.from(JSON.stringify({ type, challenge, origin }));
@@ -43,7 +44,7 @@ function softwareKey() {
   return {
     key,
     assertion(challenge: string, origin = ORIGIN, verified = true, counter = 0): AuthenticationResponseJSON {
-      const client = clientData("webauthn.get", challenge, origin);
+      const client = clientData(ASSERTION_TYPE, challenge, origin);
       const authenticatorData = data(verified ? 0x05 : 0x01, counter);
       const signature = sign("sha256", Buffer.concat([authenticatorData, hash(client)]), privateKey);
       return { ...headers, response: {
