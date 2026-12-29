@@ -154,6 +154,8 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   ticketFinished: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-6996 adds oneShot, which no mapped row holds.
   oneShot: { compared: false, why: "added at delivery from the saved start, which is fixed before the lane appears", changed: true },
+  // Test contract corrected because: CAI-7802 adds compactPress, which no mapped row holds.
+  compactPress: { compared: false, why: "added at delivery from the host's presses, and restateCompactPress re-sends the row", changed: { step: "handoff" } },
   paneSize: { compared: false, why: "added at delivery from the host's kept sizes, which restates the row itself", changed: "kept" },
   state: { compared: true, changed: "waiting" },
 };
