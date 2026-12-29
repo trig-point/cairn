@@ -3,12 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GITHUB_HOST } from "../packages/contract/src/config.ts";
-import { CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
+import { CAIRN_SOURCE_REPOSITORIES, CAIRN_SOURCE_REPOSITORY } from "../packages/contract/src/config-values.ts";
 import { BUILDS_TAG, archiveName, bootstrapName, checksumLine } from "./archive-names.mts";
 import { userNotes } from "./release-notes.mts";
 
 const repository = CAIRN_SOURCE_REPOSITORY;
-const pullLine = new RegExp(String.raw`^\*\s+(.+?)(?: by @\S+)? in https://github\.com/${repository.replaceAll(".", String.raw`\.`)}/pull/(\d+)\s*$`, "iu");
+const pullLine = new RegExp(String.raw`^\*\s+(.+?)(?: by @\S+)? in https://github\.com/(?:${CAIRN_SOURCE_REPOSITORIES.map(name => name.replaceAll(".", String.raw`\.`)).join("|")})/pull/(\d+)\s*$`, "iu");
 const apiRoot = "repos/" + repository;
 const webRoot = `https://${GITHUB_HOST}/${repository}`;
 const stableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;

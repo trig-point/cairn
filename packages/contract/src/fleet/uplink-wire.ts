@@ -64,7 +64,7 @@ export type { FleetDefaults, FleetSettings } from "./model-settings.ts";
  * The connector leg is not the browser wire. Observation frames carry the five frame facts plus
  * the reason an epoch opened, while the control leg carries typed actions and authority fences.
  */
-import { isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
+import { agentKindAcceptsEffort, isAgentEffortLevel, type AgentEffortLevel } from "../agent-effort.ts";
 import {
   SUPPORTED_AGENT_KINDS,
   herdrAgentKindFor,
@@ -3229,12 +3229,21 @@ function parseStartSettings(payload: Record<string, unknown>): Pick<AgentStartAc
   };
 }
 
+function parseAgentStartSettings(payload: Record<string, unknown>, kind: string): ReturnType<typeof parseStartSettings> {
+  const settings = parseStartSettings(payload);
+  if (settings.effort === "minimal" && !agentKindAcceptsEffort(kind, settings.effort)) {
+    throw new UplinkWireError("Invalid start effort for agent kind");
+  }
+  return settings;
+}
+
 function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const payload = asRecord(value, "Uplink agent.start payload");
   const attempt = payload.attempt === undefined ? undefined : asRecord(payload.attempt, "Managed start attempt");
   const handoff = payload.profileHandoff === undefined ? undefined : asRecord(payload.profileHandoff, "Profile handoff");
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
+  const kind = requiredString(payload, "kind");
   return {
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
@@ -3244,7 +3253,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
     name: requiredString(payload, "name"),
-    kind: requiredString(payload, "kind"),
+    kind,
     args: requiredStringArray(payload, "args"),
     ...(payload.workingDirectory === undefined
       ? {}
@@ -3255,7 +3264,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.parentNode === undefined
       ? {}
       : { parentNode: requiredString(payload, "parentNode") }),
-    ...parseStartSettings(payload),
+    ...parseAgentStartSettings(payload, kind),
     ...(payload.cairnAgentId === undefined ? {} : { cairnAgentId: requiredCairnAgentId(payload) }),
     ...(payload.permissionMode === undefined ? {} : { permissionMode: requiredPermissionMode(payload) }),
     ...parseResume(payload),

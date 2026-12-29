@@ -4,6 +4,7 @@ import {
   currentEnvelopeVersion, isMuseRefusal, panelSeatVerdict, previousReviewEnvelopeVersion, scoreBucket,
   type ReviewDurationSource, type ReviewPool, type ScoreSemantics, type SeatOutcome,
 } from "@cairn/contract/review-panel";
+import type { PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import { atomicWriteReviewArtifact, ensureReviewRunDirectory } from "./run-state.ts";
 
 type ReviewVerdict = "SHIP" | "HOLD";
@@ -84,6 +85,7 @@ interface EnvelopeInput {
   readonly sidecarErrors?: readonly SeatSettlementError[];
   readonly stopReason?: string | undefined;
   readonly filesNotInPatch?: readonly string[];
+  readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
 }
 
 export interface PanelEnvelope extends Partial<FinalDisposition> {
@@ -106,6 +108,7 @@ export interface PanelEnvelope extends Partial<FinalDisposition> {
   readonly stopReason?: string;
   /** Changed files the caller left out of the patch. */
   readonly filesNotInPatch?: readonly string[];
+  readonly pullRequestAgent?: PullRequestAgentRecord;
 }
 
 function reviewVerdict(outcome: SeatOutcome): ReviewVerdict | null {
@@ -174,6 +177,7 @@ export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: E
     ...input.finalDisposition,
     ...(input.stopReason !== undefined && { stopReason: input.stopReason }),
     ...(input.filesNotInPatch && { filesNotInPatch: input.filesNotInPatch }),
+    ...(input.pullRequestAgent && { pullRequestAgent: input.pullRequestAgent }),
     seats: results.map(serializeSeatResult),
   };
 }

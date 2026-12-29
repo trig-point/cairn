@@ -41,6 +41,7 @@ import type {
   ReceiptCheckResultMessage,
   DesignDecisionResultMessage,
   PullRequestAgentRequestMessage,
+  PullRequestAgentFindMessage,
   PullRequestAgentResultMessage,
   OperatorRulingRequestMessage,
   OperatorRulingResultMessage,
@@ -857,12 +858,20 @@ export const pullRequestAgentRequestSchema = zod.object({
     "action": zod.literal("opened"),
   }).strict()]),
 }).strict();
+export const pullRequestAgentFindSchema = zod.object({
+  "type": zod.literal("pull-request-agent.find"),
+  "requestId": zod.string().min(1),
+  "repository": zod.string().min(1),
+  "headOid": zod.string().min(1),
+  "baseBranch": zod.string().min(1),
+}).strict();
 export const pullRequestAgentResultSchema = zod.object({
   "type": zod.literal("pull-request-agent.result"),
   "requestId": zod.string().min(1),
   "result": zod.discriminatedUnion("kind", [zod.object({
     "kind": zod.literal("answer"),
     "repository": zod.string().min(1),
+    "number": zod.number().int().min(1).max(2147483647).optional(),
     "state": zod.enum(["worker", "orchestrator", "nobody", "not-open", "not-known"]),
     "agents": zod.array(zod.object({
       "name": zod.string().min(1),
@@ -2205,7 +2214,7 @@ export const agentSpawnSchema = zod.object({
   "parentAgentId": zod.string().min(1).nullable(),
   "parentNodeId": zod.string().min(1).optional(),
   "model": zod.string().min(1).optional(),
-  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).optional(),
+  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
@@ -2224,7 +2233,7 @@ export const agentSpawnManagedSchema = zod.object({
   "parentAgentId": zod.string().min(1).nullable(),
   "parentNodeId": zod.string().min(1).optional(),
   "model": zod.string().min(1).optional(),
-  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).optional(),
+  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]).optional(),
   "permissionMode": zod.enum(["default", "bypass"]).optional(),
   "resumeSessionId": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")).optional(),
   "oneShot": zod.boolean().optional(),
@@ -2308,7 +2317,7 @@ export const agentSpawnPlacementSchema = zod.object({
     "agentKind": zod.enum(["claude", "codex", "muse", "gemini"]).optional(),
     "harness": zod.string().min(1).optional(),
     "model": zod.string().min(1).optional(),
-    "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "unknown"]).optional(),
+    "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal", "unknown"]).optional(),
     "groupingStatus": zod.enum(["grouped", "ungrouped"]).optional(),
     "groupingReason": zod.string().min(1).optional(),
     "trustSeeded": zod.enum(["seeded", "already-trusted", "outside-spawn-root", "not-applicable", "failed"]).optional(),
@@ -3207,7 +3216,7 @@ export const agentStateSchema = zod.object({
   "agentKind": zod.enum(["claude", "codex", "muse", "gemini"]).optional(),
   "harness": zod.string().min(1).optional(),
   "model": zod.string().min(1).optional(),
-  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "unknown"]).optional(),
+  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal", "unknown"]).optional(),
   "launchSource": zod.enum(["requested", "observed", "unknown"]).optional(),
   "questionId": zod.string().min(1).nullable(),
   "questionAcceptsText": zod.boolean().optional(),
@@ -3251,7 +3260,7 @@ export const agentStateSchema = zod.object({
     "source": zod.enum(["live", "at-start", "unconfirmed"]),
   }).strip().optional(),
   "effortObservation": zod.object({
-    "value": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra"]),
+    "value": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]),
     "source": zod.enum(["live", "at-start", "unconfirmed"]),
   }).strip().optional(),
   "unknownReason": zod.enum(["screen-pending", "screen-unreadable", "screen-unparsed", "prompt-unrecognized", "not-observed", "background-unread", "record-unreadable", "record-unrecognized", "record-gap"]).optional(),
@@ -3998,7 +4007,7 @@ export const agentSpawnedSchema = zod.object({
   "agentKind": zod.enum(["claude", "codex", "muse", "gemini"]).optional(),
   "harness": zod.string().min(1).optional(),
   "model": zod.string().min(1).optional(),
-  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "unknown"]).optional(),
+  "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal", "unknown"]).optional(),
   "groupingStatus": zod.enum(["grouped", "ungrouped"]).optional(),
   "groupingReason": zod.string().min(1).optional(),
   "trustSeeded": zod.enum(["seeded", "already-trusted", "outside-spawn-root", "not-applicable", "failed"]).optional(),
@@ -4461,6 +4470,7 @@ export const wireMessageSchemas = {
   "receipt-check.result": receiptCheckResultSchema,
   "design-decision.result": designDecisionResultSchema,
   "pull-request-agent.request": pullRequestAgentRequestSchema,
+  "pull-request-agent.find": pullRequestAgentFindSchema,
   "pull-request-agent.result": pullRequestAgentResultSchema,
   "operator.ruling.request": operatorRulingRequestSchema,
   "operator.ruling.result": operatorRulingResultSchema,
@@ -4638,6 +4648,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
   pullRequestAgentRequestSchema,
+  pullRequestAgentFindSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
   operatorAskRunSchema,
@@ -4832,6 +4843,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
   pullRequestAgentRequestSchema,
+  pullRequestAgentFindSchema,
   operatorRulingRequestSchema,
   operatorAskRequestSchema,
   operatorAskRunSchema,
@@ -5080,6 +5092,8 @@ type DesignDecisionResultMessageConformance = AssertMutuallyAssignable<DesignDec
 void (true satisfies DesignDecisionResultMessageConformance);
 type PullRequestAgentRequestMessageConformance = AssertMutuallyAssignable<PullRequestAgentRequestMessage, zod.infer<typeof pullRequestAgentRequestSchema>>;
 void (true satisfies PullRequestAgentRequestMessageConformance);
+type PullRequestAgentFindMessageConformance = AssertMutuallyAssignable<PullRequestAgentFindMessage, zod.infer<typeof pullRequestAgentFindSchema>>;
+void (true satisfies PullRequestAgentFindMessageConformance);
 type PullRequestAgentResultMessageConformance = AssertMutuallyAssignable<PullRequestAgentResultMessage, zod.infer<typeof pullRequestAgentResultSchema>>;
 void (true satisfies PullRequestAgentResultMessageConformance);
 type OperatorRulingRequestMessageConformance = AssertMutuallyAssignable<OperatorRulingRequestMessage, zod.infer<typeof operatorRulingRequestSchema>>;
