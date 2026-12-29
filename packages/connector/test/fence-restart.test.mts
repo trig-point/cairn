@@ -898,7 +898,6 @@ void test("ActionExecutor checks Gemini start model once while open, never after
       clock: () => 0, wallClock: () => new Date(options.nowMs ?? 1_000),
       isAdmittedLink: () => true, isCurrentLink: () => true,
       agentCliPresence: () => ({ gemini: "present" }),
-      seedWorkspaceTrust: () => Promise.resolve("already-trusted"),
       fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
       client: {
         request(_node, method, params) {
@@ -1072,4 +1071,107 @@ void test("ActionExecutor checks Gemini start model once while open, never after
   assert.ok(freedFrame.type === "connector.action.reply" && freedFrame.action === "agent.start.attempt" && freedFrame.outcome === "ok");
   assert.partialDeepStrictEqual(freedFrame.result, { kind: "bound", settlement: { kind: "model-mismatch", attemptId: "quit-1", agentEnded: true } });
   assert.equal(quitRun.sent.some((item) => item.method === "pane.read" || item.method === "pane.send_text" || item.method === "pane.send_keys"), false);
+
+  // 7. Marked start / reportReadyStart: unproven never saves ready; next attempt proves process and refuses mismatch.
+  const storeUnproven = new StartAttempts(join(root, "unproven"), NODE_ID);
+  stores.push(storeUnproven);
+  const sameLegMarker = { ...marker, leg: "leg-live", ready: { name: "worker", baseline: 0 } };
+  storeUnproven.consumeCreate("unproven-1", 7);
+  storeUnproven.bind("unproven-1", 7, pane);
+  assert.equal(storeUnproven.journalLaunch("j-unproven-1", 7, pane.paneId, "worker", () => storeUnproven.consumeStart(
+    "unproven-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: sameLegMarker },
+  ), "unproven-1"), "ok");
+  storeUnproven.sampleStart("unproven-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 0);
+  const unprovenSent: string[] = [];
+  let unprovenReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const unprovenLink = { send(text: string) { unprovenReply.resolve(parseConnectorFrame(text)); } };
+  let proveFailsOnce = true;
+  let processReads = 0;
+  const unprovenExecutor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 4, platform: "darwin", startAttempts: storeUnproven,
+    clock: () => 5_000, wallClock: () => new Date(5_000), isAdmittedLink: () => true, isCurrentLink: () => true,
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    client: {
+      request(_node, method) {
+        unprovenSent.push(method);
+        if (method === "pane.get") return Promise.resolve({ pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } });
+        if (method === "agent.list") return Promise.resolve({ agents: [{ pane_id: pane.paneId, terminal_id: pane.terminalId, workspace_id: pane.workspaceId, agent: "agy", name: "worker", agent_status: "idle", state_change_seq: 1 }] });
+        if (method === "pane.process_info") {
+          processReads += 1;
+          // Reads 1-4 pass reportReadyStart's two matches(); reads >= 5 fail proveGeminiBeforeScreenRead once so checkSampledGeminiMismatch gets "unproven".
+          const fg = proveFailsOnce && processReads >= 5 ? [] : [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }];
+          return Promise.resolve({ process_info: { shell_pid: 10, foreground_process_group_id: process.pid, foreground_processes: fg } });
+        }
+        if (method === "pane.read") return Promise.resolve({ read: { text: mismatchScreen, truncated: false } });
+        return Promise.resolve({ type: "ok" });
+      },
+    },
+    startProcessReader: new AgentProcessReader({
+      readProcessInfo: () => Promise.resolve({ foreground_processes: [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }] }),
+      readStartedAtMs: () => Promise.resolve(200),
+    }),
+  });
+  (unprovenExecutor as unknown as { managedLaunchLegs: Map<object, string> }).managedLaunchLegs.set(unprovenLink, "leg-live");
+  (unprovenExecutor as unknown as { signalProcessTerm: () => "sent" | "exited" | "failed" }).signalProcessTerm = () => "exited";
+  (unprovenExecutor as unknown as { provenProcessState: () => Promise<"running" | "exited"> }).provenProcessState = () => Promise.resolve("running");
+  unprovenExecutor.receive({ type: "connector.action.request", requestId: "req-unp-1", action: "agent.start.attempt",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "unproven-1", revoke: false } }, unprovenLink);
+  const firstUnproven = await unprovenReply.promise;
+  assert.ok(firstUnproven.type === "connector.action.reply" && firstUnproven.action === "agent.start.attempt" && firstUnproven.outcome === "ok");
+  assert.equal(storeUnproven.readyProof("unproven-1"), undefined);
+  assert.ok(processReads >= 5);
+  assert.equal(unprovenSent.includes("pane.read"), false);
+  proveFailsOnce = false;
+  unprovenReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  unprovenExecutor.receive({ type: "connector.action.request", requestId: "req-unp-2", action: "agent.start.attempt",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "unproven-1", revoke: false } }, unprovenLink);
+  const secondUnproven = await unprovenReply.promise;
+  assert.ok(secondUnproven.type === "connector.action.reply" && secondUnproven.action === "agent.start.attempt" && secondUnproven.outcome === "ok");
+  assert.partialDeepStrictEqual(secondUnproven.result, {
+    kind: "bound",
+    settlement: { kind: "model-mismatch", attemptId: "unproven-1", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true },
+  });
+  assert.equal(storeUnproven.readyProof("unproven-1"), undefined);
+
+  // 8. Late reportReadyStart (past deadlineAtMs) with another model on screen: no pane.read, no signal, logs diagnostic, saves ready.
+  const storeLate = new StartAttempts(join(root, "late"), NODE_ID);
+  stores.push(storeLate);
+  storeLate.consumeCreate("late-1", 7);
+  storeLate.bind("late-1", 7, pane);
+  assert.equal(storeLate.journalLaunch("j-late-1", 7, pane.paneId, "worker", () => storeLate.consumeStart(
+    "late-1", 7, pane.paneId, pane.terminalId, { result: { paneId: pane.paneId, agentId: pane.terminalId, sessionId: null }, launch: sameLegMarker },
+  ), "late-1"), "ok");
+  storeLate.sampleStart("late-1", 7, pane.paneId, { pid: process.pid, startedAtMs: 200 }, true, 0);
+  const lateSent: string[] = [];
+  const lateDiagnostics: string[] = [];
+  const lateReply = Promise.withResolvers<ReturnType<typeof parseConnectorFrame>>();
+  const lateLink = { send(text: string) { lateReply.resolve(parseConnectorFrame(text)); } };
+  const lateExecutor = new ActionExecutor({
+    nodeId: NODE_ID, maxBudgetMilliseconds: 2_000, maxOutstandingActions: 4, platform: "darwin", startAttempts: storeLate,
+    clock: () => 20_000, wallClock: () => new Date(20_000), isAdmittedLink: () => true, isCurrentLink: () => true,
+    onDiagnostic: (message) => { lateDiagnostics.push(message); },
+    fence: { admit: () => ({ kind: "ok" }), outstandingChanged() {} },
+    client: {
+      request(_node, method) {
+        lateSent.push(method);
+        if (method === "pane.get") return Promise.resolve({ pane: { workspace_id: pane.workspaceId, terminal_id: pane.terminalId } });
+        if (method === "agent.list") return Promise.resolve({ agents: [{ pane_id: pane.paneId, terminal_id: pane.terminalId, workspace_id: pane.workspaceId, agent: "agy", name: "worker", agent_status: "idle", state_change_seq: 1 }] });
+        if (method === "pane.process_info") return Promise.resolve({ process_info: { shell_pid: 10, foreground_process_group_id: process.pid, foreground_processes: [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }] } });
+        if (method === "pane.read") return Promise.resolve({ read: { text: mismatchScreen, truncated: false } });
+        return Promise.resolve({ type: "ok" });
+      },
+    },
+    startProcessReader: new AgentProcessReader({
+      readProcessInfo: () => Promise.resolve({ foreground_processes: [{ pid: process.pid, name: "agy", argv: [sameLegMarker.link] }] }),
+      readStartedAtMs: () => Promise.resolve(200),
+    }),
+  });
+  (lateExecutor as unknown as { managedLaunchLegs: Map<object, string> }).managedLaunchLegs.set(lateLink, "leg-live");
+  lateExecutor.receive({ type: "connector.action.request", requestId: "req-late-1", action: "agent.start.attempt",
+    nodeId: NODE_ID, daemonGeneration: 7, fence: 1, budgetMs: 2_000, payload: { attemptId: "late-1", revoke: false } }, lateLink);
+  const lateFrame = await lateReply.promise;
+  assert.ok(lateFrame.type === "connector.action.reply" && lateFrame.action === "agent.start.attempt" && lateFrame.outcome === "ok");
+  assert.partialDeepStrictEqual(lateFrame.result, { kind: "bound", settlement: { kind: "ready", attemptId: "late-1", process: "running" } });
+  assert.equal(lateSent.includes("pane.read"), false);
+  assert.ok(lateDiagnostics.some((line) => /not checked/u.test(line)));
 });

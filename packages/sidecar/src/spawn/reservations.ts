@@ -1475,14 +1475,21 @@ export class LaneReservations {
 
   private terminalSettlementProof(
     row: Row,
+    proof: RecoveredAttempt,
     outcome: Extract<StartAttemptActionResult, { kind: "bound" }>,
     settlement: ManagedStartSettlement | undefined,
   ): ReplayProof | undefined {
     if (settlement?.kind === "model-mismatch") {
-      if (!settlementProvesAgentGone(settlement, row.id)) return undefined;
-      return outcome.start !== "consumed" ? { kind: "conflict" }
-        : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, true) },
-          ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+      if (settlementProvesAgentGone(settlement, row.id)) {
+        return outcome.start !== "consumed" ? { kind: "conflict" }
+          : { kind: "terminal", failure: { kind: "exited", reason: geminiModelMismatchLine(settlement.requestedModel, settlement.actualModel, true) },
+            ...(outcome.receipt === undefined ? {} : { receipt: outcome.receipt }) };
+      }
+      if (proof.paneGone === true && row.phase === "start" && outcome.start === "consumed" && sameBinding(row.binding, outcome.pane)) {
+        return { kind: "terminal", failure: { kind: "pane-gone", reason: PANE_GONE_REASON } };
+      }
+      // Still running: never fall through to positiveStartProof, and hold the reservation until gone.
+      return { kind: "conflict" };
     }
     if (outcome.settlement?.kind === "ready" && outcome.settlement.process === "exited") {
       return settlement === undefined || outcome.start !== "consumed" ? { kind: "conflict" }
@@ -1502,7 +1509,7 @@ export class LaneReservations {
     }
     if (outcome.kind !== "bound" || row.binding !== undefined && !sameBinding(row.binding, outcome.pane)) return undefined;
     const settlement = ownSettlement(row, outcome);
-    const terminal = this.terminalSettlementProof(row, outcome, settlement);
+    const terminal = this.terminalSettlementProof(row, proof, outcome, settlement);
     if (terminal !== undefined) return terminal;
     if (settlement?.kind === "no-write" || outcome.start === "revoked" && proof.startRevokedAndPaneEmpty === true) {
       return { kind: "terminal", failure: { kind: "no-write", reason: refusal ?? "Start stopped before launch" } };
@@ -1598,7 +1605,7 @@ export class LaneReservations {
       const live = this.decideOccurrence(row, updated, ready, "ready");
       return live === undefined ? undefined : { ...live, occurrence: { ...live.occurrence, inputReady: true } };
     }
-    if (settlement?.kind === "ready" || updated.start.acknowledged !== true) return undefined;
+    if (settlement?.kind === "ready" || settlement?.kind === "model-mismatch" || updated.start.acknowledged !== true) return undefined;
     const matches = observed.agents.filter(agent => launchMatches(agent, updated, observed));
     return this.decideOccurrence(row, updated, matches.length === 1 ? matches[0] : undefined, "receipt");
   }

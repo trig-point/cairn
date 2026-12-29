@@ -5037,8 +5037,12 @@ export class ActionExecutor {
     attemptId: string,
     pane: WorkspaceCreateActionResult,
     sample: NonNullable<ReturnType<StartAttempts["verifiedSample"]>>,
-  ): Promise<ManagedStartSettlement | undefined> {
-    if (sample.marker.runtime?.kind !== "gemini" || sample.marker.requestedModel === undefined) return undefined;
+  ): Promise<Readonly<{ kind: "proceed" | "stop" }> | Readonly<{ kind: "settlement"; settlement: ManagedStartSettlement }>> {
+    if (sample.marker.runtime?.kind !== "gemini" || sample.marker.requestedModel === undefined) return { kind: "proceed" };
+    if (typeof sample.marker.deadlineAtMs === "number" && this.wallClock().getTime() > sample.marker.deadlineAtMs) {
+      this.onDiagnostic("Gemini start model was not checked because its start deadline passed");
+      return { kind: "proceed" };
+    }
     const outcome = await this.checkGeminiStartModel(entry, {
       paneId: pane.paneId,
       terminalId: pane.terminalId,
@@ -5051,11 +5055,35 @@ export class ActionExecutor {
         ...(sample.marker.requestedEffort === undefined ? {} : { effort: sample.marker.requestedEffort }),
       },
     });
-    if (outcome.kind === "exited") return { kind: "ready", attemptId, process: "exited" };
-    if (outcome.kind === "mismatch") {
-      return { kind: "model-mismatch", attemptId, requestedModel: outcome.requestedModel, actualModel: outcome.actualModel, agentEnded: outcome.agentEnded };
+    if (outcome.kind === "unread") {
+      this.onDiagnostic("Gemini start model was not checked because the screen could not be read");
+      return { kind: "proceed" };
     }
-    return undefined;
+    if (outcome.kind === "ok") return { kind: "proceed" };
+    if (outcome.kind === "exited") return { kind: "settlement", settlement: { kind: "ready", attemptId, process: "exited" } };
+    if (outcome.kind === "mismatch") {
+      return {
+        kind: "settlement",
+        settlement: { kind: "model-mismatch", attemptId, requestedModel: outcome.requestedModel, actualModel: outcome.actualModel, agentEnded: outcome.agentEnded },
+      };
+    }
+    return { kind: "stop" };
+  }
+
+  private async settleSampledReadyStart(
+    entry: PendingAction,
+    attempts: StartAttempts,
+    attemptId: string,
+    pane: WorkspaceCreateActionResult,
+    sample: NonNullable<ReturnType<StartAttempts["verifiedSample"]>>,
+    matches: () => Promise<boolean>,
+  ): Promise<Readonly<{ kind: "proof"; proof: ReadyProof | undefined }> | Readonly<{ kind: "settlement"; settlement: ManagedStartSettlement }>> {
+    const ready = this.readyAgent(await this.listStartAgents(entry), sample, pane, true);
+    if (ready === undefined || !await matches()) return { kind: "proof", proof: undefined };
+    const checked = await this.checkSampledGeminiMismatch(entry, attempts, attemptId, pane, sample);
+    if (checked.kind === "settlement") return checked;
+    if (checked.kind === "stop") return { kind: "proof", proof: undefined };
+    return { kind: "proof", proof: attempts.settleReadyLaunch(attemptId, sample.marker, ready.proof) };
   }
 
   private async reportReadyStart(entry: PendingAction, attempts: StartAttempts, attemptId: string,
@@ -5066,12 +5094,9 @@ export class ActionExecutor {
         && sameLaunchProcess(await this.readMarkedProcess(entry, pane.paneId, sample.marker), sample.process);
       let proof = attempts.readyProof(attemptId);
       if (proof === undefined && sample !== undefined && await matches()) {
-        const ready = this.readyAgent(await this.listStartAgents(entry), sample, pane, true);
-        if (ready !== undefined && await matches()) {
-          const mismatch = await this.checkSampledGeminiMismatch(entry, attempts, attemptId, pane, sample);
-          if (mismatch !== undefined) return mismatch;
-          proof = attempts.settleReadyLaunch(attemptId, sample.marker, ready.proof);
-        }
+        const settled = await this.settleSampledReadyStart(entry, attempts, attemptId, pane, sample, matches);
+        if (settled.kind === "settlement") return settled.settlement;
+        proof = settled.proof;
       }
       if (proof === undefined) return undefined;
       const state = await this.provenProcessState(proof);
@@ -8451,7 +8476,7 @@ export class ActionExecutor {
     if (outcome.kind === "mismatch") {
       throw new GeminiModelMismatchError(outcome.requestedModel, outcome.actualModel, false);
     }
-    return outcome.kind === "unread" ? { ...result, modelUnchecked: true } : result;
+    return outcome.kind === "unread" || outcome.kind === "unproven" ? { ...result, modelUnchecked: true } : result;
   }
 
   private async assertGeminiStartModel(
@@ -8460,7 +8485,7 @@ export class ActionExecutor {
     terminalId: string,
     marker: LaunchMarker,
     launched: ProcessIdentity,
-  ): Promise<Readonly<{ kind: "ok" | "unread" | "exited" | "already-settled" }>> {
+  ): Promise<Readonly<{ kind: "ok" | "unread" | "exited" | "unproven" | "already-settled" }>> {
     const { paneId, attempt, kind, model, effort } = request.payload;
     if (kind !== "gemini" || model === undefined) return { kind: "ok" };
     const outcome = await this.checkGeminiStartModel(entry, {
@@ -8474,7 +8499,7 @@ export class ActionExecutor {
     if (outcome.kind === "mismatch") {
       throw new GeminiModelMismatchError(outcome.requestedModel, outcome.actualModel, outcome.agentEnded);
     }
-    return { kind: outcome.kind === "unproven" ? "ok" : outcome.kind };
+    return { kind: outcome.kind };
   }
 
   private async confirmMarkedAgent(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
@@ -8487,14 +8512,14 @@ export class ActionExecutor {
       const ready = this.readyAgent(listed, readySample, pane, false);
       if (ready === undefined || !await matches()) return undefined;
       const checked = await this.assertGeminiStartModel(entry, request, attempt.terminalId, readySample.marker, readySample.process);
-      if (checked.kind === "exited" || checked.kind === "already-settled") return undefined;
+      if (checked.kind === "exited" || checked.kind === "unproven" || checked.kind === "already-settled") return undefined;
       return this.startAttempts?.settleReadyLaunch(attempt.id, readySample.marker, ready.proof) !== undefined
         ? { agent: ready.agent, ...(checked.kind === "unread" ? { modelUnchecked: true as const } : {}) } : undefined;
     }
     // Without a ready marker (an older peer or an unreadable baseline) only Herdr's own flag confirms.
     if (agent?.name !== name || agent.interactive_ready !== true || !await matches()) return undefined;
     const checked = await this.assertGeminiStartModel(entry, request, agent.terminal_id, marker, launched);
-    if (checked.kind === "exited" || checked.kind === "already-settled") return undefined;
+    if (checked.kind === "exited" || checked.kind === "unproven" || checked.kind === "already-settled") return undefined;
     this.startAttempts?.settleLaunch(request.requestId, "ready");
     return { agent, ...(checked.kind === "unread" ? { modelUnchecked: true as const } : {}) };
   }
