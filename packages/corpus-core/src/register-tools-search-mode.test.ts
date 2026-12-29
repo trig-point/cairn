@@ -14,7 +14,13 @@ import fc from "fast-check";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 const LOAD_FAILURE = "download refused, HTTP 403";
 
-const fakeModel = vi.hoisted(() => ({refuseLoad: false, loaded: false}));
+const fakeModel = vi.hoisted(() => ({
+	refuseLoad: false,
+	loaded: false,
+	initCalls: 0,
+	holdLoad: null as Promise<void> | null,
+	onInit: null as (() => void) | null,
+}));
 
 /** A deterministic 384-dimension vector per text, so the dense leg has something to rank. */
 function vectorFor(text: string): number[] {
@@ -25,16 +31,19 @@ function vectorFor(text: string): number[] {
 
 vi.mock("fastembed", () => ({
 	FlagEmbedding: {
-		init: () => {
-			if (fakeModel.refuseLoad) return Promise.reject(new Error(LOAD_FAILURE));
+		init: async () => {
+			fakeModel.initCalls += 1;
+			fakeModel.onInit?.();
+			if (fakeModel.holdLoad !== null) await fakeModel.holdLoad;
+			if (fakeModel.refuseLoad) throw new Error(LOAD_FAILURE);
 			fakeModel.loaded = true;
-			return Promise.resolve({
+			return {
 				queryEmbed: (text: string) => Promise.resolve(vectorFor(text)),
 				embed: async function* (texts: string[]) {
 					await Promise.resolve();
 					yield texts.map(vectorFor);
 				},
-			});
+			};
 		},
 	},
 	EmbeddingModel: {BGESmallENV15: "test"},
@@ -74,6 +83,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	vi.useRealTimers();
+	fakeModel.holdLoad = null;
+	fakeModel.onInit = null;
 	await client?.close();
 	client = undefined;
 	(await import("./vec-store.ts")).closeVecStore();
@@ -105,6 +117,9 @@ async function startScenario(scenario: Scenario, options: ScenarioOptions = {}):
 	vi.resetModules();
 	fakeModel.refuseLoad = scenario === "load-failed";
 	fakeModel.loaded = false;
+	fakeModel.initCalls = 0;
+	fakeModel.holdLoad = null;
+	fakeModel.onInit = null;
 	process.env.CAIRN_DISABLE_DENSE = scenario === "dense-disabled" ? "1" : "0";
 	process.env.CAIRN_VEC_DB = options.vecDb ?? join(await mkdtemp(join(workDir, "vec-")), "vec.db");
 	const {registerCorpusTools, searchHealthcheck} = await import("./register-tools.ts");
@@ -139,6 +154,15 @@ async function startScenario(scenario: Scenario, options: ScenarioOptions = {}):
 
 const LOAD_FAILED_LINE = `Keyword-only: the search model is not loaded (${LOAD_FAILURE}).`;
 const DISABLED_LINE = "Keyword-only: dense search is turned off (CAIRN_DISABLE_DENSE=1).";
+const STILL_LOADING_LINE = "Keyword-only: The search model is still loading.";
+
+function createGate(): {readonly promise: Promise<void>; readonly release: () => void} {
+	let release = () => {};
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return {promise, release};
+}
 
 function modeLines(text: string): string[] {
 	return text.split("\n").filter((line) => line.startsWith("search mode: "));
@@ -182,6 +206,104 @@ describe("aidb_search names its mode and why it is keyword-only", () => {
 		const {text} = await harness.callTool("aidb_search", {query: "publish(er)?", regex: true});
 		expect(modeLines(text)).toEqual(["search mode: regex"]);
 		expect(text).not.toContain("Keyword-only");
+	});
+
+	it("answers keyword-only with the loading reason after the wait cap, keeps the load running, and serves hybrid once it finishes", async () => {
+		const harness = await startScenario("loaded");
+		const {SEARCH_MODEL_WAIT_MS} = await import("./read.ts");
+		expect(SEARCH_MODEL_WAIT_MS).toBe(15_000);
+		const gate = createGate();
+		const initStarted = createGate();
+		fakeModel.holdLoad = gate.promise;
+		fakeModel.onInit = initStarted.release;
+		vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+		try {
+			let firstSettled = false;
+			const firstPromise = harness.callTool("aidb_search", {query: "publisher journal"}).then((reply) => {
+				firstSettled = true;
+				return reply;
+			});
+			await initStarted.promise;
+			await vi.advanceTimersByTimeAsync(SEARCH_MODEL_WAIT_MS - 1);
+			expect(firstSettled).toBe(false);
+			expect(fakeModel.initCalls).toBe(1);
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(firstSettled).toBe(true);
+			const first = await firstPromise;
+			expect(first.isError).toBe(false);
+			expect(first.text).toContain("hit(s):");
+			expect(modeLines(first.text)).toEqual(["search mode: keyword-only"]);
+			expect(first.text).toContain(STILL_LOADING_LINE);
+			expect(fakeModel.loaded).toBe(false);
+			expect(fakeModel.initCalls).toBe(1);
+
+			// A second search shares the still-running load and turns hybrid once the load ends.
+			const secondPromise = harness.callTool("aidb_search", {query: "publisher journal"});
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(fakeModel.initCalls).toBe(1);
+			gate.release();
+			const second = await secondPromise;
+			expect(second.isError).toBe(false);
+			expect(modeLines(second.text)).toEqual(["search mode: hybrid"]);
+			expect(second.text).not.toContain("Keyword-only");
+			expect(fakeModel.loaded).toBe(true);
+			expect(fakeModel.initCalls).toBe(1);
+		} finally {
+			gate.release();
+			vi.useRealTimers();
+		}
+	});
+
+	it("applies the same wait cap when saved vectors are cached and only the query embed waits for the model", async () => {
+		const sharedVecDb = join(await mkdtemp(join(workDir, "vec-shared-")), "vec.db");
+		const warmHarness = await startScenario("loaded", {vecDb: sharedVecDb});
+		const warmed = await warmHarness.callTool("aidb_search", {query: "publisher journal"});
+		expect(modeLines(warmed.text)).toEqual(["search mode: hybrid"]);
+		await client?.close();
+		client = undefined;
+
+		const coldModelHarness = await startScenario("loaded", {vecDb: sharedVecDb});
+		const {SEARCH_MODEL_WAIT_MS} = await import("./read.ts");
+		const {getLastVecBuildStats} = await import("./hybrid.ts");
+		const gate = createGate();
+		const initStarted = createGate();
+		fakeModel.holdLoad = gate.promise;
+		fakeModel.onInit = initStarted.release;
+		vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+		try {
+			let firstSettled = false;
+			const firstPromise = coldModelHarness.callTool("aidb_search", {query: "publisher journal"}).then((reply) => {
+				firstSettled = true;
+				return reply;
+			});
+			await initStarted.promise;
+			await vi.advanceTimersByTimeAsync(SEARCH_MODEL_WAIT_MS - 1);
+			expect(firstSettled).toBe(false);
+			expect(getLastVecBuildStats()).toMatchObject({cacheHits: 4, misses: 0});
+			expect(fakeModel.initCalls).toBe(1);
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(firstSettled).toBe(true);
+			const first = await firstPromise;
+			expect(first.isError).toBe(false);
+			expect(first.text).toContain("hit(s):");
+			expect(modeLines(first.text)).toEqual(["search mode: keyword-only"]);
+			expect(first.text).toContain(STILL_LOADING_LINE);
+			expect(fakeModel.loaded).toBe(false);
+
+			gate.release();
+			await vi.advanceTimersByTimeAsync(0);
+			const second = await coldModelHarness.callTool("aidb_search", {query: "publisher journal"});
+			expect(second.isError).toBe(false);
+			expect(modeLines(second.text)).toEqual(["search mode: hybrid"]);
+			expect(second.text).not.toContain("Keyword-only");
+			expect(fakeModel.loaded).toBe(true);
+			expect(fakeModel.initCalls).toBe(1);
+		} finally {
+			gate.release();
+			vi.useRealTimers();
+		}
 	});
 
 	it("never omits the mode, and says keyword-only exactly when the model is not loaded", async () => {
