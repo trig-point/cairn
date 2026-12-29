@@ -16,7 +16,7 @@ import { seedCodexTrust, seedClaudeTrust } from "@cairn/connector";
 import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { AgentFeedStatusMessage, TranscriptPageMessage } from "@cairn/contract";
 import type { GeminiUsage } from "@cairn/contract/fleet";
-import { isValidAgentName } from "@cairn/contract";
+import { isValidAgentName, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOLS_WAIT_LINE, SETUP_TOOL_REPORT_WAIT_MS, parseSetupPlaneReport } from "../src/setup-final-types.ts";
 import { checkSetupPlane, runSetupPlaneCli } from "../src/setup-plane-check.ts";
@@ -135,6 +135,9 @@ void test("Host CLI prints the acknowledged name and saves it in the fleet regis
   } };
   const sidecar = await composeSidecar(configSchema.parse(input));
   try {
+    const health = await fetch(`http://127.0.0.1:${sidecar.address.port}${SIDECAR_HEALTHZ_PATH}`);
+    assert.equal(health.status, 200);
+    assert.partialDeepStrictEqual(await health.json(), { accessVerification: "local" });
     await writeFile(host.path, JSON.stringify({ ...input, sidecar: { ...input.sidecar, port: sidecar.address.port } }), { mode: 0o600 });
     const output: string[] = [];
     const warnings: string[] = [];
